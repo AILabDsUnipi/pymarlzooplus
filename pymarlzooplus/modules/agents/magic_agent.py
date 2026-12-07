@@ -14,8 +14,7 @@ class MagicGraphAttention(nn.Module):
             self_loop_type=2,
             average=False,
             dropout=0.0,
-            negative_slope=0.2,
-            bias=True
+            negative_slope=0.2
     ):
         super(MagicGraphAttention, self).__init__()
         self.in_features = in_features
@@ -28,11 +27,8 @@ class MagicGraphAttention(nn.Module):
         self.W = nn.Parameter(th.zeros(in_features, num_heads * out_features))
         self.a_i = nn.Parameter(th.zeros(num_heads, out_features, 1))
         self.a_j = nn.Parameter(th.zeros(num_heads, out_features, 1))
-        if bias:
-            bias_dim = out_features if average else num_heads * out_features
-            self.bias = nn.Parameter(th.zeros(bias_dim))
-        else:
-            self.register_parameter("bias", None)
+        bias_dim = out_features if average else num_heads * out_features
+        self.bias = nn.Parameter(th.zeros(bias_dim))
         self.leakyrelu = nn.LeakyReLU(negative_slope)
         self.reset_parameters()
 
@@ -41,8 +37,7 @@ class MagicGraphAttention(nn.Module):
         nn.init.xavier_normal_(self.W.data, gain=gain)
         nn.init.xavier_normal_(self.a_i.data, gain=gain)
         nn.init.xavier_normal_(self.a_j.data, gain=gain)
-        if self.bias is not None:
-            nn.init.zeros_(self.bias.data)
+        nn.init.zeros_(self.bias.data)
 
     def forward(self, inputs, adj):
         h = th.mm(inputs, self.W).view(-1, self.num_heads, self.out_features)
@@ -81,8 +76,7 @@ class MagicGraphAttention(nn.Module):
         else:
             output = th.cat(outputs, dim=-1)
 
-        if self.bias is not None:
-            output = output + self.bias
+        output = output + self.bias
         return output
 
 
