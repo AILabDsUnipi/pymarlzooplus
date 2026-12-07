@@ -13,7 +13,7 @@
 
 
 PyMARLzoo+ is an extension of [EPyMARL](https://github.com/uoe-agents/epymarl), and includes
-- Additional (9) algorithms: 
+- Additional (10) algorithms: 
   - HAPPO, 
   - MAT-DEC, 
   - QPLEX, 
@@ -23,6 +23,7 @@ PyMARLzoo+ is an extension of [EPyMARL](https://github.com/uoe-agents/epymarl), 
   - CDS
   - MAVEN (integrated by [Apostolos Varelas](https://github.com/ApostolosVarelas) and [Vaios Konstantopoulos](https://github.com/Vaioskn), reporting results [here](https://drive.google.com/file/d/1n1mXdtQxJ7VWb7tbfCtlGSTJb8MfQ1M-/view?usp=sharing))
   - CommFormer (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
+  - [UPDeT](https://arxiv.org/abs/2101.08001) (integrated by [tsagketas](https://github.com/tsagketas) and [Redmonkeycloud](https://github.com/Redmonkeycloud), reporting results [here](https://drive.google.com/file/d/10_ciYP9vvJ_YVeVVwa1axSkd11x35FTO/view?usp=sharing))
 - Support for [PettingZoo](https://github.com/Farama-Foundation/PettingZoo) environments
 - Support for [Overcooked](https://github.com/HumanCompatibleAI/overcooked_ai) environments.
 - Support for [Pressure plate](https://github.com/uoe-agents/pressureplate) environments.
