@@ -33,7 +33,9 @@ class Experience(object):
             indices.append(index)
             self.priority_update([index], [0])  # To avoid duplicating
 
-        self.priority_update(indices, priorities)  # Revert priorities
+        # Restore stored priorities without applying alpha a second time.
+        for index, priority in zip(indices, priorities):
+            self.tree.val_update(index, priority)
 
         return indices
 

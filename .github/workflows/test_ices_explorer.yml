@@ -1,0 +1,54 @@
+name: ICES explorer regression tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "pymarlzooplus/controllers/**"
+      - "pymarlzooplus/modules/agents/rnn_agent.py"
+      - "pymarlzooplus/modules/agents/__init__.py"
+      - "pymarlzooplus/modules/critics/ices_critic.py"
+      - "pymarlzooplus/utils/trainable_image_encoder.py"
+      - "pymarlzooplus/modules/explorers/**"
+      - "pymarlzooplus/learners/ices_learner.py"
+      - "pymarlzooplus/components/**"
+      - "pymarlzooplus/config/algs/ices.yaml"
+      - "pymarlzooplus/config/default.yaml"
+      - "pymarlzooplus/run.py"
+      - "tests/test_ices_explorer.py"
+      - ".github/workflows/test_ices_explorer.yml"
+  push:
+    branches: [ices, main]
+    paths:
+      - "pymarlzooplus/controllers/**"
+      - "pymarlzooplus/modules/agents/rnn_agent.py"
+      - "pymarlzooplus/modules/agents/__init__.py"
+      - "pymarlzooplus/modules/critics/ices_critic.py"
+      - "pymarlzooplus/utils/trainable_image_encoder.py"
+      - "pymarlzooplus/modules/explorers/**"
+      - "pymarlzooplus/learners/ices_learner.py"
+      - "pymarlzooplus/components/**"
+      - "pymarlzooplus/config/algs/ices.yaml"
+      - "pymarlzooplus/config/default.yaml"
+      - "pymarlzooplus/run.py"
+      - "tests/test_ices_explorer.py"
+      - ".github/workflows/test_ices_explorer.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "numpy<2" PyYAML pyro-ppl
+      - name: Test ICES explorer integration
+        run: python -m unittest tests.test_ices_explorer -v

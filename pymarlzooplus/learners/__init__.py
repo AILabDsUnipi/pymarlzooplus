@@ -12,6 +12,7 @@ from .maser_q_learner import  MASERQLearner
 from .maven_learner import MavenLearner
 from .commformer_learner import CommFormerLearner
 from .magic_learner import MagicLearner
+from .ices_learner import ICESLearner
 
 REGISTRY = {
     "q_learner": QLearner,
@@ -28,5 +29,6 @@ REGISTRY = {
     "maven_learner": MavenLearner,
     "commformer_learner": CommFormerLearner,
     "magic_learner": MagicLearner,
+    "ices_learner": ICESLearner,
 }
 

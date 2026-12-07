@@ -1,0 +1,40 @@
+import torch as th
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.nn.init as init
+import numpy as np
+
+
+class ICESCritic(nn.Module):
+    def __init__(self, input_shape, args):
+        super(ICESCritic, self).__init__()
+        self.args = args
+        self.use_rnn = args.use_rnn
+        self.is_image = False
+
+        self.fc1 = nn.Linear(input_shape, args.hidden_dim)
+        if self.use_rnn is True:
+            self.rnn = nn.GRUCell(args.hidden_dim, args.hidden_dim)
+        else:
+            self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
+        self.fc2 = nn.Linear(args.hidden_dim, 1)
+
+    def init_hidden(self):
+        # make hidden states on same device as model
+        return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
+
+    def forward(self, inputs, hidden_state):
+        b, a, e = inputs.size()
+
+        inputs = inputs.view(-1, e)
+        x = F.relu(self.fc1(inputs), inplace=True)
+        if self.use_rnn:
+            h_in = hidden_state.reshape(-1, self.args.hidden_dim)
+            hh = self.rnn(x, h_in)
+        else:
+            hh = F.relu(self.rnn(x))
+
+        q = self.fc2(hh)
+
+        return q.view(b, a, -1), hh.view(b, a, -1)
+

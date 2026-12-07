@@ -9,6 +9,7 @@ from .maven_controller import Maven
 from .commformer_controller import CommFormerMAC
 from .magic_controller import MagicMAC
 from .updet_controller import UPDeTMAC
+from .ices_controller import icesMAC
 
 REGISTRY = {
         "basic_mac": BasicMAC,
@@ -21,7 +22,8 @@ REGISTRY = {
         "maven_mac": Maven,
         "commformer_mac": CommFormerMAC,
         "magic_mac": MagicMAC,
-        "updet_mac": UPDeTMAC
+        "updet_mac": UPDeTMAC,
+        "ices_mac": icesMAC
 }
 
 

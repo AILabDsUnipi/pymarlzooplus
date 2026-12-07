@@ -1,0 +1,63 @@
+# --- QMIX specific parameters ---
+
+# use epsilon greedy action selector
+action_selector: "epsilon_greedy"
+epsilon_start: 1.0
+epsilon_finish: 0.0
+epsilon_anneal_time: 100000
+
+runner: "parallel"
+batch_size_run: 8
+buffer_size: 5000 
+batch_size: 128
+
+obs_agent_id: True
+obs_last_action: True
+obs_individual_obs: False  # Don't change that, it is not used.
+
+# update the target network every {} episodes
+target_update_interval: 200
+
+# use the Q_Learner to train
+mac: "ices_mac"
+agent: "rnn"
+use_rnn: True  # Use recurrent policies and intrinsic critic
+agent_output_type: "q"
+
+learner: "ices_learner"
+mixer: "qmix"
+mixing_embed_dim: 32
+hypernet_embed: 64
+lr: 0.001
+td_lambda: 0.6
+q_lambda: False
+
+# Priority experience replay
+prioritized_buffer: False
+prioritized_buffer_alpha: 0.6
+
+# explorer
+has_explorer: True
+explorer: "ices"
+
+embedding_dim: 4
+hidden_dim: 64
+z_dim: 16
+pred_s_len: 1
+world_train_steps: 2  # World-model updates per policy update, alternating global and local models
+world_bl_lr: 0.0001
+world_lr: 0.0001
+world_clip_param: 0.1
+world_gamma: 0.01
+weight_decay: 0
+int_lr: 0.01
+int_c_lr: 0.01
+int_ratio: 0.1
+int_finish: 0.1
+int_ent_coef: 0.1
+step_penalty: -0.02
+td_lambda: 0.6
+
+name: "ices"
+
+

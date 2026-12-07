@@ -122,6 +122,7 @@ def run_sequential(args, logger):
     args.n_actions = env_info["n_actions"]
     args.state_shape = env_info["state_shape"]
     args.unit_dim = env_info["obs_shape"]
+    args.episode_limit = env_info["episode_limit"]
 
     # Default/Base scheme
     scheme = {
@@ -139,7 +140,7 @@ def run_sequential(args, logger):
     # In the case of MAVEN, we need to add the noise vector dimension to the scheme
     if args.has_explorer is True and args.explorer == 'maven':
         scheme["noise"] = {"vshape": (args.noise_dim,)}
-        
+    
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
 
@@ -199,6 +200,8 @@ def run_sequential(args, logger):
 
     # Learner
     learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
+    if has_explorer is True:
+        learner.explorer = explorer
     mac.learner = learner
 
     if args.use_cuda:
@@ -302,6 +305,10 @@ def run_sequential(args, logger):
                         learner.train(episode_sample, runner.t_env, episode, ec_buffer=ec_buffer)
                     else:
                         learner.train(episode_sample, runner.t_env, episode)
+
+                # In the case of ICES, train the world model.
+                if args.explorer == "ices":
+                    explorer.train(buffer, runner.t_env)
 
         # Execute test runs once in a while
         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
