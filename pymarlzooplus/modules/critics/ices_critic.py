@@ -1,8 +1,8 @@
+import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-import torch as th
-import numpy as np
 import torch.nn.init as init
+import numpy as np
 
 
 class ICESCritic(nn.Module):
