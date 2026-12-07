@@ -140,6 +140,9 @@ class ICESLearner:
         """Train the world model on freshly sampled replay batches."""
         for _ in range(self.args.world_train_steps):
             episode_sample = buffer.sample(self.args.batch_size)
+            if self.args.prioritized_buffer is True:
+                # Only policy training updates replay priorities.
+                _, episode_sample = episode_sample
             # Truncate batch to only filled timesteps
             max_ep_t = episode_sample.max_t_filled()
             episode_sample = episode_sample[:, :max_ep_t]
