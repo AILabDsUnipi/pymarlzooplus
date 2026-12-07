@@ -5,6 +5,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
+from pymarlzooplus.utils.trainable_image_encoder import TrainableImageEncoder
+
 
 class RelationMultiheadAttention(nn.Module):
 
@@ -332,13 +334,21 @@ def gumbel_softmax_topk(logits, topk=1, tau=1, hard=False, dim=-1):
 class CommFormerAgent(nn.Module):
     def __init__(self, input_shape, args):
 
-        assert isinstance(input_shape, int), "CommFormer does not support image obs for the time being!"
-
         super().__init__()
 
         self.args = args
         self.n_agent = args.n_agents
         self.input_shape = input_shape
+
+        # Use CNN to encode image observations
+        self.is_image = False
+        if isinstance(input_shape, tuple):  # image input
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            input_shape = self.cnn.features_dim + input_shape[1]
+            self.is_image = True
+
+        assert self.is_image is False, "CommFormer does not support image obs for the time being!"
+
         self.action_dim = args.n_actions
         self.n_embd = args.n_embd
         self.n_head = args.n_head
