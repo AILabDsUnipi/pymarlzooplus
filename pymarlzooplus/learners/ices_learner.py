@@ -136,6 +136,17 @@ class ICESLearner:
             self.priority_max = float("-inf")
             self.priority_min = float("inf")
 
+    def train_world_from_buffer(self, buffer, t_env: int):
+        """Train the world model on freshly sampled replay batches."""
+        for _ in range(self.args.world_train_steps):
+            episode_sample = buffer.sample(self.args.batch_size)
+            # Truncate batch to only filled timesteps
+            max_ep_t = episode_sample.max_t_filled()
+            episode_sample = episode_sample[:, :max_ep_t]
+            if episode_sample.device != self.args.device:
+                episode_sample.to(self.args.device)
+            self.train_world(episode_sample, t_env)
+
     def train_world(self, batch: EpisodeBatch, t_env: int):
         # update two model iteratively
         n_mini = self.pred_s_len

@@ -302,26 +302,11 @@ def run_sequential(args, logger):
                     if args.use_emdqn is True:  # Episodic Memory
                         learner.train(episode_sample, runner.t_env, episode, ec_buffer=ec_buffer)
                     else:
+                        learner.train(episode_sample, runner.t_env, episode)
+
+                        # In the case of ICES, train the world model.
                         if "ices" in args.name:
-                            learner.train(episode_sample, runner.t_env, episode)
-
-                        # ICES TrainPolicies TrainScaffolds
-                            episode_sample = buffer.sample(args.batch_size)
-                            # Truncate batch to only filled timesteps
-                            max_ep_t = episode_sample.max_t_filled()
-                            episode_sample = episode_sample[:, :max_ep_t]
-                            if episode_sample.device != args.device:
-                                episode_sample.to(args.device)
-                            learner.train_world(episode_sample, runner.t_env)
-
-                            episode_sample = buffer.sample(args.batch_size)
-                            # Truncate batch to only filled timesteps
-                            max_ep_t = episode_sample.max_t_filled()
-                            episode_sample = episode_sample[:, :max_ep_t]
-                            if episode_sample.device != args.device:
-                                episode_sample.to(args.device)
-                            learner.train_world(episode_sample, runner.t_env)
-
+                            learner.train_world_from_buffer(buffer, runner.t_env)
 
         # Execute test runs once in a while
         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
