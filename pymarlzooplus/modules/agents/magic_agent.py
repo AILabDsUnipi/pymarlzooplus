@@ -2,6 +2,8 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.utils.trainable_image_encoder import TrainableImageEncoder
+
 
 class MagicGraphAttention(nn.Module):
     """Graph-attention layer used by the MAGIC communication block."""
@@ -85,9 +87,6 @@ class MagicAgent(nn.Module):
 
     def __init__(self, input_shape, args):
         super(MagicAgent, self).__init__()
-        if not isinstance(input_shape, int):
-            raise ValueError("MAGIC currently supports vector observations only in this integration.")
-
         self.args = args
         self.algo_name = args.name
         self.use_rnn = args.use_rnn
@@ -95,7 +94,18 @@ class MagicAgent(nn.Module):
         self.n_actions = args.n_actions
         self.hidden_dim = args.hidden_dim
         self.input_shape = input_shape
+
+        # Use CNN to encode image observations
         self.is_image = False
+        if isinstance(input_shape, tuple):  # image input
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            input_shape = self.cnn.features_dim + input_shape[1]
+            self.is_image = True
+
+        assert self.is_image is False, "MAGIC does not support image obs for the time being!"
+
+        if not isinstance(input_shape, int):
+            raise ValueError("MAGIC currently supports vector observations only in this integration.")
 
         gat_hidden_dim = args.gat_hidden_dim
         gat_num_heads = args.gat_num_heads
