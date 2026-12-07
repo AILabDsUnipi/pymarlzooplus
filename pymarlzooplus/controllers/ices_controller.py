@@ -61,11 +61,11 @@ class ICESNMAC(NMAC):
 
         chosen_actions, int_entropy = self.action_selector.select_action(
             qvals[bs],
-            int_qvals[bs],
             avail_actions[bs],
             t_env,
-            int_ratio,
             test_mode=test_mode,
+            int_agent_inputs=int_qvals[bs],
+            int_ratio=int_ratio,
         )
         if not test_mode:
             log_info = {
