@@ -135,26 +135,26 @@ docker exec -it $(docker ps | awk 'NR > 1 {print $1}') /bin/bash
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/terminal_example.gif" alt="logo" align="center" width="60%"/>
 
 In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced with one of the following algoriths:  
-- ["coma"](https://arxiv.org/abs/1705.08926)
-- ["qmix"](https://arxiv.org/abs/1803.11485)
-- ["maa2c"](https://arxiv.org/abs/2006.07869)
-- ["mappo"](https://arxiv.org/abs/2103.01955)
-- ["vdn"](https://arxiv.org/abs/1706.05296)
-- ["maddpg"](https://arxiv.org/abs/1706.02275)
-- ["iql"](https://web.mit.edu/16.412j/www/html/Advanced%20lectures/2004/Multi-AgentReinforcementLearningIndependentVersusCooperativeAgents.pdf)
-- ["ippo"](https://arxiv.org/abs/2011.09533)
-- ["ia2c"](https://arxiv.org/abs/2006.07869)
-- ["happo"](https://arxiv.org/abs/2109.11251) 
-- ["mat-dec"](https://arxiv.org/abs/2205.14953) 
-- ["qplex"](https://arxiv.org/abs/2008.01062) 
-- ["eoi"](https://proceedings.mlr.press/v139/jiang21g.html) 
-- ["emc"](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html) 
-- ["maser"](https://proceedings.mlr.press/v162/jeon22a.html) 
-- ["cds"](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
-- ["maven"](https://arxiv.org/abs/1910.07483)
-- ["commformer"](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
-- ["magic"](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf)
-- ["updet"](https://arxiv.org/abs/2101.08001)
+- "coma"
+- "qmix"
+- "maa2c"
+- "mappo"
+- "vdn"
+- "maddpg"
+- "iql"
+- "ippo"
+- "ia2c"
+- "happo" 
+- "mat-dec" 
+- "qplex" 
+- "eoi" 
+- "emc" 
+- "maser" 
+- "cds"
+- "maven"
+- "commformer"
+- "magic"
+- "updet"
 
 You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
