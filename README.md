@@ -13,7 +13,7 @@
 
 
 PyMARLzoo+ is based on [EPyMARL](https://github.com/uoe-agents/epymarl), and includes
-- Additional (10) algorithms: 
+- Additional (11) algorithms: 
   - [HAPPO](https://arxiv.org/abs/2109.11251), 
   - [MAT-DEC](https://arxiv.org/abs/2205.14953), 
   - [QPLEX](https://arxiv.org/abs/2008.01062), 
@@ -24,6 +24,7 @@ PyMARLzoo+ is based on [EPyMARL](https://github.com/uoe-agents/epymarl), and inc
   - [MAVEN](https://arxiv.org/abs/1910.07483) (integrated by [Apostolos Varelas](https://github.com/ApostolosVarelas) and [Vaios Konstantopoulos](https://github.com/Vaioskn), reporting results [here](https://drive.google.com/file/d/1n1mXdtQxJ7VWb7tbfCtlGSTJb8MfQ1M-/view?usp=sharing))
   - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
   - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf) (integrated by [GatosNikos](https://github.com/GatosNikos) and [kostismatz](https://github.com/kostismatz))
+  - [UPDeT](https://arxiv.org/abs/2101.08001) (integrated by [tsagketas](https://github.com/tsagketas) and [George Plessias](https://github.com/Redmonkeycloud), reporting results [here](https://drive.google.com/file/d/10_ciYP9vvJ_YVeVVwa1axSkd11x35FTO/view?usp=sharing))
 - Support for [PettingZoo](https://github.com/Farama-Foundation/PettingZoo) environments
 - Support for [Overcooked](https://github.com/HumanCompatibleAI/overcooked_ai) environments.
 - Support for [Pressure plate](https://github.com/uoe-agents/pressureplate) environments.
@@ -152,6 +153,8 @@ In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced wi
 - ["cds"](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
 - ["maven"](https://arxiv.org/abs/1910.07483)
 - ["commformer"](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
+- ["magic"](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf)
+- ["updet"](https://arxiv.org/abs/2101.08001)
 
 You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
@@ -832,6 +835,8 @@ Thank you for contributing to the project and helping us improve!
   - [QPLEX](https://arxiv.org/abs/2008.01062)
   - [MAVEN](https://arxiv.org/abs/1910.07483)
   - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
+  - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf)
+  - [UPDeT](https://arxiv.org/abs/2101.08001)
 - [ ] Docstrings for all code
 - [ ] Make the code to be more abstract and modular
 

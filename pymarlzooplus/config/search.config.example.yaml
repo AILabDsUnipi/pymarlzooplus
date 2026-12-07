@@ -4,6 +4,7 @@ grid-search:
   "--config":
     - "iql"
     - "iql_ns"
+    - "updet"
 
   lr:
     - 0.0001
@@ -85,3 +86,4 @@ plotting:
     "vdn_ns": "VDN_ns"
     "maven": "MAVEN"
     "commformer": "CommFormer"
+    "updet": "UPDeT"
