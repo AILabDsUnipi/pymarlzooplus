@@ -24,5 +24,4 @@ class MagicCritic(nn.Module):
         return th.cat([hidden_state, communicated_state], dim=-1)
 
     def _get_input_shape(self, scheme):
-        del scheme
         return 2 * self.args.hidden_dim
