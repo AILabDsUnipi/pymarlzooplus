@@ -1,0 +1,41 @@
+name: Plotting regression tests
+
+on:
+  push:
+    branches: [main, magic]
+    paths:
+      - 'pymarlzooplus/utils/plot_utils.py'
+      - 'tests/test_plot_metrics.py'
+      - '.github/workflows/test_plot_metrics.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'pymarlzooplus/utils/plot_utils.py'
+      - 'tests/test_plot_metrics.py'
+      - '.github/workflows/test_plot_metrics.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  plotting:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      - name: Install plotting dependencies
+        run: python -m pip install 'numpy<2.0.0' matplotlib pandas PyYAML
+      - name: Read main for compatibility checks
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git rev-parse FETCH_HEAD
+          git show FETCH_HEAD:pymarlzooplus/utils/plot_utils.py > "$RUNNER_TEMP/main_plot_utils.py"
+      - name: Run plotting regressions without training agents
+        env:
+          PYMARLZOOPLUS_PLOT_BASELINE: ${{ runner.temp }}/main_plot_utils.py
+        run: python tests/test_plot_metrics.py

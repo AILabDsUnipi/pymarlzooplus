@@ -12,17 +12,18 @@
 
 
 
-PyMARLzoo+ is an extension of [EPyMARL](https://github.com/uoe-agents/epymarl), and includes
-- Additional (10) algorithms: 
-  - HAPPO, 
-  - MAT-DEC, 
-  - QPLEX, 
-  - EOI, 
-  - EMC, 
-  - MASER, 
-  - CDS
-  - MAVEN (integrated by [Apostolos Varelas](https://github.com/ApostolosVarelas) and [Vaios Konstantopoulos](https://github.com/Vaioskn), reporting results [here](https://drive.google.com/file/d/1n1mXdtQxJ7VWb7tbfCtlGSTJb8MfQ1M-/view?usp=sharing))
-  - CommFormer (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
+PyMARLzoo+ is based on [EPyMARL](https://github.com/uoe-agents/epymarl), and includes
+- Additional (11) algorithms: 
+  - [HAPPO](https://arxiv.org/abs/2109.11251), 
+  - [MAT-DEC](https://arxiv.org/abs/2205.14953), 
+  - [QPLEX](https://arxiv.org/abs/2008.01062), 
+  - [EOI](https://proceedings.mlr.press/v139/jiang21g.html), 
+  - [EMC](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html), 
+  - [MASER](https://proceedings.mlr.press/v162/jeon22a.html), 
+  - [CDS](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
+  - [MAVEN](https://arxiv.org/abs/1910.07483) (integrated by [Apostolos Varelas](https://github.com/ApostolosVarelas) and [Vaios Konstantopoulos](https://github.com/Vaioskn), reporting results [here](https://drive.google.com/file/d/1n1mXdtQxJ7VWb7tbfCtlGSTJb8MfQ1M-/view?usp=sharing))
+  - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
+  - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf) (integrated by [GatosNikos](https://github.com/GatosNikos) and [kostismatz](https://github.com/kostismatz))
   - [UPDeT](https://arxiv.org/abs/2101.08001) (integrated by [tsagketas](https://github.com/tsagketas) and [George Plessias](https://github.com/Redmonkeycloud), reporting results [here](https://drive.google.com/file/d/10_ciYP9vvJ_YVeVVwa1axSkd11x35FTO/view?usp=sharing))
 - Support for [PettingZoo](https://github.com/Farama-Foundation/PettingZoo) environments
 - Support for [Overcooked](https://github.com/HumanCompatibleAI/overcooked_ai) environments.
@@ -34,15 +35,15 @@ PyMARLzoo+ is an extension of [EPyMARL](https://github.com/uoe-agents/epymarl), 
 - Support for [MPE](https://github.com/openai/multiagent-particle-envs) environment.
 
 Algorithms (9) maintained from EPyMARL:
-- COMA
-- QMIX
-- MAA2C
-- MAPPO
-- VDN
-- MADDPG
-- IQL
-- IPPO
-- IA2C
+- [COMA](https://arxiv.org/abs/1705.08926)
+- [QMIX](https://arxiv.org/abs/1803.11485)
+- [MAA2C](https://arxiv.org/abs/2006.07869)
+- [MAPPO](https://arxiv.org/abs/2103.01955)
+- [VDN](https://arxiv.org/abs/1706.05296)
+- [MADDPG](https://arxiv.org/abs/1706.02275)
+- [IQL](https://web.mit.edu/16.412j/www/html/Advanced%20lectures/2004/Multi-AgentReinforcementLearningIndependentVersusCooperativeAgents.pdf)
+- [IPPO](https://arxiv.org/abs/2011.09533)
+- [IA2C](https://arxiv.org/abs/2006.07869)
 
 If you find PyMARLzoo+ useful or use PyMARLzoo+  in your research, please cite it in your publications.
 ```
@@ -134,24 +135,26 @@ docker exec -it $(docker ps | awk 'NR > 1 {print $1}') /bin/bash
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/terminal_example.gif" alt="logo" align="center" width="60%"/>
 
 In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced with one of the following algoriths:  
-- "coma"
-- "qmix"
-- "maa2c"
-- "mappo"
-- "vdn"
-- "maddpg"
-- "iql"
-- "ippo"
-- "ia2c"
-- "happo" 
-- "mat-dec" 
-- "qplex" 
-- "eoi" 
-- "emc" 
-- "maser" 
-- "cds"
-- "maven"
-- "commformer"
+- ["coma"](https://arxiv.org/abs/1705.08926)
+- ["qmix"](https://arxiv.org/abs/1803.11485)
+- ["maa2c"](https://arxiv.org/abs/2006.07869)
+- ["mappo"](https://arxiv.org/abs/2103.01955)
+- ["vdn"](https://arxiv.org/abs/1706.05296)
+- ["maddpg"](https://arxiv.org/abs/1706.02275)
+- ["iql"](https://web.mit.edu/16.412j/www/html/Advanced%20lectures/2004/Multi-AgentReinforcementLearningIndependentVersusCooperativeAgents.pdf)
+- ["ippo"](https://arxiv.org/abs/2011.09533)
+- ["ia2c"](https://arxiv.org/abs/2006.07869)
+- ["happo"](https://arxiv.org/abs/2109.11251) 
+- ["mat-dec"](https://arxiv.org/abs/2205.14953) 
+- ["qplex"](https://arxiv.org/abs/2008.01062) 
+- ["eoi"](https://proceedings.mlr.press/v139/jiang21g.html) 
+- ["emc"](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html) 
+- ["maser"](https://proceedings.mlr.press/v162/jeon22a.html) 
+- ["cds"](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
+- ["maven"](https://arxiv.org/abs/1910.07483)
+- ["commformer"](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
+- ["magic"](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf)
+- ["updet"](https://arxiv.org/abs/2101.08001)
 
 You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
@@ -823,15 +826,17 @@ Thank you for contributing to the project and helping us improve!
 
 # Future Work
 - [ ] Add support for raw image input in algorithms: 
-  - CDS
-  - MASER
-  - EMC
-  - EOI
-  - MAT_DEC
-  - HAPPO
-  - QPLEX
-  - MAVEN
-  - CommFormer
+  - [CDS](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
+  - [MASER](https://proceedings.mlr.press/v162/jeon22a.html)
+  - [EMC](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html)
+  - [EOI](https://proceedings.mlr.press/v139/jiang21g.html)
+  - [MAT_DEC](https://arxiv.org/abs/2205.14953)
+  - [HAPPO](https://arxiv.org/abs/2109.11251)
+  - [QPLEX](https://arxiv.org/abs/2008.01062)
+  - [MAVEN](https://arxiv.org/abs/1910.07483)
+  - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
+  - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf)
+  - [UPDeT](https://arxiv.org/abs/2101.08001)
 - [ ] Docstrings for all code
 - [ ] Make the code to be more abstract and modular
 
@@ -843,12 +848,20 @@ If you use PyMARLzoo+ in your research, please cite our paper using the followin
 
 
 ```bibtex
-@inproceedings{papadopoulos2025extended,
-  title={An Extended Benchmarking of Multi-Agent Reinforcement Learning Algorithms in Complex Fully Cooperative Tasks},
-  author={Papadopoulos, George and Kontogiannis, Andreas and Papadopoulou, Foteini and Poulianou, Chaido and Koumentis, Ioannis and Vouros, George},
-  booktitle={Proceedings of the 24th International Conference on Autonomous Agents and Multiagent Systems},
-  pages={1613--1622},
-  year={2025}
+@inproceedings{10.5555/3709347.3743796,
+author = {Papadopoulos, George and Kontogiannis, Andreas and Papadopoulou, Foteini and Poulianou, Chaido and Koumentis, Ioannis and Vouros, George},
+title = {An Extended Benchmarking of Multi-Agent Reinforcement Learning Algorithms in Complex Fully Cooperative Tasks},
+year = {2025},
+isbn = {9798400714269},
+publisher = {International Foundation for Autonomous Agents and Multiagent Systems},
+address = {Richland, SC},
+abstract = {Multi-Agent Reinforcement Learning (MARL) has recently emerged as a significant area of research. However, MARL evaluation often lacks systematic diversity, hindering a comprehensive understanding of algorithms' capabilities. In particular, cooperative MARL algorithms are predominantly evaluated on benchmarks such as SMAC and GRF, which primarily feature team game scenarios without assessing adequately various aspects of agents' capabilities required in fully cooperative real-world tasks such as multi-robot cooperation and warehouse, resource management, search and rescue, and human-AI cooperation. Moreover, MARL algorithms are mainly evaluated on low dimensional state spaces, and thus their performance on high-dimensional (e.g., image) observations is not well-studied. To fill this gap, this paper highlights the crucial need for expanding systematic evaluation across a wider array of existing benchmarks. To this end, we conduct extensive evaluation and comparisons of well-known MARL algorithms on complex fully cooperative benchmarks, including tasks with images as agents' observations. Interestingly, our analysis shows that many algorithms, hailed as state-of-the-art on SMAC and GRF, may underperform standard MARL baselines on fully cooperative benchmarks. Finally, towards more systematic and better evaluation of cooperative MARL algorithms, we have open-sourced PyMARLzoo+, an extension of the widely used (E)PyMARL libraries, which addresses an open challenge from[46], facilitating seamless integration and support with all benchmarks of PettingZoo, as well as Overcooked, PressurePlate, Capture Target and Box Pushing.},
+booktitle = {Proceedings of the 24th International Conference on Autonomous Agents and Multiagent Systems},
+pages = {1613–1622},
+numpages = {10},
+keywords = {benchmarking, fully cooperative multi-agent reinforcement learning, image-based observations, open-source framework},
+location = {Detroit, MI, USA},
+series = {AAMAS '25}
 }
 ```
 
