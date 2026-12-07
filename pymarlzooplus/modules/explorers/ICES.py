@@ -1,9 +1,13 @@
+import math
 import numpy as np
 import torch.nn as nn
 import torch
 import torch.nn.functional as F
 import pyro
 import pyro.distributions as dist
+from pyro.infer import SVI, Trace_ELBO
+
+from pymarlzooplus.components.episode_buffer import EpisodeBatch
 
 
 class StatePredBL(nn.Module):
@@ -288,3 +292,320 @@ class StatePredCVAE(nn.Module):
             latent_name="z_local",
             s_prime=s_prime,
         )
+
+
+class ICESExplorer:
+    def __init__(self, scheme, groups, args, episode_limit, logger):
+        self.args = args
+        self.logger = logger
+        self.episode_limit = episode_limit
+        self.pred_s_len = args.pred_s_len
+        self._param_store_state = {"params": {}, "constraints": {}}
+
+        self.world_bl_global = StatePredBL(args)
+        self.world_bl_local = StatePredBL(args)
+        self.world_model = StatePredCVAE(
+            args,
+            baseline_net_global=self.world_bl_global,
+            baseline_net_local=self.world_bl_local,
+        ).to(args.device)
+
+        self._setup_optimizers()
+        self.world_log_stats_t = -args.learner_log_interval - 1
+        self.world_flag = True
+
+    def _setup_optimizers(self):
+        args = self.args
+        self.world_bl_optimizer_global = torch.optim.Adam(
+            self.world_model.baseline_net_global.parameters(),
+            lr=args.world_bl_lr,
+            eps=args.optim_eps,
+            weight_decay=args.weight_decay,
+        )
+        self.world_bl_optimizer_local = torch.optim.Adam(
+            self.world_model.baseline_net_local.parameters(),
+            lr=args.world_bl_lr,
+            eps=args.optim_eps,
+            weight_decay=args.weight_decay,
+        )
+        num_steps = args.t_max // self.episode_limit * self.pred_s_len
+        lrd = args.world_gamma ** (1 / num_steps)
+
+        self.world_optimizer_global = pyro.optim.ClippedAdam(
+            {
+                "lr": args.world_lr,
+                "betas": (0.95, 0.999),
+                "lrd": lrd,
+                "clip_norm": args.world_clip_param,
+            }
+        )
+        self.world_optimizer_local = pyro.optim.ClippedAdam(
+            {
+                "lr": args.world_lr,
+                "betas": (0.95, 0.999),
+                "lrd": lrd,
+                "clip_norm": args.world_clip_param,
+            }
+        )
+
+        self.world_svi_global = SVI(
+            self.world_model.model_global,
+            self.world_model.guide_global,
+            self.world_optimizer_global,
+            loss=Trace_ELBO(),
+        )
+        self.world_svi_local = SVI(
+            self.world_model.model_local,
+            self.world_model.guide_local,
+            self.world_optimizer_local,
+            loss=Trace_ELBO(),
+        )
+
+    def train(self, buffer, t_env: int):
+        """Train the world model on freshly sampled replay batches."""
+        with pyro.get_param_store().scope(self._param_store_state):
+            for _ in range(self.args.world_train_steps):
+                episode_sample = buffer.sample(self.args.batch_size)
+                if self.args.prioritized_buffer is True:
+                    # Only policy training updates replay priorities.
+                    _, episode_sample = episode_sample
+                # Truncate batch to only filled timesteps
+                max_ep_t = episode_sample.max_t_filled()
+                episode_sample = episode_sample[:, :max_ep_t]
+                if episode_sample.device != self.args.device:
+                    episode_sample.to(self.args.device)
+                self._train_world(episode_sample, t_env)
+
+    def _train_world(self, batch: EpisodeBatch, t_env: int):
+        # update two model iteratively
+        n_mini = self.pred_s_len
+        idxes = np.arange(1, n_mini + 1)
+        # ranom order of [1,2,...,n_mini]
+        np.random.shuffle(idxes)
+
+        # (bs, seq_len, s_dim)
+        s = batch["state"][:, :-1, :]
+        # (bs, seq_len, n_agents)
+        a = batch["actions"][:, :-1, :, 0].long()
+        n_agents = a.shape[-1]
+
+        terminated = batch["terminated"][:, :-1].float()
+        mask = batch["filled"][:, :-1].float()
+        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+
+        if self.world_flag:
+            (
+                pred_bl_loss_global_log,
+                world_bl_grad_norm_global_log,
+                pred_loss_global_log,
+                world_grad_norm_log,
+            ) = (0, 0, 0, 0)
+
+            for idx in idxes:
+                s_prime = batch["state"][:, idx:, :]
+                bs, seq_len_cut, _ = s_prime.shape
+                s_ori = s[:, :seq_len_cut, :]
+                s_diff = (s_prime - s_ori).reshape(bs * seq_len_cut, -1)
+                s_ori = s_ori.reshape(bs * seq_len_cut, -1)
+                a_all = a[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
+                mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
+
+                s_diff_pred = self.world_model.baseline_net_global(s_ori, a_all)
+                pred_bl_loss_global = F.mse_loss(
+                    s_diff.detach() * mask_sample, s_diff_pred * mask_sample
+                )
+                self.world_bl_optimizer_global.zero_grad()
+                pred_bl_loss_global.backward()
+                world_bl_grad_norm_global = nn.utils.clip_grad_norm_(
+                    self.world_model.baseline_net_global.parameters(),
+                    self.args.grad_norm_clip,
+                )
+                self.world_bl_optimizer_global.step()
+
+                # learn prediction network
+                world_grad_norm = self._get_grad_norm(self.world_model.parameters())
+                pred_loss_global = self.world_svi_global.step(
+                    s_ori * mask_sample,
+                    (a_all * mask_sample).long(),
+                    s_prime=s_diff.detach() * mask_sample,
+                )
+
+                pred_bl_loss_global_log += pred_bl_loss_global.item()
+                world_bl_grad_norm_global_log += world_bl_grad_norm_global.item()
+                pred_loss_global_log += pred_loss_global
+                world_grad_norm_log += world_grad_norm
+
+            if t_env - self.world_log_stats_t >= self.args.learner_log_interval:
+                pred_bl_loss_global_log /= n_mini
+                world_bl_grad_norm_global_log /= n_mini
+                pred_loss_global_log /= n_mini
+                world_grad_norm_log /= n_mini
+                self.logger.log_stat(
+                    "pred_bl_loss_global", pred_bl_loss_global_log, t_env
+                )
+                self.logger.log_stat(
+                    "world_bl_grad_norm_global", world_bl_grad_norm_global_log, t_env
+                )
+                self.logger.log_stat("pred_loss_global", pred_loss_global_log, t_env)
+                self.logger.log_stat("world_grad_norm", world_grad_norm_log, t_env)
+                self.world_log_stats_t = t_env
+        else:
+            (
+                pred_bl_loss_local_log,
+                world_bl_grad_norm_local_log,
+                pred_loss_local_log,
+                world_grad_norm_log,
+            ) = (0, 0, 0, 0)
+
+            for idx in idxes:
+                s_prime = batch["state"][:, idx:, :]
+                bs, seq_len_cut, _ = s_prime.shape
+                s_ori = s[:, :seq_len_cut, :]
+                s_diff = (s_prime - s_ori).reshape(bs * seq_len_cut, -1)
+                s_ori = s_ori.reshape(bs * seq_len_cut, -1)
+                a_all = a[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
+                mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
+                a_masked = a_all.clone()
+                a_mask = torch.ones_like(a_masked)
+                one_pos = torch.randint(n_agents, (bs * seq_len_cut, 1)).to(
+                    self.args.device
+                )
+                a_mask.scatter_(1, index=one_pos, src=torch.zeros_like(a_mask))
+                a_masked = ((a_masked + 1) * a_mask - 1).long()
+
+                s_diff_pred = self.world_model.baseline_net_local(s_ori, a_masked)
+                pred_bl_loss_local = F.mse_loss(
+                    s_diff.detach() * mask_sample, s_diff_pred * mask_sample
+                )
+                self.world_bl_optimizer_local.zero_grad()
+                pred_bl_loss_local.backward()
+                world_bl_grad_norm_local = nn.utils.clip_grad_norm_(
+                    self.world_model.baseline_net_local.parameters(),
+                    self.args.grad_norm_clip,
+                )
+                self.world_bl_optimizer_local.step()
+
+                # learn prediction network
+                world_grad_norm = self._get_grad_norm(self.world_model.parameters())
+                pred_loss_local = self.world_svi_local.step(
+                    s_ori * mask_sample,
+                    (a_masked * mask_sample).long(),
+                    s_prime=s_diff.detach() * mask_sample,
+                )
+
+                pred_bl_loss_local_log += pred_bl_loss_local.item()
+                world_bl_grad_norm_local_log += world_bl_grad_norm_local.item()
+                pred_loss_local_log += pred_loss_local
+                world_grad_norm_log += world_grad_norm
+
+            if t_env - self.world_log_stats_t >= self.args.learner_log_interval:
+                pred_bl_loss_local_log /= n_mini
+                world_bl_grad_norm_local_log /= n_mini
+                pred_loss_local_log /= n_mini
+                world_grad_norm_log /= n_mini
+                self.logger.log_stat(
+                    "pred_bl_loss_local", pred_bl_loss_local_log, t_env
+                )
+                self.logger.log_stat(
+                    "world_bl_grad_norm_local", world_bl_grad_norm_local_log, t_env
+                )
+                self.logger.log_stat("pred_loss_local", pred_loss_local_log, t_env)
+                self.logger.log_stat("world_grad_norm", world_grad_norm_log, t_env)
+                self.world_log_stats_t = t_env
+
+        self.world_flag = not self.world_flag
+
+    def get_intrinsic_rewards(self, batch: EpisodeBatch):
+        """Return the intrinsic reward for each agent and transition."""
+        actions = batch["actions"][:, :-1]
+        bs, seq_len, n_agents, _ = actions.shape
+        # (bs, seq_len, s_dim) -> (bs * seq_len, s_dim)
+        s = batch["state"][:, :-1, :].reshape(bs * seq_len, -1)
+        # (bs, seq_len, n_agents, 1) -> (bs * seq_len, n_agents)
+        a_all = actions.reshape(bs * seq_len, n_agents).long()
+        s_expand = (
+            batch["state"][:, :-1, None, :]
+            .expand(-1, -1, n_agents, -1)
+            .reshape(bs * seq_len * n_agents, -1)
+        )
+        # (bs, seq_len, n_agents, n_agents)
+        a_masked = actions[:, :, None, :, 0].expand(-1, -1, n_agents, -1)
+        a_masked = (a_masked + 1) * (1.0 - torch.eye(n_agents).to(self.args.device))[
+            None, None, :, :
+        ]
+        a_masked = (a_masked - 1).long().reshape(bs * seq_len * n_agents, -1)
+
+        with pyro.get_param_store().scope(self._param_store_state), torch.no_grad():
+            global_mu, global_sigma, _, _ = self.world_model.model_global(s, a_all)
+            local_mu, local_sigma, _, _ = self.world_model.model_local(
+                s_expand, a_masked
+            )
+            global_mu = global_mu.reshape(bs * seq_len, 1, -1)
+            global_sigma = global_sigma.reshape(bs * seq_len, 1, -1)
+            local_mu = local_mu.reshape(bs * seq_len, n_agents, -1)
+            local_sigma = local_sigma.reshape(bs * seq_len, n_agents, -1)
+            div = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
+            # normalize in an ugly way
+            div = 1.0 - torch.exp(-div)
+
+            int_rewards = div.reshape(
+                bs,
+                seq_len,
+                n_agents,
+            )
+
+
+        return int_rewards
+
+    def _kl_div(self, p_mu, p_sigma, q_mu, q_sigma):
+        """_summary_
+        Args:
+            p_mu (bs, dist_dim): _description_
+            p_sigma (bs, dist_dim): _description_
+            q_mu (bs, dist_dim): _description_
+            q_sigma (bs, dist_dim): _description_
+        """
+
+        div = (
+            torch.log2(q_sigma)
+            - torch.log2(p_sigma)
+            + (p_sigma**2 + (p_mu - q_mu) ** 2) / (2 * q_sigma**2)
+            - 0.5
+        )
+        div = div.mean(dim=-1)
+        return div
+
+    def _get_grad_norm(self, it):
+        sum_grad = 0
+        for x in it:
+            if x.grad is None:
+                continue
+            sum_grad += x.grad.norm() ** 2
+        return math.sqrt(sum_grad)
+
+    def save_models(self, path):
+        with pyro.get_param_store().scope(self._param_store_state):
+            torch.save(
+                {
+                    "world_model": self.world_model.state_dict(),
+                    "world_bl_optimizer_global": self.world_bl_optimizer_global.state_dict(),
+                    "world_bl_optimizer_local": self.world_bl_optimizer_local.state_dict(),
+                    "world_optimizer_global": self.world_optimizer_global.get_state(),
+                    "world_optimizer_local": self.world_optimizer_local.get_state(),
+                    "world_flag": self.world_flag,
+                    "world_log_stats_t": self.world_log_stats_t,
+                },
+                f"{path}/ices_explorer.th",
+            )
+
+    def load_models(self, path):
+        checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
+        self.world_model.load_state_dict(checkpoint["world_model"])
+        self._param_store_state = {"params": {}, "constraints": {}}
+        self._setup_optimizers()
+        self.world_bl_optimizer_global.load_state_dict(checkpoint["world_bl_optimizer_global"])
+        self.world_bl_optimizer_local.load_state_dict(checkpoint["world_bl_optimizer_local"])
+        self.world_optimizer_global.set_state(checkpoint["world_optimizer_global"])
+        self.world_optimizer_local.set_state(checkpoint["world_optimizer_local"])
+        self.world_flag = checkpoint["world_flag"]
+        self.world_log_stats_t = checkpoint["world_log_stats_t"]

@@ -37,6 +37,10 @@ gain: 0.01
 prioritized_buffer: False
 prioritized_buffer_alpha: 0.6
 
+# explorer
+has_explorer: True
+explorer: "ices"
+
 embedding_dim: 4
 hidden_dim: 64
 z_dim: 16

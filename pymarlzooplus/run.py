@@ -200,6 +200,8 @@ def run_sequential(args, logger):
 
     # Learner
     learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
+    if has_explorer is True:
+        learner.explorer = explorer
     mac.learner = learner
 
     if args.use_cuda:
@@ -305,8 +307,8 @@ def run_sequential(args, logger):
                         learner.train(episode_sample, runner.t_env, episode)
 
                 # In the case of ICES, train the world model.
-                if args.name == "ices":
-                    learner.train_world_from_buffer(buffer, runner.t_env)
+                if args.explorer == "ices":
+                    explorer.train(buffer, runner.t_env)
 
         # Execute test runs once in a while
         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
