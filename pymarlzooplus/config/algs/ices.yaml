@@ -55,6 +55,6 @@ int_ent_coef: 0.1
 step_penalty: -0.02
 td_lambda: 0.6
 
-name: "ices_env=8_adam_td_lambda"
+name: "ices"
 
 

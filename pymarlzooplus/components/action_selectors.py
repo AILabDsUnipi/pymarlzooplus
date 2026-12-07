@@ -42,8 +42,6 @@ class EpsilonGreedyActionSelector:
     def __init__(self, args):
         self.args = args
         self.algo_name = args.name
-        if getattr(args, "learner", None) == "ices_learner":
-            self.algo_name = "ices"
 
         self.schedule = DecayThenFlatSchedule(
             args.epsilon_start,
