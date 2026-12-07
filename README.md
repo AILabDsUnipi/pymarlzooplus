@@ -25,7 +25,7 @@ PyMARLzoo+ is based on [EPyMARL](https://github.com/uoe-agents/epymarl), and inc
   - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
   - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf) (integrated by [GatosNikos](https://github.com/GatosNikos) and [kostismatz](https://github.com/kostismatz))
   - [UPDeT](https://arxiv.org/abs/2101.08001) (integrated by [tsagketas](https://github.com/tsagketas) and [George Plessias](https://github.com/Redmonkeycloud), reporting results [here](https://drive.google.com/file/d/10_ciYP9vvJ_YVeVVwa1axSkd11x35FTO/view?usp=sharing))
-  - ICES (integrated by [Ioannis Petrousov](https://github.com/gpetrousov), reporting results [here](https://drive.google.com/file/d/1jodlpHAfvn4Fl8u9pnz90fb9cI9OmG9P/view?usp=drive_link)) 
+  - [ICES](https://proceedings.mlr.press/v235/li24aw.html) (integrated by [Ioannis Petrousov](https://github.com/gpetrousov), reporting results [here](https://drive.google.com/file/d/1jodlpHAfvn4Fl8u9pnz90fb9cI9OmG9P/view?usp=drive_link)) 
 - Support for [PettingZoo](https://github.com/Farama-Foundation/PettingZoo) environments
 - Support for [Overcooked](https://github.com/HumanCompatibleAI/overcooked_ai) environments.
 - Support for [Pressure plate](https://github.com/uoe-agents/pressureplate) environments.
