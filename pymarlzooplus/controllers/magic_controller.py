@@ -13,7 +13,6 @@ class MagicMAC(BasicMAC):
         assert args.action_selector in ["soft_policies", "multinomial"]
 
     def forward(self, ep_batch, t, test_mode=False, return_critic_inputs=False):
-        del test_mode
         agent_inputs = self._build_inputs(ep_batch, t)
         avail_actions = ep_batch["avail_actions"][:, t]
 
