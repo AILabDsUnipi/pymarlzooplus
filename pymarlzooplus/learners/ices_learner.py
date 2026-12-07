@@ -25,7 +25,7 @@ from pymarlzooplus.modules.critics.ices_critic import ICESCritic
 
 
 class ICESLearner:
-    def __init__(self, mac, scheme, logger, args, env_info):
+    def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.mac = mac
         self.logger = logger
@@ -87,7 +87,7 @@ class ICESLearner:
             eps=args.optim_eps,
             weight_decay=args.weight_decay,
         )
-        num_steps = args.t_max // env_info["episode_limit"] * self.pred_s_len
+        num_steps = args.t_max // args.episode_limit * self.pred_s_len
         lrd = args.world_gamma ** (1 / num_steps)
 
         self.world_optimizer_global = pyro.optim.ClippedAdam(
