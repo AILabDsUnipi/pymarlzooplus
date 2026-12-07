@@ -100,9 +100,8 @@ def create_plot(
 
     assert len(x_data) == len(y_data_mean), \
         f"'len(x_data)': {len(x_data)}, 'len(y_data_mean)': {len(y_data_mean)}"
-    if y_data_std[0] is not None:
-        assert len(y_data_std) == len(y_data_mean), \
-            f"'len(y_data_std)': {len(y_data_std)}, 'len(y_data_mean)': {len(y_data_mean)}"
+    assert len(y_data_std) == len(y_data_mean), \
+        f"'len(y_data_std)': {len(y_data_std)}, 'len(y_data_mean)': {len(y_data_mean)}"
 
     # Create a new figure
     plt.figure()
@@ -117,7 +116,7 @@ def create_plot(
         )
 
         # Add std if available
-        if y_data_std[0] is not None:
+        if y_data_std[data_idx] is not None:
             # Calculate the upper and lower bounds of the standard deviation
             std_upper = np.array(y_data_mean[data_idx]) + 1.15*np.array(y_data_std[data_idx])  # 75%
             std_lower = np.array(y_data_mean[data_idx]) - 1.15*np.array(y_data_std[data_idx])  # 75%
@@ -140,7 +139,7 @@ def create_plot(
 
 
 def _extract_metric_values(metric_data):
-    if not metric_data:
+    if metric_data is None or len(metric_data) == 0:
         return None
     values = []
     dtype = None
@@ -193,12 +192,18 @@ def get_return_data(results_data):
         f"'len(return_mean_data)': {len(return_mean_data)}, " + \
         f"'len(ep_length_mean_data)': {len(ep_length_mean_data)}"
     normalized_return_mean_data = np.array(return_mean_data) / np.array(ep_length_mean_data)
-    normalized_return_std_data = np.array(return_std_data) / np.array(ep_length_mean_data)
+    normalized_return_std_data = (
+        None if return_std_data is None
+        else np.array(return_std_data) / np.array(ep_length_mean_data)
+    )
     assert len(test_return_mean_data) == len(test_ep_length_mean_data), \
         f"'len(test_return_mean_data)': {len(test_return_mean_data)}, " + \
         f"'len(test_ep_length_mean_data)': {len(test_ep_length_mean_data)}"
     test_normalized_return_mean_data = np.array(test_return_mean_data) / np.array(test_ep_length_mean_data)
-    test_normalized_return_std_data = np.array(test_return_std_data) / np.array(test_ep_length_mean_data)
+    test_normalized_return_std_data = (
+        None if test_return_std_data is None
+        else np.array(test_return_std_data) / np.array(test_ep_length_mean_data)
+    )
 
     return (
         x_return_data,
