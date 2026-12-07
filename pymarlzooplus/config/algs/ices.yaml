@@ -22,7 +22,7 @@ target_update_interval: 200
 mac: "ices_mac"
 agent: "rnn"
 use_rnn: True
-agent_output_type: q
+agent_output_type: "q"
 
 learner: "ices_learner"
 mixer: "qmix"
