@@ -14,16 +14,16 @@
 
 PyMARLzoo+ is based on [EPyMARL](https://github.com/uoe-agents/epymarl), and includes
 - Additional (10) algorithms: 
-  - HAPPO, 
-  - MAT-DEC, 
-  - QPLEX, 
-  - EOI, 
-  - EMC, 
-  - MASER, 
-  - CDS
-  - MAVEN (integrated by [Apostolos Varelas](https://github.com/ApostolosVarelas) and [Vaios Konstantopoulos](https://github.com/Vaioskn), reporting results [here](https://drive.google.com/file/d/1n1mXdtQxJ7VWb7tbfCtlGSTJb8MfQ1M-/view?usp=sharing))
-  - CommFormer (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
-  - MAGIC (integrated by [GatosNikos](https://github.com/GatosNikos) and [kostismatz](https://github.com/kostismatz))
+  - [HAPPO](https://arxiv.org/abs/2109.11251), 
+  - [MAT-DEC](https://arxiv.org/abs/2205.14953), 
+  - [QPLEX](https://arxiv.org/abs/2008.01062), 
+  - [EOI](https://proceedings.mlr.press/v139/jiang21g.html), 
+  - [EMC](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html), 
+  - [MASER](https://proceedings.mlr.press/v162/jeon22a.html), 
+  - [CDS](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
+  - [MAVEN](https://arxiv.org/abs/1910.07483) (integrated by [Apostolos Varelas](https://github.com/ApostolosVarelas) and [Vaios Konstantopoulos](https://github.com/Vaioskn), reporting results [here](https://drive.google.com/file/d/1n1mXdtQxJ7VWb7tbfCtlGSTJb8MfQ1M-/view?usp=sharing))
+  - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) (integrated by [NickCheliotis](https://github.com/NickCheliotis) and [petrostriantafyllos](https://github.com/petrostriantafyllos), reporting results [here](https://drive.google.com/file/d/1E5UnJcbLyw8Fw8EIgHTmsPEsZ2hhiBxe/view?usp=sharing)) 
+  - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf) (integrated by [GatosNikos](https://github.com/GatosNikos) and [kostismatz](https://github.com/kostismatz))
 - Support for [PettingZoo](https://github.com/Farama-Foundation/PettingZoo) environments
 - Support for [Overcooked](https://github.com/HumanCompatibleAI/overcooked_ai) environments.
 - Support for [Pressure plate](https://github.com/uoe-agents/pressureplate) environments.
@@ -34,15 +34,15 @@ PyMARLzoo+ is based on [EPyMARL](https://github.com/uoe-agents/epymarl), and inc
 - Support for [MPE](https://github.com/openai/multiagent-particle-envs) environment.
 
 Algorithms (9) maintained from EPyMARL:
-- COMA
-- QMIX
-- MAA2C
-- MAPPO
-- VDN
-- MADDPG
-- IQL
-- IPPO
-- IA2C
+- [COMA](https://arxiv.org/abs/1705.08926)
+- [QMIX](https://arxiv.org/abs/1803.11485)
+- [MAA2C](https://arxiv.org/abs/2006.07869)
+- [MAPPO](https://arxiv.org/abs/2103.01955)
+- [VDN](https://arxiv.org/abs/1706.05296)
+- [MADDPG](https://arxiv.org/abs/1706.02275)
+- [IQL](https://web.mit.edu/16.412j/www/html/Advanced%20lectures/2004/Multi-AgentReinforcementLearningIndependentVersusCooperativeAgents.pdf)
+- [IPPO](https://arxiv.org/abs/2011.09533)
+- [IA2C](https://arxiv.org/abs/2006.07869)
 
 If you find PyMARLzoo+ useful or use PyMARLzoo+  in your research, please cite it in your publications.
 ```
@@ -134,24 +134,24 @@ docker exec -it $(docker ps | awk 'NR > 1 {print $1}') /bin/bash
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/terminal_example.gif" alt="logo" align="center" width="60%"/>
 
 In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced with one of the following algoriths:  
-- "coma"
-- "qmix"
-- "maa2c"
-- "mappo"
-- "vdn"
-- "maddpg"
-- "iql"
-- "ippo"
-- "ia2c"
-- "happo" 
-- "mat-dec" 
-- "qplex" 
-- "eoi" 
-- "emc" 
-- "maser" 
-- "cds"
-- "maven"
-- "commformer"
+- ["coma"](https://arxiv.org/abs/1705.08926)
+- ["qmix"](https://arxiv.org/abs/1803.11485)
+- ["maa2c"](https://arxiv.org/abs/2006.07869)
+- ["mappo"](https://arxiv.org/abs/2103.01955)
+- ["vdn"](https://arxiv.org/abs/1706.05296)
+- ["maddpg"](https://arxiv.org/abs/1706.02275)
+- ["iql"](https://web.mit.edu/16.412j/www/html/Advanced%20lectures/2004/Multi-AgentReinforcementLearningIndependentVersusCooperativeAgents.pdf)
+- ["ippo"](https://arxiv.org/abs/2011.09533)
+- ["ia2c"](https://arxiv.org/abs/2006.07869)
+- ["happo"](https://arxiv.org/abs/2109.11251) 
+- ["mat-dec"](https://arxiv.org/abs/2205.14953) 
+- ["qplex"](https://arxiv.org/abs/2008.01062) 
+- ["eoi"](https://proceedings.mlr.press/v139/jiang21g.html) 
+- ["emc"](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html) 
+- ["maser"](https://proceedings.mlr.press/v162/jeon22a.html) 
+- ["cds"](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
+- ["maven"](https://arxiv.org/abs/1910.07483)
+- ["commformer"](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
 
 You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
@@ -823,15 +823,15 @@ Thank you for contributing to the project and helping us improve!
 
 # Future Work
 - [ ] Add support for raw image input in algorithms: 
-  - CDS
-  - MASER
-  - EMC
-  - EOI
-  - MAT_DEC
-  - HAPPO
-  - QPLEX
-  - MAVEN
-  - CommFormer
+  - [CDS](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
+  - [MASER](https://proceedings.mlr.press/v162/jeon22a.html)
+  - [EMC](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html)
+  - [EOI](https://proceedings.mlr.press/v139/jiang21g.html)
+  - [MAT_DEC](https://arxiv.org/abs/2205.14953)
+  - [HAPPO](https://arxiv.org/abs/2109.11251)
+  - [QPLEX](https://arxiv.org/abs/2008.01062)
+  - [MAVEN](https://arxiv.org/abs/1910.07483)
+  - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
 - [ ] Docstrings for all code
 - [ ] Make the code to be more abstract and modular
 
