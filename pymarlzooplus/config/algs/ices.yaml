@@ -32,10 +32,8 @@ q_lambda: False
 gain: 0.01
 
 # Priority experience replay
-use_per: False
-per_alpha: 0.6
-per_beta: 0.4
-return_priority: False
+prioritized_buffer: False
+prioritized_buffer_alpha: 0.6
 
 embedding_dim: 4
 hidden_dim: 64

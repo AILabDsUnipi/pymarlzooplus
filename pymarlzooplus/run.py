@@ -304,9 +304,9 @@ def run_sequential(args, logger):
                     else:
                         learner.train(episode_sample, runner.t_env, episode)
 
-                        # In the case of ICES, train the world model.
-                        if "ices" in args.name:
-                            learner.train_world_from_buffer(buffer, runner.t_env)
+                # In the case of ICES, train the world model.
+                if "ices" in args.name:
+                    learner.train_world_from_buffer(buffer, runner.t_env)
 
         # Execute test runs once in a while
         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
