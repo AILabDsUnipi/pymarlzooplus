@@ -9,6 +9,7 @@ class ICESCritic(nn.Module):
     def __init__(self, input_shape, args):
         super(ICESCritic, self).__init__()
         self.args = args
+        self.is_image = False
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
         self.rnn = nn.GRUCell(args.hidden_dim, args.hidden_dim)
