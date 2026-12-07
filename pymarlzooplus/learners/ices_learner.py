@@ -38,17 +38,17 @@ class ICESLearner:
         self.optimiser = Adam(
             params=self.params,
             lr=args.lr,
-            weight_decay=getattr(args, "weight_decay", 0),
+            weight_decay=args.weight_decay,
         )
         self.int_optimiser = Adam(
             params=self.int_params,
             lr=args.int_lr,
-            weight_decay=getattr(args, "weight_decay", 0),
+            weight_decay=args.weight_decay,
         )
         self.int_c_optimiser = Adam(
             params=self.int_critic.parameters(),
             lr=args.int_c_lr,
-            weight_decay=getattr(args, "weight_decay", 0),
+            weight_decay=args.weight_decay,
         )
 
         # a little wasteful to deepcopy (e.g. duplicates action selector), but should work for any MAC
@@ -112,7 +112,7 @@ class ICESLearner:
 
             rewards = rewards + self.step_penalty
 
-            if getattr(self.args, "q_lambda", False):
+            if self.args.q_lambda:
                 qvals = th.gather(target_mac_out, 3, batch["actions"]).squeeze(3)
                 qvals = self.target_mixer(qvals, batch["state"])
 
