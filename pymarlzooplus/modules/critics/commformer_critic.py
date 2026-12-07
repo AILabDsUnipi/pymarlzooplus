@@ -71,6 +71,7 @@ class CommFormerCritic(nn.Module):
         self.args = args
         self.n_actions = args.n_actions
         self.n_agents = args.n_agents
+        self.is_image = False  # Image input
         self.input_shape = self._get_input_shape(scheme)
         self.n_block = args.n_block
         self.n_embd = args.n_embd
