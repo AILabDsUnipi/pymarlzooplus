@@ -7,7 +7,7 @@ from .emc_controller import emcMAC
 from .cds_controller import cdsMAC
 from .maven_controller import Maven
 from .commformer_controller import CommFormerMAC
-from .ices_controller import ICESNMAC
+from .ices_controller import icesMAC
 
 REGISTRY = {
         "basic_mac": BasicMAC,
@@ -19,6 +19,6 @@ REGISTRY = {
         "cds_mac": cdsMAC,
         "maven_mac": Maven,
         "commformer_mac": CommFormerMAC,
-        "ices_mac": ICESNMAC,
+        "ices_mac": icesMAC,
 }
 

@@ -1,4 +1,4 @@
-"""CPU regression checks for the ICES explorer and learner boundary."""
+"""CPU regression checks for the ICES controller, explorer, and learner."""
 
 import ast
 import copy
@@ -25,25 +25,29 @@ ROOT = Path(__file__).resolve().parents[1]
 def load_units():
     # Avoid importing optional environment dependencies through the package entry point.
     packages = {}
-    for suffix in ["", ".components", ".learners", ".modules", ".modules.explorers",
+    for suffix in ["", ".components", ".controllers", ".learners", ".modules", ".modules.agents", ".modules.explorers",
                    ".modules.mixers", ".modules.critics", ".utils"]:
         name = "pymarlzooplus" + suffix
         package = types.ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
         packages[name] = package
     with mock.patch.dict(sys.modules, packages):
+        agent = importlib.import_module("pymarlzooplus.modules.agents.ices_agent")
+        packages["pymarlzooplus.modules.agents"].REGISTRY = {"n_rnn": agent.ICESAgent}
+        controller = importlib.import_module("pymarlzooplus.controllers.ices_controller")
         explorer = importlib.import_module("pymarlzooplus.modules.explorers.ICES")
         learner = importlib.import_module("pymarlzooplus.learners.ices_learner")
         buffers = importlib.import_module("pymarlzooplus.components.episode_buffer")
+        transforms = importlib.import_module("pymarlzooplus.components.transforms")
         registry_path = ROOT / "pymarlzooplus/modules/explorers/__init__.py"
         spec = importlib.util.spec_from_file_location("pymarlzooplus.modules.explorers", registry_path)
         registry = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = registry
         spec.loader.exec_module(registry)
-    return explorer.ICESExplorer, learner.ICESLearner, buffers, registry.REGISTRY
+    return explorer.ICESExplorer, learner.ICESLearner, buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
 
 
-ICESExplorer, ICESLearner, buffers, EXPLORERS = load_units()
+ICESExplorer, ICESLearner, buffers, EXPLORERS, icesMAC, OneHot = load_units()
 
 
 class Logger:
@@ -53,41 +57,6 @@ class Logger:
 
     def log_stat(self, name, value, t_env):
         self.stats.append((name, value, t_env))
-
-
-class SmallMAC:
-    """Trainable policies using the same controller interface as ICES."""
-
-    def __init__(self, args):
-        self.args = args
-        self.agent = torch.nn.Linear(3, args.n_actions)
-        self.int_agent = torch.nn.Linear(3 + args.state_shape, args.n_actions)
-
-    def parameters(self):
-        return self.agent.parameters()
-
-    def int_parameters(self):
-        return self.int_agent.parameters()
-
-    def _get_input_shape(self, scheme):
-        return scheme["obs"]["vshape"]
-
-    def init_hidden(self, batch_size):
-        pass
-
-    def forward(self, batch, t):
-        return self.agent(batch["obs"][:, t])
-
-    def _build_int_inputs(self, batch, t):
-        states = batch["state"][:, t].unsqueeze(1).expand(-1, self.args.n_agents, -1)
-        return torch.cat([batch["obs"][:, t], states], dim=-1)
-
-    def int_forward(self, batch, t):
-        return self.int_agent(self._build_int_inputs(batch, t))
-
-    def load_state(self, other):
-        self.agent.load_state_dict(other.agent.state_dict())
-        self.int_agent.load_state_dict(other.int_agent.state_dict())
 
 
 def config(**overrides):
@@ -113,8 +82,9 @@ def sample_data(args):
         "terminated": {"vshape": (1,), "dtype": torch.uint8},
     }
     groups = {"agents": args.n_agents}
+    preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
     batch_size, length = 4, args.episode_limit + 1
-    batch = buffers.EpisodeBatch(scheme, groups, batch_size, length, device="cpu")
+    batch = buffers.EpisodeBatch(scheme, groups, batch_size, length, preprocess=preprocess, device="cpu")
     terminated = torch.zeros(batch_size, length, 1, dtype=torch.uint8)
     terminated[:, -2] = 1
     batch.update({
@@ -127,11 +97,11 @@ def sample_data(args):
     })
     if args.prioritized_buffer:
         buffer = buffers.PrioritizedReplayBuffer(scheme, groups, args.buffer_size, length,
-                                                 args.prioritized_buffer_alpha, device="cpu")
+                                                 args.prioritized_buffer_alpha, preprocess=preprocess, device="cpu")
     else:
-        buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, device="cpu")
+        buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, preprocess=preprocess, device="cpu")
     buffer.insert_episode_batch(batch)
-    return scheme, groups, batch, buffer
+    return buffer.scheme, groups, batch, buffer
 
 
 def snapshot(module):
@@ -247,7 +217,7 @@ class TestICESExplorer(unittest.TestCase):
         args = config()
         scheme, groups, batch, buffer = sample_data(args)
         explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
-        mac = SmallMAC(args)
+        mac = icesMAC(scheme, groups, args)
         learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
         world_before = snapshot(explorer.world_model)
         policy_before = snapshot(mac.agent)
@@ -261,12 +231,25 @@ class TestICESExplorer(unittest.TestCase):
         self.assertFalse(changed(world_before, explorer.world_model))
         self.assertFalse(hasattr(learner, "world_model"))
         self.assertFalse(hasattr(learner, "train_world_from_buffer"))
+        batch["avail_actions"][:, 0, :, 0] = 0
+        for test_mode in [False, True]:
+            mac.init_hidden(batch.batch_size)
+            with torch.no_grad():
+                actions, logs = mac.select_actions(batch, 0, 20, bs=slice(0, 2), test_mode=test_mode)
+            self.assertEqual(tuple(actions.shape), (2, args.n_agents))
+            available = batch["avail_actions"][:2, 0].gather(-1, actions.unsqueeze(-1))
+            self.assertTrue(available.all())
+            if test_mode:
+                self.assertEqual(logs, {})
+            else:
+                self.assertTrue(all(math.isfinite(value) for value in logs.values()))
+                self.assertAlmostEqual(logs["int_ratio"], args.int_finish)
 
     def test_actual_per_training_dispatch(self):
         args = config(prioritized_buffer=True)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
-        learner = SETUP(args, SmallMAC(args), buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
+        learner = SETUP(args, icesMAC(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
         indices, sample = buffer.sample(args.batch_size)
         before = [buffer.proportional.tree.get_val(i) for i in range(4)]
         with mock.patch.object(buffer, "update_priority", wraps=buffer.update_priority) as update:

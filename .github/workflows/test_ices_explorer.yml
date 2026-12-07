@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "pymarlzooplus/controllers/**"
+      - "pymarlzooplus/modules/agents/ices_agent.py"
+      - "pymarlzooplus/utils/torch_utils.py"
       - "pymarlzooplus/modules/explorers/**"
       - "pymarlzooplus/learners/ices_learner.py"
       - "pymarlzooplus/components/**"
@@ -15,6 +18,9 @@ on:
   push:
     branches: [ices, main]
     paths:
+      - "pymarlzooplus/controllers/**"
+      - "pymarlzooplus/modules/agents/ices_agent.py"
+      - "pymarlzooplus/utils/torch_utils.py"
       - "pymarlzooplus/modules/explorers/**"
       - "pymarlzooplus/learners/ices_learner.py"
       - "pymarlzooplus/components/**"
