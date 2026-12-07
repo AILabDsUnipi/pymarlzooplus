@@ -23,7 +23,6 @@ jobs:
     timeout-minutes: 10
     env:
       MPLBACKEND: Agg
-      PYMARLZOOPLUS_PLOT_BASELINE: ${{ runner.temp }}/main_plot_utils.py
     steps:
       - uses: actions/checkout@v3
       - uses: actions/setup-python@v4
@@ -35,6 +34,8 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           git rev-parse FETCH_HEAD
-          git show FETCH_HEAD:pymarlzooplus/utils/plot_utils.py > "$PYMARLZOOPLUS_PLOT_BASELINE"
+          git show FETCH_HEAD:pymarlzooplus/utils/plot_utils.py > "$RUNNER_TEMP/main_plot_utils.py"
       - name: Run plotting regressions without training agents
+        env:
+          PYMARLZOOPLUS_PLOT_BASELINE: ${{ runner.temp }}/main_plot_utils.py
         run: python tests/test_plot_metrics.py
