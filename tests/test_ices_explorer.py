@@ -32,8 +32,8 @@ def load_units():
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
         packages[name] = package
     with mock.patch.dict(sys.modules, packages):
-        agent = importlib.import_module("pymarlzooplus.modules.agents.ices_agent")
-        packages["pymarlzooplus.modules.agents"].REGISTRY = {"n_rnn": agent.ICESAgent}
+        agent = importlib.import_module("pymarlzooplus.modules.agents.rnn_agent")
+        packages["pymarlzooplus.modules.agents"].REGISTRY = {"rnn": agent.RNNAgent}
         controller = importlib.import_module("pymarlzooplus.controllers.ices_controller")
         explorer = importlib.import_module("pymarlzooplus.modules.explorers.ICES")
         learner = importlib.import_module("pymarlzooplus.learners.ices_learner")
@@ -214,36 +214,40 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(changed(before, explorer.world_model), steps > 0)
 
     def test_policy_training_reads_shared_explorer_without_updating_it(self):
-        args = config()
-        scheme, groups, batch, buffer = sample_data(args)
-        explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
-        mac = icesMAC(scheme, groups, args)
-        learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
-        world_before = snapshot(explorer.world_model)
-        policy_before = snapshot(mac.agent)
-        intrinsic_before = snapshot(mac.int_agent)
-        with mock.patch.object(explorer, "get_intrinsic_rewards", wraps=explorer.get_intrinsic_rewards) as rewards:
-            result = learner.train(batch, 20, 1)
-        self.assertIsNone(result)
-        rewards.assert_called_once_with(batch)
-        self.assertTrue(changed(policy_before, mac.agent))
-        self.assertTrue(changed(intrinsic_before, mac.int_agent))
-        self.assertFalse(changed(world_before, explorer.world_model))
-        self.assertFalse(hasattr(learner, "world_model"))
-        self.assertFalse(hasattr(learner, "train_world_from_buffer"))
-        batch["avail_actions"][:, 0, :, 0] = 0
-        for test_mode in [False, True]:
-            mac.init_hidden(batch.batch_size)
-            with torch.no_grad():
-                actions, logs = mac.select_actions(batch, 0, 20, bs=slice(0, 2), test_mode=test_mode)
-            self.assertEqual(tuple(actions.shape), (2, args.n_agents))
-            available = batch["avail_actions"][:2, 0].gather(-1, actions.unsqueeze(-1))
-            self.assertTrue(available.all())
-            if test_mode:
-                self.assertEqual(logs, {})
-            else:
-                self.assertTrue(all(math.isfinite(value) for value in logs.values()))
-                self.assertAlmostEqual(logs["int_ratio"], args.int_finish)
+        for use_rnn in [True, False]:
+            with self.subTest(use_rnn=use_rnn):
+                args = config(use_rnn=use_rnn)
+                scheme, groups, batch, buffer = sample_data(args)
+                explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+                mac = icesMAC(scheme, groups, args)
+                learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
+                world_before = snapshot(explorer.world_model)
+                policy_before = snapshot(mac.agent)
+                intrinsic_before = snapshot(mac.int_agent)
+                with mock.patch.object(explorer, "get_intrinsic_rewards", wraps=explorer.get_intrinsic_rewards) as rewards:
+                    result = learner.train(batch, 20, 1)
+                self.assertIsNone(result)
+                rewards.assert_called_once_with(batch)
+                self.assertTrue(changed(policy_before, mac.agent))
+                self.assertTrue(changed(intrinsic_before, mac.int_agent))
+                self.assertFalse(changed(world_before, explorer.world_model))
+                self.assertFalse(hasattr(learner, "world_model"))
+                self.assertFalse(hasattr(learner, "train_world_from_buffer"))
+                batch["avail_actions"][:, 0, :, 0] = 0
+                for test_mode in [False, True]:
+                    mac.init_hidden(batch.batch_size)
+                    with torch.no_grad():
+                        actions, logs = mac.select_actions(batch, 0, 20, bs=slice(0, 2), test_mode=test_mode)
+                    self.assertEqual(tuple(actions.shape), (2, args.n_agents))
+                    self.assertEqual(tuple(mac.hidden_states.shape), (batch.batch_size, args.n_agents, args.hidden_dim))
+                    self.assertEqual(tuple(mac.int_hidden_states.shape), (batch.batch_size, args.n_agents, args.hidden_dim))
+                    available = batch["avail_actions"][:2, 0].gather(-1, actions.unsqueeze(-1))
+                    self.assertTrue(available.all())
+                    if test_mode:
+                        self.assertEqual(logs, {})
+                    else:
+                        self.assertTrue(all(math.isfinite(value) for value in logs.values()))
+                        self.assertAlmostEqual(logs["int_ratio"], args.int_finish)
 
     def test_actual_per_training_dispatch(self):
         args = config(prioritized_buffer=True)

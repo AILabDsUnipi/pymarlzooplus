@@ -49,22 +49,24 @@ class icesMAC(BasicMAC):
             self.agent.eval()
 
         agent_inputs = self._build_inputs(ep_batch, t)
-        avail_actions = ep_batch["avail_actions"][:, t]
+        agent_inputs = agent_inputs.reshape(ep_batch.batch_size * self.n_agents, -1)
         agent_outs, self.hidden_states = self.agent(agent_inputs, self.hidden_states)
+        self.hidden_states = self.hidden_states.reshape(ep_batch.batch_size, self.n_agents, -1)
 
-        return agent_outs
+        return agent_outs.reshape(ep_batch.batch_size, self.n_agents, -1)
 
     def int_forward(self, ep_batch, t, test_mode=False):
         if test_mode:
             self.int_agent.eval()
 
         agent_inputs = self._build_int_inputs(ep_batch, t)
-        avail_actions = ep_batch["avail_actions"][:, t]
+        agent_inputs = agent_inputs.reshape(ep_batch.batch_size * self.n_agents, -1)
         int_agent_outs, self.int_hidden_states = self.int_agent(
             agent_inputs, self.int_hidden_states
         )
+        self.int_hidden_states = self.int_hidden_states.reshape(ep_batch.batch_size, self.n_agents, -1)
 
-        return int_agent_outs
+        return int_agent_outs.reshape(ep_batch.batch_size, self.n_agents, -1)
 
     def init_hidden(self, batch_size):
         self.hidden_states = self.agent.init_hidden()

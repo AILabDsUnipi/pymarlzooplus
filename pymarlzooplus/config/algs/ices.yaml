@@ -20,7 +20,8 @@ target_update_interval: 200
 
 # use the Q_Learner to train
 mac: "ices_mac"
-agent: "n_rnn"
+agent: "rnn"
+use_rnn: True
 agent_output_type: q
 
 learner: "ices_learner"
@@ -30,8 +31,6 @@ hypernet_embed: 64
 lr: 0.001
 td_lambda: 0.6
 q_lambda: False
-
-gain: 0.01
 
 # Priority experience replay
 prioritized_buffer: False

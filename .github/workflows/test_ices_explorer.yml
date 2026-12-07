@@ -5,8 +5,9 @@ on:
     branches: [main]
     paths:
       - "pymarlzooplus/controllers/**"
-      - "pymarlzooplus/modules/agents/ices_agent.py"
-      - "pymarlzooplus/utils/torch_utils.py"
+      - "pymarlzooplus/modules/agents/rnn_agent.py"
+      - "pymarlzooplus/modules/agents/__init__.py"
+      - "pymarlzooplus/utils/trainable_image_encoder.py"
       - "pymarlzooplus/modules/explorers/**"
       - "pymarlzooplus/learners/ices_learner.py"
       - "pymarlzooplus/components/**"
@@ -19,8 +20,9 @@ on:
     branches: [ices, main]
     paths:
       - "pymarlzooplus/controllers/**"
-      - "pymarlzooplus/modules/agents/ices_agent.py"
-      - "pymarlzooplus/utils/torch_utils.py"
+      - "pymarlzooplus/modules/agents/rnn_agent.py"
+      - "pymarlzooplus/modules/agents/__init__.py"
+      - "pymarlzooplus/utils/trainable_image_encoder.py"
       - "pymarlzooplus/modules/explorers/**"
       - "pymarlzooplus/learners/ices_learner.py"
       - "pymarlzooplus/components/**"
