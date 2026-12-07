@@ -10,6 +10,7 @@ class MagicCritic(nn.Module):
 
         self.args = args
         self.n_agents = args.n_agents
+        self.is_image = False  # Image input
         self.input_shape = self._get_input_shape(scheme)
         self.output_type = "v"
 
