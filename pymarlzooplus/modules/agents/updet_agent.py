@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.utils.trainable_image_encoder import TrainableImageEncoder
+
 
 class SelfAttention(nn.Module):
     def __init__(self, emb, heads=8):
@@ -99,6 +101,16 @@ class UPDeTAgent(nn.Module):
     def __init__(self, input_shape, args):
         super(UPDeTAgent, self).__init__()
         self.args = args
+
+        # Use CNN to encode image observations
+        self.is_image = False
+        if isinstance(input_shape, tuple):  # image input
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            input_shape = self.cnn.features_dim + input_shape[1]
+            self.is_image = True
+
+        assert self.is_image is False, "UPDeT does not support image obs for the time being!"
+
         self.transformer = Transformer(input_shape, args.emb, args.heads, args.depth, args.emb)
         self.q_linear = nn.Linear(args.emb, args.n_actions)
 
