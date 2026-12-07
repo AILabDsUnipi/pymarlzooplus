@@ -1,18 +1,12 @@
 import copy
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
 
-# Mixers
-from pymarlzooplus.modules.mixers.qmix import QMixer
-
-# Torch
 import torch as th
 import torch.nn.functional as F
 from torch.optim import Adam
-
-# Misc
 import numpy as np
 
-# Critics
+from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.modules.mixers.qmix import QMixer
 from pymarlzooplus.modules.critics.ices_critic import ICESCritic
 
 
@@ -29,18 +23,18 @@ class ICESLearner:
         self.n_agents = args.n_agents
         self.step_penalty = args.step_penalty
 
+        # Mixer
         self.mixer = QMixer(args)
         self.target_mixer = copy.deepcopy(self.mixer)
         self.params += list(self.mixer.parameters())
         self.int_params = list(mac.int_parameters())
 
+        # Critic
         self.int_critic = ICESCritic(
             mac._get_input_shape(scheme) + int(np.prod(self.args.state_shape)), args
         )
 
-        print("Mixer Size: ")
-        print(self.get_parameters_num(self.mixer.parameters()))
-
+        # Optimisers
         self.optimiser = Adam(
             params=self.params,
             lr=args.lr,
