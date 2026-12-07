@@ -77,7 +77,7 @@ class Transformer(nn.Module):
         return x, tokens
 
 
-class UPDeT(nn.Module):
+class UPDeTAgent(nn.Module):
     # Adapted from the original UPDeT (SMAC) for gymma environments (LBF, RWARE, MPE).
     #
     # What was removed vs. the original and why:
@@ -97,7 +97,7 @@ class UPDeT(nn.Module):
     #   - Self-token output: after attention, token[0] (the agent's own token) aggregates
     #     context from all other tokens and is passed through a linear layer to produce Q-values.
     def __init__(self, input_shape, args):
-        super(UPDeT, self).__init__()
+        super(UPDeTAgent, self).__init__()
         self.args = args
         self.transformer = Transformer(input_shape, args.emb, args.heads, args.depth, args.emb)
         self.q_linear = nn.Linear(args.emb, args.n_actions)
