@@ -21,7 +21,7 @@ target_update_interval: 200
 # use the Q_Learner to train
 mac: "ices_mac"
 agent: "rnn"
-use_rnn: True
+use_rnn: True  # Use recurrent policies and intrinsic critic
 agent_output_type: "q"
 
 learner: "ices_learner"
