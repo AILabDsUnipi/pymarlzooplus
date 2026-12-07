@@ -11,8 +11,6 @@ batch_size_run: 8
 buffer_size: 5000 
 batch_size: 128
 
-t_max: 10050000
-
 # update the target network every {} episodes
 target_update_interval: 200
 
