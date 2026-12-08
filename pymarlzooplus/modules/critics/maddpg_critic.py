@@ -3,12 +3,12 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.modules.critics.mlp_critic import MLP
+from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 
-class MADDPGCritic(nn.Module):
+class maddpgCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(MADDPGCritic, self).__init__()
+        super(maddpgCritic, self).__init__()
         self.args = args
         self.n_actions = args.n_actions
         self.n_agents = args.n_agents
@@ -16,7 +16,7 @@ class MADDPGCritic(nn.Module):
         self.input_shape = self._get_input_shape(scheme)
         self.output_type = "q"
 
-        self.critic = MLP(self.input_shape, self.args, 1)
+        self.critic = mlpCritic(self.input_shape, self.args, 1)
 
     def forward(self, inputs, actions):
 

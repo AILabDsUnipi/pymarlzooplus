@@ -1,12 +1,12 @@
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-from pymarlzooplus.modules.critics.mlp_critic import MLP
+from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 
-class COMACriticNS(nn.Module):
+class comaNonSharedCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(COMACriticNS, self).__init__()
+        super(comaNonSharedCritic, self).__init__()
 
         self.args = args
         self.n_actions = args.n_actions
@@ -16,7 +16,7 @@ class COMACriticNS(nn.Module):
         self.output_type = "q"
 
         # Set up network layers
-        self.critics = [MLP(input_shape, args, self.n_actions) for _ in range(self.n_agents)]
+        self.critics = [mlpCritic(input_shape, args, self.n_actions) for _ in range(self.n_agents)]
 
     def forward(self, batch, t=None):
         inputs = self._build_inputs(batch, t=t)

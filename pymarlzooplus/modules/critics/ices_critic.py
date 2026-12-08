@@ -5,9 +5,9 @@ import torch.nn.init as init
 import numpy as np
 
 
-class ICESCritic(nn.Module):
+class icesCritic(nn.Module):
     def __init__(self, input_shape, args):
-        super(ICESCritic, self).__init__()
+        super(icesCritic, self).__init__()
         self.args = args
         self.use_rnn = args.use_rnn
         self.is_image = False

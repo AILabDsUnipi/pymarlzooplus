@@ -1,24 +1,24 @@
-from .rnn_agent import RNNAgent
-from .rnn_ns_agent import RNNNSAgent
-from .mlp_mat_agent import MLPMATAgent
-from .rnn_agent_happo import RNNAgentHAPPO
-from .rnn_agent_emc import RNNAgentEMC
-from .rnn_agent_cds import RNNAgentCDS
-from .rnn_maven_agent import RNNAgentMaven
-from .commformer_agent import CommFormerAgent
-from .magic_agent import MagicAgent
-from .updet_agent import UPDeTAgent
+from .rnn_agent import rnnAgent
+from .rnn_ns_agent import rnnNonSharedAgent
+from .mlp_mat_agent import matMlpAgent
+from .rnn_agent_happo import happoRnnAgent
+from .rnn_agent_emc import emcRnnAgent
+from .rnn_agent_cds import cdsRnnAgent
+from .rnn_maven_agent import mavenRnnAgent
+from .commformer_agent import commformerAgent
+from .magic_agent import magicAgent
+from .updet_agent import updetAgent
 
 REGISTRY = {
-    "rnn": RNNAgent,
-    "rnn_ns": RNNNSAgent,
-    "mlp_mat": MLPMATAgent,
-    "rnn_happo": RNNAgentHAPPO,
-    "rnn_emc": RNNAgentEMC,
-    "rnn_cds": RNNAgentCDS,
-    "rnn_maven": RNNAgentMaven,
-    "commformer_agent": CommFormerAgent,
-    "magic_agent": MagicAgent,
-    "updet": UPDeTAgent
+    "rnn": rnnAgent,
+    "rnn_ns": rnnNonSharedAgent,
+    "mlp_mat": matMlpAgent,
+    "rnn_happo": happoRnnAgent,
+    "rnn_emc": emcRnnAgent,
+    "rnn_cds": cdsRnnAgent,
+    "rnn_maven": mavenRnnAgent,
+    "commformer_agent": commformerAgent,
+    "magic_agent": magicAgent,
+    "updet": updetAgent
 }
 

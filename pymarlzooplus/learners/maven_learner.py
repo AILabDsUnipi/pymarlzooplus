@@ -8,7 +8,7 @@ import numpy as np
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.maven_mixer import MavenMixer as MavenMixer
+from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
 
 
 class mavenLearner:
@@ -24,7 +24,7 @@ class mavenLearner:
         self.mixer = None
         if args.mixer is not None:
             assert args.mixer == "maven", "Wrong mixer selected for MAVEN: {}".format(args.mixer)
-            self.mixer = MavenMixer(args)
+            self.mixer = mavenMixer(args)
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 

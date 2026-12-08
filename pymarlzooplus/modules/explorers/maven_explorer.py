@@ -10,29 +10,13 @@ import torch.optim as optim
 import numpy as np
 
 
-# Categorical policy for discrete z
-class Policy(nn.Module):
-    def __init__(self, args):
-        super(Policy, self).__init__()
-        self.args = args
-        self.affine1 = nn.Linear(args.state_shape, 128)
-        self.affine2 = nn.Linear(128, args.num_latent_skills)
-
-    def forward(self, x):
-        x = x.view(-1, self.args.state_shape)
-        x = self.affine1(x)
-        x = F.relu(x)
-        action_scores = self.affine2(x)
-        return F.softmax(action_scores, dim=1)
-
-
 # Max entropy Z agent
 class mavenExplorer:
     def __init__(self, scheme, groups, args, episode_limit, logger):
         self.args = args
         self.lr = args.lr
 
-        self.policy = Policy(args)
+        self.policy = mavenLatentPolicy(args)
         self.optimizer = optim.Adam(self.policy.parameters(), lr=self.lr)
 
         # Scaling factor for entropy, it would roughly be similar to MI scaling
@@ -86,3 +70,19 @@ class mavenExplorer:
         self.optimizer.load_state_dict(
             torch.load("{}/explorer_optim.th".format(path), map_location=lambda storage, loc: storage)
         )
+
+
+# Categorical policy for discrete z
+class mavenLatentPolicy(nn.Module):
+    def __init__(self, args):
+        super(mavenLatentPolicy, self).__init__()
+        self.args = args
+        self.affine1 = nn.Linear(args.state_shape, 128)
+        self.affine2 = nn.Linear(128, args.num_latent_skills)
+
+    def forward(self, x):
+        x = x.view(-1, self.args.state_shape)
+        x = self.affine1(x)
+        x = F.relu(x)
+        action_scores = self.affine2(x)
+        return F.softmax(action_scores, dim=1)

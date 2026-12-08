@@ -4,9 +4,9 @@ import torch.nn as nn
 from torch.nn import functional as F
 
 
-class MATCritic(nn.Module):
+class matCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(MATCritic, self).__init__()
+        super(matCritic, self).__init__()
 
         self.args = args
         self.n_actions = args.n_actions
@@ -15,7 +15,7 @@ class MATCritic(nn.Module):
 
         self.input_shape = self._get_input_shape(scheme)
 
-        self.encoder = Encoder(self.input_shape, args.transformer_num_blocks, args.transformer_embed_dim, args.transformer_num_heads, self.n_agents)
+        self.encoder = matEncoder(self.input_shape, args.transformer_num_blocks, args.transformer_embed_dim, args.transformer_num_heads, self.n_agents)
 
     def forward(self,  batch, t=None):
         inputs, bs, max_t = self._build_inputs(batch, t=t)
@@ -97,10 +97,10 @@ class MATCritic(nn.Module):
         return input_shape
 
 
-class Encoder(nn.Module):
+class matEncoder(nn.Module):
 
     def __init__(self, obs_dim, n_block, n_embd, n_head, n_agent):
-        super(Encoder, self).__init__()
+        super(matEncoder, self).__init__()
 
         self.obs_dim = obs_dim
         self.n_embd = n_embd
@@ -112,7 +112,7 @@ class Encoder(nn.Module):
                                          )
 
         self.ln = nn.LayerNorm(n_embd)
-        self.blocks = nn.Sequential(*[EncodeBlock(n_embd, n_head, n_agent) for _ in range(n_block)])
+        self.blocks = nn.Sequential(*[matEncoderBlock(n_embd, n_head, n_agent) for _ in range(n_block)])
         self.head = nn.Sequential(init_(nn.Linear(n_embd, n_embd), activate=True),
                                   nn.GELU(),
                                   nn.LayerNorm(n_embd),
@@ -130,16 +130,16 @@ class Encoder(nn.Module):
         return v_loc
 
 
-class EncodeBlock(nn.Module):
+class matEncoderBlock(nn.Module):
     """ an unassuming Transformer block """
 
     def __init__(self, n_embd, n_head, n_agent):
-        super(EncodeBlock, self).__init__()
+        super(matEncoderBlock, self).__init__()
 
         self.ln1 = nn.LayerNorm(n_embd)
         self.ln2 = nn.LayerNorm(n_embd)
         # self.attn = SelfAttention(n_embd, n_head, n_agent, masked=True)
-        self.attn = SelfAttention(n_embd, n_head, n_agent, masked=False)
+        self.attn = matSelfAttention(n_embd, n_head, n_agent, masked=False)
         self.mlp = nn.Sequential(
             init_(nn.Linear(n_embd, 1 * n_embd), activate=True),
             nn.GELU(),
@@ -152,10 +152,10 @@ class EncodeBlock(nn.Module):
         return x
 
 
-class SelfAttention(nn.Module):
+class matSelfAttention(nn.Module):
 
     def __init__(self, n_embd, n_head, n_agent, masked=False):
-        super(SelfAttention, self).__init__()
+        super(matSelfAttention, self).__init__()
 
         assert n_embd % n_head == 0
         self.masked = masked

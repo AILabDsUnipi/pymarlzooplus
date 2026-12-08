@@ -8,9 +8,9 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init
 
 
-class HAPPOCritic(nn.Module):
+class happoCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(HAPPOCritic, self).__init__()
+        super(happoCritic, self).__init__()
 
         self.args = args
         self.algo_name = args.name

@@ -1,12 +1,12 @@
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-from pymarlzooplus.modules.critics.mlp_critic import MLP
+from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 
-class ACCriticNS(nn.Module):
+class acNonSharedCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(ACCriticNS, self).__init__()
+        super(acNonSharedCritic, self).__init__()
 
         self.args = args
         self.n_actions = args.n_actions
@@ -16,7 +16,7 @@ class ACCriticNS(nn.Module):
         self.output_type = "v"
 
         # Set up network layers
-        self.critics = [MLP(input_shape, args, 1) for _ in range(self.n_agents)]
+        self.critics = [mlpCritic(input_shape, args, 1) for _ in range(self.n_agents)]
 
     def forward(self, batch, t=None):
         inputs, bs, max_t = self._build_inputs(batch, t=t)

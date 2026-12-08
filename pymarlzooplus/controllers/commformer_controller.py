@@ -1,7 +1,7 @@
-from .basic_controller import BasicMAC
+from .basic_controller import basicController
 
 
-class CommFormerMAC(BasicMAC):
+class commformerController(basicController):
     """Controller for CommFormer agent."""
     def __init__(self, scheme, groups, args):
 

@@ -1,11 +1,11 @@
 import torch.nn as nn
-from pymarlzooplus.modules.agents.rnn_agent import RNNAgent
+from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
 import torch as th
 
 
-class RNNNSAgent(nn.Module):
+class rnnNonSharedAgent(nn.Module):
     def __init__(self, input_shape, args):
-        super(RNNNSAgent, self).__init__()
+        super(rnnNonSharedAgent, self).__init__()
         self.args = args
         self.n_agents = args.n_agents
         self.input_shape = input_shape
@@ -15,7 +15,7 @@ class RNNNSAgent(nn.Module):
             self.is_image = True
 
         # Create the non-shared agents
-        self.agents = th.nn.ModuleList([RNNAgent(input_shape, args) for _ in range(self.n_agents)])
+        self.agents = th.nn.ModuleList([rnnAgent(input_shape, args) for _ in range(self.n_agents)])
 
     def init_hidden(self):
         # make hidden states on the same device as the model

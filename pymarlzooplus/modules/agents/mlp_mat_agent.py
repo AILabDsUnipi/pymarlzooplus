@@ -4,10 +4,10 @@ import torch.nn as nn
 from torch.distributions import Categorical
 
 
-class MLPMATAgent(nn.Module):
+class matMlpAgent(nn.Module):
 
     def __init__(self, input_shape, args):
-        super(MLPMATAgent, self).__init__()
+        super(matMlpAgent, self).__init__()
         self.args = args
 
         # Currently, only vector-based input is supported
@@ -16,7 +16,7 @@ class MLPMATAgent(nn.Module):
 
         self.n_agent = args.n_agents
         self.input_shape = input_shape
-        self.decoder = Decoder(input_shape, args.n_actions, args.transformer_embed_dim)
+        self.decoder = matDecoder(input_shape, args.n_actions, args.transformer_embed_dim)
         self.critic = None
         self.device = None
 
@@ -94,11 +94,11 @@ class MLPMATAgent(nn.Module):
         return action_log, v_loc, entropy
 
 
-class Decoder(nn.Module):
+class matDecoder(nn.Module):
 
     def __init__(self, obs_dim, action_dim, n_embd):
 
-        super(Decoder, self).__init__()
+        super(matDecoder, self).__init__()
 
         self.action_dim = action_dim
         self.n_embd = n_embd

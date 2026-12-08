@@ -1,8 +1,8 @@
 import torch as th
-from pymarlzooplus.controllers.basic_controller import BasicMAC
+from pymarlzooplus.controllers.basic_controller import basicController
 
 
-class UPDeTMAC(BasicMAC):
+class updetController(basicController):
 
     def __init__(self, scheme, groups, args):
         assert not args.obs_agent_id, "UPDeTMAC does not support obs_agent_id"

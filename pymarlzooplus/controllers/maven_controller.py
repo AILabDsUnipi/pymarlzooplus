@@ -1,11 +1,11 @@
 # Code based on: https://github.com/AnujMahajanOxf/MAVEN/blob/master/maven_code/src/controllers/noise_controller.py
 
-from pymarlzooplus.controllers.basic_controller import BasicMAC
+from pymarlzooplus.controllers.basic_controller import basicController
 import torch as th
 
 
 # This multi-agent controller shares parameters between agents
-class Maven(BasicMAC):
+class mavenController(basicController):
     def __init__(self, scheme, groups, args):
         super().__init__(scheme, groups, args)
 

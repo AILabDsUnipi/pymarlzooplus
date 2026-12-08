@@ -6,9 +6,9 @@ import torch.nn.functional as F
 import numpy as np
 
 
-class MavenMixer(nn.Module):
+class mavenMixer(nn.Module):
     def __init__(self, args):
-        super(MavenMixer, self).__init__()
+        super(mavenMixer, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents
