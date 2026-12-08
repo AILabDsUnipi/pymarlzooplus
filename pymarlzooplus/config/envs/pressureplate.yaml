@@ -5,7 +5,6 @@ env_args:
   time_limit: 500 # Episode horizon. Set by default to 500 by EpisodeRunner wrapper
   render: False
 
-test_greedy: True
 test_nepisode: 100
 test_interval: 50000
 log_interval: 50000

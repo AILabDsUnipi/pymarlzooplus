@@ -29,6 +29,7 @@ standardise_returns: False
 standardise_rewards: True
 use_rnn: True
 q_nstep: 5 # 1 corresponds to normal r + gammaV
+add_value_last_step: True # Bootstrap the final step of an n-step return
 critic_type: "ac_critic"
 
 name: "ia2c"

@@ -24,8 +24,11 @@ target_update_interval: 200
 # use the Q_Learner to train
 agent_output_type: "q"
 learner: "maser_q_learner"
+optim_alpha: 0.99 # RMSProp alpha
+optim_eps: 0.00001 # RMSProp epsilon
 mixer: "qmix"
 use_rnn: True
+hidden_dim: 64 # Hidden width of the policy/critic networks
 distance_embed_dim: 128
 mixing_embed_dim: 32
 lam: 0.03

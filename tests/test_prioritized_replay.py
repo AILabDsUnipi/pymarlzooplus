@@ -71,7 +71,7 @@ def config(name, **overrides):
     values.setdefault('use_emdqn', False)
     if name == 'qtran':
         values.update(name='qtran', learner='qtran_learner', mixer='qtran_base', network_size='small',
-                      qtran_arch='qtran_paper', rnn_hidden_dim=8,
+                      qtran_arch='qtran_paper', rnn_hidden_dim=8, optim_alpha=0.99, optim_eps=0.00001,
                       opt_loss=1.0, nopt_min_loss=1.0, target_update_interval=200)
     values.update(overrides)
     return SimpleNamespace(**values)

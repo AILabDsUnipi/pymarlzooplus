@@ -2,6 +2,7 @@
 # Switch between QMIX and VDN by changing the "mixer" parameter below.
 
 action_selector: "epsilon_greedy"
+action_selector_strategy: "basic_selector_strategy"
 epsilon_start: 1.0
 epsilon_finish: 0.05
 epsilon_anneal_time: 50000

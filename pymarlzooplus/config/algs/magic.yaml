@@ -2,6 +2,8 @@
 
 # Action selector: multinomial
 action_selector: "multinomial"
+action_selector_strategy: "basic_selector_strategy"
+test_greedy: True # Use greedy actions during evaluation
 mask_before_softmax: True
 
 # Epsilon schedule parameters (required by MultinomialActionSelector)
@@ -49,9 +51,9 @@ gat_num_heads: 4
 gat_num_heads_out: 1
 gat_encoder_out_size: 64
 ge_num_heads: 4
-value_coeff: 0.01
+value_loss_coef: 0.01
 entropy_coef: 0.0
 
 # RMSProp optimizer hyperparameters
-magic_optim_alpha: 0.97
-magic_optim_eps: 0.000001
+optim_alpha: 0.97 # RMSProp alpha
+optim_eps: 0.000001 # RMSProp epsilon

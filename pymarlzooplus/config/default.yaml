@@ -8,7 +8,6 @@ env_args: {} # Arguments for the environment
 batch_size_run: 1 # Number of environments to run in parallel
 test_nepisode: 20 # Number of episodes to test for
 test_interval: 2000 # Test after {} timesteps have passed
-test_greedy: True # Use greedy evaluation (if False, will set epsilon floor to 0
 log_interval: 2000 # Log summary of stats after every {} timesteps
 runner_log_interval: 2000 # Log runner stats (not test stats) every {} timesteps
 learner_log_interval: 2000 # Log training stats every {} timesteps
@@ -34,27 +33,17 @@ gamma: 0.99
 batch_size: 32 # Number of episodes to train on
 buffer_size: 32 # Size of the replay buffer
 lr: 0.0005 # Learning rate for agents
-optim_alpha: 0.99 # RMSProp alpha
-optim_eps: 0.00001 # RMSProp epsilon
-grad_norm_clip: 10 # Reduce magnitude of gradients above this L2 norm
-add_value_last_step: True
+grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
 num_circle: 1 # Number of training iterations after each episode
 prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
 
 # --- Agent parameters ---
 agent: "rnn" # Default rnn agent
-hidden_dim: 64 # Size of hidden state for default rnn agent
-standardise_returns: False
-standardise_rewards: False
 cnn_features_dim: 128 # Size of the dense layer after flattening CNN features. Only applicable with image observations and trainable CNN.
 obs_agent_id: True # Include the agent's one_hot id in the observation
 obs_last_action: True # Include the agent's last action (one_hot) in the observation
 has_explorer: False
 explorer: null
-action_selector_strategy: "basic_selector_strategy"
 
 # --- Experiment running params ---
 repeat_id: 1
