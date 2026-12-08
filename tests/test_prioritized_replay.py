@@ -173,7 +173,8 @@ class TestReplayUtilities(unittest.TestCase):
         scheme, groups, batch, buffer = make_data(args)
         batch['reward'][:] = torch.arange(6).reshape(6, 1, 1)
         # A fresh buffer lets the reward mark insertion order unambiguously.
-        buffer = buffers.PrioritizedReplayBuffer(scheme, groups, 8, batch.max_seq_length, 0.6)
+        input_scheme = {name: info for name, info in scheme.items() if name != 'filled'}
+        buffer = buffers.PrioritizedReplayBuffer(input_scheme, groups, 8, batch.max_seq_length, 0.6)
         buffer.insert_episode_batch(batch)
         newer = copy.deepcopy(batch[:5])
         newer['reward'][:] = torch.arange(6, 11).reshape(5, 1, 1)
