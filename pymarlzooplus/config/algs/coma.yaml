@@ -40,9 +40,3 @@ target_update_interval_or_tau: 200  # >1: hard-copy interval in critic updates; 
 
 # --- Policy and value losses ---
 entropy_coef: 0.001  # Entropy bonus coefficient encouraging policy exploration
-
-# --- Legacy options (currently unused) ---
-critic_q_fn: "coma"         # Unused legacy Q-function selector; critic_type selects the implemented critic
-critic_baseline_fn: "coma"  # Unused legacy baseline selector; COMA computes its counterfactual baseline directly
-critic_train_mode: "seq"    # Unused legacy critic-training mode
-critic_train_reps: 1        # Unused legacy critic-update repetition count

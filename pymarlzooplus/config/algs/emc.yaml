@@ -73,10 +73,3 @@ use_emdqn: True             # Enable episodic-memory value targets and their aux
 emdqn_loss_weight: 0.1      # Weight of the episodic-memory value-regression loss
 emdqn_buffer_size: 1000000  # Maximum number of states retained in episodic memory
 emdqn_latent_dim: 4         # Random-projection width used for episodic-memory lookup
-
-# --- Legacy options (currently unused) ---
-legacy_stop_advantage_gradient: True  # Unused legacy flag; advantage gradients are detached unconditionally
-vdn_soft_update: True                 # Unused legacy switch; curiosity target soft updates are unconditional
-predict_vdn_target: True              # Unused legacy curiosity-target switch
-predict2_vdn_target: True             # Unused legacy second curiosity-target switch
-individual_q_loss_weight: 0.01        # Unused legacy individual-Q loss coefficient

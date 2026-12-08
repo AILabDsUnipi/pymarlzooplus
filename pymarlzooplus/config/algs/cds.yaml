@@ -67,7 +67,3 @@ cds_identity_coef: 0.5                 # Scale identity-conditioned log likeliho
 cds_policy_diversity_coef: 1.0         # Coefficient for divergence from the mean agent policy in the diversity reward
 cds_intrinsic_reward_coef: 0.1         # Coefficient adding the CDS intrinsic reward to TD targets
 cds_local_q_l1_coef: 0.1               # L1 regularization coefficient for agent-specific Q-values
-
-# --- Legacy options (currently unused) ---
-legacy_stop_advantage_gradient: True  # Unused legacy flag; advantage gradients are detached unconditionally
-legacy_cds_alpha: 0.6                 # Unused legacy CDS coefficient; currently has no effect

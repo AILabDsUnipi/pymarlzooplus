@@ -28,7 +28,7 @@ evaluation_epsilon: 0.0                              # Random-action probability
 # --- Observations ---
 obs_agent_id: False        # Append a one-hot agent identifier to network inputs
 obs_last_action: False     # Append the previous action as a one-hot input
-obs_individual_obs: False  # Unused by this value-based learner; retained for critic-based configurations
+obs_individual_obs: False  # Keep False: the UPDeT controller explicitly rejects this unsupported option
 
 # --- Transformer architecture ---
 transformer_embed_dim: 32  # Transformer token and recurrent-state embedding width

@@ -25,7 +25,6 @@ action_selector: "soft_policies"  # Rule for converting policy outputs into envi
 obs_agent_id: True         # Append a one-hot agent identifier to network inputs
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration
 obs_individual_obs: False  # Append each agent's local observation to critic inputs
-mask_before_softmax: True  # Unused legacy switch; transformer action heads always mask unavailable actions
 
 # --- Policy and critic networks ---
 use_rnn: False  # Keep False: this configuration uses a feed-forward transformer policy
@@ -60,7 +59,3 @@ huber_delta: 10.0             # Error threshold where Huber loss changes from qu
 ppo_epochs: 15          # Number of PPO optimization passes over each sampled episode batch
 ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
 ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
-
-# --- Legacy options (currently unused) ---
-use_gae: True                       # Unused legacy switch; this learner always computes GAE returns
-target_update_interval_or_tau: 200  # Unused legacy setting; this learner has no target network

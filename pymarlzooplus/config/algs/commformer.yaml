@@ -25,7 +25,6 @@ action_selector: "soft_policies"  # Rule for converting policy outputs into envi
 obs_agent_id: False        # Append a one-hot agent identifier to network inputs
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration
 obs_individual_obs: True   # Append each agent's local observation to critic inputs
-mask_before_softmax: True  # Unused legacy switch; transformer action heads always mask unavailable actions
 
 # --- Policy and critic networks ---
 use_rnn: False                 # Keep False: this configuration uses a feed-forward transformer policy
@@ -68,8 +67,3 @@ communication_graph_warmup_steps: 1000000  # Environment steps using the initial
 freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction
 communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled
 edge_lr: 5e-4                              # Adam learning rate for learned communication-edge scores
-
-# --- Legacy options (currently unused) ---
-use_gae: True                       # Unused legacy switch; this learner always computes GAE returns
-target_update_interval_or_tau: 200  # Unused legacy setting; this learner has no target network
-communication_edge_fraction: 0.4    # Legacy edge fraction; current critic uses a fixed fraction of 0.4

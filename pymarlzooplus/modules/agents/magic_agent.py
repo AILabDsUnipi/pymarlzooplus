@@ -89,7 +89,6 @@ class MagicAgent(nn.Module):
         super(MagicAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
-        self.use_rnn = args.use_rnn
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
         self.hidden_dim = args.hidden_dim
