@@ -3,7 +3,7 @@
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.modules.critics.mlp import MLP
+from pymarlzooplus.modules.critics.mlp_critic import MLP
 
 
 class CentralVCriticNS(nn.Module):

@@ -1,7 +1,7 @@
 import torch as th
 import torch.nn as nn
 import numpy as np
-from .dmaq_si_weight import DMAQ_SI_Weight
+from .dmaq_si_weight_mixer import DMAQ_SI_Weight
 
 
 class DMAQer(nn.Module):
