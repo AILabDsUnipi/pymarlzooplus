@@ -22,12 +22,12 @@ class MagicLearner:
         self.optimiser = RMSprop(
             params=self.params,
             lr=args.lr,
-            alpha=args.magic_optim_alpha,
-            eps=args.magic_optim_eps,
+            alpha=args.optim_alpha,
+            eps=args.optim_eps,
         )
 
         self.log_stats_t = -self.args.learner_log_interval - 1
-        self.value_coeff = args.value_coeff
+        self.value_loss_coef = args.value_loss_coef
         self.entropy_coef = args.entropy_coef
 
         device = "cuda" if args.use_cuda else "cpu"
@@ -87,7 +87,7 @@ class MagicLearner:
         action_loss = -((advantages.detach() * log_pi_taken) * agent_mask).sum() / normalizer
         value_loss = (((values - returns.detach()) ** 2) * agent_mask).sum() / normalizer
         entropy_loss = (entropy * agent_mask).sum() / normalizer
-        loss = action_loss + self.value_coeff * value_loss - self.entropy_coef * entropy_loss
+        loss = action_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_loss
 
         self.optimiser.zero_grad()
         loss.backward()

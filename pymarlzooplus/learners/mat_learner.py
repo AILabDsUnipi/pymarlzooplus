@@ -24,22 +24,22 @@ class MATLearner:
         self.critic = critic_registry[args.critic_type](scheme, args)
         self.mac.agent.critic = self.critic
         self.lr = float(args.lr)
-        self.opti_eps = float(args.opti_eps)
+        self.optim_eps = float(args.optim_eps)
         self.weight_decay = float(args.weight_decay)
         self.actor_critic_params = list(self.mac.parameters())  # It contains both actor and critic parameters
         self.optimizer = th.optim.Adam(params=self.actor_critic_params,
                                        lr=self.lr,
-                                       eps=self.opti_eps,
+                                       eps=self.optim_eps,
                                        weight_decay=self.weight_decay)
         self.prep_rollout()
 
         # Hyperparameters
-        self.clip_param = args.clip_param
-        self.ppo_epoch = args.ppo_epoch
+        self.eps_clip = args.eps_clip
+        self.epochs = args.epochs
         self.num_mini_batch = args.num_mini_batch
         self.value_loss_coef = args.value_loss_coef
         self.entropy_coef = args.entropy_coef
-        self.max_grad_norm = args.max_grad_norm
+        self.grad_norm_clip = args.grad_norm_clip
         self.huber_delta = args.huber_delta
         self.use_max_grad_norm = args.use_max_grad_norm
         self.use_clipped_value_loss = args.use_clipped_value_loss
@@ -70,7 +70,7 @@ class MATLearner:
         :return value_loss: (torch.Tensor) value function loss.
         """
 
-        value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(-self.clip_param, self.clip_param)
+        value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(-self.eps_clip, self.eps_clip)
 
         if self.use_popart:
             self.value_normalizer.forward(return_batch, train=True)
@@ -125,7 +125,7 @@ class MATLearner:
         imp_weights = th.exp(action_log_probs - old_action_log_probs_batch)
 
         surr1 = imp_weights * adv_targ
-        surr2 = th.clamp(imp_weights, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ
+        surr2 = th.clamp(imp_weights, 1.0 - self.eps_clip, 1.0 + self.eps_clip) * adv_targ
 
         policy_loss = -th.sum(th.min(surr1, surr2), dim=-1, keepdim=True).mean()
 
@@ -140,7 +140,7 @@ class MATLearner:
         loss.backward()
 
         if self.use_max_grad_norm:
-            grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.max_grad_norm)
+            grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
         else:
             grad_norm = self.get_gard_norm(self.actor_critic_params)
 
@@ -171,7 +171,7 @@ class MATLearner:
         # Prepare the networks for training
         self.prep_training()
 
-        for _ in range(self.ppo_epoch):
+        for _ in range(self.epochs):
 
             batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
             mini_batch_size = batch_size // self.num_mini_batch

@@ -6,7 +6,6 @@ env_args:
   reward_type: null  # Options: "shaped", "sparse"
   render: False
 
-test_greedy: True
 test_nepisode: 100
 test_interval: 50000
 log_interval: 50000

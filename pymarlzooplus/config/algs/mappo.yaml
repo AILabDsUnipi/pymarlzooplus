@@ -23,9 +23,11 @@ agent_output_type: "pi_logits"
 learner: "ppo_learner"
 entropy_coef: 0.01
 use_rnn: True
+hidden_dim: 64 # Hidden width of the policy/critic networks
 standardise_returns: False
 standardise_rewards: True
 q_nstep: 5 # 1 corresponds to normal r + gammaV
+add_value_last_step: True # Bootstrap the final step of an n-step return
 critic_type: "cv_critic"
 epochs: 4
 eps_clip: 0.2

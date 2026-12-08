@@ -27,6 +27,7 @@ agent: "rnn_ns"
 standardise_returns: False
 standardise_rewards: True
 use_rnn: False
+hidden_dim: 64 # Hidden width of the policy/critic networks
 agent_output_type: "pi_logits"
 learner: "coma_learner"
 critic_q_fn: "coma"
@@ -35,6 +36,7 @@ critic_train_mode: "seq"
 critic_train_reps: 1
 entropy_coef: 0.01
 q_nstep: 5  # 0 corresponds to default Q, 1 is r + gamma*Q, etc
+add_value_last_step: True # Bootstrap the final step of an n-step return
 critic_type: "coma_critic_ns"
 
 name: "coma_ns"

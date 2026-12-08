@@ -20,7 +20,10 @@ mac: "happo_mac"
 agent: "rnn_happo"
 agent_output_type: "pi_logits"
 learner: "happo_learner"
+standardise_returns: False # Must remain False for HAPPO
+standardise_rewards: False # Must remain False for HAPPO
 use_rnn: True
+hidden_dim: 64 # Hidden width of the policy/critic networks
 use_orthogonal_init_rnn: True
 use_feature_normalization: True
 use_rnn_critic: True

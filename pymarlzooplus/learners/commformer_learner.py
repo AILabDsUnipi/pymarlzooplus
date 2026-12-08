@@ -40,7 +40,7 @@ class CommFormerLearner(MATLearner):
 
         imp_weights = th.exp(action_log_probs - old_action_log_probs_batch)
         surr1 = imp_weights * adv_targ
-        surr2 = th.clamp(imp_weights, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ
+        surr2 = th.clamp(imp_weights, 1.0 - self.eps_clip, 1.0 + self.eps_clip) * adv_targ
         policy_loss = -th.sum(th.min(surr1, surr2), dim=-1, keepdim=True).mean()
 
         value_loss = self.cal_value_loss(values, value_preds_batch, return_batch)
@@ -60,7 +60,7 @@ class CommFormerLearner(MATLearner):
         loss.backward()
 
         if self.use_max_grad_norm:
-            grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.max_grad_norm)
+            grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
         else:
             grad_norm = self.get_grad_norm(self.actor_critic_params)
 
@@ -89,7 +89,7 @@ class CommFormerLearner(MATLearner):
         self.prep_training()
 
         step_idx = 0
-        for _ in range(self.ppo_epoch):
+        for _ in range(self.epochs):
             batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
             mini_batch_size = batch_size // self.num_mini_batch
             rand = th.randperm(batch_size).numpy()

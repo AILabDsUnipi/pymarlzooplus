@@ -2,6 +2,7 @@
 
 # use epsilon greedy action selector
 action_selector: "epsilon_greedy"
+action_selector_strategy: "basic_selector_strategy"
 epsilon_start: 1.0
 epsilon_finish: 0.05
 epsilon_anneal_time: 50000
@@ -21,6 +22,9 @@ target_update_interval: 200
 # use the Q_Learner to train
 agent_output_type: "q"
 learner: "maven_learner"
+hidden_dim: 64 # Hidden width of the policy/critic networks
+optim_alpha: 0.99 # RMSProp alpha
+optim_eps: 0.00001 # RMSProp epsilon
 double_q: True
 
 # mixer

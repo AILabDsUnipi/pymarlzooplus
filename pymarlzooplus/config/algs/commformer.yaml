@@ -41,18 +41,18 @@ use_popart: False                      # help="by default False, use PopArt to n
 #     optimizer parameters
 lr: 5e-4
 edge_lr: 5e-4                           # help='learning rate (default: 5e-4)'
-opti_eps: 1e-5                          # help='RMSprop optimizer epsilon (default: 1e-5)'
+optim_eps: 0.00001 # Adam epsilon
 weight_decay: 0  
 
 #     ppo parameters
-ppo_epoch: 15                           # help='number of ppo epochs (default: 15)'
+epochs: 15 # PPO update epochs
 use_clipped_value_loss: True            # help="by default, clip loss value. If set, do not clip loss value."
-clip_param: 0.2                         # help='ppo clip parameter (default: 0.2)'
+eps_clip: 0.2 # PPO policy and value clipping range
 num_mini_batch: 1                       # help='number of batches for ppo (default: 1)'
 entropy_coef: 0.01                      # help='entropy term coefficient (default: 0.01)'
 value_loss_coef: 1                      # help='value loss coefficient (default: 0.5)'
 use_max_grad_norm: True                 # help="by default, use max norm of gradients. If set, do not use."
-max_grad_norm: 10.0                     # help='max norm of gradients (default: 0.5)'
+grad_norm_clip: 10.0 # Maximum gradient L2 norm
 use_gae: True                           # help='use generalized advantage estimation'
 gamma: 0.99                             # help='discount factor for rewards (default: 0.99)'
 gae_lambda: 0.95                        # help='gae lambda parameter (default: 0.95)'

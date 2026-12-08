@@ -24,6 +24,7 @@ use_rnn: True
 standardise_returns: False
 standardise_rewards: True
 q_nstep: 5
+add_value_last_step: True # Bootstrap the final step of an n-step return
 critic_type: "cv_critic"
 hidden_dim: 128
 

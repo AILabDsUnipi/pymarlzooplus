@@ -2,6 +2,7 @@
 
 # use epsilon greedy action selector
 action_selector: "epsilon_greedy"
+action_selector_strategy: "basic_selector_strategy"
 epsilon_start: 1.0
 epsilon_finish: 0.0
 epsilon_anneal_time: 100000
@@ -48,6 +49,7 @@ z_dim: 16
 pred_s_len: 1
 world_train_steps: 2  # World-model updates per policy update, alternating global and local models
 world_bl_lr: 0.0001
+optim_eps: 0.00001 # Adam epsilon for the world-model baselines
 world_lr: 0.0001
 world_clip_param: 0.1
 world_gamma: 0.01
@@ -58,7 +60,6 @@ int_ratio: 0.1
 int_finish: 0.1
 int_ent_coef: 0.1
 step_penalty: -0.02
-td_lambda: 0.6
 
 name: "ices"
 

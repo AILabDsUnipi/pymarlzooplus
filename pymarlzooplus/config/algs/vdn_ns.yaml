@@ -2,6 +2,7 @@
 
 # use epsilon greedy action selector
 action_selector: "epsilon_greedy"
+action_selector_strategy: "basic_selector_strategy"
 epsilon_start: 1.0
 epsilon_finish: 0.05
 epsilon_anneal_time: 50000
@@ -29,6 +30,7 @@ agent: "rnn_ns"
 standardise_returns: False
 standardise_rewards: True
 use_rnn: False
+hidden_dim: 64 # Hidden width of the policy/critic networks
 agent_output_type: "q"
 learner: "q_learner"
 double_q: True
