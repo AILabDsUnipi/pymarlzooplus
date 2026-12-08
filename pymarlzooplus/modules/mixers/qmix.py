@@ -5,7 +5,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 
-from pymarlzooplus.utils.trainable_image_encoder import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class QMixer(nn.Module):

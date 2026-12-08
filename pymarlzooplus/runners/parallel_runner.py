@@ -7,7 +7,7 @@ from torch.multiprocessing import Pipe, Process
 
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
-from pymarlzooplus.utils.image_encoder import ImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.env_utils import check_env_installation
 
 

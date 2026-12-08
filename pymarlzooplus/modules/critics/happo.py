@@ -4,7 +4,7 @@ import numpy as np
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.utils.trainable_image_encoder import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init
 
 

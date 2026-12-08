@@ -6,7 +6,7 @@ from gymnasium.utils import seeding
 import cv2
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.image_encoder import ImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.env_utils import pettingzoo_make
 
 
