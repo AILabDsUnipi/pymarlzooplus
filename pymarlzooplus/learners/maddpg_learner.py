@@ -196,4 +196,56 @@ class MADDPGLearner:
                 inputs.append(th.zeros_like(batch["actions_onehot"][:, 0:1]))
             elif isinstance(t, int):
                 inputs.append(batch["actions_onehot"][:, slice(t - 1, t)])
- …8448 tokens truncated…map_location=lambda storage, loc: storage))
+            else:
+                last_actions = th.cat(
+                    [th.zeros_like(batch["actions_onehot"][:, 0:1]), batch["actions_onehot"][:, :-1]],
+                    dim=1
+                )
+                inputs.append(last_actions)
+
+        # agent id
+        if self.args.obs_agent_id:
+            inputs.append(th.eye(self.n_agents, device=batch.device).unsqueeze(0).unsqueeze(0).expand(bs, max_t, -1, -1))
+
+        if self.is_image is False:  # Vector observation
+            inputs = th.cat(inputs, dim=-1)
+        elif (
+                self.is_image is True and (self.args.obs_last_action is True or self.args.obs_agent_id is True)
+        ):  # Image observation
+            extra_input_index = 2 if self.args.obs_individual_obs else 1
+            inputs[extra_input_index] = th.cat([x for x in inputs[extra_input_index:]], dim=-1)
+            if len(inputs) > extra_input_index + 1:
+                del inputs[extra_input_index + 1:]  # remove the last inputs since they are already concatenated
+
+        return inputs
+
+    def _update_targets_hard(self):
+        self.target_mac.load_state(self.mac)
+        self.target_critic.load_state_dict(self.critic.state_dict())
+
+    def _update_targets_soft(self, tau):
+        for target_param, param in zip(self.target_mac.parameters(), self.mac.parameters()):
+            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+
+        for target_param, param in zip(self.target_critic.parameters(), self.critic.parameters()):
+            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+
+    def cuda(self):
+        self.mac.cuda()
+        self.target_mac.cuda()
+        self.critic.cuda()
+        self.target_critic.cuda()
+
+    def save_models(self, path):
+        self.mac.save_models(path)
+        th.save(self.critic.state_dict(), "{}/critic.th".format(path))
+        th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
+        th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
+
+    def load_models(self, path):
+        self.mac.load_models(path)
+        # Not quite right, but I don't want to save target networks
+        self.target_mac.load_models(path)
+        self.agent_optimiser.load_state_dict(
+            th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
+        )

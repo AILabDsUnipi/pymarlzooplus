@@ -238,14 +238,21 @@ class DMAQ_qattenLearner:
 
             # update predict network
             add_id = add_id.reshape([-1, add_id.shape[-1]])
+            prediction_weights = None
+            if per_weights is not None:
+                prediction_weights = th.as_tensor(per_weights, device=mask.device, dtype=mask.dtype)
+                prediction_weights = prediction_weights[:, None, None].expand(
+                    -1, self.args.n_agents, batch.max_seq_length - 1
+                ).reshape(-1)
             for index in BatchSampler(
                     SubsetRandomSampler(range(intrinsic_input_1.shape[0])), 256, False
             ):
+                sample_weights = None if prediction_weights is None else prediction_weights[index]
                 self.explorer.eval_predict_without_id.update(
-                    intrinsic_input_1[index], next_obs_intrinsic[index], mask_clone[index]
+                    intrinsic_input_1[index], next_obs_intrinsic[index], mask_clone[index], sample_weights
                 )
                 self.explorer.eval_predict_with_id.update(
-                    intrinsic_input_2[index], next_obs_intrinsic[index], add_id[index], mask_clone[index]
+                    intrinsic_input_2[index], next_obs_intrinsic[index], add_id[index], mask_clone[index], sample_weights
                 )
         # Mix
         if mixer is not None:
@@ -320,8 +327,7 @@ class DMAQ_qattenLearner:
         else:
             loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
         if self.algo_name == "cds":
-            norm_loss = F.l1_loss(local_qs, target=th.zeros_like(
-                local_qs), reduction='mean')
+            norm_loss = weight_episodes(local_qs.abs(), per_weights).mean()
             loss += self.args.lambda_ * norm_loss
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
         hit_prob = masked_hit_prob.sum() / mask.sum()
