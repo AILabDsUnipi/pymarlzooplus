@@ -35,7 +35,7 @@ def load_units():
         agent = importlib.import_module("pymarlzooplus.modules.agents.rnn_agent")
         packages["pymarlzooplus.modules.agents"].REGISTRY = {"rnn": agent.RNNAgent}
         controller = importlib.import_module("pymarlzooplus.controllers.ices_controller")
-        explorer = importlib.import_module("pymarlzooplus.modules.explorers.ICES")
+        explorer = importlib.import_module("pymarlzooplus.modules.explorers.ices_explorer")
         learner = importlib.import_module("pymarlzooplus.learners.ices_learner")
         buffers = importlib.import_module("pymarlzooplus.components.buffers.regular_buffer")
         per_buffers = importlib.import_module("pymarlzooplus.components.buffers.per_buffer")
