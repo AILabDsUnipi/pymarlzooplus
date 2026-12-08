@@ -8,7 +8,7 @@ from .ppo_learner import ppoLearner
 from .happo_learner import happoLearner
 from .dmaq_qatten_learner import qplexLearner
 from .mat_learner import matLearner
-from .maser_q_learner import  maserLearner
+from .maser_learner import  maserLearner
 from .maven_learner import mavenLearner
 from .commformer_learner import commformerLearner
 from .magic_learner import magicLearner
@@ -25,7 +25,7 @@ REGISTRY = {
     "dmaq_qatten_learner": qplexLearner,
     "mat_learner": matLearner,
     "emc_learner": emcLearner,
-    "maser_q_learner": maserLearner,
+    "maser_learner": maserLearner,
     "maven_learner": mavenLearner,
     "commformer_learner": commformerLearner,
     "magic_learner": magicLearner,
