@@ -6,7 +6,7 @@ from .actor_critic_learner import actorcriticLearner
 from .maddpg_learner import maddpgLearner
 from .ppo_learner import ppoLearner
 from .happo_learner import happoLearner
-from .dmaq_qatten_learner import qplexLearner
+from .qplex_learner import qplexLearner
 from .mat_learner import matLearner
 from .maser_learner import  maserLearner
 from .maven_learner import mavenLearner
@@ -22,7 +22,7 @@ REGISTRY = {
     "maddpg_learner": maddpgLearner,
     "ppo_learner": ppoLearner,
     "happo_learner": happoLearner,
-    "dmaq_qatten_learner": qplexLearner,
+    "qplex_learner": qplexLearner,
     "mat_learner": matLearner,
     "emc_learner": emcLearner,
     "maser_learner": maserLearner,
