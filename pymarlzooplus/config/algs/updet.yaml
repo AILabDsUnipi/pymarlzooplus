@@ -12,7 +12,9 @@ runner: "episode"
 # Buffer
 buffer_size: 5000
 prioritized_buffer: False
-prioritized_buffer_alpha: 0.6
+prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
+prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
 
 target_update_interval_or_tau: 200
 
