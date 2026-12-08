@@ -1,0 +1,1 @@
+"""Bundled Overcooked graphics package."""

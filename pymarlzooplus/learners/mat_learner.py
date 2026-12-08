@@ -1,3 +1,5 @@
+"""MAT PPO training using recorded behavior log probabilities, values, and generalized advantages."""
+
 import numpy as np
 import torch as th
 import torch.nn as nn
@@ -9,9 +11,17 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 class matLearner:
+    """MAT PPO training using recorded behavior log probabilities, values, and generalized
+    advantages.
+    """
 
     def __init__(self, mac, scheme, logger, args):
-        
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
+
         self.args = args
         self.logger = logger
         self.num_agents = args.n_agents
@@ -26,11 +36,15 @@ class matLearner:
         self.lr = float(args.lr)
         self.optim_eps = float(args.optim_eps)
         self.weight_decay = float(args.weight_decay)
-        self.actor_critic_params = list(self.mac.parameters())  # It contains both actor and critic parameters
-        self.optimizer = th.optim.Adam(params=self.actor_critic_params,
-                                       lr=self.lr,
-                                       eps=self.optim_eps,
-                                       weight_decay=self.weight_decay)
+        self.actor_critic_params = list(
+            self.mac.parameters()
+        )  # It contains both actor and critic parameters
+        self.optimizer = th.optim.Adam(
+            params=self.actor_critic_params,
+            lr=self.lr,
+            eps=self.optim_eps,
+            weight_decay=self.weight_decay,
+        )
         self.prep_rollout()
 
         # Hyperparameters
@@ -56,25 +70,28 @@ class matLearner:
         else:
             self.value_normalizer = None
 
-        assert args.standardise_rewards is False, f"'args.standardise_rewards': {args.standardise_rewards}"
-        assert args.standardise_returns is False, f"'args.standardise_rewards': {args.standardise_returns}"
+        assert args.standardise_rewards is False, (
+            f"'args.standardise_rewards': {args.standardise_rewards}"
+        )
+        assert args.standardise_returns is False, (
+            f"'args.standardise_rewards': {args.standardise_returns}"
+        )
         assert args.obs_last_action is False, f"'args.obs_last_action': {args.obs_last_action}"
 
     def cal_value_loss(self, values, value_preds_batch, return_batch):
-        """
-        Calculate value function loss.
-        :param values: (torch.Tensor) value function predictions.
-        :param value_preds_batch: (torch.Tensor) "old" value  predictions from data batch (used for value clip loss)
-        :param return_batch: (torch.Tensor) reward to go returns.
-
-        :return value_loss: (torch.Tensor) value function loss.
+        """Compute normalized return regression with configured value clipping and Huber or squared
+        error.
         """
 
-        value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(-self.eps_clip, self.eps_clip)
+        value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(
+            -self.eps_clip, self.eps_clip
+        )
 
         if self.use_popart:
             self.value_normalizer.forward(return_batch, train=True)
-            error_clipped = self.value_normalizer.forward(return_batch, train=False) - value_pred_clipped
+            error_clipped = (
+                self.value_normalizer.forward(return_batch, train=False) - value_pred_clipped
+            )
             error_original = self.value_normalizer.forward(return_batch, train=False) - values
         else:
             error_clipped = return_batch - value_pred_clipped
@@ -97,12 +114,11 @@ class matLearner:
         return value_loss
 
     def ppo_update(self, sample, train_stats):
-        """
-        Update actor and critic networks.
-        :param sample: (Dictionary) contains data batch with which to update networks.
-        :param train_stats: (Dictionary) contains the training results of all updates of the current training round
+        """Apply one clipped policy/value minibatch update and append its diagnostics to
+        train_stats.
 
-        :return train_stats: (Dictionary)
+        Stored behavior log probabilities define the policy ratio; stored behavior values anchor
+        optional value clipping.
         """
 
         if train_stats is None:
@@ -111,7 +127,7 @@ class matLearner:
                 "grad_norm": [],
                 "policy_loss": [],
                 "entropy": [],
-                "ratio": []
+                "ratio": [],
             }
 
         value_preds_batch = sample["values"].view(-1, 1)
@@ -155,8 +171,10 @@ class matLearner:
         return train_stats
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
-        """
-        Perform a training update using minibatch GD.
+        """Compute generalized advantages, run PPO minibatch epochs, and restore rollout mode.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
         """
 
         # Calculate GAE returns
@@ -172,16 +190,20 @@ class matLearner:
         self.prep_training()
 
         for _ in range(self.epochs):
-
             batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
             mini_batch_size = batch_size // self.num_mini_batch
             rand = th.randperm(batch_size).numpy()
 
-            sampler = [rand[i * mini_batch_size:(i + 1) * mini_batch_size] for i in range(self.num_mini_batch)]
+            sampler = [
+                rand[i * mini_batch_size : (i + 1) * mini_batch_size]
+                for i in range(self.num_mini_batch)
+            ]
             prepared_data = self.prepare_data(batch, returns, advantages)
 
             for indices in sampler:
-                mini_batch = self.create_mini_batch(prepared_data, indices, mini_batch_size, 1, batch["device"])
+                mini_batch = self.create_mini_batch(
+                    prepared_data, indices, mini_batch_size, 1, batch["device"]
+                )
                 train_stats = self.ppo_update(mini_batch, train_stats)
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
@@ -193,13 +215,16 @@ class matLearner:
         self.prep_rollout()
 
     def prep_training(self):
+        """Put actor and critic modules in training mode before minibatch optimization."""
         self.mac.agent.train()
 
     def prep_rollout(self):
+        """Put actor and critic modules in evaluation mode before collecting new trajectories."""
         self.mac.agent.eval()
 
     @staticmethod
     def get_gard_norm(it):
+        """Compute the Euclidean norm of available parameter gradients."""
         sum_grad = 0
         for x in it:
             if x.grad is None:
@@ -209,15 +234,18 @@ class matLearner:
 
     @staticmethod
     def huber_loss(e, d):
+        """Return elementwise Huber loss using the configured quadratic-to-linear threshold."""
         a = (abs(e) <= d).float()
         b = (e > d).float()
-        return a * e ** 2 / 2 + b * d * (abs(e) - d / 2)
+        return a * e**2 / 2 + b * d * (abs(e) - d / 2)
 
     @staticmethod
     def mse_loss(e):
-        return e ** 2 / 2
+        """Return half the elementwise squared error."""
+        return e**2 / 2
 
     def compute_returns(self, batch):
+        """Compute GAE return targets from stored rewards and denormalized rollout values."""
         bs = batch.batch_size
         max_t = batch.max_seq_length - 1
         returns = th.zeros((bs, max_t, self.num_agents, 1), dtype=th.float32, device=self.device)
@@ -242,12 +270,16 @@ class matLearner:
         return returns
 
     def compute_advantages(self, batch, returns):
+        """Compute return-minus-value advantages and normalize them using valid transition
+        statistics.
+        """
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         mask = mask[..., None].repeat(1, 1, self.num_agents, 1)
         values = batch["values"]
-
 
         if self.use_popart:
             value_baseline = self.value_normalizer.denormalize(values[:, :-1])
@@ -255,7 +287,6 @@ class matLearner:
             value_baseline = values[:, :-1]
 
         advantages = returns - value_baseline
-
 
         advantages_copy = advantages.clone().detach().cpu().numpy()
         advantages_copy[mask.detach().cpu().numpy() == 0.0] = np.nan
@@ -267,6 +298,9 @@ class matLearner:
 
     @staticmethod
     def prepare_data(batch, returns, advantages):
+        """Flatten episode/time data for minibatch sampling while retaining the agent and feature
+        dimensions.
+        """
         max_ts = batch["max_seq_length"] - 1
 
         # [batch, timesteps, n_agents, dim] -->
@@ -317,6 +351,9 @@ class matLearner:
 
     @staticmethod
     def create_mini_batch(prepared_data, indices, mini_batch_size, max_seq_length, device):
+        """Index the prepared rollout fields and attach batch metadata expected by controller and
+        critic APIs.
+        """
 
         mini_batch = {
             "obs": prepared_data["obs"][indices],
@@ -326,7 +363,7 @@ class matLearner:
             "avail_actions": prepared_data["avail_actions"][indices],
             "reward": prepared_data["reward"][indices],
             "terminated": prepared_data["terminated"][indices],
-            "filled": prepared_data['filled'][indices],
+            "filled": prepared_data["filled"][indices],
             "mask": prepared_data["mask"][indices],
             "log_probs": prepared_data["log_probs"][indices],
             "values": prepared_data["values"][indices],
@@ -339,4 +376,5 @@ class matLearner:
         return mini_batch
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.agent.cuda()

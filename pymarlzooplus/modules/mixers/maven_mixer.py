@@ -1,5 +1,7 @@
 # Code based on: https://github.com/AnujMahajanOxf/MAVEN/blob/master/maven_code/src/modules/mixers/noise_mix.py
 
+"""MAVEN monotonic value mixer conditioned on global state and the episode latent."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,7 +9,13 @@ import numpy as np
 
 
 class mavenMixer(nn.Module):
+    """MAVEN monotonic value mixer conditioned on global state and the episode latent."""
+
     def __init__(self, args):
+        """Initialize the configured dimensions, networks, and component state.
+
+        MAVEN monotonic value mixer conditioned on global state and the episode latent.
+        """
         super(mavenMixer, self).__init__()
 
         self.args = args
@@ -24,12 +32,16 @@ class mavenMixer(nn.Module):
 
         # V(s) instead of a bias for the last layers
         self.V = nn.Sequential(
-            nn.Linear(self.state_dim, self.embed_dim),
-            nn.ReLU(),
-            nn.Linear(self.embed_dim, 1)
+            nn.Linear(self.state_dim, self.embed_dim), nn.ReLU(), nn.Linear(self.embed_dim, 1)
         )
 
     def forward(self, agent_qs, states, noise):
+        """Mix [batch, time, agents] action values into [batch, time, 1] joint values.
+
+        Hypernetwork weights are made nonnegative to preserve monotonic dependence on each
+        agent's value. State-dependent biases model context independent of the selected actions.
+        The episode latent additionally conditions the hypernetworks.
+        """
         bs = agent_qs.size(0)
         states = th.cat([states, noise], dim=-1)
         states = states.reshape(-1, self.state_dim)

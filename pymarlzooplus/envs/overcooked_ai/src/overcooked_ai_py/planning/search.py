@@ -1,3 +1,5 @@
+"""A* search, shortest-path graphs, and priority queues used by Overcooked motion planning."""
+
 import heapq
 import time
 
@@ -26,6 +28,7 @@ class SearchTree(object):
         max_iter_count=10e6,
         debug=False,
     ):
+        """Store the search root, goal/expansion/heuristic callbacks, and expansion limit."""
         self.debug = debug
         self.root = root
         self.is_goal = goal_fn
@@ -51,6 +54,8 @@ class SearchTree(object):
         )
         pq.push(root_node, self.estimated_total_cost(root_node))
         while not pq.isEmpty():
+            # Priorities combine path cost and the heuristic; a node also retains its
+            # parent so reaching a goal can reconstruct the action sequence.
             curr_node = pq.pop()
             iter_count += 1
 
@@ -65,9 +70,7 @@ class SearchTree(object):
 
             seen.add(curr_state)
             if iter_count > self.max_iter_count:
-                print(
-                    "Expanded more than the maximum number of allowed states"
-                )
+                print("Expanded more than the maximum number of allowed states")
                 raise TimeoutError("Too many states expanded expanded")
 
             if self.is_goal(curr_state):
@@ -101,9 +104,7 @@ class SearchTree(object):
         )
         print("State of last node expanded: ", curr_node.state)
         print("Successors for last node expanded: ", self.expand(curr_state))
-        raise TimeoutError(
-            "A* graph search was unable to find any goal state."
-        )
+        raise TimeoutError("A* graph search was unable to find any goal state.")
 
     def estimated_total_cost(self, node):
         """
@@ -130,6 +131,7 @@ class SearchNode(object):
     """
 
     def __init__(self, state, action, parent, action_cost, debug=False):
+        """Record the state, incoming action, parent, depth, and accumulated path cost."""
         assert state is not None
         self.state = state
         # Action that led to this state
@@ -146,6 +148,7 @@ class SearchNode(object):
             self.backwards_cost = 0
 
     def __lt__(self, other):
+        """Compare accumulated path costs when search nodes require ordering."""
         return self.backwards_cost < other.backwards_cost
 
     def get_path(self):
@@ -165,6 +168,8 @@ class SearchNode(object):
 
 
 class Graph(object):
+    """Sparse adjacency and all-pairs shortest-path wrapper with domain-node/index mappings."""
+
     def __init__(self, dense_adjacency_matrix, encoder, decoder, debug=False):
         """
         Each graph node is distinguishable by a key, encoded by the encoder into
@@ -175,23 +180,18 @@ class Graph(object):
             encoder: Dictionary mapping each graph node key to the adj mtx index it corresponds to
             decoder: Dictionary mapping each adj mtx index to a graph node key
         """
-        self.sparse_adjacency_matrix = scipy.sparse.csr_matrix(
-            dense_adjacency_matrix
-        )
+        self.sparse_adjacency_matrix = scipy.sparse.csr_matrix(dense_adjacency_matrix)
         self.distance_matrix = self.shortest_paths(dense_adjacency_matrix)
         self._encoder = encoder
         self._decoder = decoder
         start_time = time.time()
         if debug:
-            print(
-                "Computing shortest paths took {} seconds".format(
-                    time.time() - start_time
-                )
-            )
+            print("Computing shortest paths took {} seconds".format(time.time() - start_time))
         self._ccs = None
 
     @property
     def connected_components(self):
+        """Lazily compute and cache connected components as sets of domain nodes."""
         if self._ccs is not None:
             return self._ccs
         else:
@@ -204,9 +204,7 @@ class Graph(object):
         Uses scipy's implementation of shortest paths to compute a distance
         matrix between all elements of the graph
         """
-        csgraph = scipy.sparse.csgraph.csgraph_from_dense(
-            dense_adjacency_matrix
-        )
+        csgraph = scipy.sparse.csgraph.csgraph_from_dense(dense_adjacency_matrix)
         return scipy.sparse.csgraph.shortest_path(csgraph)
 
     def dist(self, node1, node2):
@@ -231,9 +229,7 @@ class Graph(object):
         """
         assert node_index is not None
         # NOTE: Assuming successor costs are non-zero
-        _, children_indices = self.sparse_adjacency_matrix.getrow(
-            node_index
-        ).nonzero()
+        _, children_indices = self.sparse_adjacency_matrix.getrow(node_index).nonzero()
         return children_indices
 
     def get_node_path(self, start_node, goal_node):
@@ -286,14 +282,11 @@ class Graph(object):
                 + "This could be caused by using another layout's planner on this layout"
             )
 
-        return [start_index] + self._get_node_index_path(
-            best_index, goal_index
-        )
+        return [start_index] + self._get_node_index_path(best_index, goal_index)
 
     def _get_connected_components(self):
-        num_ccs, cc_labels = scipy.sparse.csgraph.connected_components(
-            self.sparse_adjacency_matrix
-        )
+        """Compute sparse-graph component labels and map their indices back to domain nodes."""
+        num_ccs, cc_labels = scipy.sparse.csgraph.connected_components(self.sparse_adjacency_matrix)
         connected_components = [set() for _ in range(num_ccs)]
         for node_index, cc_index in enumerate(cc_labels):
             node = self._decoder[node_index]
@@ -301,21 +294,20 @@ class Graph(object):
         return connected_components
 
     def are_in_same_cc(self, node1, node2):
-        node1_cc_index = [
-            i for i, cc in enumerate(self.connected_components) if node1 in cc
-        ]
-        node2_cc_index = [
-            i for i, cc in enumerate(self.connected_components) if node2 in cc
-        ]
-        assert (
-            len(node1_cc_index) == len(node2_cc_index) == 1
-        ), "Node 1 cc: {} \t Node 2 cc: {}".format(
-            node1_cc_index, node2_cc_index
+        """Check that both nodes exist in exactly one component and compare their component
+        indices.
+        """
+        node1_cc_index = [i for i, cc in enumerate(self.connected_components) if node1 in cc]
+        node2_cc_index = [i for i, cc in enumerate(self.connected_components) if node2 in cc]
+        assert len(node1_cc_index) == len(node2_cc_index) == 1, (
+            "Node 1 cc: {} \t Node 2 cc: {}".format(node1_cc_index, node2_cc_index)
         )
         return node1_cc_index[0] == node2_cc_index[0]
 
 
 class NotConnectedError(Exception):
+    """Raised when no motion path connects the requested graph nodes."""
+
     pass
 
 
@@ -332,14 +324,18 @@ class PriorityQueue:
     different priorities."""
 
     def __init__(self):
+        """Initialize an empty heap of (priority, item) entries."""
         self.heap = []
 
     def push(self, item, priority):
+        """Insert an item with its search priority into the heap."""
         heapq.heappush(self.heap, (priority, item))
 
     def pop(self):
+        """Remove and return the lowest-priority item."""
         (priority, item) = heapq.heappop(self.heap)
         return item
 
     def isEmpty(self):
+        """Return whether the priority heap contains no entries."""
         return len(self.heap) == 0

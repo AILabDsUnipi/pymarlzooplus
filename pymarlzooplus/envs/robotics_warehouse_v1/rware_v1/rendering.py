@@ -1,6 +1,10 @@
-"""
-2D rendering of the Robotic's Warehouse
+"""2D rendering of the Robotic's Warehouse
 environment using pyglet
+
+Rendering primitives for the bundled robotic warehouse environment.
+
+Simulation code owns world state; the viewer only converts that state to display geometry and
+optional RGB frames.
 """
 
 import os
@@ -77,14 +81,15 @@ def get_display(spec):
         return pyglet.canvas.Display(spec)
     else:
         raise error.Error(
-            "Invalid display specification: {}. (Must be a string like :0 or None.)".format(
-                spec
-            )
+            "Invalid display specification: {}. (Must be a string like :0 or None.)".format(spec)
         )
 
 
 class Viewer(object):
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+
     def __init__(self, world_size):
+        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
         display = get_display(None)
         self.rows, self.cols = world_size
 
@@ -93,9 +98,7 @@ class Viewer(object):
 
         self.width = 1 + self.cols * (self.grid_size + 1)
         self.height = 2 + self.rows * (self.grid_size + 1)
-        self.window = pyglet.window.Window(
-            width=self.width, height=self.height, display=display
-        )
+        self.window = pyglet.window.Window(width=self.width, height=self.height, display=display)
         self.window.on_close = self.window_closed_by_user
         self.isopen = True
 
@@ -103,13 +106,19 @@ class Viewer(object):
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
 
     def close(self):
+        """Close the viewer window and release its rendering resources."""
         self.window.close()
 
     def window_closed_by_user(self):
+        """Handle the window-close event and update the viewer's open state."""
         self.isopen = False
         exit()
 
     def render(self, env, return_rgb_array=False):
+        """Draw the current frame and process window events.
+
+        When return_rgb_array is true, read RGB pixels before swapping buffers.
+        """
         glClearColor(*_BACKGROUND_COLOR, 0)
         self.window.clear()
         self.window.switch_to()
@@ -125,11 +134,14 @@ class Viewer(object):
             image_data = buffer.get_image_data()
             arr = np.frombuffer(image_data.get_data(), dtype=np.uint8)
             arr = arr.reshape(buffer.height, buffer.width, 4)
+            # OpenGL reads from the bottom row upward; NumPy image consumers expect
+            # the top row first. Drop alpha after restoring that orientation.
             arr = arr[::-1, :, 0:3]
         self.window.flip()
         return arr if return_rgb_array else self.isopen
 
     def _draw_grid(self):
+        """Draw the environment's cell boundaries using the configured world-to-pixel scale."""
         batch = pyglet.graphics.Batch()
         # HORIZONTAL LINES
         for r in range(self.rows + 1):
@@ -169,14 +181,13 @@ class Viewer(object):
         batch.draw()
 
     def _draw_shelfs(self, env):
+        """Draw warehouse shelves and distinguish currently requested shelves."""
         batch = pyglet.graphics.Batch()
 
         for shelf in env.shelfs:
             x, y = shelf.x, shelf.y
             y = self.rows - y - 1  # pyglet rendering is reversed
-            shelf_color = (
-                _SHELF_REQ_COLOR if shelf in env.request_queue else _SHELF_COLOR
-            )
+            shelf_color = _SHELF_REQ_COLOR if shelf in env.request_queue else _SHELF_COLOR
 
             batch.add(
                 4,
@@ -200,6 +211,7 @@ class Viewer(object):
         batch.draw()
 
     def _draw_goals(self, env):
+        """Draw warehouse delivery-goal cells."""
         batch = pyglet.graphics.Batch()
 
         # draw goal boxes
@@ -247,6 +259,7 @@ class Viewer(object):
             label.draw()
 
     def _draw_agents(self, env):
+        """Draw warehouse agents with their current positions and orientations."""
         agents = []
         batch = pyglet.graphics.Batch()
 
@@ -255,7 +268,6 @@ class Viewer(object):
         resolution = 6
 
         for agent in env.agents:
-
             col, row = agent.x, agent.y
             row = self.rows - row - 1  # pyglet rendering is reversed
 
@@ -263,18 +275,8 @@ class Viewer(object):
             verts = []
             for i in range(resolution):
                 angle = 2 * math.pi * i / resolution
-                x = (
-                    radius * math.cos(angle)
-                    + (self.grid_size + 1) * col
-                    + self.grid_size // 2
-                    + 1
-                )
-                y = (
-                    radius * math.sin(angle)
-                    + (self.grid_size + 1) * row
-                    + self.grid_size // 2
-                    + 1
-                )
+                x = radius * math.cos(angle) + (self.grid_size + 1) * col + self.grid_size // 2 + 1
+                y = radius * math.sin(angle) + (self.grid_size + 1) * row + self.grid_size // 2 + 1
                 verts += [x, y]
             circle = pyglet.graphics.vertex_list(resolution, ("v2f", verts))
 
@@ -294,30 +296,18 @@ class Viewer(object):
                 (
                     "v2f",
                     (
-                        (self.grid_size + 1) * col
-                        + self.grid_size // 2
-                        + 1,  # CENTER X
-                        (self.grid_size + 1) * row
-                        + self.grid_size // 2
-                        + 1,  # CENTER Y
+                        (self.grid_size + 1) * col + self.grid_size // 2 + 1,  # CENTER X
+                        (self.grid_size + 1) * row + self.grid_size // 2 + 1,  # CENTER Y
                         (self.grid_size + 1) * col
                         + self.grid_size // 2
                         + 1
-                        + (
-                            radius if agent.dir.value == Direction.RIGHT.value else 0
-                        )  # DIR X
-                        + (
-                            -radius if agent.dir.value == Direction.LEFT.value else 0
-                        ),  # DIR X
+                        + (radius if agent.dir.value == Direction.RIGHT.value else 0)  # DIR X
+                        + (-radius if agent.dir.value == Direction.LEFT.value else 0),  # DIR X
                         (self.grid_size + 1) * row
                         + self.grid_size // 2
                         + 1
-                        + (
-                            radius if agent.dir.value == Direction.UP.value else 0
-                        )  # DIR Y
-                        + (
-                            -radius if agent.dir.value == Direction.DOWN.value else 0
-                        ),  # DIR Y
+                        + (radius if agent.dir.value == Direction.UP.value else 0)  # DIR Y
+                        + (-radius if agent.dir.value == Direction.DOWN.value else 0),  # DIR Y
                     ),
                 ),
                 ("c3B", (*_AGENT_DIR_COLOR, *_AGENT_DIR_COLOR)),
@@ -325,6 +315,7 @@ class Viewer(object):
         batch.draw()
 
     def _draw_badge(self, row, col, index):
+        """Draw a text badge at the selected grid cell."""
         resolution = 6
         radius = self.grid_size / 5
 

@@ -1,3 +1,5 @@
+"""Joint optimization of MAGIC communication policies and their value baseline."""
+
 import torch as th
 from torch.optim import RMSprop
 
@@ -7,9 +9,14 @@ from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 
 
 class magicLearner:
-    """Original-style MAGIC actor-critic loss adapted to EpisodeBatch data."""
+    """Joint optimization of MAGIC communication policies and their value baseline."""
 
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -37,11 +44,19 @@ class magicLearner:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+        """Optimize the communication policy and critic using discounted returns and entropy
+        regularization.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+        """
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
 
         if self.args.standardise_rewards:
@@ -51,7 +66,9 @@ class magicLearner:
         # No experiences to train on in this minibatch
         if mask.sum() == 0:
             self.logger.log_stat("Mask_Sum_Zero", 1, t_env)
-            self.logger.console_logger.error("magicLearner: mask.sum() == 0 at t_env {}".format(t_env))
+            self.logger.console_logger.error(
+                "magicLearner: mask.sum() == 0 at t_env {}".format(t_env)
+            )
             return
 
         self.mac.init_hidden(batch.batch_size)
@@ -101,13 +118,26 @@ class magicLearner:
             self.logger.log_stat("value_loss", value_loss.item(), t_env)
             self.logger.log_stat("entropy", entropy_loss.item(), t_env)
             self.logger.log_stat("agent_grad_norm", grad_norm.item(), t_env)
-            self.logger.log_stat("advantage_mean", (advantages * agent_mask).sum().item() / active.item(), t_env)
-            self.logger.log_stat("value_mean", (values * agent_mask).sum().item() / active.item(), t_env)
-            self.logger.log_stat("magic_target_return_mean", (returns * agent_mask).sum().item() / active.item(), t_env)
-            self.logger.log_stat("pi_max", (pi.max(dim=-1)[0] * agent_mask).sum().item() / active.item(), t_env)
+            self.logger.log_stat(
+                "advantage_mean", (advantages * agent_mask).sum().item() / active.item(), t_env
+            )
+            self.logger.log_stat(
+                "value_mean", (values * agent_mask).sum().item() / active.item(), t_env
+            )
+            self.logger.log_stat(
+                "magic_target_return_mean",
+                (returns * agent_mask).sum().item() / active.item(),
+                t_env,
+            )
+            self.logger.log_stat(
+                "pi_max", (pi.max(dim=-1)[0] * agent_mask).sum().item() / active.item(), t_env
+            )
             self.log_stats_t = t_env
 
     def _build_returns(self, rewards, terminated):
+        """Accumulate discounted rewards backward, cutting continuation after true terminal
+        transitions.
+        """
         batch_size, episode_len, _ = rewards.shape
         rewards = rewards.expand(batch_size, episode_len, self.n_agents)
         not_done = (1 - terminated).expand(batch_size, episode_len, self.n_agents)
@@ -121,15 +151,22 @@ class magicLearner:
         return returns
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.cuda()
         self.critic.cuda()
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         th.save(self.critic.state_dict(), "{}/critic.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
-        self.critic.load_state_dict(th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage))
-        self.optimiser.load_state_dict(th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage))
+        self.critic.load_state_dict(
+            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
+        )
+        self.optimiser.load_state_dict(
+            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
+        )

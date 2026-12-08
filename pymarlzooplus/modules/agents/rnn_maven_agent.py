@@ -1,5 +1,7 @@
 # Code based on: https://github.com/AnujMahajanOxf/MAVEN/blob/master/maven_code/src/modules/agents/noise_rnn_agent.py
 
+"""MAVEN recurrent agent whose action-value head is generated from latent noise and agent identity."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -8,7 +10,16 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class mavenRnnAgent(nn.Module):
+    """MAVEN recurrent agent whose action-value head is generated from latent noise and agent
+    identity.
+    """
+
     def __init__(self, input_shape, args):
+        """Construct the layers and configuration for this network.
+
+        MAVEN recurrent agent whose action-value head is generated from latent noise and agent
+        identity.
+        """
         super(mavenRnnAgent, self).__init__()
         self.args = args
 
@@ -23,13 +34,21 @@ class mavenRnnAgent(nn.Module):
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
         self.rnn = nn.GRUCell(args.hidden_dim, args.hidden_dim)
-        self.hyper_noise_fc1 = nn.Linear(args.num_latent_skills + args.n_agents, args.hidden_dim * args.n_actions)
+        self.hyper_noise_fc1 = nn.Linear(
+            args.num_latent_skills + args.n_agents, args.hidden_dim * args.n_actions
+        )
 
     def init_hidden(self):
+        """Return zero recurrent state on the same device and dtype as the network parameters."""
         # make hidden states on the same device as the model
         return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
 
     def forward(self, inputs, hidden_state, noise):
+        """Return latent-conditioned action values and the next GRU state.
+
+        Repeat each episode's noise for its agents, concatenate agent IDs, and generate the
+        linear action head through a hypernetwork.
+        """
         agent_ids = th.eye(self.args.n_agents, device=inputs.device).repeat(noise.shape[0], 1)
         noise_repeated = noise.repeat(1, self.args.n_agents).reshape(agent_ids.shape[0], -1)
 
@@ -39,6 +58,8 @@ class mavenRnnAgent(nn.Module):
 
         noise_input = th.cat([noise_repeated, agent_ids], dim=-1)
 
+        # A fixed episode latent changes the action-value mapping while the GRU
+        # continues to summarize the agent's observation history.
         W = self.hyper_noise_fc1(noise_input).reshape(-1, self.args.n_actions, self.args.hidden_dim)
         wq = th.bmm(W, h.unsqueeze(2))
 

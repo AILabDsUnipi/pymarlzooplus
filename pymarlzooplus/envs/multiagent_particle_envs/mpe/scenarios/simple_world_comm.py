@@ -1,10 +1,21 @@
+"""Predator/prey pursuit with leader communication, food, and visibility-limiting forests.
+
+Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
+particle-world environment.
+"""
+
 import numpy as np
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
 
 
 class Scenario(BaseScenario):
+    """Predator/prey pursuit with leader communication, food, and visibility-limiting forests."""
+
     def make_world(self):
+        """Construct this scenario's agents, landmarks, communication dimensions, and physical
+        settings, then reset it.
+        """
         world = World()
         # set any world properties first
         world.dim_c = 4
@@ -17,7 +28,7 @@ class Scenario(BaseScenario):
         # add agents
         world.agents = [Agent() for i in range(num_agents)]
         for i, agent in enumerate(world.agents):
-            agent.name = 'agent %d' % i
+            agent.name = "agent %d" % i
             agent.collide = True
             agent.leader = True if i == 0 else False
             agent.silent = True if i > 0 else False
@@ -28,21 +39,21 @@ class Scenario(BaseScenario):
         # add landmarks
         world.landmarks = [Landmark() for i in range(num_landmarks)]
         for i, landmark in enumerate(world.landmarks):
-            landmark.name = 'landmark %d' % i
+            landmark.name = "landmark %d" % i
             landmark.collide = True
             landmark.movable = False
             landmark.size = 0.2
             landmark.boundary = False
         world.food = [Landmark() for i in range(num_food)]
         for i, landmark in enumerate(world.food):
-            landmark.name = 'food %d' % i
+            landmark.name = "food %d" % i
             landmark.collide = False
             landmark.movable = False
             landmark.size = 0.03
             landmark.boundary = False
         world.forests = [Landmark() for i in range(num_forests)]
         for i, landmark in enumerate(world.forests):
-            landmark.name = 'forest %d' % i
+            landmark.name = "forest %d" % i
             landmark.collide = False
             landmark.movable = False
             landmark.size = 0.3
@@ -55,6 +66,7 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def set_boundaries(world):
+        """Construct the ring of static boundary landmarks surrounding the play region."""
         boundary_list = []
         landmark_size = 1
         edge = 1 + landmark_size
@@ -72,7 +84,7 @@ class Scenario(BaseScenario):
                 boundary_list.append(l)
 
         for i, l in enumerate(boundary_list):
-            l.name = 'boundary %d' % i
+            l.name = "boundary %d" % i
             l.collide = True
             l.movable = False
             l.boundary = True
@@ -83,9 +95,16 @@ class Scenario(BaseScenario):
         return boundary_list
 
     def reset_world(self, world):
+        """Initialize episode positions, velocities, communications, colors, and role-specific
+        goals for this scenario.
+        """
         # random properties for agents
         for i, agent in enumerate(world.agents):
-            agent.color = np.array([0.45, 0.95, 0.45]) if not agent.adversary else np.array([0.95, 0.45, 0.45])
+            agent.color = (
+                np.array([0.45, 0.95, 0.45])
+                if not agent.adversary
+                else np.array([0.95, 0.45, 0.45])
+            )
             agent.color -= np.array([0.3, 0.3, 0.3]) if agent.leader else np.array([0, 0, 0])
             # random properties for landmarks
         for i, landmark in enumerate(world.landmarks):
@@ -110,6 +129,7 @@ class Scenario(BaseScenario):
             landmark.state.p_vel = np.zeros(world.dim_p)
 
     def benchmark_data(self, agent, world):
+        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
         if agent.adversary:
             collisions = 0
             for a in self.good_agents(world):
@@ -121,6 +141,7 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def is_collision(agent1, agent2):
+        """Return whether the entities' center distance is smaller than the sum of their radii."""
         delta_pos = agent1.state.p_pos - agent2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
         dist_min = agent1.size + agent2.size
@@ -129,26 +150,40 @@ class Scenario(BaseScenario):
     # return all agents that are not adversaries
     @staticmethod
     def good_agents(world):
+        """Return the non-adversarial agents in world order."""
         return [agent for agent in world.agents if not agent.adversary]
 
     # return all adversarial agents
     @staticmethod
     def adversaries(world):
+        """Return the adversarial agents in world order."""
         return [agent for agent in world.agents if agent.adversary]
 
     def reward(self, agent, world):
+        """Dispatch to prey food/survival or predator pursuit/capture rewards."""
         # Agents are rewarded based on minimum agent distance to each landmark
-        main_reward = self.adversary_reward(agent, world) if agent.adversary else self.agent_reward(agent, world)
+        main_reward = (
+            self.adversary_reward(agent, world)
+            if agent.adversary
+            else self.agent_reward(agent, world)
+        )
         return main_reward
 
     @staticmethod
     def outside_boundary(agent):
-        if agent.state.p_pos[0] > 1 or agent.state.p_pos[0] < -1 or agent.state.p_pos[1] > 1 or agent.state.p_pos[1] < -1:
+        """Return whether either agent coordinate lies outside [-1, 1]."""
+        if (
+            agent.state.p_pos[0] > 1
+            or agent.state.p_pos[0] < -1
+            or agent.state.p_pos[1] > 1
+            or agent.state.p_pos[1] < -1
+        ):
             return True
         else:
             return False
 
     def agent_reward(self, agent, world):
+        """Combine prey collision/boundary penalties with food-contact and distance terms."""
         # Agents are rewarded based on minimum agent distance to each landmark
         rew = 0
         shape = False
@@ -162,6 +197,7 @@ class Scenario(BaseScenario):
                     rew -= 5
 
         def bound(x):
+            """Compute the increasing boundary penalty from an absolute coordinate magnitude."""
             if x < 0.9:
                 return 0
             if x < 1.0:
@@ -175,18 +211,26 @@ class Scenario(BaseScenario):
         for food in world.food:
             if self.is_collision(agent, food):
                 rew += 2
-        rew += 0.05 * min([np.sqrt(np.sum(np.square(food.state.p_pos - agent.state.p_pos))) for food in world.food])
+        rew += 0.05 * min(
+            [
+                np.sqrt(np.sum(np.square(food.state.p_pos - agent.state.p_pos)))
+                for food in world.food
+            ]
+        )
 
         return rew
 
     def adversary_reward(self, agent, world):
+        """Combine nearest-prey distance shaping with predator/prey capture rewards."""
         # Agents are rewarded based on minimum agent distance to each landmark
         rew = 0
         shape = True
         agents = self.good_agents(world)
         adversaries = self.adversaries(world)
         if shape:
-            rew -= 0.1 * min([np.sqrt(np.sum(np.square(a.state.p_pos - agent.state.p_pos))) for a in agents])
+            rew -= 0.1 * min(
+                [np.sqrt(np.sum(np.square(a.state.p_pos - agent.state.p_pos))) for a in agents]
+            )
         if agent.collide:
             for ag in agents:
                 for adv in adversaries:
@@ -196,6 +240,9 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def observation2(agent, world):
+        """Build the alternative unmasked relative-entity observation without forest visibility
+        filtering.
+        """
         # get positions of all entities in this agent's reference frame
         entity_pos = []
         for entity in world.landmarks:
@@ -211,14 +258,20 @@ class Scenario(BaseScenario):
         other_pos = []
         other_vel = []
         for other in world.agents:
-            if other is agent: continue
+            if other is agent:
+                continue
             comm.append(other.state.c)
             other_pos.append(other.state.p_pos - agent.state.p_pos)
             if not other.adversary:
                 other_vel.append(other.state.p_vel)
-        return np.concatenate([agent.state.p_vel] + [agent.state.p_pos] + entity_pos + other_pos + other_vel)
+        return np.concatenate(
+            [agent.state.p_vel] + [agent.state.p_pos] + entity_pos + other_pos + other_vel
+        )
 
     def observation(self, agent, world):
+        """Assemble role-specific observations, masking agents hidden by forest visibility and
+        including applicable leader communication.
+        """
         # get positions of all entities in this agent's reference frame
         entity_pos = []
         for entity in world.landmarks:
@@ -230,7 +283,7 @@ class Scenario(BaseScenario):
         inf2 = False
         if self.is_collision(agent, world.forests[0]):
             in_forest[0] = np.array([1])
-            inf1= True
+            inf1 = True
         if self.is_collision(agent, world.forests[1]):
             in_forest[1] = np.array([1])
             inf2 = True
@@ -244,15 +297,16 @@ class Scenario(BaseScenario):
         other_pos = []
         other_vel = []
         for other in world.agents:
-            if other is agent: continue
+            if other is agent:
+                continue
             comm.append(other.state.c)
             oth_f1 = self.is_collision(other, world.forests[0])
             oth_f2 = self.is_collision(other, world.forests[1])
             if (
-                    (inf1 and oth_f1) or
-                    (inf2 and oth_f2) or
-                    (not inf1 and not oth_f1 and not inf2 and not oth_f2)
-                    or agent.leader
+                (inf1 and oth_f1)
+                or (inf2 and oth_f2)
+                or (not inf1 and not oth_f1 and not inf2 and not oth_f2)
+                or agent.leader
             ):  # without forest vis
                 other_pos.append(other.state.p_pos - agent.state.p_pos)
                 if not other.adversary:
@@ -283,32 +337,30 @@ class Scenario(BaseScenario):
 
         if agent.adversary and not agent.leader:
             return np.concatenate(
-                [agent.state.p_vel] +
-                [agent.state.p_pos] +
-                entity_pos +
-                other_pos +
-                other_vel +
-                in_forest +
-                comm
+                [agent.state.p_vel]
+                + [agent.state.p_pos]
+                + entity_pos
+                + other_pos
+                + other_vel
+                + in_forest
+                + comm
             )
         if agent.leader:
             return np.concatenate(
-                [agent.state.p_vel] +
-                [agent.state.p_pos] +
-                entity_pos +
-                other_pos +
-                other_vel +
-                in_forest +
-                comm
+                [agent.state.p_vel]
+                + [agent.state.p_pos]
+                + entity_pos
+                + other_pos
+                + other_vel
+                + in_forest
+                + comm
             )
         else:
             return np.concatenate(
-                [agent.state.p_vel] +
-                [agent.state.p_pos] +
-                entity_pos +
-                other_pos +
-                in_forest +
-                other_vel
+                [agent.state.p_vel]
+                + [agent.state.p_pos]
+                + entity_pos
+                + other_pos
+                + in_forest
+                + other_vel
             )
-
-

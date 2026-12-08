@@ -1,5 +1,9 @@
-"""
-2D rendering of the level-based foraging domain
+"""2D rendering of the level-based foraging domain
+
+Rendering primitives for the bundled Level-Based Foraging v2 environment.
+
+Simulation code owns world state; the viewer only converts that state to display geometry and
+optional RGB frames.
 """
 
 import os
@@ -63,14 +67,15 @@ def get_display(spec):
         return pyglet.canvas.Display(spec)
     else:
         raise error.Error(
-            "Invalid display specification: {}. (Must be a string like :0 or None.)".format(
-                spec
-            )
+            "Invalid display specification: {}. (Must be a string like :0 or None.)".format(spec)
         )
 
 
 class Viewer(object):
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+
     def __init__(self, world_size):
+        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
         display = get_display(None)
         self.rows, self.cols = world_size
 
@@ -79,9 +84,7 @@ class Viewer(object):
 
         self.width = 1 + self.cols * (self.grid_size + 1)
         self.height = 1 + self.rows * (self.grid_size + 1)
-        self.window = pyglet.window.Window(
-            width=self.width, height=self.height, display=display
-        )
+        self.window = pyglet.window.Window(width=self.width, height=self.height, display=display)
         self.window.on_close = self.window_closed_by_user
         self.isopen = True
 
@@ -97,13 +100,16 @@ class Viewer(object):
         self.img_agent = pyglet.resource.image("agent.png")
 
     def close(self):
+        """Close the viewer window and release its rendering resources."""
         self.window.close()
 
     def window_closed_by_user(self):
+        """Handle the window-close event and update the viewer's open state."""
         self.isopen = False
         exit()
 
     def set_bounds(self, left, right, bottom, top):
+        """Map the supplied world-coordinate rectangle onto the viewer's pixel dimensions."""
         assert right > left and top > bottom
         scalex = self.width / (right - left)
         scaley = self.height / (top - bottom)
@@ -112,6 +118,10 @@ class Viewer(object):
         )
 
     def render(self, env, return_rgb_array=False):
+        """Draw the current frame and process window events.
+
+        When return_rgb_array is true, read RGB pixels before swapping buffers.
+        """
         glClearColor(*_WHITE, 0)
         self.window.clear()
         self.window.switch_to()
@@ -126,11 +136,14 @@ class Viewer(object):
             image_data = buffer.get_image_data()
             arr = np.frombuffer(image_data.get_data(), dtype=np.uint8)
             arr = arr.reshape(buffer.height, buffer.width, 4)
+            # OpenGL reads from the bottom row upward; NumPy image consumers expect
+            # the top row first. Drop alpha after restoring that orientation.
             arr = arr[::-1, :, 0:3]
         self.window.flip()
         return arr if return_rgb_array else self.isopen
 
     def _draw_grid(self):
+        """Draw the environment's cell boundaries using the configured world-to-pixel scale."""
         batch = pyglet.graphics.Batch()
         # vertical lines
         for r in range(self.rows + 1):
@@ -141,10 +154,10 @@ class Viewer(object):
                 (
                     "v2f",
                     (
-                        0, # LEFT X
-                        (self.grid_size + 1) * r + 1, # Y
-                        (self.grid_size + 1) * self.cols, # RIGHT X
-                        (self.grid_size + 1) * r + 1, # Y
+                        0,  # LEFT X
+                        (self.grid_size + 1) * r + 1,  # Y
+                        (self.grid_size + 1) * self.cols,  # RIGHT X
+                        (self.grid_size + 1) * r + 1,  # Y
                     ),
                 ),
                 ("c3B", (*_BLACK, *_BLACK)),
@@ -159,10 +172,10 @@ class Viewer(object):
                 (
                     "v2f",
                     (
-                        (self.grid_size + 1) * c + 1, # X
-                        0, # BOTTOM Y
-                        (self.grid_size + 1) * c + 1, # X
-                        (self.grid_size + 1) * self.rows, # TOP X
+                        (self.grid_size + 1) * c + 1,  # X
+                        0,  # BOTTOM Y
+                        (self.grid_size + 1) * c + 1,  # X
+                        (self.grid_size + 1) * self.rows,  # TOP X
                     ),
                 ),
                 ("c3B", (*_BLACK, *_BLACK)),
@@ -170,6 +183,7 @@ class Viewer(object):
         batch.draw()
 
     def _draw_food(self, env):
+        """Draw food locations and their level badges from the current foraging state."""
         idxes = list(zip(*env.field.nonzero()))
         apples = []
         batch = pyglet.graphics.Batch()
@@ -192,6 +206,7 @@ class Viewer(object):
             self._draw_badge(row, col, env.field[row, col])
 
     def _draw_players(self, env):
+        """Draw each player at its current grid position."""
         players = []
         batch = pyglet.graphics.Batch()
 
@@ -212,6 +227,7 @@ class Viewer(object):
             self._draw_badge(*p.position, p.level)
 
     def _draw_badge(self, row, col, level):
+        """Draw a text badge at the selected grid cell."""
         resolution = 6
         radius = self.grid_size / 5
 

@@ -1,4 +1,10 @@
 # code adapted from https://github.com/wendelinboehmer/dcg
+"""Shared observation encoder, optional recurrent core, and per-action output head.
+
+Controllers flatten batch and agent axes before calling this network. Outputs are Q-values or
+policy logits according to the learner using them.
+"""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,7 +13,17 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class rnnAgent(nn.Module):
+    """Shared observation encoder, optional recurrent core, and per-action output head.
+
+    Controllers flatten batch and agent axes before calling this network. Outputs are Q-values
+    or policy logits according to the learner using them.
+    """
+
     def __init__(self, input_shape, args):
+        """Construct the layers and configuration for this network.
+
+        Shared observation encoder, optional recurrent core, and per-action output head.
+        """
         super(rnnAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
@@ -29,10 +45,17 @@ class rnnAgent(nn.Module):
         self.fc2 = nn.Linear(args.hidden_dim, args.n_actions)
 
     def init_hidden(self):
+        """Return zero recurrent state on the same device and dtype as the network parameters."""
         # make hidden states on the same device as the model
         return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
 
     def forward(self, inputs, hidden_state):
+        """Encode inputs and return (action outputs, next hidden state).
+
+        Vector inputs have shape [batch * agents, features]. Image inputs are a pair containing
+        images and auxiliary vectors; CNN features are concatenated before the recurrent or
+        feed-forward core.
+        """
 
         if self.is_image is True:
             inputs[0] = self.cnn(inputs[0])

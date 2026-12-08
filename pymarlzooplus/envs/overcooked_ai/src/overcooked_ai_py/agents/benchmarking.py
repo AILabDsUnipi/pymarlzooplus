@@ -1,3 +1,5 @@
+"""Evaluate Overcooked agent pairs and validate, transform, and persist their trajectories."""
+
 import copy
 
 import numpy as np
@@ -7,15 +9,21 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import (
     GreedyHumanModel,
     RandomAgent,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.layout_generator import LayoutGenerator
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.layout_generator import (
+    LayoutGenerator,
+)
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import OvercookedEnv
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     Action,
     OvercookedGridworld,
     OvercookedState,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_trajectory import DEFAULT_TRAJ_KEYS
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners import NO_COUNTERS_PARAMS
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_trajectory import (
+    DEFAULT_TRAJ_KEYS,
+)
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners import (
+    NO_COUNTERS_PARAMS,
+)
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
     cumulative_rewards_from_rew_list,
     is_iterable,
@@ -54,9 +62,7 @@ class AgentEvaluator(object):
         mlam_params (dict): the parameters for mlam, the MediumLevelActionManager
         debug (bool): whether to display debugging information on init
         """
-        assert callable(
-            mdp_fn
-        ), "mdp generating function must be a callable function"
+        assert callable(mdp_fn), "mdp generating function must be a callable function"
         env_params["mlam_params"] = mlam_params
         self.mdp_fn = mdp_fn
         self.env = OvercookedEnv(self.mdp_fn, **env_params)
@@ -80,18 +86,14 @@ class AgentEvaluator(object):
 
         Infinitely generate mdp using the naive mdp_fn
         """
-        assert (
-            outer_shape is not None
-        ), "outer_shape needs to be defined for variable mdp"
-        assert "num_mdp" in env_params and np.isinf(
-            env_params["num_mdp"]
-        ), "num_mdp needs to be specified and infinite"
+        assert outer_shape is not None, "outer_shape needs to be defined for variable mdp"
+        assert "num_mdp" in env_params and np.isinf(env_params["num_mdp"]), (
+            "num_mdp needs to be specified and infinite"
+        )
         mdp_fn_naive = LayoutGenerator.mdp_gen_fn_from_dict(
             mdp_params, outer_shape, mdp_params_schedule_fn
         )
-        return AgentEvaluator(
-            env_params, mdp_fn_naive, force_compute, mlam_params, debug
-        )
+        return AgentEvaluator(env_params, mdp_fn_naive, force_compute, mlam_params, debug)
 
     @staticmethod
     def from_mdp_params_finite(
@@ -112,20 +114,16 @@ class AgentEvaluator(object):
         Generate a finite list of mdp (mdp_lst) using the naive mdp_fn, and then use the from_mdp_lst to generate
         the AgentEvaluator
         """
-        assert (
-            outer_shape is not None
-        ), "outer_shape needs to be defined for variable mdp"
-        assert "num_mdp" in env_params and not np.isinf(
-            env_params["num_mdp"]
-        ), "num_mdp needs to be specified and finite"
+        assert outer_shape is not None, "outer_shape needs to be defined for variable mdp"
+        assert "num_mdp" in env_params and not np.isinf(env_params["num_mdp"]), (
+            "num_mdp needs to be specified and finite"
+        )
         mdp_fn_naive = LayoutGenerator.mdp_gen_fn_from_dict(
             mdp_params, outer_shape, mdp_params_schedule_fn
         )
         # finite mdp, random choice
         num_mdp = env_params["num_mdp"]
-        assert (
-            type(num_mdp) == int and num_mdp > 0
-        ), "invalid number of mdp: " + str(num_mdp)
+        assert type(num_mdp) == int and num_mdp > 0, "invalid number of mdp: " + str(num_mdp)
         mdp_lst = [mdp_fn_naive() for _ in range(num_mdp)]
         return AgentEvaluator.from_mdp_lst(
             mdp_lst=mdp_lst,
@@ -147,13 +145,9 @@ class AgentEvaluator(object):
         mdp (OvercookedGridworld): the mdp that we want the AgentEvaluator to always generate
         Information for the rest of params please refer to the __init__ method above
         """
-        assert (
-            type(mdp) == OvercookedGridworld
-        ), "mdp must be a OvercookedGridworld object"
+        assert type(mdp) == OvercookedGridworld, "mdp must be a OvercookedGridworld object"
         mdp_fn = lambda _ignored: mdp
-        return AgentEvaluator(
-            env_params, mdp_fn, force_compute, mlam_params, debug
-        )
+        return AgentEvaluator(env_params, mdp_fn, force_compute, mlam_params, debug)
 
     @staticmethod
     def from_layout_name(
@@ -169,9 +163,7 @@ class AgentEvaluator(object):
         """
         assert type(mdp_params) is dict and "layout_name" in mdp_params
         mdp = OvercookedGridworld.from_layout_name(**mdp_params)
-        return AgentEvaluator.from_mdp(
-            mdp, env_params, force_compute, mlam_params, debug
-        )
+        return AgentEvaluator.from_mdp(mdp, env_params, force_compute, mlam_params, debug)
 
     @staticmethod
     def from_mdp_lst(
@@ -188,21 +180,18 @@ class AgentEvaluator(object):
         Information for the rest of params please refer to the __init__ method above
         """
         assert is_iterable(mdp_lst), "mdp_lst must be a list"
-        assert all(
-            [type(mdp) == OvercookedGridworld for mdp in mdp_lst]
-        ), "some mdps are not OvercookedGridworld objects"
+        assert all([type(mdp) == OvercookedGridworld for mdp in mdp_lst]), (
+            "some mdps are not OvercookedGridworld objects"
+        )
 
         if sampling_freq is None:
             sampling_freq = np.ones(len(mdp_lst)) / len(mdp_lst)
 
         mdp_fn = lambda _ignored: np.random.choice(mdp_lst, p=sampling_freq)
-        return AgentEvaluator(
-            env_params, mdp_fn, force_compute, mlam_params, debug
-        )
+        return AgentEvaluator(env_params, mdp_fn, force_compute, mlam_params, debug)
 
-    def evaluate_random_pair(
-        self, num_games=1, all_actions=True, display=False, native_eval=False
-    ):
+    def evaluate_random_pair(self, num_games=1, all_actions=True, display=False, native_eval=False):
+        """Create two random agents and evaluate them using the standard agent-pair rollout path."""
         agent_pair = AgentPair(
             RandomAgent(all_actions=all_actions),
             RandomAgent(all_actions=all_actions),
@@ -214,9 +203,10 @@ class AgentEvaluator(object):
             native_eval=native_eval,
         )
 
-    def evaluate_human_model_pair(
-        self, num_games=1, display=False, native_eval=False
-    ):
+    def evaluate_human_model_pair(self, num_games=1, display=False, native_eval=False):
+        """Create two greedy human-model agents sharing the environment planner and evaluate their
+        rollouts.
+        """
         a0 = GreedyHumanModel(self.env.mlam)
         a1 = GreedyHumanModel(self.env.mlam)
         agent_pair = AgentPair(a0, a1)
@@ -241,6 +231,12 @@ class AgentEvaluator(object):
         info=True,
         native_eval=False,
     ):
+        """Collect trajectories for an agent pair with optional horizon, start-state, display, and
+        metadata overrides.
+
+        Native evaluation reuses the current environment; otherwise a horizon-configured
+        environment is constructed for evaluation.
+        """
         # this index has to be 0 because the Agent_Evaluator only has 1 env initiated
         # if you would like to evaluate on a different env using rllib, please modifiy
         # rllib/ -> rllib.py -> get_rllib_eval_function -> _evaluate
@@ -261,13 +257,9 @@ class AgentEvaluator(object):
             )
         else:
             horizon_env = self.env.copy()
-            horizon_env.horizon = (
-                self.env.horizon if game_length is None else game_length
-            )
+            horizon_env.horizon = self.env.horizon if game_length is None else game_length
             horizon_env.start_state_fn = (
-                self.env.start_state_fn
-                if start_state_fn is None
-                else start_state_fn
+                self.env.start_state_fn if start_state_fn is None else start_state_fn
             )
             horizon_env.reset()
             return horizon_env.get_rollouts(
@@ -336,16 +328,18 @@ class AgentEvaluator(object):
 
     @staticmethod
     def _check_standard_traj_keys(traj_keys_set):
+        """Assert that a trajectory dictionary has exactly the canonical field names."""
         default_traj_keys = DEFAULT_TRAJ_KEYS
-        assert traj_keys_set == set(
-            default_traj_keys
-        ), "Keys of traj dict did not match standard form.\nMissing keys: {}\nAdditional keys: {}".format(
-            [k for k in default_traj_keys if k not in traj_keys_set],
-            [k for k in traj_keys_set if k not in default_traj_keys],
+        assert traj_keys_set == set(default_traj_keys), (
+            "Keys of traj dict did not match standard form.\nMissing keys: {}\nAdditional keys: {}".format(
+                [k for k in default_traj_keys if k not in traj_keys_set],
+                [k for k in traj_keys_set if k not in default_traj_keys],
+            )
         )
 
     @staticmethod
     def _check_right_types(trajectories):
+        """Validate stored state, joint-action, MDP-parameter, and environment-parameter types."""
         for idx in range(len(trajectories["ep_states"])):
             states, actions, rewards = (
                 trajectories["ep_states"][idx],
@@ -364,10 +358,12 @@ class AgentEvaluator(object):
 
     @staticmethod
     def _check_trajectories_dynamics(trajectories, verbose=True):
-        if any(
-            env_params["num_mdp"] > 1
-            for env_params in trajectories["env_params"]
-        ):
+        """Replay fixed-MDP trajectories and verify their transitions and rewards.
+
+        Variable-MDP trajectories are skipped because this consistency check does not support
+        them.
+        """
+        if any(env_params["num_mdp"] > 1 for env_params in trajectories["env_params"]):
             if verbose:
                 print(
                     "Skipping trajectory consistency checking because MDP was recognized as variable. "
@@ -375,9 +371,7 @@ class AgentEvaluator(object):
                 )
             return
 
-        _, envs = AgentEvaluator.get_mdps_and_envs_from_trajectories(
-            trajectories
-        )
+        _, envs = AgentEvaluator.get_mdps_and_envs_from_trajectories(trajectories)
 
         for idx in range(len(trajectories["ep_states"])):
             states, actions, rewards = (
@@ -387,10 +381,10 @@ class AgentEvaluator(object):
             )
             simulation_env = envs[idx]
 
-            assert (
-                len(states) == len(actions) == len(rewards)
-            ), "# states {}\t# actions {}\t# rewards {}".format(
-                len(states), len(actions), len(rewards)
+            assert len(states) == len(actions) == len(rewards), (
+                "# states {}\t# actions {}\t# rewards {}".format(
+                    len(states), len(actions), len(rewards)
+                )
             )
 
             # Checking that actions would give rise to same behaviour in current MDP
@@ -398,23 +392,20 @@ class AgentEvaluator(object):
                 curr_state = states[i]
                 simulation_env.state = curr_state
 
-                next_state, reward, done, info = simulation_env.step(
-                    actions[i]
-                )
+                next_state, reward, done, info = simulation_env.step(actions[i])
 
-                assert (
-                    states[i + 1] == next_state
-                ), "States differed (expected vs actual): {}\n\nexpected dict: \t{}\nactual dict: \t{}".format(
-                    simulation_env.display_states(states[i + 1], next_state),
-                    states[i + 1].to_dict(),
-                    next_state.to_dict(),
+                assert states[i + 1] == next_state, (
+                    "States differed (expected vs actual): {}\n\nexpected dict: \t{}\nactual dict: \t{}".format(
+                        simulation_env.display_states(states[i + 1], next_state),
+                        states[i + 1].to_dict(),
+                        next_state.to_dict(),
+                    )
                 )
-                assert rewards[i] == reward, "{} \t {}".format(
-                    rewards[i], reward
-                )
+                assert rewards[i] == reward, "{} \t {}".format(rewards[i], reward)
 
     @staticmethod
     def get_mdps_and_envs_from_trajectories(trajectories):
+        """Reconstruct an MDP and environment from the saved parameters for each episode."""
         mdps, envs = [], []
         for idx in range(len(trajectories["ep_lengths"])):
             mdp_params = copy.deepcopy(trajectories["mdp_params"][idx])
@@ -429,10 +420,9 @@ class AgentEvaluator(object):
 
     @staticmethod
     def save_trajectories(trajectories, filename):
+        """Validate trajectories and serialize them to a pickle file."""
         AgentEvaluator.check_trajectories(trajectories)
-        if any(
-            t["env_params"]["start_state_fn"] is not None for t in trajectories
-        ):
+        if any(t["env_params"]["start_state_fn"] is not None for t in trajectories):
             print(
                 "Saving trajectories with a custom start state. This can currently "
                 "cause things to break when loading in the trajectories."
@@ -441,6 +431,7 @@ class AgentEvaluator(object):
 
     @staticmethod
     def load_trajectories(filename):
+        """Load pickled trajectories and validate their format and dynamics."""
         trajs = load_pickle(filename)
         AgentEvaluator.check_trajectories(trajs)
         return trajs
@@ -448,13 +439,11 @@ class AgentEvaluator(object):
     @staticmethod
     def save_traj_as_json(trajectory, filename):
         """Saves the `idx`th trajectory as a list of state action pairs"""
-        assert set(DEFAULT_TRAJ_KEYS) == set(
-            trajectory.keys()
-        ), "{} vs\n{}".format(DEFAULT_TRAJ_KEYS, trajectory.keys())
-        AgentEvaluator.check_trajectories(trajectory)
-        trajectory = AgentEvaluator.make_trajectories_json_serializable(
-            trajectory
+        assert set(DEFAULT_TRAJ_KEYS) == set(trajectory.keys()), "{} vs\n{}".format(
+            DEFAULT_TRAJ_KEYS, trajectory.keys()
         )
+        AgentEvaluator.check_trajectories(trajectory)
+        trajectory = AgentEvaluator.make_trajectories_json_serializable(trajectory)
         save_as_json(trajectory, filename)
 
     @staticmethod
@@ -465,17 +454,12 @@ class AgentEvaluator(object):
         """
         dict_traj = copy.deepcopy(trajectories)
         dict_traj["ep_states"] = [
-            [ob.to_dict() for ob in one_ep_obs]
-            for one_ep_obs in trajectories["ep_states"]
+            [ob.to_dict() for ob in one_ep_obs] for one_ep_obs in trajectories["ep_states"]
         ]
         for k in dict_traj.keys():
             dict_traj[k] = list(dict_traj[k])
-        dict_traj["ep_actions"] = [
-            list(lst) for lst in dict_traj["ep_actions"]
-        ]
-        dict_traj["ep_rewards"] = [
-            list(lst) for lst in dict_traj["ep_rewards"]
-        ]
+        dict_traj["ep_actions"] = [list(lst) for lst in dict_traj["ep_actions"]]
+        dict_traj["ep_rewards"] = [list(lst) for lst in dict_traj["ep_rewards"]]
         dict_traj["ep_dones"] = [list(lst) for lst in dict_traj["ep_dones"]]
         dict_traj["ep_returns"] = [int(val) for val in dict_traj["ep_returns"]]
         dict_traj["ep_lengths"] = [int(val) for val in dict_traj["ep_lengths"]]
@@ -487,16 +471,14 @@ class AgentEvaluator(object):
 
     @staticmethod
     def load_traj_from_json(filename):
+        """Load JSON trajectories and reconstruct Overcooked states and tuple-valued joint actions."""
         traj_dict = load_from_json(filename)
         traj_dict["ep_states"] = [
             [OvercookedState.from_dict(ob) for ob in curr_ep_obs]
             for curr_ep_obs in traj_dict["ep_states"]
         ]
         traj_dict["ep_actions"] = [
-            [
-                tuple(tuple(a) if type(a) is list else a for a in j_a)
-                for j_a in ep_acts
-            ]
+            [tuple(tuple(a) if type(a) is list else a for a in j_a) for j_a in ep_acts]
             for ep_acts in traj_dict["ep_actions"]
         ]
         return traj_dict
@@ -513,15 +495,16 @@ class AgentEvaluator(object):
 
         [trajs0, trajs1] -> trajs
         """
-        metadatas_merged = merge_dictionaries(
-            [trajs["metadatas"] for trajs in trajs_n]
-        )
+        metadatas_merged = merge_dictionaries([trajs["metadatas"] for trajs in trajs_n])
         merged_trajs = merge_dictionaries(trajs_n)
         merged_trajs["metadatas"] = metadatas_merged
         return merged_trajs
 
     @staticmethod
     def remove_traj_idx(trajs, idx):
+        """Remove an episode from trajectory fields and metadata in place, returning the removed
+        records.
+        """
         # NOTE: MUTATING METHOD for trajs, returns the POPPED IDX
         metadatas = trajs["metadatas"]
         del trajs["metadatas"]
@@ -533,14 +516,11 @@ class AgentEvaluator(object):
 
     @staticmethod
     def take_traj_indices(trajs, indices):
+        """Return an episode subset with aligned metadata without removing records from the input."""
         # NOTE: non mutating method
-        subset_trajs = take_indexes_from_dict(
-            trajs, indices, keys_to_ignore=["metadatas"]
-        )
+        subset_trajs = take_indexes_from_dict(trajs, indices, keys_to_ignore=["metadatas"])
         # TODO: Make metadatas field into additional keys for trajs, rather than having a metadatas field?
-        subset_trajs["metadatas"] = take_indexes_from_dict(
-            trajs["metadatas"], indices
-        )
+        subset_trajs["metadatas"] = take_indexes_from_dict(trajs["metadatas"], indices)
         return subset_trajs
 
     @staticmethod
@@ -560,19 +540,21 @@ class AgentEvaluator(object):
         """Adds processed observations (for both agent indices) in the metadatas"""
 
         def metadata_fn(data):
+            """Encode every recorded state and return the metadata key and per-episode observation
+            sequences.
+            """
             traj_ep_states = data[0]
             obs_metadata = []
             for one_traj_states in traj_ep_states:
                 obs_metadata.append([encoding_fn(s) for s in one_traj_states])
             return "ep_obs_for_both_agents", obs_metadata
 
-        return AgentEvaluator.add_metadata_to_traj(
-            trajs, metadata_fn, ["ep_states"]
-        )
+        return AgentEvaluator.add_metadata_to_traj(trajs, metadata_fn, ["ep_states"])
 
     # EVENTS VISUALIZATION METHODS #
 
     @staticmethod
     def events_visualization(trajs, traj_index):
+        """Reserve the event-visualization extension hook; it currently performs no work."""
         # TODO
         pass

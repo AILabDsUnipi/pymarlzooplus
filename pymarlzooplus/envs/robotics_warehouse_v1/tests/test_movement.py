@@ -1,10 +1,20 @@
+"""Regression checks for bundled warehouse movement behavior."""
+
 import pytest
 
-from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import Warehouse, Direction, Action, RewardType
+from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
+    Warehouse,
+    Direction,
+    Action,
+    RewardType,
+)
 
 
 @pytest.fixture
 def env_single_agent():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
 
@@ -13,6 +23,9 @@ def env_single_agent():
 
 @pytest.fixture
 def env_two_agents():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 2, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
     return env
@@ -20,6 +33,9 @@ def env_two_agents():
 
 @pytest.fixture
 def env_three_agents():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 3, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
     return env
@@ -27,6 +43,9 @@ def env_three_agents():
 
 @pytest.fixture
 def env_four_agents():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 4, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
     return env
@@ -34,12 +53,18 @@ def env_four_agents():
 
 @pytest.fixture
 def env_five_agents():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 5, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
     return env
 
 
 def test_simple_movement_down(env_single_agent):
+    """Check simple movement down under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -53,6 +78,7 @@ def test_simple_movement_down(env_single_agent):
 
 
 def test_simple_movement_up(env_single_agent):
+    """Check simple movement up under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -66,6 +92,9 @@ def test_simple_movement_up(env_single_agent):
 
 
 def test_simple_movement_left(env_single_agent):
+    """Check simple movement left under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -79,6 +108,9 @@ def test_simple_movement_left(env_single_agent):
 
 
 def test_simple_movement_right(env_single_agent):
+    """Check simple movement right under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -92,6 +124,9 @@ def test_simple_movement_right(env_single_agent):
 
 
 def test_movement_under_shelf(env_single_agent):
+    """Check movement under shelf under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 0  # should place it in the middle (empty space)
@@ -106,6 +141,9 @@ def test_movement_under_shelf(env_single_agent):
 
 
 def test_simple_wall_collision_up(env_single_agent):
+    """Check simple wall collision up under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -119,6 +157,9 @@ def test_simple_wall_collision_up(env_single_agent):
 
 
 def test_simple_wall_collision_down(env_single_agent):
+    """Check simple wall collision down under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -132,6 +173,9 @@ def test_simple_wall_collision_down(env_single_agent):
 
 
 def test_simple_wall_collision_right(env_single_agent):
+    """Check simple wall collision right under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 9  # should place it in the middle (empty space)
@@ -145,6 +189,9 @@ def test_simple_wall_collision_right(env_single_agent):
 
 
 def test_simple_wall_collision_left(env_single_agent):
+    """Check simple wall collision left under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = 0  # should place it in the middle (empty space)
@@ -158,6 +205,7 @@ def test_simple_wall_collision_left(env_single_agent):
 
 
 def test_head_collision_0(env_two_agents):
+    """Check head collision under the specified environment configuration and action sequence."""
     env = env_two_agents
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -177,6 +225,7 @@ def test_head_collision_0(env_two_agents):
 
 
 def test_head_collision_1(env_two_agents):
+    """Check head collision under the specified environment configuration and action sequence."""
     env = env_two_agents
 
     env.agents[0].x = env.shelfs[0].x = 4  # should place it in the middle (empty space)
@@ -197,6 +246,7 @@ def test_head_collision_1(env_two_agents):
 
 
 def test_head_collision_2(env_two_agents):
+    """Check head collision under the specified environment configuration and action sequence."""
     env = env_two_agents
 
     env.agents[0].x = env.shelfs[0].x = 4  # should place it in the middle (empty space)
@@ -218,6 +268,7 @@ def test_head_collision_2(env_two_agents):
 
 
 def test_head_collision_3(env_two_agents):
+    """Check head collision under the specified environment configuration and action sequence."""
     env = env_two_agents
 
     env.agents[0].x = env.shelfs[0].x = 3  # should place it in the middle (empty space)
@@ -238,6 +289,7 @@ def test_head_collision_3(env_two_agents):
 
 
 def test_chain_movement_1(env_two_agents):
+    """Check chain movement under the specified environment configuration and action sequence."""
     env = env_two_agents
 
     env.agents[0].x = 3
@@ -257,6 +309,7 @@ def test_chain_movement_1(env_two_agents):
 
 
 def test_chain_movement_2(env_two_agents):
+    """Check chain movement under the specified environment configuration and action sequence."""
     env = env_two_agents
 
     env.agents[0].x = 8
@@ -276,6 +329,7 @@ def test_chain_movement_2(env_two_agents):
 
 
 def test_chain_movement_3(env_three_agents):
+    """Check chain movement under the specified environment configuration and action sequence."""
     env = env_three_agents
 
     env.agents[0].x = 3
@@ -302,6 +356,9 @@ def test_chain_movement_3(env_three_agents):
 
 
 def test_circle_chain_movement_0(env_four_agents):
+    """Check circle chain movement under the specified environment configuration and action
+    sequence.
+    """
     env = env_four_agents
     env.agents[0].x = 3
     env.agents[0].y = 25
@@ -336,6 +393,9 @@ def test_circle_chain_movement_0(env_four_agents):
 
 
 def test_circle_chain_movement_1(env_five_agents):
+    """Check circle chain movement under the specified environment configuration and action
+    sequence.
+    """
     env = env_five_agents
 
     env.agents[0].x = 3
@@ -379,6 +439,7 @@ def test_circle_chain_movement_1(env_five_agents):
 
 
 def test_turn_right_0(env_single_agent):
+    """Check turn right under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -393,6 +454,7 @@ def test_turn_right_0(env_single_agent):
 
 
 def test_turn_right_1(env_single_agent):
+    """Check turn right under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -407,6 +469,7 @@ def test_turn_right_1(env_single_agent):
 
 
 def test_turn_right_2(env_single_agent):
+    """Check turn right under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -421,6 +484,7 @@ def test_turn_right_2(env_single_agent):
 
 
 def test_turn_right_3(env_single_agent):
+    """Check turn right under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -435,6 +499,7 @@ def test_turn_right_3(env_single_agent):
 
 
 def test_turn_left_0(env_single_agent):
+    """Check turn left under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -449,6 +514,7 @@ def test_turn_left_0(env_single_agent):
 
 
 def test_turn_left_1(env_single_agent):
+    """Check turn left under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -463,6 +529,7 @@ def test_turn_left_1(env_single_agent):
 
 
 def test_turn_left_2(env_single_agent):
+    """Check turn left under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -477,6 +544,7 @@ def test_turn_left_2(env_single_agent):
 
 
 def test_turn_left_3(env_single_agent):
+    """Check turn left under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 4  # should place it in the middle (empty space)
@@ -491,6 +559,7 @@ def test_turn_left_3(env_single_agent):
 
 
 def test_simple_carrying(env_single_agent):
+    """Check simple carrying under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = env.shelfs[0].x = 4  # should place it in the middle (empty space)
@@ -509,6 +578,9 @@ def test_simple_carrying(env_single_agent):
 
 
 def test_simple_carrying_collision(env_single_agent):
+    """Check simple carrying collision under the specified environment configuration and action
+    sequence.
+    """
     env = env_single_agent
 
     env.agents[0].x = env.shelfs[0].x = 3
@@ -527,6 +599,9 @@ def test_simple_carrying_collision(env_single_agent):
 
 
 def test_simple_carrying_chain(env_two_agents):
+    """Check simple carrying chain under the specified environment configuration and action
+    sequence.
+    """
     env = env_two_agents
 
     env.agents[0].x = env.shelfs[0].x = 3
@@ -555,6 +630,7 @@ def test_simple_carrying_chain(env_two_agents):
 
 
 def test_pickup_and_carry_0(env_single_agent):
+    """Check pickup and carry under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 3
@@ -590,6 +666,7 @@ def test_pickup_and_carry_0(env_single_agent):
 
 
 def test_pickup_and_carry_1(env_single_agent):
+    """Check pickup and carry under the specified environment configuration and action sequence."""
     env = env_single_agent
 
     env.agents[0].x = 3

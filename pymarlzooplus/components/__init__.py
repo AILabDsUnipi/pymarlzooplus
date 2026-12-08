@@ -1,1 +1,1 @@
-"""Reusable buffers, action selection, and data-processing components."""
+"""Shared PyMARL data containers, action selection, and tensor preprocessing."""

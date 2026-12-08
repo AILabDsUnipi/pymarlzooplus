@@ -1,3 +1,5 @@
+"""Counterfactual multi-agent policy gradients using action-conditioned centralized critics."""
+
 import copy
 import torch as th
 from torch.optim import Adam
@@ -8,7 +10,14 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 
 
 class comaLearner:
+    """Counterfactual multi-agent policy gradients using action-conditioned centralized critics."""
+
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -36,6 +45,12 @@ class comaLearner:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+        """Train counterfactual action values and optimize the policy against its
+        action-marginalized baseline.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+        """
 
         # Get the relevant quantities
         bs = batch.batch_size
@@ -44,6 +59,8 @@ class comaLearner:
         actions = batch["actions"][:, :]
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"][:, :-1]
 
@@ -81,7 +98,10 @@ class comaLearner:
         advantages = (q_taken - baseline).detach()
 
         entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
-        coma_loss = - ((advantages * log_pi_taken + self.args.entropy_coef * entropy) * mask).sum() / mask.sum()
+        coma_loss = (
+            -((advantages * log_pi_taken + self.args.entropy_coef * entropy) * mask).sum()
+            / mask.sum()
+        )
 
         # Optimise agents
         self.agent_optimiser.zero_grad()
@@ -91,12 +111,10 @@ class comaLearner:
 
         self.critic_training_steps += 1
 
-        if (
-                self.args.target_update_interval_or_tau > 1 and
-                (
-                        (self.critic_training_steps - self.last_target_update_step) /
-                        self.args.target_update_interval_or_tau >= 1.0
-                )
+        if self.args.target_update_interval_or_tau > 1 and (
+            (self.critic_training_steps - self.last_target_update_step)
+            / self.args.target_update_interval_or_tau
+            >= 1.0
         ):
             self._update_targets_hard()
             self.last_target_update_step = self.critic_training_steps
@@ -105,15 +123,28 @@ class comaLearner:
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             ts_logged = len(critic_train_stats["critic_loss"])
-            for key in ["critic_loss", "critic_grad_norm", "td_error_abs", "q_taken_mean", "target_mean"]:
-                self.logger.log_stat(key, sum(critic_train_stats[key])/ts_logged, t_env)
-            self.logger.log_stat("advantage_mean", (advantages * mask).sum().item() / mask.sum().item(), t_env)
+            for key in [
+                "critic_loss",
+                "critic_grad_norm",
+                "td_error_abs",
+                "q_taken_mean",
+                "target_mean",
+            ]:
+                self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
+            self.logger.log_stat(
+                "advantage_mean", (advantages * mask).sum().item() / mask.sum().item(), t_env
+            )
             self.logger.log_stat("coma_loss", coma_loss.item(), t_env)
             self.logger.log_stat("agent_grad_norm", grad_norm.item(), t_env)
-            self.logger.log_stat("pi_max", (pi.max(dim=1)[0] * mask).sum().item() / mask.sum().item(), t_env)
+            self.logger.log_stat(
+                "pi_max", (pi.max(dim=1)[0] * mask).sum().item() / mask.sum().item(), t_env
+            )
             self.log_stats_t = t_env
 
     def _train_critic(self, batch, rewards, terminated, actions, avail_actions, mask, bs, max_t):
+        """Fit the counterfactual critic to return targets and collect action values and training
+        diagnostics.
+        """
         # Optimise critic
         with th.no_grad():
             target_q_vals = self.target_critic(batch)
@@ -141,10 +172,12 @@ class comaLearner:
         q_vals = self.critic(batch)[:, :-1]
         q_taken = th.gather(q_vals, dim=3, index=actions).squeeze(3)
 
-        td_error = (q_taken - targets.detach())
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
+        td_error = q_taken - targets.detach()
         masked_td_error = td_error * mask
 
-        loss = (masked_td_error ** 2).sum() / mask.sum()
+        loss = (masked_td_error**2).sum() / mask.sum()
         self.critic_optimiser.zero_grad()
         loss.backward()
         grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
@@ -160,6 +193,11 @@ class comaLearner:
         return q_vals, running_log
 
     def nstep_returns(self, rewards, mask, values, nsteps):
+        """Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
+
+        Masks exclude unavailable transitions; the final stored state supplies values beyond the
+        last reward-bearing timestep.
+        """
         nstep_values = th.zeros_like(values[:, :-1])
         for t_start in range(rewards.size(1)):
             nstep_return_t = th.zeros_like(values[:, 0])
@@ -168,37 +206,52 @@ class comaLearner:
                 if t >= rewards.size(1):
                     break
                 elif step == nsteps:
-                    nstep_return_t += self.args.gamma ** step * values[:, t] * mask[:, t]
+                    nstep_return_t += self.args.gamma**step * values[:, t] * mask[:, t]
                 elif t == rewards.size(1) - 1 and self.args.add_value_last_step:
-                    nstep_return_t += self.args.gamma ** step * rewards[:, t] * mask[:, t]
+                    nstep_return_t += self.args.gamma**step * rewards[:, t] * mask[:, t]
                     nstep_return_t += self.args.gamma ** (step + 1) * values[:, t + 1]
                 else:
-                    nstep_return_t += self.args.gamma ** step * rewards[:, t] * mask[:, t]
+                    nstep_return_t += self.args.gamma**step * rewards[:, t] * mask[:, t]
             nstep_values[:, t_start, :] = nstep_return_t
         return nstep_values
 
     def _update_targets_hard(self):
+        """Copy live network parameters into the corresponding target networks."""
         self.target_critic.load_state_dict(self.critic.state_dict())
 
     def _update_targets_soft(self, tau):
+        """Interpolate target parameters toward live parameters by tau.
+
+        Each target becomes (1 - tau) * target + tau * live without creating a training gradient
+        graph.
+        """
         for target_param, param in zip(self.target_critic.parameters(), self.critic.parameters()):
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.cuda()
         self.critic.cuda()
         self.target_critic.cuda()
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         th.save(self.critic.state_dict(), "{}/critic.th".format(path))
         th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
         th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
-        self.critic.load_state_dict(th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage))
+        self.critic.load_state_dict(
+            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
+        )
         # Not quite right, but I don't want to save target networks
         self.target_critic.load_state_dict(self.critic.state_dict())
-        self.agent_optimiser.load_state_dict(th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage))
-        self.critic_optimiser.load_state_dict(th.load("{}/critic_opt.th".format(path), map_location=lambda storage, loc: storage))
+        self.agent_optimiser.load_state_dict(
+            th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
+        )
+        self.critic_optimiser.load_state_dict(
+            th.load("{}/critic_opt.th".format(path), map_location=lambda storage, loc: storage)
+        )

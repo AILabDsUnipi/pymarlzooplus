@@ -1,3 +1,5 @@
+"""ICES learning of extrinsic joint values and an intrinsic exploration policy."""
+
 import copy
 
 import torch as th
@@ -12,9 +14,16 @@ from pymarlzooplus.modules.critics.ices_critic import icesCritic
 
 
 class icesLearner:
+    """ICES learning of extrinsic joint values and an intrinsic exploration policy."""
+
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.mac = mac
         self.logger = logger
@@ -68,6 +77,16 @@ class icesLearner:
         episode_num: int,
         per_weights=None,
     ):
+        """Update extrinsic TD-lambda values and the separate intrinsic policy using rewards from
+        the shared explorer.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+
+        Optional per_weights correct the sampled episode losses. With prioritized replay
+        enabled, return one detached TD-error priority per episode; priorities exclude padding
+        and are independent of importance weights.
+        """
         assert self.explorer is not None, "ICES requires an explorer."
 
         # Get the relevant quantities
@@ -75,6 +94,8 @@ class icesLearner:
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
 
@@ -143,6 +164,8 @@ class icesLearner:
         # Mixer
         chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1])
 
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
         td_error = chosen_action_qvals - targets.detach()
         td_error2 = 0.5 * td_error.pow(2)
 
@@ -161,9 +184,7 @@ class icesLearner:
         # Calculate estimated Q-Values
         self.mac.int_agent.train()
         int_c_hidden = (
-            self.int_critic.init_hidden()
-            .unsqueeze(0)
-            .expand(batch.batch_size, self.n_agents, -1)
+            self.int_critic.init_hidden().unsqueeze(0).expand(batch.batch_size, self.n_agents, -1)
         )
         int_mac_out = []
         int_v = []
@@ -179,12 +200,8 @@ class icesLearner:
 
         # Pick the Q-Values for the actions taken by each agent
         int_mac_out_pi = F.log_softmax(int_mac_out, dim=-1)
-        int_entropy = -th.sum(int_mac_out_pi * F.softmax(int_mac_out, dim=-1), dim=-1)[
-            :, :-1
-        ]
-        int_mac_out_pi = th.gather(
-            int_mac_out_pi[:, :-1], dim=3, index=actions
-        ).squeeze(
+        int_entropy = -th.sum(int_mac_out_pi * F.softmax(int_mac_out, dim=-1), dim=-1)[:, :-1]
+        int_mac_out_pi = th.gather(int_mac_out_pi[:, :-1], dim=3, index=actions).squeeze(
             3
         )  # Remove the last dim
 
@@ -200,7 +217,8 @@ class icesLearner:
             -1.0
             * (
                 weight_episodes(masked_adv * int_mac_out_pi, per_weights).sum()
-                + self.args.intrinsic_entropy_coef * weight_episodes(mask_entropy, per_weights).sum()
+                + self.args.intrinsic_entropy_coef
+                * weight_episodes(mask_entropy, per_weights).sum()
             )
             / mask.sum()
         )
@@ -209,9 +227,7 @@ class icesLearner:
 
         self.int_optimiser.zero_grad()
         int_loss.backward()
-        int_grad_norm = th.nn.utils.clip_grad_norm_(
-            self.int_params, self.args.grad_norm_clip
-        )
+        int_grad_norm = th.nn.utils.clip_grad_norm_(self.int_params, self.args.grad_norm_clip)
         self.int_optimiser.step()
         int_error = (int_v - int_rewards) * mask
         loss_int_c = weight_episodes(int_error**2, per_weights).sum() / mask.sum()
@@ -242,8 +258,7 @@ class icesLearner:
             )
             self.logger.log_stat(
                 "q_taken_mean",
-                (chosen_action_qvals * mask).sum().item()
-                / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
                 t_env,
             )
             self.logger.log_stat(
@@ -251,12 +266,8 @@ class icesLearner:
                 (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
                 t_env,
             )
-            self.logger.log_stat(
-                "intrinsic_reward_mean", int_rewards.mean().item(), t_env
-            )
-            self.logger.log_stat(
-                "intrinsic_reward_std", int_rewards.std().item(), t_env
-            )
+            self.logger.log_stat("intrinsic_reward_mean", int_rewards.mean().item(), t_env)
+            self.logger.log_stat("intrinsic_reward_std", int_rewards.std().item(), t_env)
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
@@ -266,12 +277,14 @@ class icesLearner:
             return priorities.cpu().numpy()
 
     def _update_targets(self):
+        """Refresh the target networks from their live counterparts and log the synchronization."""
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.cuda()
         self.target_mac.cuda()
         self.int_critic.cuda()
@@ -280,12 +293,14 @@ class icesLearner:
             self.target_mixer.cuda()
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
         # Not quite right but I don't want to save target networks
         self.target_mac.load_models(path)
@@ -299,20 +314,32 @@ class icesLearner:
         self.optimiser.load_state_dict(
             th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
         )
-    
-    def build_td_lambda_targets(self, rewards, terminated, mask, target_qs, n_agents, gamma, td_lambda):
+
+    def build_td_lambda_targets(
+        self, rewards, terminated, mask, target_qs, n_agents, gamma, td_lambda
+    ):
+        """Compute backward TD-lambda returns with termination and filled masks.
+
+        The final target value bootstraps unfinished episodes; return only reward-bearing
+        transition targets.
+        """
         # Assumes <target_qs > in B*T*A and <reward >, <terminated >, <mask > in (at least) B*T-1*1
         # Initialise last lambda-return for not terminated episodes
         ret = target_qs.new_zeros(*target_qs.shape)
         ret[:, -1] = target_qs[:, -1] * (1 - th.sum(terminated, dim=1))
         # Backwards recursive update of the "forward view"
-        for t in range(ret.shape[1] - 2, -1,  -1):
-            ret[:, t] = td_lambda * gamma * ret[:, t + 1] + mask[:, t] \
-                        * (rewards[:, t] + (1 - td_lambda) * gamma * target_qs[:, t + 1] * (1 - terminated[:, t]))
+        for t in range(ret.shape[1] - 2, -1, -1):
+            ret[:, t] = td_lambda * gamma * ret[:, t + 1] + mask[:, t] * (
+                rewards[:, t]
+                + (1 - td_lambda) * gamma * target_qs[:, t + 1] * (1 - terminated[:, t])
+            )
         # Returns lambda-return from t=0 to t=T-1, i.e., in B*T-1*A
         return ret[:, 0:-1]
 
     def build_q_lambda_targets(self, rewards, terminated, mask, exp_qvals, qvals, gamma, td_lambda):
+        """Compute backward Q-lambda returns with the expected-versus-selected action-value
+        correction.
+        """
         # Assumes  <target_qs > in B*T*A and <reward >, <terminated >, <mask > in (at least) B*T-1*1
         # Initialise  last  lambda -return  for  not  terminated  episodes
         ret = exp_qvals.new_zeros(*exp_qvals.shape)
@@ -321,11 +348,11 @@ class icesLearner:
         for t in range(ret.shape[1] - 2, -1, -1):
             reward = rewards[:, t] + exp_qvals[:, t] - qvals[:, t]  # off-policy correction
             ret[:, t] = td_lambda * gamma * ret[:, t + 1] + mask[:, t] * (
-                reward
-                + (1 - td_lambda) * gamma * exp_qvals[:, t + 1] * (1 - terminated[:, t])
+                reward + (1 - td_lambda) * gamma * exp_qvals[:, t + 1] * (1 - terminated[:, t])
             )
         # Returns lambda-return from t=0 to t=T-1, i.e. in B*T-1*A
         return ret[:, 0:-1]
-    
+
     def get_parameters_num(self, param_list):
-        return str(sum(p.numel() for p in param_list) / 999) + 'K'
+        """Format the total parameter count using the implementation's approximate K-unit divisor."""
+        return str(sum(p.numel() for p in param_list) / 999) + "K"

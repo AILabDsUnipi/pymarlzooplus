@@ -1,4 +1,8 @@
 # code adapted from https://github.com/oxwhirl/facmac/
+"""Independent centralized MADDPG critics conditioning on each agent's supplied joint-action
+context.
+"""
+
 import torch as th
 import torch.nn as nn
 
@@ -6,7 +10,16 @@ from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 
 class maddpgNonSharedCritic(nn.Module):
+    """Independent centralized MADDPG critics conditioning on each agent's supplied joint-action
+    context.
+    """
+
     def __init__(self, scheme, args):
+        """Construct the layers and configuration for this network.
+
+        Independent centralized MADDPG critics conditioning on each agent's supplied
+        joint-action context.
+        """
         super(maddpgNonSharedCritic, self).__init__()
         self.args = args
         self.n_actions = args.n_actions
@@ -19,10 +32,15 @@ class maddpgNonSharedCritic(nn.Module):
         assert self.args.obs_agent_id is False, "MADDPG-NS does not support 'obs_agent_id'"
 
     def forward(self, inputs, actions):
+        """Concatenate joint-action features with centralized inputs and return action-value
+        estimates.
+
+        Image inputs retain their state/observation tensors while actions join the auxiliary
+        vector features.
+        """
 
         qs = []
         for i in range(self.n_agents):
-
             if self.is_image is False:  # Vector observation
                 # action concat
                 agent_inputs = th.cat((inputs[:, :, i], actions[:, :, i]), dim=-1)
@@ -37,11 +55,16 @@ class maddpgNonSharedCritic(nn.Module):
                     agent_inputs.append(inputs[1][:, :, i].unsqueeze(2))
                 # action concat
                 extra_input_index = 2 if self.args.obs_individual_obs else 1
-                if len(inputs) > extra_input_index:  # There are already some extra inputs, so concatenate them
+                if (
+                    len(inputs) > extra_input_index
+                ):  # There are already some extra inputs, so concatenate them
                     agent_inputs.append(
                         th.cat(
-                            [inputs[extra_input_index][:, :, i].unsqueeze(2), actions[:, :, i].unsqueeze(2)],
-                            dim=-1
+                            [
+                                inputs[extra_input_index][:, :, i].unsqueeze(2),
+                                actions[:, :, i].unsqueeze(2),
+                            ],
+                            dim=-1,
                         )
                     )
                 else:  # There is no extra input to concatenate with, so add the actions as a new input
@@ -54,6 +77,7 @@ class maddpgNonSharedCritic(nn.Module):
         return th.cat(qs, dim=2)
 
     def _get_input_shape(self, scheme):
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
         # state
         input_shape = scheme["state"]["vshape"]
         if isinstance(input_shape, int):  # vector input
@@ -75,7 +99,9 @@ class maddpgNonSharedCritic(nn.Module):
             # observations
             if self.args.obs_individual_obs:
                 input_shape[1] = scheme["obs"]["vshape"]
-                assert input_shape[0][1:] == input_shape[1], f"Image input shape mismatch: {input_shape}"
+                assert input_shape[0][1:] == input_shape[1], (
+                    f"Image input shape mismatch: {input_shape}"
+                )
             # actions
             input_shape[2] += self.n_actions * self.n_agents
             # last actions
@@ -86,18 +112,22 @@ class maddpgNonSharedCritic(nn.Module):
         return input_shape
 
     def parameters(self):
+        """Return parameters from every independent critic for joint optimizer construction."""
         params = list(self.critics[0].parameters())
         for i in range(1, self.n_agents):
             params += list(self.critics[i].parameters())
         return params
 
     def state_dict(self):
+        """Return one state dictionary per independent critic, preserving agent order."""
         return [a.state_dict() for a in self.critics]
 
     def load_state_dict(self, state_dict):
+        """Restore each independent critic from the corresponding state dictionary."""
         for i, c in enumerate(self.critics):
             c.load_state_dict(state_dict[i])
 
     def cuda(self):
+        """Move each independently stored network to the requested CUDA device."""
         for c in self.critics:
             c.cuda()

@@ -1,3 +1,5 @@
+"""Registry of agents used to construct algorithm components from configuration keys."""
+
 from .rnn_agent import rnnAgent
 from .rnn_ns_agent import rnnNonSharedAgent
 from .mlp_mat_agent import matMlpAgent
@@ -19,6 +21,5 @@ REGISTRY = {
     "rnn_maven": mavenRnnAgent,
     "commformer_agent": commformerAgent,
     "magic_agent": magicAgent,
-    "updet": updetAgent
+    "updet": updetAgent,
 }
-

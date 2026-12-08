@@ -1,3 +1,9 @@
+"""Bundled robotic warehouse rware v1 package.
+
+Package initialization exposes the environment's public objects or registers its supported
+variants.
+"""
+
 import gymnasium as gym
 from .warehouse import Warehouse, RewardType, Action, ObserationType
 import itertools
@@ -11,7 +17,11 @@ _sizes = {
 
 _difficulty = {"-easy": 2, "": 1, "-hard": 0.5}
 
-_perms = itertools.product(_sizes.keys(), _difficulty, range(1, 20),)
+_perms = itertools.product(
+    _sizes.keys(),
+    _difficulty,
+    range(1, 20),
+)
 
 for size, diff, agents in _perms:
     # normal tasks
@@ -34,15 +44,28 @@ for size, diff, agents in _perms:
 
 
 def image_registration():
-    _observation_type = {"": ObserationType.FLATTENED, "-img": ObserationType.IMAGE, "-imgdict": ObserationType.IMAGE_DICT}
+    """Register image and image-dictionary warehouse variants with optional direction-relative
+    observations.
+    """
+    _observation_type = {
+        "": ObserationType.FLATTENED,
+        "-img": ObserationType.IMAGE,
+        "-imgdict": ObserationType.IMAGE_DICT,
+    }
     _image_directional = {"": True, "-Nd": False}
-    _perms = itertools.product(_sizes.keys(), _difficulty, _observation_type, _image_directional, range(1, 20),)
+    _perms = itertools.product(
+        _sizes.keys(),
+        _difficulty,
+        _observation_type,
+        _image_directional,
+        range(1, 20),
+    )
     for size, diff, obs_type, directional, agents in _perms:
         if obs_type == "" and directional == "":
             # already registered before
             continue
         if directional != "" and obs_type == "":
-            # directional values should only be used with image observations 
+            # directional values should only be used with image observations
             continue
         gym.register(
             id=f"rware{obs_type}{directional}-{size}-{agents}ag{diff}-v1",
@@ -65,15 +88,26 @@ def image_registration():
 
 
 def full_registration():
+    """Register the expanded warehouse grid of layout sizes, sensor ranges, agent counts, and
+    reward types.
+    """
     _observation_type = {"": ObserationType.FLATTENED, "-img": ObserationType.IMAGE}
     _sensor_ranges = {f"-{sight}s": sight for sight in range(2, 6)}
     _sensor_ranges[""] = 1
     _image_directional = {"": True, "-Nd": False}
-    _perms = itertools.product(_sizes.keys(), _difficulty, _observation_type, _sensor_ranges, _image_directional, range(1, 20), range(1, 16),)
+    _perms = itertools.product(
+        _sizes.keys(),
+        _difficulty,
+        _observation_type,
+        _sensor_ranges,
+        _image_directional,
+        range(1, 20),
+        range(1, 16),
+    )
     for size, diff, obs_type, sensor_range, directional, agents, column_height in _perms:
         # normal tasks with modified column height
         if directional != "" and obs_type == "":
-            # directional should only be used with image observations 
+            # directional should only be used with image observations
             continue
         gym.register(
             id=f"rware{obs_type}{directional}{sensor_range}-{size}-{column_height}h-{agents}ag{diff}-v1",

@@ -1,6 +1,8 @@
 # code adapted from https://github.com/wendelinboehmer/dcg
 # and https://github.com/lich14/CDS/blob/main/CDS_GRF/modules/agents/rnn_agent.py
 
+"""CDS recurrent agent combining a shared action-value head with agent-specific local heads."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -9,7 +11,14 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class cdsRnnAgent(nn.Module):
+    """CDS recurrent agent combining a shared action-value head with agent-specific local heads."""
+
     def __init__(self, input_shape, args):
+        """Construct the layers and configuration for this network.
+
+        CDS recurrent agent combining a shared action-value head with agent-specific local
+        heads.
+        """
         super(cdsRnnAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
@@ -32,20 +41,29 @@ class cdsRnnAgent(nn.Module):
                 input_size=args.hidden_dim,
                 num_layers=1,
                 hidden_size=args.hidden_dim,
-                batch_first=True
+                batch_first=True,
             )
         else:
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
         self.fc2 = nn.Linear(args.hidden_dim, args.n_actions)
 
         # Create an MLP module list to generate local Q values for each agent
-        self.mlp = nn.ModuleList([nn.Linear(args.hidden_dim, args.n_actions) for _ in range(self.n_agents)])
+        self.mlp = nn.ModuleList(
+            [nn.Linear(args.hidden_dim, args.n_actions) for _ in range(self.n_agents)]
+        )
 
     def init_hidden(self):
+        """Return zero recurrent state on the same device and dtype as the network parameters."""
         # make hidden states on same device as model
         return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
 
     def forward(self, inputs, hidden_state):
+        """Evaluate shared and agent-specific value heads and return (combined Q, recurrent
+        features, local Q).
+
+        The rank of inputs selects one-step or batched sequence processing. Local heads preserve
+        the agent index when adding diversity-specific values to the shared prediction.
+        """
 
         if self.is_image is True:
             inputs[0] = self.cnn(inputs[0])
@@ -83,12 +101,19 @@ class cdsRnnAgent(nn.Module):
             q = q.reshape(-1, gru_out.shape[1], q.shape[-1])
             q = q.reshape(-1, input_shape[1], q.shape[-2], q.shape[-1]).permute(0, 2, 1, 3)
 
-            gru_out_local = gru_out.reshape(-1, input_shape[1], gru_out.shape[-2], gru_out.shape[-1])
-            local_q = th.stack(
-                [mlp(gru_out_local[:, id].reshape(-1, gru_out_local.shape[-1])) for id, mlp in enumerate(self.mlp)],
-                dim=1
+            gru_out_local = gru_out.reshape(
+                -1, input_shape[1], gru_out.shape[-2], gru_out.shape[-1]
             )
-            local_q = local_q.reshape(-1, gru_out_local.shape[-2], local_q.shape[-2], local_q.shape[-1])
+            local_q = th.stack(
+                [
+                    mlp(gru_out_local[:, id].reshape(-1, gru_out_local.shape[-1]))
+                    for id, mlp in enumerate(self.mlp)
+                ],
+                dim=1,
+            )
+            local_q = local_q.reshape(
+                -1, gru_out_local.shape[-2], local_q.shape[-2], local_q.shape[-1]
+            )
 
         else:
             raise ValueError(f"'input_shape': {input_shape}")
@@ -97,5 +122,3 @@ class cdsRnnAgent(nn.Module):
         q = q + local_q
 
         return q, gru_out, local_q
-
-

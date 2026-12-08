@@ -1,10 +1,21 @@
+"""Two-agent coordination with unequal landmark coordination payoffs.
+
+Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
+particle-world environment.
+"""
+
 import numpy as np
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
 
 
 class Scenario(BaseScenario):
+    """Two-agent coordination with unequal landmark coordination payoffs."""
+
     def make_world(self):
+        """Construct this scenario's agents, landmarks, communication dimensions, and physical
+        settings, then reset it.
+        """
         world = World()
         # set any world properties first
         world.dim_c = 2
@@ -14,14 +25,14 @@ class Scenario(BaseScenario):
         # add agents
         world.agents = [Agent() for i in range(num_agents)]
         for i, agent in enumerate(world.agents):
-            agent.name = 'agent %d' % i
+            agent.name = "agent %d" % i
             agent.collide = False
             agent.silent = True
             agent.size = 0.15
         # add landmarks
         world.landmarks = [Landmark() for i in range(num_landmarks)]
         for i, landmark in enumerate(world.landmarks):
-            landmark.name = 'landmark %d' % i
+            landmark.name = "landmark %d" % i
             landmark.collide = False
             landmark.movable = False
         # make initial conditions
@@ -29,6 +40,9 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world):
+        """Initialize episode positions, velocities, communications, colors, and role-specific
+        goals for this scenario.
+        """
         # random properties for agents
         for i, agent in enumerate(world.agents):
             agent.color = np.array([0.35, 0.35, 0.85])
@@ -45,12 +59,15 @@ class Scenario(BaseScenario):
             landmark.state.p_vel = np.zeros(world.dim_p)
 
     def benchmark_data(self, agent, world):
+        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
         rew = 0
         collisions = 0
         occupied_landmarks = 0
         min_dists = 0
         for l in world.landmarks:
-            dists = [np.sqrt(np.sum(np.square(a.state.p_pos - l.state.p_pos))) for a in world.agents]
+            dists = [
+                np.sqrt(np.sum(np.square(a.state.p_pos - l.state.p_pos))) for a in world.agents
+            ]
             min_dists += min(dists)
             rew -= min(dists)
             if min(dists) < 0.1:
@@ -64,12 +81,14 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def is_collision(obj1, obj2):
+        """Return whether the entities' center distance is smaller than the sum of their radii."""
         delta_pos = obj1.state.p_pos - obj2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
-        dist_min = 2*max(obj1.size, obj2.size)
+        dist_min = 2 * max(obj1.size, obj2.size)
         return True if dist < dist_min else False
 
     def reward(self, agent, world):
+        """Apply the selected landmark's joint-occupancy payoff or unilateral-occupancy penalty."""
         rew = 0
         other_agent = [a for a in world.agents if a is not agent][0]
 
@@ -93,6 +112,7 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def observation(agent, world):
+        """Return own velocity/position, relative landmarks/agents, and communication features."""
         # get positions of all entities in this agent's reference frame
         entity_pos = []
         for entity in world.landmarks:  # world.entities:
@@ -105,7 +125,10 @@ class Scenario(BaseScenario):
         comm = []
         other_pos = []
         for other in world.agents:
-            if other is agent: continue
+            if other is agent:
+                continue
             comm.append(other.state.c)
             other_pos.append(other.state.p_pos - agent.state.p_pos)
-        return np.concatenate([agent.state.p_vel] + [agent.state.p_pos] + entity_pos + other_pos + comm)
+        return np.concatenate(
+            [agent.state.p_vel] + [agent.state.p_pos] + entity_pos + other_pos + comm
+        )

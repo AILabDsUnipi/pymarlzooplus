@@ -1,3 +1,10 @@
+"""Overcooked recipes, object/player state, and deterministic gridworld transition rules.
+
+The MDP defines interactions, motion, cooking, rewards, and state encodings. Episode horizons
+and rollout bookkeeping belong to OvercookedEnv; PyMARL accesses them through its environment
+wrapper.
+"""
+
 import copy
 import itertools
 import warnings
@@ -16,6 +23,13 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
 
 
 class Recipe:
+    """Canonical ingredient multiset with globally configured cooking times and delivery values.
+
+    Recipes are cached by sorted ingredients. Public ingredient mutation is prohibited so
+    recipes can serve as mapping keys; the class configuration supplies task-specific time and
+    reward rules.
+    """
+
     MAX_NUM_INGREDIENTS = 3
 
     TOMATO = "tomato"
@@ -30,16 +44,15 @@ class Recipe:
     _conf = {}
 
     def __new__(cls, ingredients):
+        """Validate configured ingredients and reuse the cached recipe for the same sorted
+        multiset.
+        """
         if not cls._configured:
             raise OvercookedException(
                 "Recipe class must be configured before recipes can be created"
             )
         # Some basic argument verification
-        if (
-            not ingredients
-            or not hasattr(ingredients, "__iter__")
-            or len(ingredients) == 0
-        ):
+        if not ingredients or not hasattr(ingredients, "__iter__") or len(ingredients) == 0:
             raise ValueError(
                 "Invalid input recipe. Must be ingredients iterable with non-zero length"
             )
@@ -56,6 +69,8 @@ class Recipe:
                     len(ingredients), cls.MAX_NUM_INGREDIENTS
                 )
             )
+        # Ingredient order does not define a different recipe. Canonical instances
+        # let recipe lookups and order lists share the same multiset representation.
         key = hash(tuple(sorted(ingredients)))
         if key in cls.ALL_RECIPES_CACHE:
             return cls.ALL_RECIPES_CACHE[key]
@@ -63,60 +78,77 @@ class Recipe:
         return cls.ALL_RECIPES_CACHE[key]
 
     def __init__(self, ingredients):
+        """Store the ingredients supplied to the canonical recipe instance."""
         self._ingredients = ingredients
 
     def __getnewargs__(self):
+        """Return constructor arguments needed to reconstruct the recipe during serialization."""
         return (self._ingredients,)
 
     def __int__(self):
+        """Encode ingredient counts into a sortable integer, with a separate range for mixed
+        recipes.
+        """
         num_tomatoes = len([_ for _ in self.ingredients if _ == Recipe.TOMATO])
         num_onions = len([_ for _ in self.ingredients if _ == Recipe.ONION])
 
         mixed_mask = int(bool(num_tomatoes * num_onions))
-        mixed_shift = (Recipe.MAX_NUM_INGREDIENTS + 1) ** len(
-            Recipe.ALL_INGREDIENTS
-        )
+        mixed_shift = (Recipe.MAX_NUM_INGREDIENTS + 1) ** len(Recipe.ALL_INGREDIENTS)
         encoding = num_onions + (Recipe.MAX_NUM_INGREDIENTS + 1) * num_tomatoes
 
         return mixed_mask * encoding * mixed_shift + encoding
 
     def __hash__(self):
+        """Hash the sorted ingredient tuple."""
         return hash(self.ingredients)
 
     def __eq__(self, other):
+        """Compare recipes by their sorted ingredient tuples."""
         # The 'ingredients' property already returns sorted items, so equivalence check is sufficient
         return self.ingredients == other.ingredients
 
     def __ne__(self, other):
+        """Return the negation of recipe equality."""
         return not self == other
 
     def __lt__(self, other):
+        """Compare recipes by their integer ordering code."""
         return int(self) < int(other)
 
     def __le__(self, other):
+        """Compare integer ordering codes using less-than-or-equal."""
         return int(self) <= int(other)
 
     def __gt__(self, other):
+        """Compare recipes by their integer ordering code."""
         return int(self) > int(other)
 
     def __ge__(self, other):
+        """Compare integer ordering codes using greater-than-or-equal."""
         return int(self) >= int(other)
 
     def __repr__(self):
+        """Represent the recipe as its sorted ingredient tuple."""
         return self.ingredients.__repr__()
 
     def __iter__(self):
+        """Iterate through ingredients in canonical sorted order."""
         return iter(self.ingredients)
 
     def __copy__(self):
+        """Request the canonical recipe instance for the same ingredients."""
         return Recipe(self.ingredients)
 
     def __deepcopy__(self, memo):
+        """Copy the ingredient representation and resolve its canonical recipe instance."""
         ingredients_cpy = copy.deepcopy(self.ingredients)
         return Recipe(ingredients_cpy)
 
     @classmethod
     def _compute_all_recipes(cls):
+        """Populate the recipe cache with every allowed ingredient multiset up to the configured
+        size.
+        """
         for i in range(cls.MAX_NUM_INGREDIENTS):
             for ingredient_list in itertools.combinations_with_replacement(
                 cls.ALL_INGREDIENTS, i + 1
@@ -125,69 +157,56 @@ class Recipe:
 
     @property
     def ingredients(self):
+        """Return the sorted immutable tuple of ingredient names."""
         return tuple(sorted(self._ingredients))
 
     @ingredients.setter
     def ingredients(self, _):
+        """Reject attempts to replace ingredients after recipe construction."""
         raise AttributeError(
             "Recpes are read-only. Do not modify instance attributes after creation"
         )
 
     @property
     def value(self):
+        """Resolve delivery value from fixed, per-recipe, or ingredient-specific settings, then the
+        default.
+        """
         if self._delivery_reward:
             return self._delivery_reward
         if self._value_mapping and self in self._value_mapping:
             return self._value_mapping[self]
         if self._onion_value and self._tomato_value:
             num_onions = len(
-                [
-                    ingredient
-                    for ingredient in self.ingredients
-                    if ingredient == self.ONION
-                ]
+                [ingredient for ingredient in self.ingredients if ingredient == self.ONION]
             )
             num_tomatoes = len(
-                [
-                    ingredient
-                    for ingredient in self.ingredients
-                    if ingredient == self.TOMATO
-                ]
+                [ingredient for ingredient in self.ingredients if ingredient == self.TOMATO]
             )
-            return (
-                self._tomato_value * num_tomatoes
-                + self._onion_value * num_onions
-            )
+            return self._tomato_value * num_tomatoes + self._onion_value * num_onions
         return 20
 
     @property
     def time(self):
+        """Resolve cooking time from fixed, per-recipe, or ingredient-specific settings, then the
+        default.
+        """
         if self._cook_time:
             return self._cook_time
         if self._time_mapping and self in self._time_mapping:
             return self._time_mapping[self]
         if self._onion_time and self._tomato_time:
             num_onions = len(
-                [
-                    ingredient
-                    for ingredient in self.ingredients
-                    if ingredient == self.ONION
-                ]
+                [ingredient for ingredient in self.ingredients if ingredient == self.ONION]
             )
             num_tomatoes = len(
-                [
-                    ingredient
-                    for ingredient in self.ingredients
-                    if ingredient == self.TOMATO
-                ]
+                [ingredient for ingredient in self.ingredients if ingredient == self.TOMATO]
             )
-            return (
-                self._onion_time * num_onions
-                + self._tomato_time * num_tomatoes
-            )
+            return self._onion_time * num_onions + self._tomato_time * num_tomatoes
         return 20
 
     def to_dict(self):
+        """Serialize the canonical ingredient tuple."""
         return {"ingredients": self.ingredients}
 
     def neighbors(self):
@@ -206,6 +225,7 @@ class Recipe:
 
     @classproperty
     def ALL_RECIPES(cls):
+        """Lazily enumerate supported recipes and return the cached recipe instances as a set."""
         if not cls._computed:
             cls._compute_all_recipes()
             cls._computed = True
@@ -213,12 +233,16 @@ class Recipe:
 
     @classproperty
     def configuration(cls):
+        """Return the active recipe configuration, raising before initial configuration."""
         if not cls._configured:
             raise ValueError("Recipe class not yet configured")
         return cls._conf
 
     @classmethod
     def configure(cls, conf):
+        """Validate mutually exclusive reward/time settings and apply the shared recipe
+        configuration.
+        """
         cls._conf = conf
         cls._configured = True
         cls._computed = False
@@ -242,58 +266,38 @@ class Recipe:
             or "onion_time" in conf
             and not "tomato_time" in conf
         ):
-            raise ValueError(
-                "Must specify both 'onion_time' and 'tomato_time'"
-            )
+            raise ValueError("Must specify both 'onion_time' and 'tomato_time'")
         if (
             "tomato_value" in conf
             and not "onion_value" in conf
             or "onion_value" in conf
             and not "tomato_value" in conf
         ):
-            raise ValueError(
-                "Must specify both 'onion_value' and 'tomato_value'"
-            )
+            raise ValueError("Must specify both 'onion_value' and 'tomato_value'")
         if "tomato_value" in conf and "delivery_reward" in conf:
-            raise ValueError(
-                "'delivery_reward' incompatible with '<ingredient>_value'"
-            )
+            raise ValueError("'delivery_reward' incompatible with '<ingredient>_value'")
         if "tomato_value" in conf and "recipe_values" in conf:
-            raise ValueError(
-                "'recipe_values' incompatible with '<ingredient>_value'"
-            )
+            raise ValueError("'recipe_values' incompatible with '<ingredient>_value'")
         if "recipe_values" in conf and "delivery_reward" in conf:
-            raise ValueError(
-                "'delivery_reward' incompatible with 'recipe_values'"
-            )
+            raise ValueError("'delivery_reward' incompatible with 'recipe_values'")
         if "tomato_time" in conf and "cook_time" in conf:
-            raise ValueError(
-                "'cook_time' incompatible with '<ingredient>_time"
-            )
+            raise ValueError("'cook_time' incompatible with '<ingredient>_time")
         if "tomato_time" in conf and "recipe_times" in conf:
-            raise ValueError(
-                "'recipe_times' incompatible with '<ingredient>_time'"
-            )
+            raise ValueError("'recipe_times' incompatible with '<ingredient>_time'")
         if "recipe_times" in conf and "cook_time" in conf:
-            raise ValueError(
-                "'delivery_reward' incompatible with 'recipe_times'"
-            )
+            raise ValueError("'delivery_reward' incompatible with 'recipe_times'")
 
         # recipe_ lists and orders compatibility
         if "recipe_values" in conf:
             if not "all_orders" in conf or not conf["all_orders"]:
-                raise ValueError(
-                    "Must specify 'all_orders' if 'recipe_values' specified"
-                )
+                raise ValueError("Must specify 'all_orders' if 'recipe_values' specified")
             if not len(conf["all_orders"]) == len(conf["recipe_values"]):
                 raise ValueError(
                     "Number of recipes in 'all_orders' must be the same as number in 'recipe_values"
                 )
         if "recipe_times" in conf:
             if not "all_orders" in conf or not conf["all_orders"]:
-                raise ValueError(
-                    "Must specify 'all_orders' if 'recipe_times' specified"
-                )
+                raise ValueError("Must specify 'all_orders' if 'recipe_times' specified")
             if not len(conf["all_orders"]) == len(conf["recipe_times"]):
                 raise ValueError(
                     "Number of recipes in 'all_orders' must be the same as number in 'recipe_times"
@@ -310,17 +314,13 @@ class Recipe:
         if "recipe_values" in conf:
             cls._value_mapping = {
                 cls.from_dict(recipe): value
-                for (recipe, value) in zip(
-                    conf["all_orders"], conf["recipe_values"]
-                )
+                for (recipe, value) in zip(conf["all_orders"], conf["recipe_values"])
             }
 
         if "recipe_times" in conf:
             cls._time_mapping = {
                 cls.from_dict(recipe): time
-                for (recipe, time) in zip(
-                    conf["all_orders"], conf["recipe_times"]
-                )
+                for (recipe, time) in zip(conf["all_orders"], conf["recipe_times"])
             }
 
         if "tomato_time" in conf:
@@ -360,24 +360,23 @@ class Recipe:
         choice_replace = not unique
 
         assert 1 <= min_size <= max_size <= cls.MAX_NUM_INGREDIENTS
-        assert all(
-            ingredient in cls.ALL_INGREDIENTS for ingredient in ingredients
-        )
+        assert all(ingredient in cls.ALL_INGREDIENTS for ingredient in ingredients)
 
         def valid_size(r):
+            """Check whether a candidate recipe satisfies the requested ingredient-count interval."""
             return min_size <= len(r.ingredients) <= max_size
 
         def valid_ingredients(r):
+            """Check whether every candidate ingredient is in the permitted set."""
             return all(i in ingredients for i in r.ingredients)
 
-        relevant_recipes = [
-            r for r in recipes if valid_size(r) and valid_ingredients(r)
-        ]
+        relevant_recipes = [r for r in recipes if valid_size(r) and valid_ingredients(r)]
         assert choice_replace or (n <= len(relevant_recipes))
         return np.random.choice(relevant_recipes, n, replace=choice_replace)
 
     @classmethod
     def from_dict(cls, obj_dict):
+        """Construct the canonical recipe described by a serialized ingredient dictionary."""
         return cls(**obj_dict)
 
 
@@ -396,19 +395,24 @@ class ObjectState(object):
 
     @property
     def position(self):
+        """Return the object's grid position."""
         return self._position
 
     @position.setter
     def position(self, new_pos):
+        """Replace the object's stored grid position."""
         self._position = new_pos
 
     def is_valid(self):
+        """Return whether the object is one of the supported non-soup item types."""
         return self.name in ["onion", "tomato", "dish"]
 
     def deepcopy(self):
+        """Create an independent object with the same type and position."""
         return ObjectState(self.name, self.position)
 
     def __eq__(self, other):
+        """Compare object type, name, and position."""
         return (
             isinstance(other, ObjectState)
             and self.name == other.name
@@ -416,29 +420,32 @@ class ObjectState(object):
         )
 
     def __hash__(self):
+        """Hash the object name and position."""
         return hash((self.name, self.position))
 
     def __repr__(self):
+        """Format the object name and grid position."""
         return "{}@{}".format(self.name, self.position)
 
     def to_dict(self):
+        """Serialize the object name and position."""
         return {"name": self.name, "position": self.position}
 
     @classmethod
     def from_dict(cls, obj_dict):
+        """Copy a serialized object dictionary and reconstruct its state."""
         obj_dict = copy.deepcopy(obj_dict)
         return ObjectState(**obj_dict)
 
 
 class SoupState(ObjectState):
-    def __init__(
-        self,
-        position,
-        ingredients=(),
-        cooking_tick=-1,
-        cook_time=None,
-        **kwargs
-    ):
+    """Soup object tracking ingredient objects, position, and cooking progress.
+
+    Negative cooking ticks mean idle; starting cooking fixes a recipe, and advancing ticks
+    eventually makes the soup ready for pickup and delivery.
+    """
+
+    def __init__(self, position, ingredients=(), cooking_tick=-1, cook_time=None, **kwargs):
         """
         Represents a soup object. An object becomes a soup the instant it is placed in a pot. The
         soup's recipe is a list of ingredient names used to create it. A soup's recipe is undetermined
@@ -456,6 +463,7 @@ class SoupState(ObjectState):
         self._cook_time = cook_time
 
     def __eq__(self, other):
+        """Compare soup identity fields, cooking tick, and corresponding ingredient objects."""
         return (
             isinstance(other, SoupState)
             and self.name == other.name
@@ -464,19 +472,19 @@ class SoupState(ObjectState):
             and all(
                 [
                     this_i == other_i
-                    for this_i, other_i in zip(
-                        self._ingredients, other._ingredients
-                    )
+                    for this_i, other_i in zip(self._ingredients, other._ingredients)
                 ]
             )
         )
 
     def __hash__(self):
+        """Hash the soup's object state, ingredient objects, and cooking tick."""
         ingredient_hash = hash(tuple([hash(i) for i in self._ingredients]))
         supercls_hash = super(SoupState, self).__hash__()
         return hash((supercls_hash, self._cooking_tick, ingredient_hash))
 
     def __repr__(self):
+        """Format soup position, ingredients, and cooking progress for inspection."""
         supercls_str = super(SoupState, self).__repr__()
         ingredients_str = self._ingredients.__repr__()
         return "{}\nIngredients:\t{}\nCooking Tick:\t{}".format(
@@ -484,6 +492,7 @@ class SoupState(ObjectState):
         )
 
     def __str__(self):
+        """Render compact ingredient symbols with cooking progress or a ready marker."""
         res = "{"
         for ingredient in sorted(self.ingredients):
             res += Recipe.STR_REP[ingredient]
@@ -495,34 +504,38 @@ class SoupState(ObjectState):
 
     @ObjectState.position.setter
     def position(self, new_pos):
+        """Move the soup and every contained ingredient to the same grid position."""
         self._position = new_pos
         for ingredient in self._ingredients:
             ingredient.position = new_pos
 
     @property
     def ingredients(self):
+        """Return ingredient names in the current insertion order."""
         return [ingredient.name for ingredient in self._ingredients]
 
     @property
     def is_cooking(self):
+        """Return whether cooking has started but the soup is not ready."""
         return not self.is_idle and not self.is_ready
 
     @property
     def recipe(self):
+        """Return the cached recipe once cooking has started, rejecting requests for idle soup."""
         if self.is_idle:
-            raise ValueError(
-                "Recipe is not determined until soup begins cooking"
-            )
+            raise ValueError("Recipe is not determined until soup begins cooking")
         if not self._recipe:
             self._recipe = Recipe(self.ingredients)
         return self._recipe
 
     @property
     def value(self):
+        """Return the configured delivery value of this soup's recipe."""
         return self.recipe.value
 
     @property
     def cook_time(self):
+        """Return an explicit cooking-time override or the recipe's configured time."""
         # used mostly when cook time is supplied by state dict
         if self._cook_time is not None:
             return self._cook_time
@@ -531,44 +544,45 @@ class SoupState(ObjectState):
 
     @property
     def cook_time_remaining(self):
+        """Return nonnegative cooking time remaining until the soup is ready."""
         return max(0, self.cook_time - self._cooking_tick)
 
     @property
     def is_ready(self):
+        """Return whether a started soup has reached its required cooking time."""
         if self.is_idle:
             return False
         return self._cooking_tick >= self.cook_time
 
     @property
     def is_idle(self):
+        """Return whether cooking has not yet started."""
         return self._cooking_tick < 0
 
     @property
     def is_full(self):
-        return (
-            not self.is_idle
-            or len(self.ingredients) == Recipe.MAX_NUM_INGREDIENTS
-        )
+        """Return whether the soup cannot accept ingredients because it is cooking/ready or at
+        capacity.
+        """
+        return not self.is_idle or len(self.ingredients) == Recipe.MAX_NUM_INGREDIENTS
 
     def is_valid(self):
-        if not all(
-            [
-                ingredient.position == self.position
-                for ingredient in self._ingredients
-            ]
-        ):
+        """Check ingredient positions and the configured maximum ingredient count."""
+        if not all([ingredient.position == self.position for ingredient in self._ingredients]):
             return False
         if len(self.ingredients) > Recipe.MAX_NUM_INGREDIENTS:
             return False
         return True
 
     def auto_finish(self):
+        """Mark a nonempty soup as fully cooked without simulating intervening ticks."""
         if len(self.ingredients) == 0:
             raise ValueError("Cannot finish soup with no ingredients")
         self._cooking_tick = 0
         self._cooking_tick = self.cook_time
 
     def add_ingredient(self, ingredient):
+        """Validate and append an ingredient, moving it to the soup's position."""
         if ingredient.name not in Recipe.ALL_INGREDIENTS:
             raise ValueError("Invalid ingredient")
         if self.is_full:
@@ -577,19 +591,20 @@ class SoupState(ObjectState):
         self._ingredients.append(ingredient)
 
     def add_ingredient_from_str(self, ingredient_str):
+        """Create an ingredient object from its name and add it to the soup."""
         ingredient_obj = ObjectState(ingredient_str, self.position)
         self.add_ingredient(ingredient_obj)
 
     def pop_ingredient(self):
+        """Remove and return the most recently added ingredient from a nonempty idle soup."""
         if not self.is_idle:
-            raise ValueError(
-                "Cannot remove an ingredient from this soup at this time"
-            )
+            raise ValueError("Cannot remove an ingredient from this soup at this time")
         if len(self._ingredients) == 0:
             raise ValueError("No ingredient to remove")
         return self._ingredients.pop()
 
     def begin_cooking(self):
+        """Start the cooking clock for a nonempty idle soup."""
         if not self.is_idle:
             raise ValueError("Cannot begin cooking this soup at this time")
         if len(self.ingredients) == 0:
@@ -599,6 +614,7 @@ class SoupState(ObjectState):
         self._cooking_tick = 0
 
     def cook(self):
+        """Advance an actively cooking soup by one tick, rejecting idle or already-ready soup."""
         if self.is_idle:
             raise ValueError("Must begin cooking before advancing cook tick")
         if self.is_ready:
@@ -606,6 +622,7 @@ class SoupState(ObjectState):
         self._cooking_tick += 1
 
     def deepcopy(self):
+        """Copy the soup's position, ingredient objects, and cooking tick into a new instance."""
         return SoupState(
             self.position,
             [ingredient.deepcopy() for ingredient in self._ingredients],
@@ -613,10 +630,11 @@ class SoupState(ObjectState):
         )
 
     def to_dict(self):
+        """Serialize ingredients and cooking status, including compatibility fields for older
+        clients.
+        """
         info_dict = super(SoupState, self).to_dict()
-        ingrdients_dict = [
-            ingredient.to_dict() for ingredient in self._ingredients
-        ]
+        ingrdients_dict = [ingredient.to_dict() for ingredient in self._ingredients]
         info_dict["_ingredients"] = ingrdients_dict
         info_dict["cooking_tick"] = self._cooking_tick
         info_dict["is_cooking"] = self.is_cooking
@@ -631,6 +649,9 @@ class SoupState(ObjectState):
 
     @classmethod
     def from_dict(cls, obj_dict):
+        """Reconstruct object or soup state, accepting both legacy and current soup
+        representations.
+        """
         obj_dict = copy.deepcopy(obj_dict)
         if obj_dict["name"] != "soup":
             return super(SoupState, cls).from_dict(obj_dict)
@@ -656,22 +677,18 @@ class SoupState(ObjectState):
                 )
 
         ingredients_objs = [
-            ObjectState.from_dict(ing_dict)
-            for ing_dict in obj_dict["_ingredients"]
+            ObjectState.from_dict(ing_dict) for ing_dict in obj_dict["_ingredients"]
         ]
         obj_dict["ingredients"] = ingredients_objs
         return cls(**obj_dict)
 
     @classmethod
     def get_soup(
-        cls,
-        position,
-        num_onions=1,
-        num_tomatoes=0,
-        cooking_tick=-1,
-        finished=False,
-        **kwargs
+        cls, position, num_onions=1, num_tomatoes=0, cooking_tick=-1, finished=False, **kwargs
     ):
+        """Build a soup from onion/tomato counts and optional cooking/finished settings after
+        validation.
+        """
         if num_onions < 0 or num_tomatoes < 0:
             raise ValueError("Number of active ingredients must be positive")
         if num_onions + num_tomatoes > Recipe.MAX_NUM_INGREDIENTS:
@@ -680,12 +697,8 @@ class SoupState(ObjectState):
             raise ValueError("_cooking_tick must be -1 for empty soup")
         if finished and num_tomatoes + num_onions == 0:
             raise ValueError("Empty soup cannot be finished")
-        onions = [
-            ObjectState(Recipe.ONION, position) for _ in range(num_onions)
-        ]
-        tomatoes = [
-            ObjectState(Recipe.TOMATO, position) for _ in range(num_tomatoes)
-        ]
+        onions = [ObjectState(Recipe.ONION, position) for _ in range(num_onions)]
+        tomatoes = [ObjectState(Recipe.TOMATO, position) for _ in range(num_tomatoes)]
         ingredients = onions + tomatoes
         soup = cls(position, ingredients, cooking_tick)
         if finished:
@@ -704,6 +717,7 @@ class PlayerState(object):
     """
 
     def __init__(self, position, orientation, held_object=None):
+        """Initialize player position, facing direction, and an optional colocated held object."""
         self.position = tuple(position)
         self.orientation = tuple(orientation)
         self.held_object = held_object
@@ -715,39 +729,45 @@ class PlayerState(object):
 
     @property
     def pos_and_or(self):
+        """Return the (position, orientation) pair used by motion planners."""
         return self.position, self.orientation
 
     def has_object(self):
+        """Return whether the player currently holds an object."""
         return self.held_object is not None
 
     def get_object(self):
+        """Return the held object, asserting that one exists."""
         assert self.has_object()
         return self.held_object
 
     def set_object(self, obj):
+        """Place an object in empty hands and synchronize its position with the player."""
         assert not self.has_object()
         obj.position = self.position
         self.held_object = obj
 
     def remove_object(self):
+        """Clear the player's hands and return the previously held object."""
         assert self.has_object()
         obj = self.held_object
         self.held_object = None
         return obj
 
     def update_pos_and_or(self, new_position, new_orientation):
+        """Update position and facing direction, moving any held object with the player."""
         self.position = new_position
         self.orientation = new_orientation
         if self.has_object():
             self.get_object().position = new_position
 
     def deepcopy(self):
-        new_obj = (
-            None if self.held_object is None else self.held_object.deepcopy()
-        )
+        """Copy the player and any held object into an independent state."""
+        new_obj = None if self.held_object is None else self.held_object.deepcopy()
         return PlayerState(self.position, self.orientation, new_obj)
 
     def __eq__(self, other):
+        """Compare player position, orientation, and held-object state."""
         return (
             isinstance(other, PlayerState)
             and self.position == other.position
@@ -756,24 +776,26 @@ class PlayerState(object):
         )
 
     def __hash__(self):
+        """Hash the player position, orientation, and held object."""
         return hash((self.position, self.orientation, self.held_object))
 
     def __repr__(self):
+        """Format player location, facing direction, and held object."""
         return "{} facing {} holding {}".format(
             self.position, self.orientation, str(self.held_object)
         )
 
     def to_dict(self):
+        """Serialize player motion state and optional held-object data."""
         return {
             "position": self.position,
             "orientation": self.orientation,
-            "held_object": self.held_object.to_dict()
-            if self.held_object is not None
-            else None,
+            "held_object": self.held_object.to_dict() if self.held_object is not None else None,
         }
 
     @staticmethod
     def from_dict(player_dict):
+        """Reconstruct a player and its optional soup/non-soup held object from serialized data."""
         player_dict = copy.deepcopy(player_dict)
         held_obj = player_dict.get("held_object", None)
         if held_obj is not None:
@@ -784,15 +806,7 @@ class PlayerState(object):
 class OvercookedState(object):
     """A state in OvercookedGridworld."""
 
-    def __init__(
-        self,
-        players,
-        objects,
-        bonus_orders=(),
-        all_orders=(),
-        timestep=0,
-        **kwargs
-    ):
+    def __init__(self, players, objects, bonus_orders=(), all_orders=(), timestep=0, **kwargs):
         """
         players (list(PlayerState)): Currently active PlayerStates (index corresponds to number)
         objects (dict({tuple:list(ObjectState)})):  Dictionary mapping positions (x, y) to ObjectStates.
@@ -814,22 +828,24 @@ class OvercookedState(object):
         self._all_orders = all_orders
         self.timestep = timestep
 
-        assert len(set(self.bonus_orders)) == len(
-            self.bonus_orders
-        ), "Bonus orders must not have duplicates"
-        assert len(set(self.all_orders)) == len(
-            self.all_orders
-        ), "All orders must not have duplicates"
-        assert set(self.bonus_orders).issubset(
-            set(self.all_orders)
-        ), "Bonus orders must be a subset of all orders"
+        assert len(set(self.bonus_orders)) == len(self.bonus_orders), (
+            "Bonus orders must not have duplicates"
+        )
+        assert len(set(self.all_orders)) == len(self.all_orders), (
+            "All orders must not have duplicates"
+        )
+        assert set(self.bonus_orders).issubset(set(self.all_orders)), (
+            "Bonus orders must be a subset of all orders"
+        )
 
     @property
     def player_positions(self):
+        """Return player positions in the state's agent ordering."""
         return tuple([player.position for player in self.players])
 
     @property
     def player_orientations(self):
+        """Return player orientations in the state's agent ordering."""
         return tuple([player.orientation for player in self.players])
 
     @property
@@ -876,30 +892,34 @@ class OvercookedState(object):
 
     @property
     def all_objects_list(self):
+        """Flatten all object-type groups into one list."""
         all_objects_lists = list(self.all_objects_by_type.values()) + [[], []]
 
         return reduce(lambda x, y: x + y, all_objects_lists)
 
     @property
     def all_orders(self):
-        return (
-            sorted(self._all_orders)
-            if self._all_orders
-            else sorted(Recipe.ALL_RECIPES)
-        )
+        """Return sorted permitted recipes, defaulting to all recipes when no restriction is
+        stored.
+        """
+        return sorted(self._all_orders) if self._all_orders else sorted(Recipe.ALL_RECIPES)
 
     @property
     def bonus_orders(self):
+        """Return the sorted recipes currently eligible for bonus delivery rewards."""
         return sorted(self._bonus_orders)
 
     def has_object(self, pos):
+        """Return whether an unheld object occupies the requested position."""
         return pos in self.objects
 
     def get_object(self, pos):
+        """Return the object at a position, asserting that the position is occupied."""
         assert self.has_object(pos)
         return self.objects[pos]
 
     def add_object(self, obj, pos=None):
+        """Place an object at an empty position and synchronize its stored coordinates."""
         if pos is None:
             pos = obj.position
 
@@ -908,12 +928,14 @@ class OvercookedState(object):
         self.objects[pos] = obj
 
     def remove_object(self, pos):
+        """Remove and return the object occupying the requested position."""
         assert self.has_object(pos)
         obj = self.objects[pos]
         del self.objects[pos]
         return obj
 
     def reverse_players(self):
+        """Reverse player ordering in place and return this state."""
         reversed = []
         for player in self.players:
             reversed.insert(0, player)
@@ -921,37 +943,29 @@ class OvercookedState(object):
         return self
 
     @classmethod
-    def from_players_pos_and_or(
-        cls, players_pos_and_or, bonus_orders=(), all_orders=()
-    ):
+    def from_players_pos_and_or(cls, players_pos_and_or, bonus_orders=(), all_orders=()):
         """
         Make a dummy OvercookedState with no objects based on the passed in player
         positions and orientations and order list
         """
         return cls(
-            [
-                PlayerState(*player_pos_and_or)
-                for player_pos_and_or in players_pos_and_or
-            ],
+            [PlayerState(*player_pos_and_or) for player_pos_and_or in players_pos_and_or],
             objects={},
             bonus_orders=bonus_orders,
             all_orders=all_orders,
         )
 
     @classmethod
-    def from_player_positions(
-        cls, player_positions, bonus_orders=(), all_orders=()
-    ):
+    def from_player_positions(cls, player_positions, bonus_orders=(), all_orders=()):
         """
         Make a dummy OvercookedState with no objects and with players facing
         North based on the passed in player positions and order list
         """
         dummy_pos_and_or = [(pos, Direction.NORTH) for pos in player_positions]
-        return cls.from_players_pos_and_or(
-            dummy_pos_and_or, bonus_orders, all_orders
-        )
+        return cls.from_players_pos_and_or(dummy_pos_and_or, bonus_orders, all_orders)
 
     def deepcopy(self):
+        """Copy players, objects, order lists, and timestep into an independent state."""
         return OvercookedState(
             players=[player.deepcopy() for player in self.players],
             objects={pos: obj.deepcopy() for pos, obj in self.objects.items()},
@@ -961,9 +975,9 @@ class OvercookedState(object):
         )
 
     def time_independent_equal(self, other):
+        """Compare players, objects, and orders while ignoring the timestep."""
         order_lists_equal = (
-            self.all_orders == other.all_orders
-            and self.bonus_orders == other.bonus_orders
+            self.all_orders == other.all_orders and self.bonus_orders == other.bonus_orders
         )
 
         return (
@@ -974,21 +988,17 @@ class OvercookedState(object):
         )
 
     def __eq__(self, other):
-        return (
-            self.time_independent_equal(other)
-            and self.timestep == other.timestep
-        )
+        """Compare complete state contents, including the timestep."""
+        return self.time_independent_equal(other) and self.timestep == other.timestep
 
     def __hash__(self):
+        """Hash players, objects, and orders without including the timestep."""
         # NOTE: hash doesn't take into account timestep
-        order_list_hash = hash(tuple(self.bonus_orders)) + hash(
-            tuple(self.all_orders)
-        )
-        return hash(
-            (self.players, tuple(self.objects.values()), order_list_hash)
-        )
+        order_list_hash = hash(tuple(self.bonus_orders)) + hash(tuple(self.all_orders))
+        return hash((self.players, tuple(self.objects.values()), order_list_hash))
 
     def __str__(self):
+        """Format players, objects, order lists, and timestep for inspection."""
         return "Players: {}, Objects: {}, Bonus orders: {} All orders: {} Timestep: {}".format(
             str(self.players),
             str(list(self.objects.values())),
@@ -998,6 +1008,7 @@ class OvercookedState(object):
         )
 
     def to_dict(self):
+        """Serialize the full state into player, object, order, and timestep records."""
         return {
             "players": [p.to_dict() for p in self.players],
             "objects": [obj.to_dict() for obj in self.objects.values()],
@@ -1008,10 +1019,9 @@ class OvercookedState(object):
 
     @staticmethod
     def from_dict(state_dict):
+        """Reconstruct players and position-indexed objects from a serialized state dictionary."""
         state_dict = copy.deepcopy(state_dict)
-        state_dict["players"] = [
-            PlayerState.from_dict(p) for p in state_dict["players"]
-        ]
+        state_dict["players"] = [PlayerState.from_dict(p) for p in state_dict["players"]]
         object_list = [SoupState.from_dict(o) for o in state_dict["objects"]]
         state_dict["objects"] = {ob.position: ob for ob in object_list}
         return OvercookedState(**state_dict)
@@ -1101,7 +1111,7 @@ class OvercookedGridworld(object):
         order_bonus=2,
         start_state=None,
         old_dynamics=False,
-        **kwargs
+        **kwargs,
     ):
         """
         terrain: a matrix of strings that encode the MDP layout
@@ -1116,17 +1126,12 @@ class OvercookedGridworld(object):
         """
         self._configure_recipes(start_all_orders, num_items_for_soup, **kwargs)
         self.start_all_orders = (
-            [r.to_dict() for r in Recipe.ALL_RECIPES]
-            if not start_all_orders
-            else start_all_orders
+            [r.to_dict() for r in Recipe.ALL_RECIPES] if not start_all_orders else start_all_orders
         )
         if old_dynamics:
-            assert all(
-                [
-                    len(order["ingredients"]) == 3
-                    for order in self.start_all_orders
-                ]
-            ), "Only accept orders with 3 items when using the old_dynamics"
+            assert all([len(order["ingredients"]) == 3 for order in self.start_all_orders]), (
+                "Only accept orders with 3 items when using the old_dynamics"
+            )
         self.height = len(terrain)
         self.width = len(terrain[0])
         self.shape = (self.width, self.height)
@@ -1136,9 +1141,7 @@ class OvercookedGridworld(object):
         self.num_players = len(start_player_positions)
         self.start_bonus_orders = start_bonus_orders
         self.reward_shaping_params = (
-            BASE_REW_SHAPING_PARAMS
-            if rew_shaping_params is None
-            else rew_shaping_params
+            BASE_REW_SHAPING_PARAMS if rew_shaping_params is None else rew_shaping_params
         )
         self.layout_name = layout_name
         self.order_bonus = order_bonus
@@ -1170,14 +1173,10 @@ class OvercookedGridworld(object):
         # Clean grid
         grid = [layout_row.strip() for layout_row in grid.split("\n")]
 
-        return OvercookedGridworld.from_grid(
-            grid, base_layout_params, params_to_overwrite
-        )
+        return OvercookedGridworld.from_grid(grid, base_layout_params, params_to_overwrite)
 
     @staticmethod
-    def from_grid(
-        layout_grid, base_layout_params={}, params_to_overwrite={}, debug=False
-    ):
+    def from_grid(layout_grid, base_layout_params={}, params_to_overwrite={}, debug=False):
         """
         Returns instance of OvercookedGridworld with terrain and starting
         positions derived from layout_grid.
@@ -1200,9 +1199,7 @@ class OvercookedGridworld(object):
                     layout_grid[y][x] = " "
 
                     # -1 is to account for the fact that player indexing starts from 1 rather than 0
-                    assert (
-                        player_positions[int(c) - 1] is None
-                    ), "Duplicate player in grid"
+                    assert player_positions[int(c) - 1] is None, "Duplicate player in grid"
                     player_positions[int(c) - 1] = (x, y)
 
         num_players = len([x for x in player_positions if x is not None])
@@ -1224,9 +1221,8 @@ class OvercookedGridworld(object):
 
         return OvercookedGridworld(**mdp_config)
 
-    def _configure_recipes(
-        self, start_all_orders, num_items_for_soup, **kwargs
-    ):
+    def _configure_recipes(self, start_all_orders, num_items_for_soup, **kwargs):
+        """Collect MDP recipe settings and apply them to the shared Recipe configuration."""
         self.recipe_config = {
             "num_items_for_soup": num_items_for_soup,
             "all_orders": start_all_orders,
@@ -1240,6 +1236,7 @@ class OvercookedGridworld(object):
     #####################
 
     def __eq__(self, other):
+        """Compare terrain, starting players/orders, shaping parameters, and layout identity."""
         return (
             np.array_equal(self.terrain_mtx, other.terrain_mtx)
             and self.start_player_positions == other.start_player_positions
@@ -1250,6 +1247,7 @@ class OvercookedGridworld(object):
         )
 
     def copy(self):
+        """Construct a gridworld with copied terrain and reward-shaping parameters."""
         return OvercookedGridworld(
             terrain=self.terrain_mtx.copy(),
             start_player_positions=self.start_player_positions,
@@ -1261,6 +1259,7 @@ class OvercookedGridworld(object):
 
     @property
     def mdp_params(self):
+        """Return the layout and starting-condition parameters used to describe this MDP."""
         return {
             "layout_name": self.layout_name,
             "terrain": self.terrain_mtx,
@@ -1282,10 +1281,7 @@ class OvercookedGridworld(object):
         can take.
         """
         self._check_valid_state(state)
-        return [
-            self._get_player_actions(state, i)
-            for i in range(len(state.players))
-        ]
+        return [self._get_player_actions(state, i) for i in range(len(state.players))]
 
     @staticmethod
     def _get_player_actions(state, player_num):
@@ -1293,13 +1289,15 @@ class OvercookedGridworld(object):
         return Action.ALL_ACTIONS
 
     def _check_action(self, state, joint_action):
-        for p_action, p_legal_actions in zip(
-            joint_action, self.get_actions(state)
-        ):
+        """Validate each player action against the legal joint-action components for the state."""
+        for p_action, p_legal_actions in zip(joint_action, self.get_actions(state)):
             if p_action not in p_legal_actions:
                 raise ValueError("Invalid action")
 
     def get_standard_start_state(self):
+        """Return the configured explicit start state or construct one from starting positions and
+        orders.
+        """
         if self.start_state:
             return self.start_state
         start_state = OvercookedState.from_player_positions(
@@ -1309,15 +1307,16 @@ class OvercookedGridworld(object):
         )
         return start_state
 
-    def get_random_start_state_fn(
-        self, random_start_pos=False, rnd_obj_prob_thresh=0.0
-    ):
+    def get_random_start_state_fn(self, random_start_pos=False, rnd_obj_prob_thresh=0.0):
+        """Return a factory for randomized start states with optional random positions and objects."""
+
         def start_state_fn():
+            """Sample one start state using the position and object randomization captured by the
+            factory.
+            """
             if random_start_pos:
                 valid_positions = self.get_valid_joint_player_positions()
-                start_pos = valid_positions[
-                    np.random.choice(len(valid_positions))
-                ]
+                start_pos = valid_positions[np.random.choice(len(valid_positions))]
             else:
                 start_pos = self.start_player_positions
 
@@ -1353,9 +1352,7 @@ class OvercookedGridworld(object):
                 p = np.random.rand()
                 if p < rnd_obj_prob_thresh:
                     # Different objects have different probabilities
-                    obj = np.random.choice(
-                        ["dish", "onion", "soup"], p=[0.2, 0.6, 0.2]
-                    )
+                    obj = np.random.choice(["dish", "onion", "soup"], p=[0.2, 0.6, 0.2])
                     n = int(np.random.randint(low=1, high=4))
                     m = int(np.random.randint(low=0, high=4 - n))
                     if obj == "soup":
@@ -1375,12 +1372,11 @@ class OvercookedGridworld(object):
 
     @staticmethod
     def is_terminal(state):
+        """Return false because the environment, rather than the MDP, enforces the finite horizon."""
         # There is a finite horizon, handled by the environment.
         return False
 
-    def get_state_transition(
-        self, state, joint_action, display_phi=False, motion_planner=None
-    ):
+    def get_state_transition(self, state, joint_action, display_phi=False, motion_planner=None):
         """Gets information about possible transitions for the action.
 
         Returns the next state, sparse reward and reward shaping.
@@ -1390,18 +1386,14 @@ class OvercookedGridworld(object):
         shaped reward is given only for completion of subgoals
         (not soup deliveries).
         """
-        events_infos = {
-            event: [False] * self.num_players for event in EVENT_TYPES
-        }
-        assert not self.is_terminal(
-            state
-        ), "Trying to find successor of a terminal state: {}".format(state)
+        events_infos = {event: [False] * self.num_players for event in EVENT_TYPES}
+        assert not self.is_terminal(state), (
+            "Trying to find successor of a terminal state: {}".format(state)
+        )
 
         for action, action_set in zip(joint_action, self.get_actions(state)):
             if action not in action_set:
-                raise ValueError(
-                    "Illegal action %s in state %s" % (action, state)
-                )
+                raise ValueError("Illegal action %s in state %s" % (action, state))
 
         new_state = state.deepcopy()
         # Resolve interacts first
@@ -1425,13 +1417,11 @@ class OvercookedGridworld(object):
             "shaped_reward_by_agent": shaped_reward_by_agent,
         }
         if display_phi:
-            assert (
-                motion_planner is not None
-            ), "motion planner must be defined if display_phi is true"
-            infos["phi_s"] = self.potential_function(state, motion_planner)
-            infos["phi_s_prime"] = self.potential_function(
-                new_state, motion_planner
+            assert motion_planner is not None, (
+                "motion planner must be defined if display_phi is true"
             )
+            infos["phi_s"] = self.potential_function(state, motion_planner)
+            infos["phi_s_prime"] = self.potential_function(new_state, motion_planner)
         return new_state, infos
 
     def resolve_interacts(self, new_state, joint_action, events_infos):
@@ -1449,9 +1439,7 @@ class OvercookedGridworld(object):
             [0] * self.num_players,
         )
 
-        for player_idx, (player, action) in enumerate(
-            zip(new_state.players, joint_action)
-        ):
+        for player_idx, (player, action) in enumerate(zip(new_state.players, joint_action)):
             if action != Action.INTERACT:
                 continue
 
@@ -1491,9 +1479,7 @@ class OvercookedGridworld(object):
                     player.set_object(obj)
 
             elif terrain_type == "O" and player.held_object is None:
-                self.log_object_pickup(
-                    events_infos, new_state, "onion", pot_states, player_idx
-                )
+                self.log_object_pickup(events_infos, new_state, "onion", pot_states, player_idx)
 
                 # Onion pickup from dispenser
                 obj = ObjectState("onion", pos)
@@ -1504,15 +1490,11 @@ class OvercookedGridworld(object):
                 player.set_object(ObjectState("tomato", pos))
 
             elif terrain_type == "D" and player.held_object is None:
-                self.log_object_pickup(
-                    events_infos, new_state, "dish", pot_states, player_idx
-                )
+                self.log_object_pickup(events_infos, new_state, "dish", pot_states, player_idx)
 
                 # Give shaped reward if pickup is useful
                 if self.is_dish_pickup_useful(new_state, pot_states):
-                    shaped_reward[player_idx] += self.reward_shaping_params[
-                        "DISH_PICKUP_REWARD"
-                    ]
+                    shaped_reward[player_idx] += self.reward_shaping_params["DISH_PICKUP_REWARD"]
 
                 # Perform dish pickup from dispenser
                 obj = ObjectState("dish", pos)
@@ -1520,29 +1502,21 @@ class OvercookedGridworld(object):
 
             elif terrain_type == "P" and not player.has_object():
                 # An interact action will only start cooking the soup if we are using the new dynamics
-                if (
-                    not self.old_dynamics
-                    and self.soup_to_be_cooked_at_location(new_state, i_pos)
-                ):
+                if not self.old_dynamics and self.soup_to_be_cooked_at_location(new_state, i_pos):
                     soup = new_state.get_object(i_pos)
                     soup.begin_cooking()
 
             elif terrain_type == "P" and player.has_object():
-                if (
-                    player.get_object().name == "dish"
-                    and self.soup_ready_at_location(new_state, i_pos)
+                if player.get_object().name == "dish" and self.soup_ready_at_location(
+                    new_state, i_pos
                 ):
-                    self.log_object_pickup(
-                        events_infos, new_state, "soup", pot_states, player_idx
-                    )
+                    self.log_object_pickup(events_infos, new_state, "soup", pot_states, player_idx)
 
                     # Pick up soup
                     player.remove_object()  # Remove the dish
                     obj = new_state.remove_object(i_pos)  # Get soup
                     player.set_object(obj)
-                    shaped_reward[player_idx] += self.reward_shaping_params[
-                        "SOUP_PICKUP_REWARD"
-                    ]
+                    shaped_reward[player_idx] += self.reward_shaping_params["SOUP_PICKUP_REWARD"]
 
                 elif player.get_object().name in Recipe.ALL_INGREDIENTS:
                     # Adding ingredient to soup
@@ -1557,9 +1531,9 @@ class OvercookedGridworld(object):
                         old_soup = soup.deepcopy()
                         obj = player.remove_object()
                         soup.add_ingredient(obj)
-                        shaped_reward[
-                            player_idx
-                        ] += self.reward_shaping_params["PLACEMENT_IN_POT_REW"]
+                        shaped_reward[player_idx] += self.reward_shaping_params[
+                            "PLACEMENT_IN_POT_REW"
+                        ]
 
                         # Log potting
                         self.log_object_potting(
@@ -1610,17 +1584,11 @@ class OvercookedGridworld(object):
         else:
             # Calculate missing ingredients needed to complete recipe
             missing_ingredients = list(recipe.ingredients)
-            prev_ingredients = (
-                list(base_recipe.ingredients) if base_recipe else []
-            )
+            prev_ingredients = list(base_recipe.ingredients) if base_recipe else []
             for ingredient in prev_ingredients:
                 missing_ingredients.remove(ingredient)
-            n_tomatoes = len(
-                [i for i in missing_ingredients if i == Recipe.TOMATO]
-            )
-            n_onions = len(
-                [i for i in missing_ingredients if i == Recipe.ONION]
-            )
+            n_tomatoes = len([i for i in missing_ingredients if i == Recipe.TOMATO])
+            n_onions = len([i for i in missing_ingredients if i == Recipe.ONION])
 
             gamma, pot_onion_steps, pot_tomato_steps = (
                 potential_params["gamma"],
@@ -1640,9 +1608,7 @@ class OvercookedGridworld(object):
         Deliver the soup, and get reward if there is no order list
         or if the type of the delivered soup matches the next order.
         """
-        assert (
-            soup.name == "soup"
-        ), "Tried to deliver something that wasn't soup"
+        assert soup.name == "soup", "Tried to deliver something that wasn't soup"
         assert soup.is_ready, "Tried to deliever soup that isn't ready"
         player.remove_object()
 
@@ -1653,17 +1619,11 @@ class OvercookedGridworld(object):
         (
             new_positions,
             new_orientations,
-        ) = self.compute_new_positions_and_orientations(
-            state.players, joint_action
-        )
-        for player_state, new_pos, new_o in zip(
-            state.players, new_positions, new_orientations
-        ):
+        ) = self.compute_new_positions_and_orientations(state.players, joint_action)
+        for player_state, new_pos, new_o in zip(state.players, new_positions, new_orientations):
             player_state.update_pos_and_or(new_pos, new_o)
 
-    def compute_new_positions_and_orientations(
-        self, old_player_states, joint_action
-    ):
+    def compute_new_positions_and_orientations(self, old_player_states, joint_action):
         """Compute new positions and orientations ignoring collisions"""
         new_positions, new_orientations = list(
             zip(
@@ -1678,7 +1638,10 @@ class OvercookedGridworld(object):
         return new_positions, new_orientations
 
     def is_transition_collision(self, old_positions, new_positions):
+        """Detect overlapping destination cells or two players swapping positions in one move."""
         # Checking for any players ending in the same square
+        # Check proposed positions together before committing movement. Both a
+        # shared destination and a direct position swap count as collisions.
         if self.is_joint_position_collision(new_positions):
             return True
         # Check if any two players crossed paths
@@ -1691,20 +1654,23 @@ class OvercookedGridworld(object):
 
     @staticmethod
     def is_joint_position_collision(joint_position):
-        return any(
-            pos0 == pos1
-            for pos0, pos1 in itertools.combinations(joint_position, 2)
-        )
+        """Return whether any two players occupy the same destination cell."""
+        return any(pos0 == pos1 for pos0, pos1 in itertools.combinations(joint_position, 2))
 
     def step_environment_effects(self, state):
+        """Advance the timestep and cooking clocks after player actions.
+
+        Legacy dynamics automatically start full three-ingredient pots; active soups then cook
+        for one tick.
+        """
+        # Cooking advances after interaction and movement resolution. Keep this
+        # ordering aligned with the transition function's reward/event bookkeeping.
         state.timestep += 1
         for obj in state.objects.values():
             if obj.name == "soup":
                 # automatically starts cooking when the pot has 3 ingredients
                 if self.old_dynamics and (
-                    not obj.is_cooking
-                    and not obj.is_ready
-                    and len(obj.ingredients) == 3
+                    not obj.is_cooking and not obj.is_ready and len(obj.ingredients) == 3
                 ):
                     obj.begin_cooking()
                 if obj.is_cooking:
@@ -1717,6 +1683,7 @@ class OvercookedGridworld(object):
         return new_positions
 
     def _get_terrain_type_pos_dict(self):
+        """Index terrain cells by feature type using (x, y) positions."""
         pos_dict = defaultdict(list)
         for y, terrain_row in enumerate(self.terrain_mtx):
             for x, terrain_type in enumerate(terrain_row):
@@ -1739,22 +1706,20 @@ class OvercookedGridworld(object):
     #######################
 
     def get_valid_player_positions(self):
+        """Return walkable floor-cell coordinates."""
         return self.terrain_pos_dict[" "]
 
     def get_valid_joint_player_positions(self):
         """Returns all valid tuples of the form (p0_pos, p1_pos, p2_pos, ...)"""
         valid_positions = self.get_valid_player_positions()
-        all_joint_positions = list(
-            itertools.product(valid_positions, repeat=self.num_players)
-        )
+        all_joint_positions = list(itertools.product(valid_positions, repeat=self.num_players))
         valid_joint_positions = [
-            j_pos
-            for j_pos in all_joint_positions
-            if not self.is_joint_position_collision(j_pos)
+            j_pos for j_pos in all_joint_positions if not self.is_joint_position_collision(j_pos)
         ]
         return valid_joint_positions
 
     def get_valid_player_positions_and_orientations(self):
+        """Enumerate all walkable positions paired with each cardinal facing direction."""
         valid_states = []
         for pos in self.get_valid_player_positions():
             valid_states.extend([(pos, d) for d in Direction.ALL_DIRECTIONS])
@@ -1763,17 +1728,14 @@ class OvercookedGridworld(object):
     def get_valid_joint_player_positions_and_orientations(self):
         """All joint player position and orientation pairs that are not
         overlapping and on empty terrain."""
-        valid_player_states = (
-            self.get_valid_player_positions_and_orientations()
-        )
+        valid_player_states = self.get_valid_player_positions_and_orientations()
 
         valid_joint_player_states = []
         for players_pos_and_orientations in itertools.product(
             valid_player_states, repeat=self.num_players
         ):
             joint_position = [
-                plyer_pos_and_or[0]
-                for plyer_pos_and_or in players_pos_and_orientations
+                plyer_pos_and_or[0] for plyer_pos_and_or in players_pos_and_orientations
             ]
             if not self.is_joint_position_collision(joint_position):
                 valid_joint_player_states.append(players_pos_and_orientations)
@@ -1781,6 +1743,7 @@ class OvercookedGridworld(object):
         return valid_joint_player_states
 
     def get_adjacent_features(self, player):
+        """Return neighboring cell coordinates and terrain types in cardinal-direction order."""
         adj_feats = []
         pos = player.position
         for d in Direction.ALL_DIRECTIONS:
@@ -1789,29 +1752,37 @@ class OvercookedGridworld(object):
         return adj_feats
 
     def get_terrain_type_at_pos(self, pos):
+        """Read terrain at Cartesian (x, y) using row-major matrix indexing."""
         x, y = pos
         return self.terrain_mtx[y][x]
 
     def get_dish_dispenser_locations(self):
+        """Return the layout's dish dispenser cell coordinates."""
         return list(self.terrain_pos_dict["D"])
 
     def get_onion_dispenser_locations(self):
+        """Return the layout's onion dispenser cell coordinates."""
         return list(self.terrain_pos_dict["O"])
 
     def get_tomato_dispenser_locations(self):
+        """Return the layout's tomato dispenser cell coordinates."""
         return list(self.terrain_pos_dict["T"])
 
     def get_serving_locations(self):
+        """Return the layout's serving cell coordinates."""
         return list(self.terrain_pos_dict["S"])
 
     def get_pot_locations(self):
+        """Return the layout's pot cell coordinates."""
         return list(self.terrain_pos_dict["P"])
 
     def get_counter_locations(self):
+        """Return the layout's counter cell coordinates."""
         return list(self.terrain_pos_dict["X"])
 
     @property
     def num_pots(self):
+        """Return the number of pot cells in the layout."""
         return len(self.get_pot_locations())
 
     def get_pot_states(self, state):
@@ -1840,18 +1811,14 @@ class OvercookedGridworld(object):
                     pots_states_dict["cooking"].append(pot_pos)
                 else:
                     num_ingredients = len(soup.ingredients)
-                    pots_states_dict[
-                        "{}_items".format(num_ingredients)
-                    ].append(pot_pos)
+                    pots_states_dict["{}_items".format(num_ingredients)].append(pot_pos)
 
         return pots_states_dict
 
     def get_counter_objects_dict(self, state, counter_subset=None):
         """Returns a dictionary of pos:objects on counters by type"""
         counters_considered = (
-            self.terrain_pos_dict["X"]
-            if counter_subset is None
-            else counter_subset
+            self.terrain_pos_dict["X"] if counter_subset is None else counter_subset
         )
         counter_objects_dict = defaultdict(list)
         for obj in state.objects.values():
@@ -1860,6 +1827,7 @@ class OvercookedGridworld(object):
         return counter_objects_dict
 
     def get_empty_counter_locations(self, state):
+        """Return counter cells that currently contain no object."""
         counter_locations = self.get_counter_locations()
         return [pos for pos in counter_locations if not state.has_object(pos)]
 
@@ -1869,23 +1837,26 @@ class OvercookedGridworld(object):
         return pot_states["empty"]
 
     def get_non_empty_pots(self, pot_states):
-        return self.get_full_pots(pot_states) + self.get_partially_full_pots(
-            pot_states
-        )
+        """Combine full/cooking/ready pots and partially filled idle pots."""
+        return self.get_full_pots(pot_states) + self.get_partially_full_pots(pot_states)
 
     @staticmethod
     def get_ready_pots(pot_states):
+        """Return positions classified as ready-to-serve pots."""
         return pot_states["ready"]
 
     @staticmethod
     def get_cooking_pots(pot_states):
+        """Return positions classified as actively cooking pots."""
         return pot_states["cooking"]
 
     @staticmethod
     def get_full_but_not_cooking_pots(pot_states):
+        """Return idle pots containing the maximum allowed number of ingredients."""
         return pot_states["{}_items".format(Recipe.MAX_NUM_INGREDIENTS)]
 
     def get_full_pots(self, pot_states):
+        """Combine actively cooking, ready, and fully filled idle pot locations."""
         return (
             self.get_cooking_pots(pot_states)
             + self.get_ready_pots(pot_states)
@@ -1894,17 +1865,16 @@ class OvercookedGridworld(object):
 
     @staticmethod
     def get_partially_full_pots(pot_states):
+        """Combine idle pot locations with a positive ingredient count below capacity."""
         return list(
             set().union(
-                *[
-                    pot_states["{}_items".format(i)]
-                    for i in range(1, Recipe.MAX_NUM_INGREDIENTS)
-                ]
+                *[pot_states["{}_items".format(i)] for i in range(1, Recipe.MAX_NUM_INGREDIENTS)]
             )
         )
 
     @staticmethod
     def soup_ready_at_location(state, pos):
+        """Return whether a pot location holds a ready soup."""
         if not state.has_object(pos):
             return False
         obj = state.get_object(pos)
@@ -1913,6 +1883,7 @@ class OvercookedGridworld(object):
 
     @staticmethod
     def soup_to_be_cooked_at_location(state, pos):
+        """Return whether the location holds a nonempty soup that has not started cooking."""
         if not state.has_object(pos):
             return False
         obj = state.get_object(pos)
@@ -1942,9 +1913,7 @@ class OvercookedGridworld(object):
             # Check that held objects have the same position
             if player_state.held_object is not None:
                 all_objects.append(player_state.held_object)
-                assert (
-                    player_state.held_object.position == player_state.position
-                )
+                assert player_state.held_object.position == player_state.position
 
         for obj_pos, obj_state in state.objects.items():
             # Check that the hash key position agrees with the position stored
@@ -1956,9 +1925,7 @@ class OvercookedGridworld(object):
         # Check that players and non-held objects don't overlap
         all_pos = [player_state.position for player_state in state.players]
         all_pos += [obj_state.position for obj_state in state.objects.values()]
-        assert len(all_pos) == len(
-            set(all_pos)
-        ), "Overlapping players or objects"
+        assert len(all_pos) == len(set(all_pos)), "Overlapping players or objects"
 
         # Check that objects have a valid state
         for obj_state in all_objects:
@@ -1973,9 +1940,7 @@ class OvercookedGridworld(object):
             goals = mlam.motion_planner.motion_goals_for_pos[free_counter]
             if any(
                 [
-                    mlam.motion_planner.is_valid_motion_start_goal_pair(
-                        one_player.pos_and_or, goal
-                    )
+                    mlam.motion_planner.is_valid_motion_start_goal_pair(one_player.pos_and_or, goal)
                     for goal in goals
                 ]
             ) and any(
@@ -2045,9 +2010,7 @@ class OvercookedGridworld(object):
         the recipe values are currently static (i.e., bonus_orders don't change). Would need to have cache
         flushed if order dynamics are introduced
         """
-        cache_valid = (
-            not discounted or self._prev_potential_params == potential_params
-        )
+        cache_valid = not discounted or self._prev_potential_params == potential_params
         if not cache_valid:
             if discounted:
                 self._opt_recipe_discount_cache = {}
@@ -2094,6 +2057,7 @@ class OvercookedGridworld(object):
 
         # Borders must not be free spaces
         def is_not_free(c):
+            """Check whether a layout cell is not walkable floor."""
             return c in "XOPDST"
 
         for y in range(height):
@@ -2109,34 +2073,22 @@ class OvercookedGridworld(object):
         num_players = len(layout_digits)
         assert num_players > 0, "No players (digits) in grid"
         layout_digits = list(sorted(map(int, layout_digits)))
-        assert layout_digits == list(
-            range(1, num_players + 1)
-        ), "Some players were missing"
+        assert layout_digits == list(range(1, num_players + 1)), "Some players were missing"
 
-        assert all(
-            c in "XOPDST123456789 " for c in all_elements
-        ), "Invalid character in grid"
+        assert all(c in "XOPDST123456789 " for c in all_elements), "Invalid character in grid"
         assert all_elements.count("1") == 1, "'1' must be present exactly once"
-        assert (
-            all_elements.count("D") >= 1
-        ), "'D' must be present at least once"
-        assert (
-            all_elements.count("S") >= 1
-        ), "'S' must be present at least once"
-        assert (
-            all_elements.count("P") >= 1
-        ), "'P' must be present at least once"
-        assert (
-            all_elements.count("O") >= 1 or all_elements.count("T") >= 1
-        ), "'O' or 'T' must be present at least once"
+        assert all_elements.count("D") >= 1, "'D' must be present at least once"
+        assert all_elements.count("S") >= 1, "'S' must be present at least once"
+        assert all_elements.count("P") >= 1, "'P' must be present at least once"
+        assert all_elements.count("O") >= 1 or all_elements.count("T") >= 1, (
+            "'O' or 'T' must be present at least once"
+        )
 
     ################################
     # EVENT LOGGING HELPER METHODS #
     ################################
 
-    def log_object_potting(
-        self, events_infos, state, old_soup, new_soup, obj_name, player_index
-    ):
+    def log_object_potting(self, events_infos, state, old_soup, new_soup, obj_name, player_index):
         """The player added an ingredient to a pot"""
         obj_pickup_key = "potting_" + obj_name
         if obj_pickup_key not in events_infos:
@@ -2155,9 +2107,7 @@ class OvercookedGridworld(object):
                 potting_key = "{}_{}_potting".format(outcome, obj_name)
                 events_infos[potting_key][player_index] = True
 
-    def log_object_pickup(
-        self, events_infos, state, obj_name, pot_states, player_index
-    ):
+    def log_object_pickup(self, events_infos, state, obj_name, pot_states, player_index):
         """Player picked an object up from a counter or a dispenser"""
         obj_pickup_key = obj_name + "_pickup"
         if obj_pickup_key not in events_infos:
@@ -2174,9 +2124,7 @@ class OvercookedGridworld(object):
                 obj_useful_key = "useful_" + obj_name + "_pickup"
                 events_infos[obj_useful_key][player_index] = True
 
-    def log_object_drop(
-        self, events_infos, state, obj_name, pot_states, player_index
-    ):
+    def log_object_drop(self, events_infos, state, obj_name, pot_states, player_index):
         """The player dropped the object on a counter"""
         obj_drop_key = obj_name + "_drop"
         if obj_drop_key not in events_infos:
@@ -2231,8 +2179,7 @@ class OvercookedGridworld(object):
         all_non_full = len(self.get_full_pots(pot_states)) == 0
         other_player = state.players[1 - player_index]
         other_player_holding_onion = (
-            other_player.has_object()
-            and other_player.get_object().name == "onion"
+            other_player.has_object() and other_player.get_object().name == "onion"
         )
         return all_non_full and not other_player_holding_onion
 
@@ -2247,8 +2194,7 @@ class OvercookedGridworld(object):
         all_pots_full = self.num_pots == len(self.get_full_pots(pot_states))
         other_player = state.players[1 - player_index]
         other_player_has_dish = (
-            other_player.has_object()
-            and other_player.get_object().name == "dish"
+            other_player.has_object() and other_player.get_object().name == "dish"
         )
         return not (all_pots_full and not other_player_has_dish)
 
@@ -2264,8 +2210,7 @@ class OvercookedGridworld(object):
         all_pots_full = len(self.get_full_pots(pot_states)) == self.num_pots
         other_player = state.players[1 - player_index]
         other_player_holding_dish = (
-            other_player.has_object()
-            and other_player.get_object().name == "dish"
+            other_player.has_object() and other_player.get_object().name == "dish"
         )
         return all_pots_full and not other_player_holding_dish
 
@@ -2273,16 +2218,10 @@ class OvercookedGridworld(object):
         """
         True if the highest valued soup possible is the same before and after the potting
         """
-        old_recipe = (
-            Recipe(old_soup.ingredients) if old_soup.ingredients else None
-        )
+        old_recipe = Recipe(old_soup.ingredients) if old_soup.ingredients else None
         new_recipe = Recipe(new_soup.ingredients)
-        old_val = self.get_recipe_value(
-            state, self.get_optimal_possible_recipe(state, old_recipe)
-        )
-        new_val = self.get_recipe_value(
-            state, self.get_optimal_possible_recipe(state, new_recipe)
-        )
+        old_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, old_recipe))
+        new_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, new_recipe))
         return old_val == new_val
 
     def is_potting_viable(self, state, old_soup, new_soup):
@@ -2290,37 +2229,25 @@ class OvercookedGridworld(object):
         True if there exists a non-zero reward soup possible from new ingredients
         """
         new_recipe = Recipe(new_soup.ingredients)
-        new_val = self.get_recipe_value(
-            state, self.get_optimal_possible_recipe(state, new_recipe)
-        )
+        new_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, new_recipe))
         return new_val > 0
 
     def is_potting_catastrophic(self, state, old_soup, new_soup):
         """
         True if no non-zero reward soup is possible from new ingredients
         """
-        old_recipe = (
-            Recipe(old_soup.ingredients) if old_soup.ingredients else None
-        )
+        old_recipe = Recipe(old_soup.ingredients) if old_soup.ingredients else None
         new_recipe = Recipe(new_soup.ingredients)
-        old_val = self.get_recipe_value(
-            state, self.get_optimal_possible_recipe(state, old_recipe)
-        )
-        new_val = self.get_recipe_value(
-            state, self.get_optimal_possible_recipe(state, new_recipe)
-        )
+        old_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, old_recipe))
+        new_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, new_recipe))
         return old_val > 0 and new_val == 0
 
     def is_potting_useless(self, state, old_soup, new_soup):
         """
         True if ingredient added to a soup that was already gauranteed to be worth at most 0 points
         """
-        old_recipe = (
-            Recipe(old_soup.ingredients) if old_soup.ingredients else None
-        )
-        old_val = self.get_recipe_value(
-            state, self.get_optimal_possible_recipe(state, old_recipe)
-        )
+        old_recipe = Recipe(old_soup.ingredients) if old_soup.ingredients else None
+        old_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, old_recipe))
         return old_val == 0
 
     #####################
@@ -2341,9 +2268,7 @@ class OvercookedGridworld(object):
                     assert orientation in Direction.ALL_DIRECTIONS
 
                     player_idx_lst = [
-                        i
-                        for i, p in enumerate(state.players)
-                        if p.position == player.position
+                        i for i, p in enumerate(state.players) if p.position == player.position
                     ]
                     assert len(player_idx_lst) == 1
 
@@ -2389,6 +2314,7 @@ class OvercookedGridworld(object):
 
     @property
     def lossless_state_encoding_shape(self):
+        """Return the legacy spatial encoding shape and emit its deprecation warning."""
         warnings.warn(
             "Using the `lossless_state_encoding_shape` property is deprecated. "
             "Please use `get_lossless_state_encoding_shape` method instead",
@@ -2397,15 +2323,14 @@ class OvercookedGridworld(object):
         return np.array(list(self.shape) + [26])
 
     def get_lossless_state_encoding_shape(self):
+        """Return spatial layout dimensions followed by the 26 encoding channels."""
         return np.array(list(self.shape) + [26])
 
-    def lossless_state_encoding(
-        self, overcooked_state, horizon=400, debug=False
-    ):
+    def lossless_state_encoding(self, overcooked_state, horizon=400, debug=False):
         """Featurizes an OvercookedState object into a stack of boolean masks that are easily readable by a CNN"""
-        assert (
-            self.num_players == 2
-        ), "Functionality has to be added to support encondings for > 2 players"
+        assert self.num_players == 2, (
+            "Functionality has to be added to support encondings for > 2 players"
+        )
         assert type(debug) is bool
         base_map_features = [
             "pot_loc",
@@ -2430,20 +2355,20 @@ class OvercookedGridworld(object):
         all_objects = overcooked_state.all_objects_list
 
         def make_layer(position, value):
+            """Allocate an empty spatial feature layer for the lossless state encoding."""
             layer = np.zeros(self.shape)
             layer[position] = value
             return layer
 
         def process_for_player(primary_agent_idx):
+            """Construct spatial state channels in the selected player's perspective and ordering."""
             # Ensure that primary_agent_idx layers are ordered before other_agent_idx layers
             other_agent_idx = 1 - primary_agent_idx
             ordered_player_features = [
                 "player_{}_loc".format(primary_agent_idx),
                 "player_{}_loc".format(other_agent_idx),
             ] + [
-                "player_{}_orientation_{}".format(
-                    i, Direction.DIRECTION_TO_INDEX[d]
-                )
+                "player_{}_orientation_{}".format(i, Direction.DIRECTION_TO_INDEX[d])
                 for i, d in itertools.product(
                     [primary_agent_idx, other_agent_idx],
                     Direction.ALL_DIRECTIONS,
@@ -2483,17 +2408,11 @@ class OvercookedGridworld(object):
 
             # PLAYER LAYERS
             for i, player in enumerate(overcooked_state.players):
-                player_orientation_idx = Direction.DIRECTION_TO_INDEX[
-                    player.orientation
-                ]
-                state_mask_dict["player_{}_loc".format(i)] = make_layer(
-                    player.position, 1
+                player_orientation_idx = Direction.DIRECTION_TO_INDEX[player.orientation]
+                state_mask_dict["player_{}_loc".format(i)] = make_layer(player.position, 1)
+                state_mask_dict["player_{}_orientation_{}".format(i, player_orientation_idx)] = (
+                    make_layer(player.position, 1)
                 )
-                state_mask_dict[
-                    "player_{}_orientation_{}".format(
-                        i, player_orientation_idx
-                    )
-                ] = make_layer(player.position, 1)
 
             # OBJECT & STATE LAYERS
             for obj in all_objects:
@@ -2520,15 +2439,11 @@ class OvercookedGridworld(object):
                             state_mask_dict["tomatoes_in_soup"] += make_layer(
                                 obj.position, ingredients_dict["tomato"]
                             )
-                            state_mask_dict[
-                                "soup_cook_time_remaining"
-                            ] += make_layer(
+                            state_mask_dict["soup_cook_time_remaining"] += make_layer(
                                 obj.position, obj.cook_time - obj._cooking_tick
                             )
                             if obj.is_ready:
-                                state_mask_dict["soup_done"] += make_layer(
-                                    obj.position, 1
-                                )
+                                state_mask_dict["soup_done"] += make_layer(obj.position, 1)
 
                     else:
                         # If player soup is not in a pot, treat it like a soup cooked with remaining time 0
@@ -2538,9 +2453,7 @@ class OvercookedGridworld(object):
                         state_mask_dict["tomatoes_in_soup"] += make_layer(
                             obj.position, ingredients_dict["tomato"]
                         )
-                        state_mask_dict["soup_done"] += make_layer(
-                            obj.position, 1
-                        )
+                        state_mask_dict["soup_done"] += make_layer(obj.position, 1)
 
                 elif obj.name == "dish":
                     state_mask_dict["dishes"] += make_layer(obj.position, 1)
@@ -2562,9 +2475,7 @@ class OvercookedGridworld(object):
                     print(np.transpose(v, (1, 0)))
 
             # Stack of all the state masks, order decided by order of LAYERS
-            state_mask_stack = np.array(
-                [state_mask_dict[layer_id] for layer_id in LAYERS]
-            )
+            state_mask_stack = np.array([state_mask_dict[layer_id] for layer_id in LAYERS])
             state_mask_stack = np.transpose(state_mask_stack, (1, 2, 0))
             assert state_mask_stack.shape[:2] == self.shape
             assert state_mask_stack.shape[2] == len(LAYERS)
@@ -2573,13 +2484,12 @@ class OvercookedGridworld(object):
 
         # NOTE: Currently not very efficient, a decent amount of computation repeated here
         num_players = len(overcooked_state.players)
-        final_obs_for_players = tuple(
-            process_for_player(i) for i in range(num_players)
-        )
+        final_obs_for_players = tuple(process_for_player(i) for i in range(num_players))
         return final_obs_for_players
 
     @property
     def featurize_state_shape(self):
+        """Return the legacy two-pot feature-vector shape and emit its deprecation warning."""
         warnings.warn(
             "Using the `featurize_state_shape` property is deprecated. "
             "Please use `get_featurize_state_shape` method instead",
@@ -2588,11 +2498,10 @@ class OvercookedGridworld(object):
         return self.get_featurize_state_shape(2)
 
     def get_featurize_state_shape(self, num_pots=2):
+        """Compute the flattened feature-vector width for the configured player and pot counts."""
         num_pot_features = 10
         base_features = 28
-        total_features = self.num_players * (
-            num_pots * num_pot_features + base_features
-        )
+        total_features = self.num_players * (num_pots * num_pot_features + base_features)
         return (total_features,)
 
     def featurize_state(self, overcooked_state, mlam, num_pots=2, **kwargs):
@@ -2638,6 +2547,9 @@ class OvercookedGridworld(object):
         all_features = {}
 
         def concat_dicts(a, b):
+            """Combine ordered feature dictionaries into the vector representation assembled for a
+            player.
+            """
             return {**a, **b}
 
         def make_closest_feature(idx, player, name, locations):
@@ -2652,9 +2564,7 @@ class OvercookedGridworld(object):
                 obj = held_obj
                 feat_dict["p{}_closest_{}".format(i, name)] = (0, 0)
             else:
-                loc, deltas = self.get_deltas_to_closest_location(
-                    player, locations, mlam
-                )
+                loc, deltas = self.get_deltas_to_closest_location(player, locations, mlam)
                 if loc and overcooked_state.has_object(loc):
                     obj = overcooked_state.get_object(loc)
                 feat_dict["p{}_closest_{}".format(idx, name)] = deltas
@@ -2668,9 +2578,7 @@ class OvercookedGridworld(object):
                         ingredients_cnt["tomato"],
                     )
                 feat_dict["p{}_closest_soup_n_onions".format(i)] = [num_onions]
-                feat_dict["p{}_closest_soup_n_tomatoes".format(i)] = [
-                    num_tomatoes
-                ]
+                feat_dict["p{}_closest_soup_n_tomatoes".format(i)] = [num_tomatoes]
 
             return feat_dict
 
@@ -2681,30 +2589,14 @@ class OvercookedGridworld(object):
             # Pot doesn't exist
             feat_dict = {}
             if not pot_loc:
-                feat_dict["p{}_closest_pot_{}_exists".format(idx, pot_idx)] = [
-                    0
-                ]
-                feat_dict[
-                    "p{}_closest_pot_{}_is_empty".format(idx, pot_idx)
-                ] = [0]
-                feat_dict[
-                    "p{}_closest_pot_{}_is_full".format(idx, pot_idx)
-                ] = [0]
-                feat_dict[
-                    "p{}_closest_pot_{}_is_cooking".format(idx, pot_idx)
-                ] = [0]
-                feat_dict[
-                    "p{}_closest_pot_{}_is_ready".format(idx, pot_idx)
-                ] = [0]
-                feat_dict[
-                    "p{}_closest_pot_{}_num_onions".format(idx, pot_idx)
-                ] = [0]
-                feat_dict[
-                    "p{}_closest_pot_{}_num_tomatoes".format(idx, pot_idx)
-                ] = [0]
-                feat_dict[
-                    "p{}_closest_pot_{}_cook_time".format(idx, pot_idx)
-                ] = [0]
+                feat_dict["p{}_closest_pot_{}_exists".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_is_empty".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_is_full".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_is_cooking".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_is_ready".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_num_onions".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_num_tomatoes".format(idx, pot_idx)] = [0]
+                feat_dict["p{}_closest_pot_{}_cook_time".format(idx, pot_idx)] = [0]
                 feat_dict["p{}_closest_pot_{}".format(idx, pot_idx)] = (0, 0)
                 return feat_dict
 
@@ -2727,33 +2619,17 @@ class OvercookedGridworld(object):
                     ingredients_cnt["onion"],
                     ingredients_cnt["tomato"],
                 )
-                cook_time_remaining = (
-                    0 if soup.is_idle else soup.cook_time_remaining
-                )
+                cook_time_remaining = 0 if soup.is_idle else soup.cook_time_remaining
 
             # Encode pot and soup info
             feat_dict["p{}_closest_pot_{}_exists".format(idx, pot_idx)] = [1]
-            feat_dict["p{}_closest_pot_{}_is_empty".format(idx, pot_idx)] = [
-                is_empty
-            ]
-            feat_dict["p{}_closest_pot_{}_is_full".format(idx, pot_idx)] = [
-                is_full
-            ]
-            feat_dict["p{}_closest_pot_{}_is_cooking".format(idx, pot_idx)] = [
-                is_cooking
-            ]
-            feat_dict["p{}_closest_pot_{}_is_ready".format(idx, pot_idx)] = [
-                is_ready
-            ]
-            feat_dict["p{}_closest_pot_{}_num_onions".format(idx, pot_idx)] = [
-                num_onions
-            ]
-            feat_dict[
-                "p{}_closest_pot_{}_num_tomatoes".format(idx, pot_idx)
-            ] = [num_tomatoes]
-            feat_dict["p{}_closest_pot_{}_cook_time".format(idx, pot_idx)] = [
-                cook_time_remaining
-            ]
+            feat_dict["p{}_closest_pot_{}_is_empty".format(idx, pot_idx)] = [is_empty]
+            feat_dict["p{}_closest_pot_{}_is_full".format(idx, pot_idx)] = [is_full]
+            feat_dict["p{}_closest_pot_{}_is_cooking".format(idx, pot_idx)] = [is_cooking]
+            feat_dict["p{}_closest_pot_{}_is_ready".format(idx, pot_idx)] = [is_ready]
+            feat_dict["p{}_closest_pot_{}_num_onions".format(idx, pot_idx)] = [num_onions]
+            feat_dict["p{}_closest_pot_{}_num_tomatoes".format(idx, pot_idx)] = [num_tomatoes]
+            feat_dict["p{}_closest_pot_{}_cook_time".format(idx, pot_idx)] = [cook_time_remaining]
             feat_dict["p{}_closest_pot_{}".format(idx, pot_idx)] = deltas
 
             return feat_dict
@@ -2767,9 +2643,7 @@ class OvercookedGridworld(object):
         for i, player in enumerate(overcooked_state.players):
             # Player info
             orientation_idx = Direction.DIRECTION_TO_INDEX[player.orientation]
-            all_features["p{}_orientation".format(i)] = np.eye(4)[
-                orientation_idx
-            ]
+            all_features["p{}_orientation".format(i)] = np.eye(4)[orientation_idx]
             obj = player.held_object
 
             if obj is None:
@@ -2778,9 +2652,7 @@ class OvercookedGridworld(object):
             else:
                 held_obj_name = obj.name
                 obj_idx = OBJ_TO_IDX[held_obj_name]
-                all_features["p{}_objs".format(i)] = np.eye(len(IDX_TO_OBJ))[
-                    obj_idx
-                ]
+                all_features["p{}_objs".format(i)] = np.eye(len(IDX_TO_OBJ))[obj_idx]
 
             # Closest feature for each object type
             all_features = concat_dicts(
@@ -2789,8 +2661,7 @@ class OvercookedGridworld(object):
                     i,
                     player,
                     "onion",
-                    self.get_onion_dispenser_locations()
-                    + counter_objects["onion"],
+                    self.get_onion_dispenser_locations() + counter_objects["onion"],
                 ),
             )
             all_features = concat_dicts(
@@ -2799,8 +2670,7 @@ class OvercookedGridworld(object):
                     i,
                     player,
                     "tomato",
-                    self.get_tomato_dispenser_locations()
-                    + counter_objects["tomato"],
+                    self.get_tomato_dispenser_locations() + counter_objects["tomato"],
                 ),
             )
             all_features = concat_dicts(
@@ -2809,21 +2679,16 @@ class OvercookedGridworld(object):
                     i,
                     player,
                     "dish",
-                    self.get_dish_dispenser_locations()
-                    + counter_objects["dish"],
+                    self.get_dish_dispenser_locations() + counter_objects["dish"],
                 ),
             )
             all_features = concat_dicts(
                 all_features,
-                make_closest_feature(
-                    i, player, "soup", counter_objects["soup"]
-                ),
+                make_closest_feature(i, player, "soup", counter_objects["soup"]),
             )
             all_features = concat_dicts(
                 all_features,
-                make_closest_feature(
-                    i, player, "serving", self.get_serving_locations()
-                ),
+                make_closest_feature(i, player, "serving", self.get_serving_locations()),
             )
             all_features = concat_dicts(
                 all_features,
@@ -2841,40 +2706,28 @@ class OvercookedGridworld(object):
                 _, closest_pot_loc = mlam.motion_planner.min_cost_to_feature(
                     player.pos_and_or, pot_locations, with_argmin=True
                 )
-                pot_features = make_pot_feature(
-                    i, player, pot_idx, closest_pot_loc, pot_states
-                )
+                pot_features = make_pot_feature(i, player, pot_idx, closest_pot_loc, pot_states)
                 all_features = concat_dicts(all_features, pot_features)
 
                 if closest_pot_loc:
                     pot_locations.remove(closest_pot_loc)
 
             # Adjacent features info
-            for direction, pos_and_feat in enumerate(
-                self.get_adjacent_features(player)
-            ):
+            for direction, pos_and_feat in enumerate(self.get_adjacent_features(player)):
                 _, feat = pos_and_feat
-                all_features["p{}_wall_{}".format(i, direction)] = (
-                    [0] if feat == " " else [1]
-                )
+                all_features["p{}_wall_{}".format(i, direction)] = [0] if feat == " " else [1]
 
         # Convert all list and tuple values to np.arrays
         features_np = {k: np.array(v) for k, v in all_features.items()}
 
         player_features = []  # Non-position player-specific features
         player_absolute_positions = []  # Position player-specific features
-        player_relative_positions = (
-            []
-        )  # Relative position player-specific features
+        player_relative_positions = []  # Relative position player-specific features
 
         # Compute all player-centric features for each player
         for i, player_i in enumerate(overcooked_state.players):
             # All absolute player-centric features
-            player_i_dict = {
-                k: v
-                for k, v in features_np.items()
-                if k[:2] == "p{}".format(i)
-            }
+            player_i_dict = {k: v for k, v in features_np.items() if k[:2] == "p{}".format(i)}
             features = np.concatenate(list(player_i_dict.values()))
             abs_pos = np.array(player_i.position)
 
@@ -2883,9 +2736,7 @@ class OvercookedGridworld(object):
             for player_j in overcooked_state.players:
                 if player_i == player_j:
                     continue
-                pj_rel_to_pi = np.array(
-                    pos_distance(player_j.position, player_i.position)
-                )
+                pj_rel_to_pi = np.array(pos_distance(player_j.position, player_i.position))
                 rel_pos.append(pj_rel_to_pi)
             rel_pos = np.concatenate(rel_pos)
 
@@ -2917,6 +2768,9 @@ class OvercookedGridworld(object):
         return ordered_features
 
     def get_deltas_to_closest_location(self, player, locations, mlam):
+        """Find the cheapest reachable feature using the motion planner and return its location and
+        coordinate deltas.
+        """
         _, closest_loc = mlam.motion_planner.min_cost_to_feature(
             player.pos_and_or, locations, with_argmin=True
         )
@@ -2925,6 +2779,7 @@ class OvercookedGridworld(object):
 
     @staticmethod
     def get_deltas_to_location(player, location):
+        """Return relative coordinate deltas, using zeros when no location is available."""
         if location is None:
             # any object that does not exist, or I am carrying is going to show up as a (0, 0),
             # but I can disambiguate the two possibilities by looking at the features
@@ -2982,9 +2837,7 @@ class OvercookedGridworld(object):
         Returns
             phi(state), the potential of the state
         """
-        if not hasattr(Recipe, "_tomato_value") or not hasattr(
-            Recipe, "_onion_value"
-        ):
+        if not hasattr(Recipe, "_tomato_value") or not hasattr(Recipe, "_onion_value"):
             raise ValueError(
                 "Potential function requires Recipe onion and tomato values to work properly"
             )
@@ -2992,13 +2845,9 @@ class OvercookedGridworld(object):
         # Constants needed for potential function
         potential_params = {
             "gamma": gamma,
-            "tomato_value": Recipe._tomato_value
-            if Recipe._tomato_value
-            else 13,
+            "tomato_value": Recipe._tomato_value if Recipe._tomato_value else 13,
             "onion_value": Recipe._onion_value if Recipe._onion_value else 21,
-            **POTENTIAL_CONSTANTS.get(
-                self.layout_name, POTENTIAL_CONSTANTS["default"]
-            ),
+            **POTENTIAL_CONSTANTS.get(self.layout_name, POTENTIAL_CONSTANTS["default"]),
         }
         pot_states = self.get_pot_states(state)
 
@@ -3020,14 +2869,10 @@ class OvercookedGridworld(object):
 
         # Get list of all soups that have >0 ingredients, sorted based on value of best possible recipe
         idle_soups = [
-            state.get_object(pos)
-            for pos in self.get_full_but_not_cooking_pots(pot_states)
+            state.get_object(pos) for pos in self.get_full_but_not_cooking_pots(pot_states)
         ]
         idle_soups.extend(
-            [
-                state.get_object(pos)
-                for pos in self.get_partially_full_pots(pot_states)
-            ]
+            [state.get_object(pos) for pos in self.get_partially_full_pots(pot_states)]
         )
         idle_soups = sorted(
             idle_soups,
@@ -3043,12 +2888,8 @@ class OvercookedGridworld(object):
 
         # Build mapping of non_idle soups to the potential value each one will contribue
         # Default potential value is maximimal discount for last two steps applied to optimal recipe value
-        cooking_soups = [
-            state.get_object(pos) for pos in self.get_cooking_pots(pot_states)
-        ]
-        done_soups = [
-            state.get_object(pos) for pos in self.get_ready_pots(pot_states)
-        ]
+        cooking_soups = [state.get_object(pos) for pos in self.get_cooking_pots(pot_states)]
+        done_soups = [state.get_object(pos) for pos in self.get_ready_pots(pot_states)]
         non_idle_soup_vals = {
             soup: gamma
             ** (
@@ -3077,17 +2918,14 @@ class OvercookedGridworld(object):
         players_holding_tomatoes = [
             player
             for player in state.players
-            if player.has_object()
-            and player.get_object().name == Recipe.TOMATO
+            if player.has_object() and player.get_object().name == Recipe.TOMATO
         ]
         players_holding_onions = [
             player
             for player in state.players
             if player.has_object() and player.get_object().name == Recipe.ONION
         ]
-        players_holding_nothing = [
-            player for player in state.players if not player.has_object()
-        ]
+        players_holding_nothing = [player for player in state.players if not player.has_object()]
 
         ### Step 4 potential ###
 
@@ -3095,12 +2933,8 @@ class OvercookedGridworld(object):
         for player in players_holding_soups:
             # Even if delivery_dist is infinite, we still award potential
             # (as an agent might need to pass the soup to other player first)
-            delivery_dist = mp.min_cost_to_feature(
-                player.pos_and_or, self.terrain_pos_dict["S"]
-            )
-            potential += gamma ** min(
-                delivery_dist, potential_params["max_delivery_steps"]
-            ) * max(
+            delivery_dist = mp.min_cost_to_feature(player.pos_and_or, self.terrain_pos_dict["S"])
+            potential += gamma ** min(delivery_dist, potential_params["max_delivery_steps"]) * max(
                 self.get_recipe_value(state, player.get_object().recipe), 1
             )
 
@@ -3115,9 +2949,7 @@ class OvercookedGridworld(object):
             # Find the best soup to pick up with dish agent currently has
             for soup in non_idle_soup_vals:
                 # How far away the soup is (inf if not-reachable)
-                pickup_dist = mp.min_cost_to_feature(
-                    player.pos_and_or, [soup.position]
-                )
+                pickup_dist = mp.min_cost_to_feature(player.pos_and_or, [soup.position])
 
                 # mask to award zero score if not reachable
                 # Note: this means that potentially "useful" dish pickups
@@ -3127,9 +2959,9 @@ class OvercookedGridworld(object):
 
                 # Always assume worst-case discounting for step 4,
                 # and bump zero-valued soups to 1 as mentioned in docstring
-                pickup_soup_value = gamma ** potential_params[
-                    "max_delivery_steps"
-                ] * max(self.get_recipe_value(state, soup.recipe), 1)
+                pickup_soup_value = gamma ** potential_params["max_delivery_steps"] * max(
+                    self.get_recipe_value(state, soup.recipe), 1
+                )
                 cook_time_remaining = soup.cook_time - soup._cooking_tick
                 discount = gamma ** max(
                     cook_time_remaining,
@@ -3193,18 +3025,14 @@ class OvercookedGridworld(object):
 
                 # Find the closest player with ingredient we need
                 for player in pertinent_players:
-                    curr_dist = mp.min_cost_to_feature(
-                        player.pos_and_or, [soup.position]
-                    )
+                    curr_dist = mp.min_cost_to_feature(player.pos_and_or, [soup.position])
                     if curr_dist < dist:
                         dist = curr_dist
                         closest_player = player
 
                 # Update discount to account for adding this missing ingredient
                 # (defaults to min_coeff if no pertinent players exist)
-                discount *= gamma ** min(
-                    dist, potential_params["pot_{}_steps".format(ingredient)]
-                )
+                discount *= gamma ** min(dist, potential_params["pot_{}_steps".format(ingredient)])
 
                 # Cross off this player's ingredient contribution, so it can't be double-counted
                 if closest_player:
@@ -3221,29 +3049,21 @@ class OvercookedGridworld(object):
                 # to this soup since it's already optimal
                 cook_dist = min(
                     [
-                        mp.min_cost_to_feature(
-                            player.pos_and_or, [soup.position]
-                        )
+                        mp.min_cost_to_feature(player.pos_and_or, [soup.position])
                         for player in players_holding_nothing
                     ],
                     default=np.inf,
                 )
-                discount *= gamma ** min(
-                    cook_dist, potential_params["max_pickup_steps"]
-                )
+                discount *= gamma ** min(cook_dist, potential_params["max_pickup_steps"])
 
-            potential += discount * max(
-                self.get_recipe_value(state, opt_recipe), 1
-            )
+            potential += discount * max(self.get_recipe_value(state, opt_recipe), 1)
 
         ### Step 1 Potential ###
 
         # Add potential for each tomato that is left over after using all others to complete optimal recipes
         for player in players_holding_tomatoes:
             # will be inf if there exists no empty pot that is reachable
-            dist = mp.min_cost_to_feature(
-                player.pos_and_or, self.get_empty_pots(pot_states)
-            )
+            dist = mp.min_cost_to_feature(player.pos_and_or, self.get_empty_pots(pot_states))
             is_useful = int(dist < np.inf)
             discount = (
                 gamma
@@ -3258,9 +3078,7 @@ class OvercookedGridworld(object):
 
         # Add potential for each onion that is remaining after using others to complete optimal recipes if possible
         for player in players_holding_onions:
-            dist = mp.min_cost_to_feature(
-                player.pos_and_or, self.get_empty_pots(pot_states)
-            )
+            dist = mp.min_cost_to_feature(player.pos_and_or, self.get_empty_pots(pot_states))
             is_useful = int(dist < np.inf)
             discount = (
                 gamma
@@ -3275,4 +3093,3 @@ class OvercookedGridworld(object):
 
         # At last
         return potential
-

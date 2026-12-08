@@ -1,9 +1,14 @@
+"""Helper invoking AutoROM noninteractively for the environment-test setup."""
+
 import subprocess
 
 
 def run_autorom_with_auto_yes():
+    """Run AutoROM with affirmative input and return the subprocess exit status."""
     command = ["AutoROM", "--accept-license"]
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
 
     try:
         # Send "Y" followed by a newline to the stdin of the process

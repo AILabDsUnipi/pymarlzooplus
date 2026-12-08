@@ -1,6 +1,7 @@
-"""
-Code adapted by:
+"""Code adapted by:
 https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
+
+Cooperative box-pushing dynamics, local front-cell observations, rewards, and rendering.
 """
 
 import gymnasium as gym
@@ -17,16 +18,25 @@ except Exception as e:
         "\n\nProbably this is a problem of 'pyglet', so rendering will not work."
         "\n#####################################################################################\n"
     )
-from pymarlzooplus.envs.box_pushing.src.box_pushing_ai_py.assets import Agent, Box, ACTIONS, DIRECTION
+from pymarlzooplus.envs.box_pushing.src.box_pushing_ai_py.assets import (
+    Agent,
+    Box,
+    ACTIONS,
+    DIRECTION,
+)
 
 
 class BoxPushing(gym.Env):
-    metadata = {
-        'render.modes': ['human', 'rgb_array'],
-        'video.frames_per_second': 50
-    }
+    """Cooperative task where two agents push small boxes independently or a large box together."""
+
+    metadata = {"render.modes": ["human", "rgb_array"], "video.frames_per_second": 50}
 
     def __init__(self, n_agent, grid_dim, terminate_step=60, random_init=True, *args, **kwargs):
+        """Initialize the configured object state and dimensions.
+
+        Cooperative task where two agents push small boxes independently or a large box
+        together.
+        """
 
         self.n_agent = n_agent
 
@@ -55,26 +65,34 @@ class BoxPushing(gym.Env):
         self.np_random, self._seed = seeding.np_random(self._seed)
 
     def seed(self, seed=None):
+        """Initialize the environment's random generator from the optional seed."""
         if seed is not None:
             self.np_random, self._seed = seeding.np_random(seed)
         return self._seed
 
     @property
     def obs_size(self):
+        """Return the local observation width for the two agents."""
         return [self.observation_space.n] * 2
 
     @property
     def n_action(self):
+        """Return the action count for each agent."""
         return [a.n for a in self.action_spaces]
 
     def action_space_sample(self, i):
+        """Sample a discrete action index for agent i using NumPy's global generator."""
         return np.random.randint(self.action_spaces[i].n)
 
     @property
     def action_spaces(self):
+        """Return the shared action space once for each of the two agents."""
         return [self.action_space] * 2
 
     def create_agents(self):
+        """Initialize agent positions and orientations according to the layout/random-start
+        setting.
+        """
         if self.random_init:
             init_ori = np.random.randint(4, size=2)
             init_xs = np.random.randint(8, size=2) + 0.5
@@ -95,6 +113,7 @@ class BoxPushing(gym.Env):
         self.agents = [A0, A1]
 
     def create_boxes(self):
+        """Place the small and large boxes at their configured initial coordinates."""
         if self.ylen >= 8.0:
             SB_0 = Box(0, 1.5, self.ylen / 2 + 0.5, 1.0, 1.0)
             SB_1 = Box(1, self.ylen - 1.5, self.ylen / 2 + 0.5, 1.0, 1.0)
@@ -111,6 +130,9 @@ class BoxPushing(gym.Env):
         self.boxes = [SB_0, SB_1, BB_2]
 
     def reset(self, seed=None, options=None, debug=False):
+        """Reset counters, agents, and boxes and return initial local observations with an empty
+        info dictionary.
+        """
 
         assert options is None
 
@@ -130,6 +152,13 @@ class BoxPushing(gym.Env):
         return self._getobs(), {}
 
     def step(self, actions, debug=False):
+        """Apply the joint action and return observations, repeated team rewards, completion,
+        truncation placeholders, and info.
+
+        The large box moves only when both agents push from its designated rear positions.
+        Reaching the goal row awards the corresponding box reward and ends the episode; the
+        configured step limit also ends it.
+        """
 
         rewards = -0.1
         terminate = 0
@@ -141,24 +170,29 @@ class BoxPushing(gym.Env):
         self.count_step += 1
 
         if (
-                (actions[0] == 0) and (actions[1] == 0) and self.agents[0].ori == 0 and self.agents[1].ori == 0 and
+            (actions[0] == 0)
+            and (actions[1] == 0)
+            and self.agents[0].ori == 0
+            and self.agents[1].ori == 0
+            and (
                 (
-                        (
-                                self.agents[0].xcoord == self.boxes[2].xcoord - 0.5 and
-                                self.agents[1].xcoord == self.boxes[2].xcoord + 0.5 and
-                                self.agents[0].ycoord == self.boxes[2].ycoord - 1.0 and
-                                self.agents[1].ycoord == self.boxes[2].ycoord - 1.0
-                        ) or
-                        (
-                                self.agents[1].xcoord == self.boxes[2].xcoord - 0.5 and
-                                self.agents[0].xcoord == self.boxes[2].xcoord + 0.5 and
-                                self.agents[1].ycoord == self.boxes[2].ycoord - 1.0 and
-                                self.agents[0].ycoord == self.boxes[2].ycoord - 1.0
-                        )
+                    self.agents[0].xcoord == self.boxes[2].xcoord - 0.5
+                    and self.agents[1].xcoord == self.boxes[2].xcoord + 0.5
+                    and self.agents[0].ycoord == self.boxes[2].ycoord - 1.0
+                    and self.agents[1].ycoord == self.boxes[2].ycoord - 1.0
                 )
+                or (
+                    self.agents[1].xcoord == self.boxes[2].xcoord - 0.5
+                    and self.agents[0].xcoord == self.boxes[2].xcoord + 0.5
+                    and self.agents[1].ycoord == self.boxes[2].ycoord - 1.0
+                    and self.agents[0].ycoord == self.boxes[2].ycoord - 1.0
+                )
+            )
         ):
             self.pushing_big_box = True
 
+        # A joint push must be detected before individual movement. Otherwise one
+        # agent could move the large box before its partner's action is considered.
         if not self.pushing_big_box:
             for idx, agent in enumerate(self.agents):
                 reward = agent.step(actions[idx], self.boxes)
@@ -203,10 +237,16 @@ class BoxPushing(gym.Env):
             [rewards] * self.n_agent,
             int(terminate or self.count_step == self.terminate_step),
             [False] * self.n_agent,  # Just for compatibility with gymnasium
-            {}
+            {},
         )
 
     def _getobs(self, debug=False):
+        """Encode the cell directly ahead of each agent as small box, large box, empty, wall, or
+        teammate.
+
+        The first observation after reset is the implementation's fixed empty-front indicator;
+        later observations reflect the current positions and orientations.
+        """
 
         if self.t == 0:
             obs = np.zeros(self.observation_space.n)
@@ -223,7 +263,6 @@ class BoxPushing(gym.Env):
 
         observations = []
         for idx, agent in enumerate(self.agents):
-
             obs = np.zeros(self.observation_space.n)
 
             # assume empty front
@@ -231,24 +270,26 @@ class BoxPushing(gym.Env):
 
             # observe small box
             for box in self.boxes[0:2]:
-                if box.xcoord == agent.xcoord + DIRECTION[agent.ori][0] and \
-                        box.ycoord == agent.ycoord + DIRECTION[agent.ori][1]:
+                if (
+                    box.xcoord == agent.xcoord + DIRECTION[agent.ori][0]
+                    and box.ycoord == agent.ycoord + DIRECTION[agent.ori][1]
+                ):
                     obs[0] = 1.0
                     obs[2] = 0.0
             # observe large box
             if (
-                    self.boxes[2].xcoord + 0.5 == agent.xcoord + DIRECTION[agent.ori][0] or
-                    self.boxes[2].xcoord - 0.5 == agent.xcoord + DIRECTION[agent.ori][0]
+                self.boxes[2].xcoord + 0.5 == agent.xcoord + DIRECTION[agent.ori][0]
+                or self.boxes[2].xcoord - 0.5 == agent.xcoord + DIRECTION[agent.ori][0]
             ) and self.boxes[2].ycoord == agent.ycoord + DIRECTION[agent.ori][1]:
                 obs[1] = 1.0
                 obs[2] = 0.0
 
             # observe wall
             if (
-                    agent.xcoord + DIRECTION[agent.ori][0] > self.xlen or
-                    agent.xcoord + DIRECTION[agent.ori][0] < 0.0 or
-                    agent.ycoord + DIRECTION[agent.ori][1] > self.ylen or
-                    agent.ycoord + DIRECTION[agent.ori][1] < 0.0
+                agent.xcoord + DIRECTION[agent.ori][0] > self.xlen
+                or agent.xcoord + DIRECTION[agent.ori][0] < 0.0
+                or agent.ycoord + DIRECTION[agent.ori][1] > self.ylen
+                or agent.ycoord + DIRECTION[agent.ori][1] < 0.0
             ):
                 obs[3] = 1.0
                 obs[2] = 0.0
@@ -258,9 +299,8 @@ class BoxPushing(gym.Env):
                 teamate_idx = 1
             else:
                 teamate_idx = 0
-            if (
-                    (agent.xcoord + DIRECTION[agent.ori][0] == self.agents[teamate_idx].xcoord) and
-                    (agent.ycoord + DIRECTION[agent.ori][1] == self.agents[teamate_idx].ycoord)
+            if (agent.xcoord + DIRECTION[agent.ori][0] == self.agents[teamate_idx].xcoord) and (
+                agent.ycoord + DIRECTION[agent.ori][1] == self.agents[teamate_idx].ycoord
             ):
                 obs[4] = 1.0
                 obs[2] = 0.0
@@ -279,7 +319,8 @@ class BoxPushing(gym.Env):
 
         return observations
 
-    def render(self, mode='human'):
+    def render(self, mode="human"):
+        """Lazily create the viewer and render the current world, optionally returning RGB pixels."""
 
         screen_width = 8 * 100
         screen_height = 8 * 100
@@ -337,124 +378,155 @@ class BoxPushing(gym.Env):
             self.viewer.add_geom(line)
 
             # -------------------draw goal
-            goal = rendering.FilledPolygon([
-                (-(screen_width - 8) / 2.0, (-50 + 2) * scale), (-(screen_width - 8) / 2.0, (50 - 2) * scale),
-                ((screen_width - 8) / 2.0, (50 - 2) * scale), ((screen_width - 8) / 2.0, -(50 - 2) * scale)
-            ])
+            goal = rendering.FilledPolygon(
+                [
+                    (-(screen_width - 8) / 2.0, (-50 + 2) * scale),
+                    (-(screen_width - 8) / 2.0, (50 - 2) * scale),
+                    ((screen_width - 8) / 2.0, (50 - 2) * scale),
+                    ((screen_width - 8) / 2.0, -(50 - 2) * scale),
+                ]
+            )
             goal.set_color(1.0, 1.0, 0.0)
-            goal_trans = rendering.Transform(translation=(screen_width / 2.0, (self.ylen - 0.5) * 100 * scale))
+            goal_trans = rendering.Transform(
+                translation=(screen_width / 2.0, (self.ylen - 0.5) * 100 * scale)
+            )
             goal.add_attr(goal_trans)
             self.viewer.add_geom(goal)
 
             # -------------------draw small box
-            small_box_0 = rendering.FilledPolygon([
-                (-small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale),
-                (-small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
-                (small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
-                (small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale)
-            ])
+            small_box_0 = rendering.FilledPolygon(
+                [
+                    (-small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale),
+                    (-small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
+                    (small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
+                    (small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale),
+                ]
+            )
             small_box_0.set_color(*small_box_clrs[0])
-            self.small_box_0_trans = rendering.Transform(translation=(
-                self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale
-            ))
+            self.small_box_0_trans = rendering.Transform(
+                translation=(self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale)
+            )
             small_box_0.add_attr(self.small_box_0_trans)
             self.viewer.add_geom(small_box_0)
 
-            small_box_0_in = rendering.FilledPolygon([
-                (-small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale),
-                (-small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
-                (small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
-                (small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale)
-            ])
+            small_box_0_in = rendering.FilledPolygon(
+                [
+                    (-small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale),
+                    (-small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
+                    (small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
+                    (small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale),
+                ]
+            )
             small_box_0_in.set_color(*small_box_clrs[1])
-            self.small_box_0_in_trans = rendering.Transform(translation=(
-                self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale
-            ))
+            self.small_box_0_in_trans = rendering.Transform(
+                translation=(self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale)
+            )
             small_box_0_in.add_attr(self.small_box_0_in_trans)
             self.viewer.add_geom(small_box_0_in)
 
-            small_box_1 = rendering.FilledPolygon([
-                (-small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale),
-                (-small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
-                (small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
-                (small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale)
-            ])
+            small_box_1 = rendering.FilledPolygon(
+                [
+                    (-small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale),
+                    (-small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
+                    (small_box_size / 2.0 * scale, small_box_size / 2.0 * scale),
+                    (small_box_size / 2.0 * scale, -small_box_size / 2.0 * scale),
+                ]
+            )
             small_box_1.set_color(*small_box_clrs[0])
-            self.small_box_1_trans = rendering.Transform(translation=(
-                self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale
-            ))
+            self.small_box_1_trans = rendering.Transform(
+                translation=(self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale)
+            )
             small_box_1.add_attr(self.small_box_1_trans)
             self.viewer.add_geom(small_box_1)
 
-            small_box_1_in = rendering.FilledPolygon([
-                (-small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale),
-                (-small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
-                (small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
-                (small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale)
-            ])
+            small_box_1_in = rendering.FilledPolygon(
+                [
+                    (-small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale),
+                    (-small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
+                    (small_box_in_size / 2.0 * scale, small_box_in_size / 2.0 * scale),
+                    (small_box_in_size / 2.0 * scale, -small_box_in_size / 2.0 * scale),
+                ]
+            )
             small_box_1_in.set_color(*small_box_clrs[1])
             self.small_box_1_in_trans = rendering.Transform(
-                translation=(self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale))
+                translation=(self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale)
+            )
             small_box_1_in.add_attr(self.small_box_1_in_trans)
             self.viewer.add_geom(small_box_1_in)
 
             # -------------------draw big box
-            big_box_2 = rendering.FilledPolygon([
-                (-big_box_l / 2.0 * scale, -big_box_w / 2.0 * scale),
-                (-big_box_l / 2.0 * scale, big_box_w / 2.0 * scale),
-                (big_box_l / 2.0 * scale, big_box_w / 2.0 * scale),
-                (big_box_l / 2.0 * scale, -big_box_w / 2.0 * scale)
-            ])
+            big_box_2 = rendering.FilledPolygon(
+                [
+                    (-big_box_l / 2.0 * scale, -big_box_w / 2.0 * scale),
+                    (-big_box_l / 2.0 * scale, big_box_w / 2.0 * scale),
+                    (big_box_l / 2.0 * scale, big_box_w / 2.0 * scale),
+                    (big_box_l / 2.0 * scale, -big_box_w / 2.0 * scale),
+                ]
+            )
             big_box_2.set_color(*big_box_clrs[0])
-            self.big_box_2_trans = rendering.Transform(translation=(
-                self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale
-            ))
+            self.big_box_2_trans = rendering.Transform(
+                translation=(self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale)
+            )
             big_box_2.add_attr(self.big_box_2_trans)
             self.viewer.add_geom(big_box_2)
 
-            big_box_2_in = rendering.FilledPolygon([
-                (-big_box_in_l / 2.0 * scale, -big_box_in_w / 2.0 * scale),
-                (-big_box_in_l / 2.0 * scale, big_box_in_w / 2.0 * scale),
-                (big_box_in_l / 2.0 * scale, big_box_in_w / 2.0 * scale),
-                (big_box_in_l / 2.0 * scale, -big_box_in_w / 2.0 * scale)
-            ])
+            big_box_2_in = rendering.FilledPolygon(
+                [
+                    (-big_box_in_l / 2.0 * scale, -big_box_in_w / 2.0 * scale),
+                    (-big_box_in_l / 2.0 * scale, big_box_in_w / 2.0 * scale),
+                    (big_box_in_l / 2.0 * scale, big_box_in_w / 2.0 * scale),
+                    (big_box_in_l / 2.0 * scale, -big_box_in_w / 2.0 * scale),
+                ]
+            )
             big_box_2_in.set_color(*big_box_clrs[1])
-            self.big_box_2_in_trans = rendering.Transform(translation=(
-                self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale
-            ))
+            self.big_box_2_in_trans = rendering.Transform(
+                translation=(self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale)
+            )
             big_box_2_in.add_attr(self.big_box_2_in_trans)
             self.viewer.add_geom(big_box_2_in)
 
             # -------------------draw agent
             agent_0 = rendering.make_circle(radius=agent_size * scale)
             agent_0.set_color(*agent_clrs[0][0])
-            self.agent_0_trans = rendering.Transform(translation=(
-                self.agents[0].xcoord * 100 * scale, self.agents[0].ycoord * 100 * scale
-            ))
+            self.agent_0_trans = rendering.Transform(
+                translation=(
+                    self.agents[0].xcoord * 100 * scale,
+                    self.agents[0].ycoord * 100 * scale,
+                )
+            )
             agent_0.add_attr(self.agent_0_trans)
             self.viewer.add_geom(agent_0)
 
             agent_0_in = rendering.make_circle(radius=agent_in_size * scale)
             agent_0_in.set_color(*agent_clrs[0][1])
-            self.agent_0_in_trans = rendering.Transform(translation=(
-                self.agents[0].xcoord * 100 * scale, self.agents[0].ycoord * 100 * scale
-            ))
+            self.agent_0_in_trans = rendering.Transform(
+                translation=(
+                    self.agents[0].xcoord * 100 * scale,
+                    self.agents[0].ycoord * 100 * scale,
+                )
+            )
             agent_0_in.add_attr(self.agent_0_in_trans)
             self.viewer.add_geom(agent_0_in)
 
             agent_1 = rendering.make_circle(radius=agent_size * scale)
             agent_1.set_color(*agent_clrs[1][0])
-            self.agent_1_trans = rendering.Transform(translation=(
-                self.agents[1].xcoord * 100 * scale, self.agents[1].ycoord * 100 * scale
-            ))
+            self.agent_1_trans = rendering.Transform(
+                translation=(
+                    self.agents[1].xcoord * 100 * scale,
+                    self.agents[1].ycoord * 100 * scale,
+                )
+            )
             agent_1.add_attr(self.agent_1_trans)
             self.viewer.add_geom(agent_1)
 
             agent_1_in = rendering.make_circle(radius=agent_in_size * scale)
             agent_1_in.set_color(*agent_clrs[1][1])
-            self.agent_1_in_trans = rendering.Transform(translation=(
-                self.agents[1].xcoord * 100 * scale, self.agents[1].ycoord * 100 * scale
-            ))
+            self.agent_1_in_trans = rendering.Transform(
+                translation=(
+                    self.agents[1].xcoord * 100 * scale,
+                    self.agents[1].ycoord * 100 * scale,
+                )
+            )
             agent_1_in.add_attr(self.agent_1_in_trans)
             self.viewer.add_geom(agent_1_in)
 
@@ -463,94 +535,146 @@ class BoxPushing(gym.Env):
             sensor_in_size = 14.0
             sensor_clrs = ((0.65, 0.15, 0.15), (1.0, 0.2, 0.2))
 
-            sensor_0 = rendering.FilledPolygon([
-                (-sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale),
-                (-sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
-                (sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
-                (sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale)
-            ])
+            sensor_0 = rendering.FilledPolygon(
+                [
+                    (-sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale),
+                    (-sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
+                    (sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
+                    (sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale),
+                ]
+            )
             sensor_0.set_color(*sensor_clrs[0])
-            self.sensor_0_trans = rendering.Transform(translation=(
-                self.agents[0].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
-                self.agents[0].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][1] * scale
-            ))
+            self.sensor_0_trans = rendering.Transform(
+                translation=(
+                    self.agents[0].xcoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
+                    self.agents[0].ycoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[0].ori][1] * scale,
+                )
+            )
             sensor_0.add_attr(self.sensor_0_trans)
             self.viewer.add_geom(sensor_0)
 
-            sensor_0_in = rendering.FilledPolygon([
-                (-sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale),
-                (-sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
-                (sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
-                (sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale)
-            ])
+            sensor_0_in = rendering.FilledPolygon(
+                [
+                    (-sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale),
+                    (-sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
+                    (sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
+                    (sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale),
+                ]
+            )
             sensor_0_in.set_color(*sensor_clrs[1])
-            self.sensor_0_in_trans = rendering.Transform(translation=(
-                self.agents[0].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
-                self.agents[0].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][1] * scale
-            ))
+            self.sensor_0_in_trans = rendering.Transform(
+                translation=(
+                    self.agents[0].xcoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
+                    self.agents[0].ycoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[0].ori][1] * scale,
+                )
+            )
             sensor_0_in.add_attr(self.sensor_0_in_trans)
             self.viewer.add_geom(sensor_0_in)
 
-            sensor_1 = rendering.FilledPolygon([
-                (-sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale),
-                (-sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
-                (sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
-                (sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale)
-            ])
+            sensor_1 = rendering.FilledPolygon(
+                [
+                    (-sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale),
+                    (-sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
+                    (sensor_size / 2.0 * scale, sensor_size / 2.0 * scale),
+                    (sensor_size / 2.0 * scale, -sensor_size / 2.0 * scale),
+                ]
+            )
             sensor_1.set_color(*sensor_clrs[0])
-            self.sensor_1_trans = rendering.Transform(translation=(
-                self.agents[1].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
-                self.agents[1].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][1] * scale
-            ))
+            self.sensor_1_trans = rendering.Transform(
+                translation=(
+                    self.agents[1].xcoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
+                    self.agents[1].ycoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[1].ori][1] * scale,
+                )
+            )
             sensor_1.add_attr(self.sensor_1_trans)
             self.viewer.add_geom(sensor_1)
 
-            sensor_1_in = rendering.FilledPolygon([
-                (-sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale),
-                (-sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
-                (sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
-                (sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale)
-            ])
+            sensor_1_in = rendering.FilledPolygon(
+                [
+                    (-sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale),
+                    (-sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
+                    (sensor_in_size / 2.0 * scale, sensor_in_size / 2.0 * scale),
+                    (sensor_in_size / 2.0 * scale, -sensor_in_size / 2.0 * scale),
+                ]
+            )
             sensor_1_in.set_color(*sensor_clrs[1])
-            self.sensor_1_in_trans = rendering.Transform(translation=(
-                self.agents[1].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
-                self.agents[1].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][1] * scale
-            ))
+            self.sensor_1_in_trans = rendering.Transform(
+                translation=(
+                    self.agents[1].xcoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
+                    self.agents[1].ycoord * 100 * scale
+                    + agent_size * DIRECTION[self.agents[1].ori][1] * scale,
+                )
+            )
             sensor_1_in.add_attr(self.sensor_1_in_trans)
             self.viewer.add_geom(sensor_1_in)
 
-        self.small_box_0_trans.set_translation(self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale)
-        self.small_box_0_in_trans.set_translation(self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale)
-        self.small_box_1_trans.set_translation(self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale)
-        self.small_box_1_in_trans.set_translation(self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale)
-        self.big_box_2_trans.set_translation(self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale)
-        self.big_box_2_in_trans.set_translation(self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale)
+        self.small_box_0_trans.set_translation(
+            self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale
+        )
+        self.small_box_0_in_trans.set_translation(
+            self.boxes[0].xcoord * 100 * scale, self.boxes[0].ycoord * 100 * scale
+        )
+        self.small_box_1_trans.set_translation(
+            self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale
+        )
+        self.small_box_1_in_trans.set_translation(
+            self.boxes[1].xcoord * 100 * scale, self.boxes[1].ycoord * 100 * scale
+        )
+        self.big_box_2_trans.set_translation(
+            self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale
+        )
+        self.big_box_2_in_trans.set_translation(
+            self.boxes[2].xcoord * 100 * scale, self.boxes[2].ycoord * 100 * scale
+        )
 
-        self.agent_0_trans.set_translation(self.agents[0].xcoord * 100 * scale, self.agents[0].ycoord * 100 * scale)
-        self.agent_0_in_trans.set_translation(self.agents[0].xcoord * 100 * scale, self.agents[0].ycoord * 100 * scale)
-        self.agent_1_trans.set_translation(self.agents[1].xcoord * 100 * scale, self.agents[1].ycoord * 100 * scale)
-        self.agent_1_in_trans.set_translation(self.agents[1].xcoord * 100 * scale, self.agents[1].ycoord * 100 * scale)
+        self.agent_0_trans.set_translation(
+            self.agents[0].xcoord * 100 * scale, self.agents[0].ycoord * 100 * scale
+        )
+        self.agent_0_in_trans.set_translation(
+            self.agents[0].xcoord * 100 * scale, self.agents[0].ycoord * 100 * scale
+        )
+        self.agent_1_trans.set_translation(
+            self.agents[1].xcoord * 100 * scale, self.agents[1].ycoord * 100 * scale
+        )
+        self.agent_1_in_trans.set_translation(
+            self.agents[1].xcoord * 100 * scale, self.agents[1].ycoord * 100 * scale
+        )
 
         self.sensor_0_trans.set_translation(
-            self.agents[0].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
-            self.agents[0].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][1] * scale
+            self.agents[0].xcoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
+            self.agents[0].ycoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[0].ori][1] * scale,
         )
         self.sensor_0_trans.set_rotation(0.0)
         self.sensor_0_in_trans.set_translation(
-            self.agents[0].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
-            self.agents[0].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[0].ori][1] * scale
+            self.agents[0].xcoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[0].ori][0] * scale,
+            self.agents[0].ycoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[0].ori][1] * scale,
         )
         self.sensor_0_in_trans.set_rotation(0.0)
 
         self.sensor_1_trans.set_translation(
-            self.agents[1].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
-            self.agents[1].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][1] * scale
+            self.agents[1].xcoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
+            self.agents[1].ycoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[1].ori][1] * scale,
         )
         self.sensor_1_trans.set_rotation(0.0)
         self.sensor_1_in_trans.set_translation(
-            self.agents[1].xcoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
-            self.agents[1].ycoord * 100 * scale + agent_size * DIRECTION[self.agents[1].ori][1] * scale
+            self.agents[1].xcoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[1].ori][0] * scale,
+            self.agents[1].ycoord * 100 * scale
+            + agent_size * DIRECTION[self.agents[1].ori][1] * scale,
         )
         self.sensor_1_in_trans.set_rotation(0.0)
 
-        return self.viewer.render(return_rgb_array=mode == 'rgb_array')
+        return self.viewer.render(return_rgb_array=mode == "rgb_array")

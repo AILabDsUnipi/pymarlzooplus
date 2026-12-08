@@ -1,6 +1,8 @@
 # code adapted from https://github.com/wendelinboehmer/dcg
 # and https://github.com/morning9393/HAPPO-HATRPO/tree/master
 
+"""HAPPO policy network with optional observation normalization and masked GRU recurrence."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -10,7 +12,13 @@ from pymarlzooplus.utils.torch_utils import init
 
 
 class happoRnnAgent(nn.Module):
+    """HAPPO policy network with optional observation normalization and masked GRU recurrence."""
+
     def __init__(self, input_shape, args):
+        """Construct the layers and configuration for this network.
+
+        HAPPO policy network with optional observation normalization and masked GRU recurrence.
+        """
         super(happoRnnAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
@@ -27,7 +35,7 @@ class happoRnnAgent(nn.Module):
 
         assert self.is_image is False, "HAPPO does not support image obs for the time being!"
 
-        assert not (self.use_rnn is False and self.use_orthogonal_init_rnn is True),  (
+        assert not (self.use_rnn is False and self.use_orthogonal_init_rnn is True), (
             f"'self.use_rnn' is {self.use_rnn} "
             f"but 'self.use_orthogonal_init_rnn' is {self.use_orthogonal_init_rnn} !"
         )
@@ -37,67 +45,76 @@ class happoRnnAgent(nn.Module):
 
         # Layers initialization
         def init_(m):
+            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions."""
             return init(
                 m,
                 [nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn],
                 lambda x: nn.init.constant_(x, 0),
-                gain=nn.init.calculate_gain('relu')
+                gain=nn.init.calculate_gain("relu"),
             )
 
         # MLP layers
         self.fc1 = nn.Sequential(
-            init_(nn.Linear(input_shape, args.hidden_dim)),
-            nn.ReLU(),
-            nn.LayerNorm(args.hidden_dim)
+            init_(nn.Linear(input_shape, args.hidden_dim)), nn.ReLU(), nn.LayerNorm(args.hidden_dim)
         )
         if self.is_image is False:
             self.fc2 = nn.Sequential(
                 init_(nn.Linear(args.hidden_dim, args.hidden_dim)),
                 nn.ReLU(),
-                nn.LayerNorm(args.hidden_dim)
+                nn.LayerNorm(args.hidden_dim),
             )
 
         # RNN layer
         if self.use_rnn is True:
-            self.rnn = nn.GRU(
-                args.hidden_dim,
-                args.hidden_dim,
-                num_layers=1
-            )
+            self.rnn = nn.GRU(args.hidden_dim, args.hidden_dim, num_layers=1)
             self.after_rnn_norm = nn.LayerNorm(args.hidden_dim)
         else:
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
 
         # Output layer
         if self.use_orthogonal_init_rnn is True:
+
             def init_(m):
+                """Initialize a layer with the local orthogonal/Xavier and activation-gain
+                conventions.
+                """
                 return init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), 0.01)
+
             for name, param in self.rnn.named_parameters():
-                if 'bias' in name:
+                if "bias" in name:
                     nn.init.constant_(param, 0)
-                elif 'weight' in name:
+                elif "weight" in name:
                     nn.init.orthogonal_(param)
                 if self.is_image is False:
                     self.fc3 = init_(nn.Linear(args.hidden_dim, args.n_actions))
                 else:
                     self.fc2 = init_(nn.Linear(args.hidden_dim, args.n_actions))
         else:
+
             def init_(m):
+                """Initialize a layer with the local orthogonal/Xavier and activation-gain
+                conventions.
+                """
                 return init(
-                    m,
-                    nn.init.xavier_uniform_,
-                    lambda x: nn.init.constant_(x, 0),
-                    gain=0.01
+                    m, nn.init.xavier_uniform_, lambda x: nn.init.constant_(x, 0), gain=0.01
                 )
+
             if self.is_image is False:
                 self.fc3 = init_(nn.Linear(args.hidden_dim, args.n_actions))
             else:
                 self.fc2 = init_(nn.Linear(args.hidden_dim, args.n_actions))
 
     def init_hidden(self):
+        """Return zero recurrent state on the same device and dtype as the network parameters."""
         return th.zeros((1, self.args.hidden_dim)).to(self.fc1[0].weight.device)
 
     def forward(self, inputs, hidden_states, masks=None):
+        """Return action logits and the next recurrent state for a step or training sequence.
+
+        Masks reset hidden state at episode boundaries. Sequence evaluation groups uninterrupted
+        segments so each GRU call can process several timesteps without leaking history across a
+        reset.
+        """
 
         if self.is_image is True:
             inputs[0] = self.cnn(inputs[0])
@@ -115,12 +132,11 @@ class happoRnnAgent(nn.Module):
             x = F.relu(self.fc1(inputs))
 
         if self.use_rnn is True:
-
             # hidden_state shape: [batch_size, n_agents, hidden_dim]
             assert (
-                    len(hidden_states.shape) == 3 and
-                    hidden_states.shape[1] == 1 and
-                    hidden_states.shape[2] == self.args.hidden_dim
+                len(hidden_states.shape) == 3
+                and hidden_states.shape[1] == 1
+                and hidden_states.shape[2] == self.args.hidden_dim
             ), "'hidden_states.shape': {hidden_states.shape}"
 
             initial_x_shape = x.shape
@@ -129,22 +145,20 @@ class happoRnnAgent(nn.Module):
                 batch_size = x.shape[0]
                 epi_len = x.shape[1]
                 # shape: [timesteps, batch_size, hidden_dim] --> [timesteps*batch_size, hidden_dim]
-                x = x.transpose(0, 1).reshape(batch_size*epi_len, -1)
+                x = x.transpose(0, 1).reshape(batch_size * epi_len, -1)
                 assert (
-                        len(masks.shape) == 3 and
-                        masks.shape[0] == batch_size and
-                        masks.shape[1] == epi_len and
-                        masks.shape[2] == 1
+                    len(masks.shape) == 3
+                    and masks.shape[0] == batch_size
+                    and masks.shape[1] == epi_len
+                    and masks.shape[2] == 1
                 ), f"'masks.shape': {masks.shape}"
                 # shape: [timesteps, batch_size, hidden_dim] --> [timesteps*batch_size, hidden_dim]
                 masks = masks.transpose(0, 1).reshape(batch_size * epi_len, 1)
 
             if x.size(0) == hidden_states.size(0):  # Used in inference
-                x, h = (
-                    self.rnn(
-                        x.unsqueeze(0),
-                        (hidden_states * masks.repeat(1, 1).unsqueeze(-1)).transpose(0, 1).contiguous()
-                    )
+                x, h = self.rnn(
+                    x.unsqueeze(0),
+                    (hidden_states * masks.repeat(1, 1).unsqueeze(-1)).transpose(0, 1).contiguous(),
                 )
                 x = x.squeeze(0)
                 h = h.transpose(0, 1)
@@ -161,9 +175,9 @@ class happoRnnAgent(nn.Module):
 
                 # Let's figure out which steps in the sequence have a zero for any agent
                 # We will always assume t=0 has a zero in it as that makes the logic cleaner
-                has_zeros = (
-                    (masks[1:] == 0.0).any(dim=-1).nonzero().squeeze().cpu()
-                )
+                # Split only where a mask resets recurrence. Within each segment the GRU can
+                # unroll in one call while matching step-by-step episode-boundary behavior.
+                has_zeros = (masks[1:] == 0.0).any(dim=-1).nonzero().squeeze().cpu()
 
                 # +1 to correct the masks[1:]
                 if has_zeros.dim() == 0:
@@ -184,7 +198,7 @@ class happoRnnAgent(nn.Module):
                     start_idx = has_zeros[i]
                     end_idx = has_zeros[i + 1]
                     temp = (h * masks[start_idx].view(1, -1, 1).repeat(1, 1, 1)).contiguous()
-                    rnn_scores, h = self.rnn(x[start_idx: end_idx], temp)
+                    rnn_scores, h = self.rnn(x[start_idx:end_idx], temp)
                     outputs.append(rnn_scores)
 
                 # x is a (T, N, -1) tensor
@@ -194,7 +208,7 @@ class happoRnnAgent(nn.Module):
                     # reshape x to (N, T, -1)
                     x = x.transpose(0, 1)
                 elif len(initial_x_shape) == 2:
-                    x = x.reshape(N*T, -1)
+                    x = x.reshape(N * T, -1)
                 else:
                     raise ValueError(f"'initial_x_shape': {initial_x_shape}")
 
@@ -210,4 +224,3 @@ class happoRnnAgent(nn.Module):
             q = self.fc2(x)
 
         return q, h
-

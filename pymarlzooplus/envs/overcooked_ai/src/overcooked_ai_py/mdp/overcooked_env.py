@@ -1,3 +1,5 @@
+"""Episode management and Gym/PettingZoo adapters around the Overcooked gridworld MDP."""
+
 import copy
 import time
 
@@ -24,8 +26,13 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners imp
     MediumLevelActionManager,
     MotionPlanner,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import append_dictionaries, mean_and_std_err
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.visualization.state_visualizer import StateVisualizer
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
+    append_dictionaries,
+    mean_and_std_err,
+)
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.visualization.state_visualizer import (
+    StateVisualizer,
+)
 
 DEFAULT_ENV_PARAMS = {"horizon": 400}
 
@@ -93,6 +100,7 @@ class OvercookedEnv(object):
 
     @property
     def mlam(self):
+        """Lazily load or compute the medium-level action manager for this MDP."""
         if self._mlam is None:
             self._mlam = MediumLevelActionManager.from_pickle_or_compute(
                 self.mdp, self.mlam_params, force_compute=False
@@ -101,6 +109,7 @@ class OvercookedEnv(object):
 
     @property
     def mp(self):
+        """Reuse the action manager's motion planner or lazily load/compute one independently."""
         if self._mp is None:
             if self._mlam is not None:
                 self._mp = self.mlam.motion_planner
@@ -159,6 +168,9 @@ class OvercookedEnv(object):
         }
 
     def copy(self):
+        """Construct a fresh environment with the same MDP factory, start-state factory, and
+        rollout settings.
+        """
         # TODO: Add testing for checking that these util methods are up to date?
         return OvercookedEnv(
             mdp_generator_fn=self.mdp_generator_fn,
@@ -180,41 +192,32 @@ class OvercookedEnv(object):
         return self.mdp.state_string(self.state)
 
     def display_states(self, *states):
+        """Temporarily display supplied states, then restore the environment's original state."""
         old_state = self.state
         for s in states:
             self.state = s
             print(self)
         self.state = old_state
 
-    def print_state_transition(
-        self, a_t, r_t, env_info, fname=None, display_phi=False
-    ):
+    def print_state_transition(self, a_t, r_t, env_info, fname=None, display_phi=False):
         """
         Terminal graphics visualization of a state transition.
         """
         # TODO: turn this into a "formatting action probs" function and add action symbols too
         action_probs = [
-            None
-            if "action_probs" not in agent_info.keys()
-            else list(agent_info["action_probs"])
+            None if "action_probs" not in agent_info.keys() else list(agent_info["action_probs"])
             for agent_info in env_info["agent_infos"]
         ]
 
         action_probs = [
-            None
-            if player_action_probs is None
-            else [round(p, 2) for p in player_action_probs[0]]
+            None if player_action_probs is None else [round(p, 2) for p in player_action_probs[0]]
             for player_action_probs in action_probs
         ]
 
         if display_phi:
-            state_potential_str = (
-                "\nState potential = " + str(env_info["phi_s_prime"]) + "\t"
-            )
+            state_potential_str = "\nState potential = " + str(env_info["phi_s_prime"]) + "\t"
             potential_diff_str = (
-                "Δ potential = "
-                + str(0.99 * env_info["phi_s_prime"] - env_info["phi_s"])
-                + "\n"
+                "Δ potential = " + str(0.99 * env_info["phi_s_prime"] - env_info["phi_s"]) + "\n"
             )  # Assuming gamma 0.99
         else:
             state_potential_str = ""
@@ -234,16 +237,14 @@ class OvercookedEnv(object):
         if fname is None:
             print(output_string)
         else:
-            with open(fname, "a", encoding='utf-8') as f:
+            with open(fname, "a", encoding="utf-8") as f:
                 print(output_string, file=f)
 
     ###################
     # BASIC ENV LOGIC #
     ###################
 
-    def step(
-        self, joint_action, joint_agent_action_info=None, display_phi=False
-    ):
+    def step(self, joint_action, joint_agent_action_info=None, display_phi=False):
         """Performs a joint action, updating the environment state
         and providing a reward.
 
@@ -311,24 +312,16 @@ class OvercookedEnv(object):
         else:
             self.state = self.start_state_fn()
 
-        events_dict = {
-            k: [[] for _ in range(self.mdp.num_players)] for k in EVENT_TYPES
-        }
+        events_dict = {k: [[] for _ in range(self.mdp.num_players)] for k in EVENT_TYPES}
         rewards_dict = {
-            "cumulative_sparse_rewards_by_agent": np.array(
-                [0] * self.mdp.num_players
-            ),
-            "cumulative_shaped_rewards_by_agent": np.array(
-                [0] * self.mdp.num_players
-            ),
+            "cumulative_sparse_rewards_by_agent": np.array([0] * self.mdp.num_players),
+            "cumulative_shaped_rewards_by_agent": np.array([0] * self.mdp.num_players),
         }
         self.game_stats = {**events_dict, **rewards_dict}
 
     def is_done(self):
         """Whether the episode is over."""
-        return self.state.timestep >= self.horizon or self.mdp.is_terminal(
-            self.state
-        )
+        return self.state.timestep >= self.horizon or self.mdp.is_terminal(self.state)
 
     def potential(self, mlam, state=None, gamma=0.99):
         """
@@ -351,36 +344,26 @@ class OvercookedEnv(object):
         # custom user defined information
         env_info = {
             "agent_infos": [
-                joint_agent_action_info[agent_idx]
-                for agent_idx in range(self.mdp.num_players)
+                joint_agent_action_info[agent_idx] for agent_idx in range(self.mdp.num_players)
             ]
         }
         # TODO: This can be further simplified by having all the mdp_infos copied over to the env_infos automatically
         env_info["sparse_r_by_agent"] = mdp_infos["sparse_reward_by_agent"]
         env_info["shaped_r_by_agent"] = mdp_infos["shaped_reward_by_agent"]
-        env_info["phi_s"] = (
-            mdp_infos["phi_s"] if "phi_s" in mdp_infos else None
-        )
-        env_info["phi_s_prime"] = (
-            mdp_infos["phi_s_prime"] if "phi_s_prime" in mdp_infos else None
-        )
+        env_info["phi_s"] = mdp_infos["phi_s"] if "phi_s" in mdp_infos else None
+        env_info["phi_s_prime"] = mdp_infos["phi_s_prime"] if "phi_s_prime" in mdp_infos else None
         return env_info
 
     def _add_episode_info(self, env_info):
+        """Attach cumulative sparse/shaped rewards, per-agent totals, and episode length to
+        env_info.
+        """
         env_info["episode"] = {
             "ep_game_stats": self.game_stats,
-            "ep_sparse_r": sum(
-                self.game_stats["cumulative_sparse_rewards_by_agent"]
-            ),
-            "ep_shaped_r": sum(
-                self.game_stats["cumulative_shaped_rewards_by_agent"]
-            ),
-            "ep_sparse_r_by_agent": self.game_stats[
-                "cumulative_sparse_rewards_by_agent"
-            ],
-            "ep_shaped_r_by_agent": self.game_stats[
-                "cumulative_shaped_rewards_by_agent"
-            ],
+            "ep_sparse_r": sum(self.game_stats["cumulative_sparse_rewards_by_agent"]),
+            "ep_shaped_r": sum(self.game_stats["cumulative_shaped_rewards_by_agent"]),
+            "ep_sparse_r_by_agent": self.game_stats["cumulative_sparse_rewards_by_agent"],
+            "ep_shaped_r_by_agent": self.game_stats["cumulative_shaped_rewards_by_agent"],
             "ep_length": self.state.timestep,
         }
         return env_info
@@ -402,9 +385,7 @@ class OvercookedEnv(object):
             event_occurred_by_idx = [int(x) for x in bool_list_by_agent]
             for idx, event_by_agent in enumerate(event_occurred_by_idx):
                 if event_by_agent:
-                    self.game_stats[event_type][idx].append(
-                        self.state.timestep
-                    )
+                    self.game_stats[event_type][idx].append(self.state.timestep)
 
     ####################
     # TRAJECTORY LOGIC #
@@ -440,9 +421,7 @@ class OvercookedEnv(object):
         """
         Trajectory returned will a list of state-action pairs (s_t, joint_a_t, r_t, done_t, info_t).
         """
-        assert (
-            self.state.timestep == 0
-        ), "Did not reset environment before running agents"
+        assert self.state.timestep == 0, "Did not reset environment before running agents"
         trajectory = []
         done = False
         # default is to not print to file
@@ -450,7 +429,7 @@ class OvercookedEnv(object):
 
         if dir != None:
             fname = dir + "/roll_out_" + str(time.time()) + ".txt"
-            with open(fname, "w+", encoding='utf-8') as f:
+            with open(fname, "w+", encoding="utf-8") as f:
                 print(self, file=f)
         while not done:
             s_t = self.state
@@ -475,12 +454,8 @@ class OvercookedEnv(object):
         if include_final_state:
             trajectory.append((s_tp1, (None, None), 0, True, None))
 
-        total_sparse = sum(
-            self.game_stats["cumulative_sparse_rewards_by_agent"]
-        )
-        total_shaped = sum(
-            self.game_stats["cumulative_shaped_rewards_by_agent"]
-        )
+        total_sparse = sum(self.game_stats["cumulative_sparse_rewards_by_agent"])
+        total_shaped = sum(self.game_stats["cumulative_shaped_rewards_by_agent"])
         return (
             np.array(trajectory, dtype=object),
             self.state.timestep,
@@ -515,14 +490,8 @@ class OvercookedEnv(object):
         """
         trajectories = {k: [] for k in DEFAULT_TRAJ_KEYS}
         metadata_fn = (lambda x: {}) if metadata_fn is None else metadata_fn
-        metadata_info_fn = (
-            (lambda x: "") if metadata_info_fn is None else metadata_info_fn
-        )
-        range_iterator = (
-            tqdm.trange(num_games, desc="", leave=True)
-            if info
-            else range(num_games)
-        )
+        metadata_info_fn = (lambda x: "") if metadata_info_fn is None else metadata_info_fn
+        range_iterator = tqdm.trange(num_games, desc="", leave=True) if info else range(num_games)
         for i in range_iterator:
             agent_pair.set_mdp(self.mdp)
 
@@ -580,12 +549,12 @@ class OvercookedEnv(object):
         trajectories = {k: np.array(v) for k, v in trajectories.items()}
 
         # Merging all metadata dictionaries assumes the same keys throughout all
-        trajectories["metadatas"] = append_dictionaries(
-            trajectories["metadatas"]
-        )
+        trajectories["metadatas"] = append_dictionaries(trajectories["metadatas"])
 
         # TODO: should probably transfer check methods over to Env class
-        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.benchmarking import AgentEvaluator
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.benchmarking import (
+            AgentEvaluator,
+        )
 
         AgentEvaluator.check_trajectories(trajectories, verbose=info)
         return trajectories
@@ -596,14 +565,14 @@ class OvercookedEnv(object):
 
     @staticmethod
     def get_discounted_rewards(trajectories, gamma):
+        """Return each trajectory's discounted reward sum over its recorded horizon."""
         rews = trajectories["ep_rewards"]
         horizon = rews.shape[1]
-        return OvercookedEnv._get_discounted_rewards_with_horizon(
-            rews, gamma, horizon
-        )
+        return OvercookedEnv._get_discounted_rewards_with_horizon(rews, gamma, horizon)
 
     @staticmethod
     def _get_discounted_rewards_with_horizon(rewards_matrix, gamma, horizon):
+        """Discount reward-matrix columns by gamma and sum the requested horizon for each episode."""
         rewards_matrix = np.array(rewards_matrix)
         discount_array = [gamma**i for i in range(horizon)]
         rewards_matrix = rewards_matrix[:, :horizon]
@@ -626,9 +595,7 @@ class OvercookedEnv(object):
         agent_infos = []
         for traj_idx in range(len(trajectories["ep_lengths"])):
             ep_infos = trajectories["ep_infos"][traj_idx]
-            traj_agent_infos = [
-                step_info["agent_infos"][agent_idx] for step_info in ep_infos
-            ]
+            traj_agent_infos = [step_info["agent_infos"][agent_idx] for step_info in ep_infos]
 
             # Append all dictionaries together
             traj_agent_infos = append_dictionaries(traj_agent_infos)
@@ -651,13 +618,9 @@ class OvercookedEnv(object):
         for traj_idx in range(len(trajectories["ep_lengths"])):
             stuck_matrix.append([])
             obs = trajectories["ep_states"][traj_idx]
-            for traj_timestep in range(
-                stuck_time, trajectories["ep_lengths"][traj_idx]
-            ):
+            for traj_timestep in range(stuck_time, trajectories["ep_lengths"][traj_idx]):
                 if traj_timestep >= stuck_time:
-                    recent_states = obs[
-                        traj_timestep - stuck_time : traj_timestep + 1
-                    ]
+                    recent_states = obs[traj_timestep - stuck_time : traj_timestep + 1]
                     recent_player_pos_and_or = [
                         s.players[agent_idx].pos_and_or for s in recent_states
                     ]
@@ -673,6 +636,8 @@ class OvercookedEnv(object):
 
 
 class OvercookedEnvPettingZoo(ParallelEnv):
+    """PettingZoo adapter mapping named agents to Overcooked actions and featurized observations."""
+
     def __init__(self, base_env, agents):
         """
         base_env: OvercookedEnv
@@ -687,20 +652,15 @@ class OvercookedEnvPettingZoo(ParallelEnv):
 
         """
         # we need agent-dependent observation space, and the best way to do it is just to include an agentPair
-        assert isinstance(
-            agents, AgentPair
-        ), "agents must be an AgentPair object"
+        assert isinstance(agents, AgentPair), "agents must be an AgentPair object"
 
         self.agents = ["agent_0", "agent_1"]
         self.possible_agents = ["agent_0", "agent_1"]
         self.agent_map = {"agent_0": agents.a0, "agent_1": agents.a1}
         self.base_env = base_env
-        self.observation_spaces = {
-            agent: self.observation_space(agent) for agent in self.agents
-        }
+        self.observation_spaces = {agent: self.observation_space(agent) for agent in self.agents}
         self.action_spaces = {
-            agent: gym.spaces.Discrete(len(Action.ALL_ACTIONS))
-            for agent in self.agents
+            agent: gym.spaces.Discrete(len(Action.ALL_ACTIONS)) for agent in self.agents
         }
         # this is the AgentPair object
         self.reset()
@@ -710,6 +670,7 @@ class OvercookedEnvPettingZoo(ParallelEnv):
     # we want to return the same space object every time
     @functools.lru_cache(maxsize=2)
     def observation_space(self, agent):
+        """Construct the selected agent's feature space from a standard starting state."""
         # the observation can be different for each agent
         agent = self.agent_map[agent]
         dummy_mdp = self.base_env.mdp
@@ -722,13 +683,18 @@ class OvercookedEnvPettingZoo(ParallelEnv):
     # we want to return the same space object every time
     @functools.lru_cache(maxsize=1)
     def action_space(self, agent):
+        """Return the common discrete action space for an Overcooked player."""
         # the action space is the same for each agent
         return gym.spaces.Discrete(len(Action.ALL_ACTIONS))
 
     def step(self, joint_action):
-        joint_action = [
-            Action.ALL_ACTIONS[joint_action[agent]] for agent in joint_action
-        ]
+        """Translate named-agent action indices, step the base environment, and return per-agent
+        result dictionaries.
+
+        There is no early task termination; the base horizon supplies truncation. Clear the
+        active-agent list when the episode is done.
+        """
+        joint_action = [Action.ALL_ACTIONS[joint_action[agent]] for agent in joint_action]
         obs, reward, done, truncated, info = self.base_env.step(joint_action)
         # https://gymnasium.farama.org/content/basic_usage/
         # We have no early termination condition in this env,
@@ -746,10 +712,7 @@ class OvercookedEnvPettingZoo(ParallelEnv):
             """
             Observation is potentially different for each agent
             """
-            return {
-                agent: self.agent_map[agent].featurize(_obs)
-                for agent in self.agents
-            }
+            return {agent: self.agent_map[agent].featurize(_obs) for agent in self.agents}
 
         obs = create_obs_dict(obs)
         reward = create_dict(reward)
@@ -775,13 +738,11 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         # when an environment terminates/truncates, PettingZoo wants all agents removed, so during reset we re-add them
         self.agents = self.possible_agents[:]
         # return the observations as dict
-        obs_dict = {
-            agent: self.agent_map[agent].featurize(dummy_state)[0]
-            for agent in self.agents
-        }
+        obs_dict = {agent: self.agent_map[agent].featurize(dummy_state)[0] for agent in self.agents}
         return obs_dict, {}
 
     def render(self, mode="human", close=False):
+        """Provide the PettingZoo rendering hook; this adapter currently performs no rendering."""
         pass
 
 
@@ -844,6 +805,7 @@ class Overcooked(gym.Env):
         self.agent_idx = None
 
     def _setup_observation_space(self):
+        """Infer the feature space from the configured featurizer on a standard start state."""
         dummy_mdp = self.base_env.mdp
         dummy_state = dummy_mdp.get_standard_start_state()
         obs_shape = self.featurize_fn(dummy_state)[0].shape
@@ -860,15 +822,11 @@ class Overcooked(gym.Env):
         returns:
             observation: formatted to be standard input for self.agent_idx's policy
         """
-        assert all(
-            self.action_space.contains(a) for a in action
-        ), "%r (%s) invalid" % (
+        assert all(self.action_space.contains(a) for a in action), "%r (%s) invalid" % (
             action,
             type(action),
         )
-        agent_action, other_agent_action = [
-            Action.INDEX_TO_ACTION[a] for a in action
-        ]
+        agent_action, other_agent_action = [Action.INDEX_TO_ACTION[a] for a in action]
 
         if self.agent_idx == 0:
             joint_action = (agent_action, other_agent_action)
@@ -924,7 +882,8 @@ class Overcooked(gym.Env):
             "other_agent_env_idx": 1 - self.agent_idx,
         }, {}  # Dictionary returned just for compatibility with gymnasium
 
-    def render(self, mode="human", **kwargs): # Use **kwargs just for support with gym
+    def render(self, mode="human", **kwargs):  # Use **kwargs just for support with gym
+        """Render the current state and reward HUD, then return the oriented/resized RGB image."""
         rewards_dict = {}  # dictionary of details you want rendered in the UI
         for key, value in self.base_env.game_stats.items():
             if key in [
@@ -936,9 +895,7 @@ class Overcooked(gym.Env):
         image = self.visualizer.render_state(
             state=self.base_env.state,
             grid=self.base_env.mdp.terrain_mtx,
-            hud_data=StateVisualizer.default_hud_data(
-                self.base_env.state, **rewards_dict
-            ),
+            hud_data=StateVisualizer.default_hud_data(self.base_env.state, **rewards_dict),
         )
 
         buffer = pygame.surfarray.array3d(image)

@@ -1,5 +1,6 @@
-
 # Image configuration for PettingZoo environments.
+"""Shared algorithm and environment matrices used by API and training integration tests."""
+
 pz_encoded_images_args = {
     "time_limit": 2,
     "render_mode": "human",
@@ -27,13 +28,10 @@ pettingzoo_fully_coop_env_keys = [
     "pistonball_v6",
     "cooperative_pong_v5",
     "entombed_cooperative_v3",
-    "space_invaders_v2"
+    "space_invaders_v2",
 ]
 
-pettingzoo_fully_coop_partial_obs_env_keys = [
-    "entombed_cooperative_v3",
-    "space_invaders_v2"
-]
+pettingzoo_fully_coop_partial_obs_env_keys = ["entombed_cooperative_v3", "space_invaders_v2"]
 
 pettingzoo_non_fully_coop_env_atari_keys = [
     "basketball_pong_v3",
@@ -57,7 +55,7 @@ pettingzoo_non_fully_coop_env_atari_keys = [
     "video_checkers_v4",
     "volleyball_pong_v3",
     "warlords_v3",
-    "wizard_of_wor_v3"
+    "wizard_of_wor_v3",
 ]
 
 pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys = [
@@ -120,7 +118,7 @@ overcooked_env_keys = [
 pressureplate_env_keys = [
     "pressureplate-linear-4p-v0",
     "pressureplate-linear-5p-v0",
-    "pressureplate-linear-6p-v0"
+    "pressureplate-linear-6p-v0",
 ]
 
 lbf_env_keys = [

@@ -1,0 +1,1 @@
+"""Bundled Overcooked fonts package."""

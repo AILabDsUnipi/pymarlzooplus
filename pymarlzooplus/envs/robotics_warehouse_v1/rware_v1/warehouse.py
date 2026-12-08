@@ -1,3 +1,5 @@
+"""Robotic warehouse dynamics, collision resolution, shelf delivery, and observation encodings."""
+
 from enum import Enum
 from typing import List, Tuple, Optional, Dict, Any
 
@@ -19,7 +21,10 @@ _LAYER_SHELFS = 1
 
 
 class MultiBinaryAllowZero(gym.spaces.MultiBinary):
+    """Multi-binary Gym space that also accepts zero communication bits."""
+
     def __init__(self, n, dtype=np.int8):
+        """Initialize a binary message space, including the zero-length case."""
         # If n==0, we bypass MultiBinary.__init__ since it enforces n>0.
         if isinstance(n, int) and n == 0:
             # Directly call Space.__init__ with shape (0,)
@@ -29,6 +34,7 @@ class MultiBinaryAllowZero(gym.spaces.MultiBinary):
             super().__init__(n)
 
     def sample(self, mask: Optional[Any] = None):
+        """Sample binary messages or return an empty array when the message width is zero."""
 
         # 'mask' is used just for compatibility with gymnasium
         assert mask is None
@@ -38,41 +44,54 @@ class MultiBinaryAllowZero(gym.spaces.MultiBinary):
         return super().sample()
 
     def contains(self, x):
+        """Check the input against the binary space, treating an empty vector as valid for zero
+        bits.
+        """
         if self.n == 0:
             return isinstance(x, np.ndarray) and x.shape == (0,)
         return super().contains(x)
 
     @property
     def is_np_flattenable(self):
+        """Report that this space supports NumPy flattening."""
         # Allow flattening for an empty space.
         return True
 
     def flatten(self, x):
+        """Flatten a binary message, preserving an empty vector for zero-width messages."""
         if self.n == 0:
             return np.empty((0,), dtype=self.dtype)
         return np.asarray(x).flatten()
 
     def unflatten(self, x):
+        """Restore the binary-space shape, including zero-length message vectors."""
         if self.n == 0:
             return np.empty((0,), dtype=self.dtype)
         return np.asarray(x).reshape(self.shape)
 
 
 class _VectorWriter:
+    """Sequential writer assembling fixed-size flattened observation vectors."""
+
     def __init__(self, size: int):
+        """Allocate a zero observation vector and initialize its write cursor."""
         self.vector = np.zeros(size, dtype=np.float32)
         self.idx = 0
 
     def write(self, data):
+        """Write successive feature values at the cursor and advance it."""
         data_size = len(data)
         self.vector[self.idx : self.idx + data_size] = data
         self.idx += data_size
 
     def skip(self, bits):
+        """Advance over zero-filled feature slots without writing values."""
         self.idx += bits
 
 
 class Action(Enum):
+    """Warehouse movement, rotation, no-op, and shelf-toggle actions."""
+
     NOOP = 0
     FORWARD = 1
     LEFT = 2
@@ -81,6 +100,8 @@ class Action(Enum):
 
 
 class Direction(Enum):
+    """Agent heading identifiers used for relative movement."""
+
     UP = 0
     DOWN = 1
     LEFT = 2
@@ -88,12 +109,16 @@ class Direction(Enum):
 
 
 class RewardType(Enum):
+    """Team, individual, and two-stage shelf-delivery reward modes."""
+
     GLOBAL = 0
     INDIVIDUAL = 1
     TWO_STAGE = 2
 
 
 class ObserationType(Enum):
+    """Supported flattened, dictionary, and image observation representations."""
+
     DICT = 0
     FLATTENED = 1
     IMAGE = 2
@@ -101,20 +126,27 @@ class ObserationType(Enum):
 
 
 class ImageLayer(Enum):
-    """
-    Input layers of image-style observations
-    """
+    """Semantic channels available in warehouse image observations."""
+
     SHELVES = 0  # binary layer indicating shelves (also indicates carried shelves)
     REQUESTS = 1  # binary layer indicating requested shelves
     AGENTS = 2  # binary layer indicating agents in the environment (no way to distinguish agents)
-    AGENT_DIRECTION = 3  # layer indicating agent directions as int (see Direction enum + 1 for values)
+    AGENT_DIRECTION = (
+        3  # layer indicating agent directions as int (see Direction enum + 1 for values)
+    )
     AGENT_LOAD = 4  # binary layer indicating agents with load
     GOALS = 5  # binary layer indicating goal/ delivery locations
     ACCESSIBLE = 6  # binary layer indicating accessible cells (all but occupied cells/ out of map)
 
 
 class Entity:
+    """Base warehouse object with a unique identifier and grid coordinates."""
+
     def __init__(self, id_: int, x: int, y: int):
+        """Initialize the configured object state and dimensions.
+
+        Base warehouse object with a unique identifier and grid coordinates.
+        """
         self.id = id_
         self.prev_x = None
         self.prev_y = None
@@ -123,9 +155,15 @@ class Entity:
 
 
 class Agent(Entity):
+    """Warehouse robot tracking heading, messages, carried shelf, and requested movement."""
+
     counter = 0
 
     def __init__(self, x: int, y: int, dir_: Direction, msg_bits: int):
+        """Initialize the configured object state and dimensions.
+
+        Warehouse robot tracking heading, messages, carried shelf, and requested movement.
+        """
         Agent.counter += 1
         super().__init__(Agent.counter, x, y)
         self.dir = dir_
@@ -137,12 +175,14 @@ class Agent(Entity):
 
     @property
     def collision_layers(self):
+        """Return occupied collision layers, adding the shelf layer when carrying a shelf."""
         if self.loaded:
             return _LAYER_AGENTS, _LAYER_SHELFS
         else:
             return (_LAYER_AGENTS,)
 
     def req_location(self, grid_size) -> Tuple[int, int]:
+        """Compute the requested destination from heading and action, clamped to grid boundaries."""
         if self.req_action != Action.FORWARD:
             return self.x, self.y
         elif self.dir == Direction.UP:
@@ -154,11 +194,10 @@ class Agent(Entity):
         elif self.dir == Direction.RIGHT:
             return min(grid_size[1] - 1, self.x + 1), self.y
 
-        raise ValueError(
-            f"Direction is {self.dir}. Should be one of {[v for v in Direction]}"
-        )
+        raise ValueError(f"Direction is {self.dir}. Should be one of {[v for v in Direction]}")
 
     def req_direction(self) -> Direction:
+        """Compute the requested heading after a left/right turn, preserving it for other actions."""
         wraplist = [Direction.UP, Direction.RIGHT, Direction.DOWN, Direction.LEFT]
         if self.req_action == Action.RIGHT:
             return wraplist[(wraplist.index(self.dir) + 1) % len(wraplist)]
@@ -169,18 +208,30 @@ class Agent(Entity):
 
 
 class Shelf(Entity):
+    """Transportable shelf with a separate occupancy layer."""
+
     counter = 0
 
     def __init__(self, x, y):
+        """Initialize the configured object state and dimensions.
+
+        Transportable shelf with a separate occupancy layer.
+        """
         Shelf.counter += 1
         super().__init__(Shelf.counter, x, y)
 
     @property
     def collision_layers(self):
+        """Return the shelf occupancy layer used for collision checks."""
         return (_LAYER_SHELFS,)
 
 
 class Warehouse(gym.Env):
+    """Multi-agent warehouse with requested-shelf delivery and simultaneous collision resolution.
+
+    Agents use (x, y) coordinates while occupancy arrays use [layer, y, x]. Movement requests
+    form a directed graph so chains and cycles can be resolved before positions are committed.
+    """
 
     metadata = {"render.modes": ["human", "rgb_array"]}
 
@@ -203,9 +254,9 @@ class Warehouse(gym.Env):
             ImageLayer.REQUESTS,
             ImageLayer.AGENTS,
             ImageLayer.GOALS,
-            ImageLayer.ACCESSIBLE
+            ImageLayer.ACCESSIBLE,
         ),
-        image_observation_directional: bool =  True,
+        image_observation_directional: bool = True,
         normalised_coordinates: bool = False,
     ):
         """The robotic warehouse environment
@@ -289,7 +340,7 @@ class Warehouse(gym.Env):
         self._cur_inactive_steps = None
         self._cur_steps = 0
         self.max_steps = max_steps
-        
+
         self.normalised_coordinates = normalised_coordinates
 
         sa_action_space = [len(Action), *msg_bits * (2,)]
@@ -310,9 +361,13 @@ class Warehouse(gym.Env):
         self.image_dict_obs = None
         self.observation_space = None
         if observation_type == ObserationType.IMAGE:
-            self.observation_space = self._use_image_obs(image_observation_layers, image_observation_directional)
+            self.observation_space = self._use_image_obs(
+                image_observation_layers, image_observation_directional
+            )
         elif observation_type == ObserationType.IMAGE_DICT:
-            self.observation_space = self._use_image_dict_obs(image_observation_layers, image_observation_directional)
+            self.observation_space = self._use_image_dict_obs(
+                image_observation_layers, image_observation_directional
+            )
 
         else:
             # used for the DICT observation type and needed as preceding stype to generate
@@ -323,11 +378,12 @@ class Warehouse(gym.Env):
             # can flatten the obs vector
             if observation_type == ObserationType.FLATTENED:
                 self.observation_space = self._use_fast_obs()
-        
+
         self.global_image = None
         self.renderer = None
 
     def _make_layout_from_params(self, shelf_columns, shelf_rows, column_height):
+        """Generate shelf blocks, highway cells, and delivery goals from the warehouse dimensions."""
         assert shelf_columns % 2 == 1, "Only odd number of shelf columns is supported"
 
         self.grid_size = (
@@ -357,6 +413,7 @@ class Warehouse(gym.Env):
                 self.highways[y, x] = highway_func(x, y)
 
     def _make_layout_from_str(self, layout):
+        """Parse a textual warehouse layout into dimensions, shelf locations, highways, and goals."""
         layout = layout.strip()
         layout = layout.replace(" ", "")
         grid_height = layout.count("\n") + 1
@@ -401,7 +458,9 @@ class Warehouse(gym.Env):
             if layer == ImageLayer.AGENT_DIRECTION:
                 # directions as int
                 layer_min = np.zeros(observation_shape, dtype=np.float32)
-                layer_max = np.ones(observation_shape, dtype=np.float32) * max([d.value + 1 for d in Direction])
+                layer_max = np.ones(observation_shape, dtype=np.float32) * max(
+                    [d.value + 1 for d in Direction]
+                )
             else:
                 # binary layer
                 layer_min = np.zeros(observation_shape, dtype=np.float32)
@@ -412,9 +471,7 @@ class Warehouse(gym.Env):
         # total observation
         min_obs = np.stack(layers_min)
         max_obs = np.stack(layers_max)
-        return spaces.Tuple(
-            tuple([spaces.Box(min_obs, max_obs, dtype=np.float32)] * self.n_agents)
-        )
+        return spaces.Tuple(tuple([spaces.Box(min_obs, max_obs, dtype=np.float32)] * self.n_agents))
 
     def _use_image_dict_obs(self, image_observation_layers, directional=True):
         """
@@ -447,18 +504,14 @@ class Warehouse(gym.Env):
         return spaces.Tuple(
             tuple(
                 [
-                    spaces.Dict(
-                        {
-                            "image": image_obs_space,
-                            "features": feature_space
-                        }
-                    )
+                    spaces.Dict({"image": image_obs_space, "features": feature_space})
                     for _ in range(self.n_agents)
                 ]
             )
         )
 
     def _use_slow_obs(self):
+        """Construct nested dictionary observation spaces for agent state and nearby entities."""
         self.fast_obs = False
 
         self._obs_bits_for_self = 4 + len(Direction)
@@ -476,15 +529,13 @@ class Warehouse(gym.Env):
 
         if self.normalised_coordinates:
             location_space = spaces.Box(
-                    low=0.0,
-                    high=1.0,
-                    shape=(2,),
-                    dtype=np.float32,
+                low=0.0,
+                high=1.0,
+                shape=(2,),
+                dtype=np.float32,
             )
         else:
-            location_space = spaces.MultiDiscrete(
-                [self.grid_size[1], self.grid_size[0]]
-            )
+            location_space = spaces.MultiDiscrete([self.grid_size[1], self.grid_size[0]])
 
         return spaces.Tuple(
             tuple(
@@ -514,9 +565,7 @@ class Warehouse(gym.Env):
                                                         self.msg_bits
                                                     ),
                                                     "has_shelf": spaces.MultiBinary(1),
-                                                    "shelf_requested": spaces.MultiBinary(
-                                                        1
-                                                    ),
+                                                    "shelf_requested": spaces.MultiBinary(1),
                                                 }
                                             )
                                         ),
@@ -531,6 +580,7 @@ class Warehouse(gym.Env):
         )
 
     def _use_fast_obs(self):
+        """Construct flattened observation spaces and cache their fixed vector widths."""
         if self.fast_obs:
             return
 
@@ -540,7 +590,9 @@ class Warehouse(gym.Env):
         if hasattr(self.observation_space, "spaces"):
             _observation_space = self.observation_space.spaces
         else:
-            raise AttributeError("Observation space does not have 'spaces' attribute in rware_v1-v1 environment.")
+            raise AttributeError(
+                "Observation space does not have 'spaces' attribute in rware_v1-v1 environment."
+            )
 
         for sa_obs in _observation_space:
             flatdim = spaces.flatdim(sa_obs)
@@ -556,9 +608,13 @@ class Warehouse(gym.Env):
         return spaces.Tuple(tuple(ma_spaces))
 
     def _is_highway(self, x: int, y: int) -> bool:
+        """Return whether Cartesian cell (x, y) belongs to a warehouse highway."""
         return self.highways[y, x]
 
     def _make_img_obs(self, agent):
+        """Crop the selected image channels around an agent and optionally rotate them to its
+        heading.
+        """
         # write image observations
         if agent.id == 1:
             layers = []
@@ -610,17 +666,23 @@ class Warehouse(gym.Env):
             # rotate image to be in direction of agent
             if agent.dir == Direction.DOWN:
                 # rotate by 180 degrees (clockwise)
-                obs = np.rot90(obs, k=2, axes=(1,2))
+                obs = np.rot90(obs, k=2, axes=(1, 2))
             elif agent.dir == Direction.LEFT:
                 # rotate by 90 degrees (clockwise)
-                obs = np.rot90(obs, k=3, axes=(1,2))
+                obs = np.rot90(obs, k=3, axes=(1, 2))
             elif agent.dir == Direction.RIGHT:
                 # rotate by 270 degrees (clockwise)
-                obs = np.rot90(obs, k=1, axes=(1,2))
+                obs = np.rot90(obs, k=1, axes=(1, 2))
             # no rotation needed for the UP direction
         return obs
 
     def _make_obs(self, agent):
+        """Encode an agent's state and nearby robots/shelves using the configured observation
+        representation.
+
+        Dictionary, flattened-vector, image, and combined image/feature paths expose the same
+        underlying warehouse state.
+        """
         if self.image_obs:
             return self._make_img_obs(agent)
         elif self.image_dict_obs:
@@ -629,12 +691,14 @@ class Warehouse(gym.Env):
             direction = np.zeros(4)
             direction[agent.dir.value] = 1.0
             feature_obs.write(direction)
-            feature_obs.write([int(self._is_highway(agent.x, agent.y)), int(agent.carrying_shelf is not None)])
+            feature_obs.write(
+                [int(self._is_highway(agent.x, agent.y)), int(agent.carrying_shelf is not None)]
+            )
             return {
                 "image": image_obs,
                 "features": feature_obs.vector,
             }
-        
+
         min_x = agent.x - self.sensor_range
         max_x = agent.x + self.sensor_range + 1
 
@@ -642,18 +706,9 @@ class Warehouse(gym.Env):
         max_y = agent.y + self.sensor_range + 1
 
         # sensors
-        if (
-            (min_x < 0)
-            or (min_y < 0)
-            or (max_x > self.grid_size[1])
-            or (max_y > self.grid_size[0])
-        ):
-            padded_agents = np.pad(
-                self.grid[_LAYER_AGENTS], self.sensor_range, mode="constant"
-            )
-            padded_shelfs = np.pad(
-                self.grid[_LAYER_SHELFS], self.sensor_range, mode="constant"
-            )
+        if (min_x < 0) or (min_y < 0) or (max_x > self.grid_size[1]) or (max_y > self.grid_size[0]):
+            padded_agents = np.pad(self.grid[_LAYER_AGENTS], self.sensor_range, mode="constant")
+            padded_shelfs = np.pad(self.grid[_LAYER_SHELFS], self.sensor_range, mode="constant")
             # + self.sensor_range due to padding
             min_x += self.sensor_range
             max_x += self.sensor_range
@@ -699,12 +754,10 @@ class Warehouse(gym.Env):
                 if id_shelf == 0:
                     obs.skip(2)
                 else:
-                    obs.write(
-                        [1.0, int(self.shelfs[id_shelf - 1] in self.request_queue)]
-                    )
+                    obs.write([1.0, int(self.shelfs[id_shelf - 1] in self.request_queue)])
 
             return obs.vector
- 
+
         # write dictionary observations
         obs = {}
         if self.normalised_coordinates:
@@ -748,6 +801,7 @@ class Warehouse(gym.Env):
         return obs
 
     def _recalc_grid(self):
+        """Rebuild agent and shelf occupancy layers from current entity coordinates."""
         self.grid[:] = 0
         for s in self.shelfs:
             self.grid[_LAYER_SHELFS, s.y, s.x] = s.id
@@ -756,6 +810,9 @@ class Warehouse(gym.Env):
             self.grid[_LAYER_AGENTS, a.y, a.x] = a.id
 
     def reset(self, seed=None, options=None):
+        """Recreate shelves, sample robot positions/headings and delivery requests, and return
+        initial observations and info.
+        """
 
         # Options are used just for compatibility with gymnasium
         assert options is None, "Options must be None"
@@ -789,8 +846,7 @@ class Warehouse(gym.Env):
         # and direction
         agent_dirs = np.random.choice(np.array([d for d in Direction]), size=self.n_agents)
         self.agents = [
-            Agent(x, y, dir_, self.msg_bits)
-            for y, x, dir_ in zip(*agent_locs, agent_dirs)
+            Agent(x, y, dir_, self.msg_bits) for y, x, dir_ in zip(*agent_locs, agent_dirs)
         ]
 
         self._recalc_grid()
@@ -804,13 +860,14 @@ class Warehouse(gym.Env):
 
     def step(
         self, actions: List[Action]
-    ) -> Tuple[
-        List[np.ndarray],
-        List[float],
-        List[bool],
-        List[bool],
-        Dict
-    ]:
+    ) -> Tuple[List[np.ndarray], List[float], List[bool], List[bool], Dict]:
+        """Resolve requested moves jointly, update carried shelves, and reward requested-shelf
+        deliveries.
+
+        Movement chains and cycles are selected before positions change; direct two-agent swaps
+        are rejected. Delivered requests are replaced, and horizon/inactivity counters determine
+        episode completion.
+        """
         assert len(actions) == len(self.agents)
 
         for agent, action in zip(self.agents, actions):
@@ -822,6 +879,8 @@ class Warehouse(gym.Env):
 
         commited_agents = set()
 
+        # Nodes are occupied/requested cells and edges are proposed moves. Resolve
+        # connected movement dependencies before mutating any agent position.
         G = nx.DiGraph()
 
         for agent in self.agents:
@@ -854,6 +913,8 @@ class Warehouse(gym.Env):
                 # if we find a cycle in this component, we have to
                 # commit all nodes in that cycle, and nothing else
                 cycle = nx.algorithms.find_cycle(comp)
+                # Longer cycles can rotate through vacated cells simultaneously. A direct
+                # two-agent swap would pass robots through each other and is rejected.
                 if len(cycle) == 2:
                     # we have a situation like this: [A] <-> [B]
                     # which is physically impossible. so skip
@@ -864,7 +925,6 @@ class Warehouse(gym.Env):
                     if agent_id > 0:
                         commited_agents.add(agent_id)
             except nx.NetworkXNoCycle:
-
                 longest_path = nx.algorithms.dag_longest_path(comp)
                 for x, y in longest_path:
                     agent_id = self.grid[_LAYER_AGENTS, y, x]
@@ -936,8 +996,7 @@ class Warehouse(gym.Env):
         self._cur_steps += 1
 
         if (
-            self.max_inactivity_steps
-            and self._cur_inactive_steps >= self.max_inactivity_steps
+            self.max_inactivity_steps and self._cur_inactive_steps >= self.max_inactivity_steps
         ) or (self.max_steps and self._cur_steps >= self.max_steps):
             dones = self.n_agents * [True]
         else:
@@ -951,6 +1010,7 @@ class Warehouse(gym.Env):
         return new_obs, list(rewards), dones, truncated, info
 
     def render(self, mode="human"):
+        """Lazily create the viewer and render the current world, optionally returning RGB pixels."""
         if not self.renderer:
             from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.rendering import Viewer
 
@@ -958,21 +1018,23 @@ class Warehouse(gym.Env):
         return self.renderer.render(self, return_rgb_array=mode == "rgb_array")
 
     def close(self):
+        """Close an existing rendering window and release viewer state."""
         if self.renderer:
             self.renderer.close()
 
     def seed(self, seed=None):
+        """Initialize the environment's random generator from the optional seed."""
         if seed is not None:
             self._np_random, seed = seeding.np_random(seed)
 
     def get_global_image(
-            self,
-            image_layers=(
-                ImageLayer.SHELVES,
-                ImageLayer.GOALS,
-            ),
-            recompute=False,
-            pad_to_shape=None,
+        self,
+        image_layers=(
+            ImageLayer.SHELVES,
+            ImageLayer.GOALS,
+        ),
+        recompute=False,
+        pad_to_shape=None,
     ):
         """
         Get global image observation
@@ -1019,21 +1081,26 @@ class Warehouse(gym.Env):
                 layers.append(layer)
             self.global_image = np.stack(layers)
             if pad_to_shape is not None:
-                padding_dims = [pad_dim - global_dim for pad_dim, global_dim in zip(pad_to_shape, self.global_image.shape)]
+                padding_dims = [
+                    pad_dim - global_dim
+                    for pad_dim, global_dim in zip(pad_to_shape, self.global_image.shape)
+                ]
                 assert all([dim >= 0 for dim in padding_dims])
                 pad_before = [pad_dim // 2 for pad_dim in padding_dims]
-                pad_after = [pad_dim // 2 if pad_dim % 2 == 0 else pad_dim // 2 + 1 for pad_dim in padding_dims]
+                pad_after = [
+                    pad_dim // 2 if pad_dim % 2 == 0 else pad_dim // 2 + 1
+                    for pad_dim in padding_dims
+                ]
                 self.global_image = np.pad(
                     self.global_image,
                     pad_width=tuple(zip(pad_before, pad_after)),
-                    mode='constant',
-                    constant_values=0
+                    mode="constant",
+                    constant_values=0,
                 )
         return self.global_image
 
 
 if __name__ == "__main__":
-
     import time
     from tqdm import tqdm
 

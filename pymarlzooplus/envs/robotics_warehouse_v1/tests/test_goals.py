@@ -1,10 +1,20 @@
+"""Regression checks for bundled warehouse goals behavior."""
+
 import pytest
 
-from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import Warehouse, Direction, Action, RewardType
+from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
+    Warehouse,
+    Direction,
+    Action,
+    RewardType,
+)
 
 
 @pytest.fixture
 def env_0():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
 
@@ -24,6 +34,9 @@ def env_0():
 
 @pytest.fixture
 def env_1():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 2, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
 
@@ -46,6 +59,9 @@ def env_1():
 
 @pytest.fixture
 def env_2():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 2, 0, 1, 5, None, None, RewardType.INDIVIDUAL)
     env.reset()
 
@@ -68,6 +84,9 @@ def env_2():
 
 @pytest.fixture
 def env_3():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 2, 0, 1, 5, None, None, RewardType.TWO_STAGE)
     env.reset()
 
@@ -89,11 +108,13 @@ def env_3():
 
 
 def test_goal_location(env_0: Warehouse):
+    """Check goal location under the specified environment configuration and action sequence."""
     assert env_0.goals[0] == (4, 28)
     assert env_0.goals[1] == (5, 28)
 
 
 def test_goal_1(env_0: Warehouse):
+    """Check goal under the specified environment configuration and action sequence."""
     assert env_0.request_queue[0] == env_0.shelfs[0]
 
     _, rewards, _, _, _ = env_0.step([Action.FORWARD])
@@ -105,6 +126,7 @@ def test_goal_1(env_0: Warehouse):
 
 
 def test_goal_2(env_1: Warehouse):
+    """Check goal under the specified environment configuration and action sequence."""
     assert env_1.request_queue[0] == env_1.shelfs[0]
 
     _, rewards, _, _, _ = env_1.step([Action.FORWARD, Action.NOOP])
@@ -117,6 +139,7 @@ def test_goal_2(env_1: Warehouse):
 
 
 def test_goal_3(env_2: Warehouse):
+    """Check goal under the specified environment configuration and action sequence."""
     env = env_2
     assert env.request_queue[0] == env.shelfs[0]
 
@@ -130,6 +153,7 @@ def test_goal_3(env_2: Warehouse):
 
 
 def test_goal_4(env_0: Warehouse):
+    """Check goal under the specified environment configuration and action sequence."""
     assert env_0.request_queue[0] == env_0.shelfs[0]
 
     _, rewards, _, _, _ = env_0.step([Action.LEFT])
@@ -146,6 +170,7 @@ def test_goal_4(env_0: Warehouse):
 
 
 def test_goal_5(env_3: Warehouse):
+    """Check goal under the specified environment configuration and action sequence."""
     env = env_3
     assert env.request_queue[0] == env.shelfs[0]
 
@@ -171,7 +196,6 @@ def test_goal_5(env_3: Warehouse):
     assert rewards[0] == pytest.approx(0.0)
     assert rewards[1] == pytest.approx(0.0)
     _, rewards, _, _, _ = env.step([Action.TOGGLE_LOAD, Action.NOOP])
-    
+
     assert rewards[0] == pytest.approx(0.0)
     assert rewards[1] == pytest.approx(0.0)
-    

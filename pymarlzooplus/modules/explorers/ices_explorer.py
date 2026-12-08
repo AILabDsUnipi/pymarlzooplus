@@ -1,3 +1,14 @@
+"""ICES world-model trainer and intrinsic-reward provider shared by the runner and learner.
+
+Deterministic next-state predictor conditioned on current state and joint actions.
+
+Gaussian latent encoder combining state, embedded actions, and a next-state estimate.
+
+Gaussian next-state decoder mapping latent features to mean and scale.
+
+Conditional variational world model with global and action-masked local priors.
+"""
+
 import math
 import numpy as np
 import torch.nn as nn
@@ -11,7 +22,13 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 class icesExplorer:
+    """ICES world-model trainer and intrinsic-reward provider shared by the runner and learner."""
+
     def __init__(self, scheme, groups, args, episode_limit, logger):
+        """Initialize the configured dimensions, networks, and component state.
+
+        ICES world-model trainer and intrinsic-reward provider shared by the runner and learner.
+        """
         self.args = args
         self.logger = logger
         self.episode_limit = episode_limit
@@ -31,6 +48,9 @@ class icesExplorer:
         self.world_flag = True
 
     def _setup_optimizers(self):
+        """Create deterministic-predictor optimizers and variational-inference optimizers for both
+        world models.
+        """
         args = self.args
         self.world_bl_optimizer_global = torch.optim.Adam(
             self.world_model.baseline_net_global.parameters(),
@@ -78,7 +98,11 @@ class icesExplorer:
         )
 
     def train(self, buffer, t_env: int):
-        """Train the world model on freshly sampled replay batches."""
+        """Sample replay to update the world models for the configured number of iterations.
+
+        Prioritized buffers can supply episodes, but this auxiliary training does not update
+        replay priorities; those belong to the policy learner.
+        """
         with pyro.get_param_store().scope(self._param_store_state):
             for _ in range(self.args.world_train_steps):
                 episode_sample = buffer.sample(self.args.batch_size)
@@ -93,6 +117,11 @@ class icesExplorer:
                 self._train_world(episode_sample, t_env)
 
     def _train_world(self, batch: EpisodeBatch, t_env: int):
+        """Fit global and action-masked local next-state models using valid replay transitions.
+
+        Scope Pyro parameters to this explorer so multiple instances do not share variational
+        state.
+        """
         # update two model iteratively
         n_mini = self.pred_s_len
         idxes = np.arange(1, n_mini + 1)
@@ -156,9 +185,7 @@ class icesExplorer:
                 world_bl_grad_norm_global_log /= n_mini
                 pred_loss_global_log /= n_mini
                 world_grad_norm_log /= n_mini
-                self.logger.log_stat(
-                    "pred_bl_loss_global", pred_bl_loss_global_log, t_env
-                )
+                self.logger.log_stat("pred_bl_loss_global", pred_bl_loss_global_log, t_env)
                 self.logger.log_stat(
                     "world_bl_grad_norm_global", world_bl_grad_norm_global_log, t_env
                 )
@@ -183,9 +210,7 @@ class icesExplorer:
                 mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
                 a_masked = a_all.clone()
                 a_mask = torch.ones_like(a_masked)
-                one_pos = torch.randint(n_agents, (bs * seq_len_cut, 1)).to(
-                    self.args.device
-                )
+                one_pos = torch.randint(n_agents, (bs * seq_len_cut, 1)).to(self.args.device)
                 a_mask.scatter_(1, index=one_pos, src=torch.zeros_like(a_mask))
                 a_masked = ((a_masked + 1) * a_mask - 1).long()
 
@@ -219,9 +244,7 @@ class icesExplorer:
                 world_bl_grad_norm_local_log /= n_mini
                 pred_loss_local_log /= n_mini
                 world_grad_norm_log /= n_mini
-                self.logger.log_stat(
-                    "pred_bl_loss_local", pred_bl_loss_local_log, t_env
-                )
+                self.logger.log_stat("pred_bl_loss_local", pred_bl_loss_local_log, t_env)
                 self.logger.log_stat(
                     "world_bl_grad_norm_local", world_bl_grad_norm_local_log, t_env
                 )
@@ -232,7 +255,12 @@ class icesExplorer:
         self.world_flag = not self.world_flag
 
     def get_intrinsic_rewards(self, batch: EpisodeBatch):
-        """Return the intrinsic reward for each agent and transition."""
+        """Return [batch, transitions, agents] intrinsic rewards without updating world-model
+        parameters.
+
+        Compare the global latent prior with a local prior that hides the focal agent's action.
+        Transform their Gaussian KL divergence with 1 - exp(-KL).
+        """
         actions = batch["actions"][:, :-1]
         bs, seq_len, n_agents, _ = actions.shape
         # (bs, seq_len, s_dim) -> (bs * seq_len, s_dim)
@@ -246,6 +274,8 @@ class icesExplorer:
         )
         # (bs, seq_len, n_agents, n_agents)
         a_masked = actions[:, :, None, :, 0].expand(-1, -1, n_agents, -1)
+        # Shift action IDs before masking, then shift back: the hidden focal action
+        # becomes -1 while all other agents retain their original action IDs.
         a_masked = (a_masked + 1) * (1.0 - torch.eye(n_agents).to(self.args.device))[
             None, None, :, :
         ]
@@ -253,15 +283,13 @@ class icesExplorer:
 
         with pyro.get_param_store().scope(self._param_store_state), torch.no_grad():
             global_mu, global_sigma, _, _ = self.world_model.model_global(s, a_all)
-            local_mu, local_sigma, _, _ = self.world_model.model_local(
-                s_expand, a_masked
-            )
+            local_mu, local_sigma, _, _ = self.world_model.model_local(s_expand, a_masked)
             global_mu = global_mu.reshape(bs * seq_len, 1, -1)
             global_sigma = global_sigma.reshape(bs * seq_len, 1, -1)
             local_mu = local_mu.reshape(bs * seq_len, n_agents, -1)
             local_sigma = local_sigma.reshape(bs * seq_len, n_agents, -1)
             div = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
-            # normalize in an ugly way
+            # Map nonnegative divergence to a bounded intrinsic-reward scale.
             div = 1.0 - torch.exp(-div)
 
             int_rewards = div.reshape(
@@ -270,16 +298,11 @@ class icesExplorer:
                 n_agents,
             )
 
-
         return int_rewards
 
     def _kl_div(self, p_mu, p_sigma, q_mu, q_sigma):
-        """_summary_
-        Args:
-            p_mu (bs, dist_dim): _description_
-            p_sigma (bs, dist_dim): _description_
-            q_mu (bs, dist_dim): _description_
-            q_sigma (bs, dist_dim): _description_
+        """Compute diagonal-Gaussian KL divergence from means and standard deviations, summed over
+        latent features.
         """
 
         div = (
@@ -292,6 +315,7 @@ class icesExplorer:
         return div
 
     def _get_grad_norm(self, it):
+        """Return the Euclidean norm of gradients that are present in the parameter iterable."""
         sum_grad = 0
         for x in it:
             if x.grad is None:
@@ -300,6 +324,7 @@ class icesExplorer:
         return math.sqrt(sum_grad)
 
     def save_models(self, path):
+        """Persist the explorer's model state and any associated checkpoint data."""
         with pyro.get_param_store().scope(self._param_store_state):
             torch.save(
                 {
@@ -315,6 +340,7 @@ class icesExplorer:
             )
 
     def load_models(self, path):
+        """Restore the explorer's saved model state and associated checkpoint data."""
         checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
         self.world_model.load_state_dict(checkpoint["world_model"])
         self._param_store_state = {"params": {}, "constraints": {}}
@@ -328,7 +354,13 @@ class icesExplorer:
 
 
 class icesBaselineStatePredictor(nn.Module):
+    """Deterministic next-state predictor conditioned on current state and joint actions."""
+
     def __init__(self, args):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Deterministic next-state predictor conditioned on current state and joint actions.
+        """
         super().__init__()
 
         hidden_dim = args.hidden_dim
@@ -349,11 +381,7 @@ class icesBaselineStatePredictor(nn.Module):
         self.non_linear = nn.Tanh()
 
     def forward(self, s, a):
-        """_summary_
-        Args:
-            s (_type_): (bs, state_dim)
-            a (_type_): (bs, n_agents)
-        """
+        """Predict next-state features from current state and embedded joint actions."""
         assert len(a.shape) == 2
         bs, n_agents = a.shape
         assert n_agents == self.n_agents
@@ -370,9 +398,13 @@ class icesBaselineStatePredictor(nn.Module):
 
 
 class icesCvaeEncoder(nn.Module):
-    def __init__(
-        self, state_dim, embedding_dim, n_agents, n_actions, z_dim, hidden_dim=64
-    ):
+    """Gaussian latent encoder combining state, embedded actions, and a next-state estimate."""
+
+    def __init__(self, state_dim, embedding_dim, n_agents, n_actions, z_dim, hidden_dim=64):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Gaussian latent encoder combining state, embedded actions, and a next-state estimate.
+        """
         super().__init__()
         self.n_agents = n_agents
 
@@ -387,13 +419,8 @@ class icesCvaeEncoder(nn.Module):
         )
 
     def forward(self, x_s, x_a, y_s_prime):
-        """_summary_
-        Args:
-            x_a (_type_): (bs, n_agents)
-            x_s (_type_): (bs, state_dim)
-            y_s_prime (_type_): (bs, state_dim)
-        Returns:
-            _type_: _description_
+        """Return latent Gaussian mean and positive scale conditioned on state, actions, and
+        next-state features.
         """
         assert len(x_a.shape) == 2
         bs, n_agents = x_a.shape
@@ -411,12 +438,13 @@ class icesCvaeEncoder(nn.Module):
 
 
 class icesCvaeDecoder(nn.Module):
-    """Modified from the original codes
-    Args:
-        nn (_type_): _description_
-    """
+    """Gaussian next-state decoder mapping latent features to mean and scale."""
 
     def __init__(self, state_dim, z_dim, hidden_dim):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Gaussian next-state decoder mapping latent features to mean and scale.
+        """
         super().__init__()
 
         self.mlp = nn.Sequential(
@@ -429,6 +457,7 @@ class icesCvaeDecoder(nn.Module):
         self.non_linear = nn.Tanh()
 
     def forward(self, z):
+        """Return next-state Gaussian mean and scale from a latent sample."""
         y_param = self.mlp(z)
         # y_param = self.non_linear(x)
         y_mu, y_sigma = torch.chunk(y_param, 2, dim=-1)
@@ -440,7 +469,13 @@ class icesCvaeDecoder(nn.Module):
 
 
 class icesCvaeStatePredictor(nn.Module):
+    """Conditional variational world model with global and action-masked local priors."""
+
     def __init__(self, args, baseline_net_global, baseline_net_local):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Conditional variational world model with global and action-masked local priors.
+        """
         super().__init__()
 
         z_dim = args.world_latent_dim
@@ -494,14 +529,21 @@ class icesCvaeStatePredictor(nn.Module):
         )
 
     def model(self, s, a, baseline_net, prior_net, latent_name, s_prime=None):
-        """_summary_
+        """Define the conditional generative model and return prior and next-state Gaussian
+        parameters.
+
         Args:
-            s (_type_): (bs, state_dim)
-            a (_type_): (bs, n_agents)
-            baseline_net: function
-            prior_net: function
-            latent_name: string
-            s_prime (_type_, optional): (bs, state_dim). Defaults to None.
+            s: Current states [batch, state_dim].
+            a: Joint discrete actions [batch, agents]; masked local actions use the model's
+            sentinel convention.
+            baseline_net: Deterministic next-state predictor evaluated without gradients here.
+            prior_net: Network predicting the latent Gaussian from state, actions, and the
+            baseline estimate.
+            latent_name: Pyro sample-site name distinguishing global and local latents.
+            s_prime: Optional observed next states used for the training likelihood.
+
+        The ELBO is scaled by batch size. Without observed next states, the decoder mean is
+        recorded as a deterministic prediction.
         """
         # register this pytorch module and all of its sub-modules with pyro
         pyro.module("generation_net", self)
@@ -518,14 +560,11 @@ class icesCvaeStatePredictor(nn.Module):
                     # baseline network
                     y_s_prime_hat = baseline_net(s, a)
 
-                # sample the handwriting style from the prior distribution, which is
-                # modulated by the input xs.
+                # Sample the transition latent from the state/action-conditioned prior.
                 prior_mu, prior_sigma = prior_net(s, a, y_s_prime_hat)
                 # for numerical stability
                 prior_sigma = prior_sigma.clamp(min=0.01)
-                zs = pyro.sample(
-                    latent_name, dist.Normal(prior_mu, prior_sigma).to_event(1)
-                )
+                zs = pyro.sample(latent_name, dist.Normal(prior_mu, prior_sigma).to_event(1))
 
                 # the output y is generated from the distribution pθ(y|x, z)
                 y_mu, y_sigma = self.generation_net(zs)
@@ -533,23 +572,22 @@ class icesCvaeStatePredictor(nn.Module):
                 y_sigma = y_sigma.clamp(min=0.01)
 
                 if s_prime is not None:
-                    # In training, we will only sample in the masked image
-                    pyro.sample(
-                        "y", dist.Normal(y_mu, y_sigma).to_event(1), obs=s_prime
-                    )
+                    # Condition the next-state likelihood on observed training transitions.
+                    pyro.sample("y", dist.Normal(y_mu, y_sigma).to_event(1), obs=s_prime)
                 else:
-                    # In testing, no need to sample: the output is already a
-                    # probability in [0, 1] range, which better represent states
-                    # this actually is not used in our method, just implement for the sake
-                    # of completeness
+                    # Without an observation, expose the predicted next-state mean.
+                    # Intrinsic rewards use the prior parameters returned below.
                     pyro.deterministic("y", y_mu.detach())
 
             # return the y_mu and y_sigma so we can visualize it later
             return prior_mu, prior_sigma, y_mu, y_sigma
 
-    def guide(
-        self, s, a, baseline_net, prior_net, recognition_net, latent_name, s_prime=None
-    ):
+    def guide(self, s, a, baseline_net, prior_net, recognition_net, latent_name, s_prime=None):
+        """Define the variational latent distribution for Pyro inference.
+
+        Use the recognition network when next states are observed; otherwise use the
+        baseline-conditioned prior. Clamp Gaussian scales for numerical stability.
+        """
         bs, _ = s.shape
         # normalize ELBO
         with pyro.poutine.scale(scale=1.0 / bs):
@@ -569,6 +607,9 @@ class icesCvaeStatePredictor(nn.Module):
                 pyro.sample(latent_name, dist.Normal(mu, sigma).to_event(1))
 
     def model_global(self, s, a, s_prime=None):
+        """Evaluate the global generative model with its own baseline, prior, and latent
+        sample-site name.
+        """
         return self.model(
             s,
             a,
@@ -579,6 +620,9 @@ class icesCvaeStatePredictor(nn.Module):
         )
 
     def model_local(self, s, a, s_prime=None):
+        """Evaluate the local generative model with its own baseline, prior, and latent sample-site
+        name.
+        """
         return self.model(
             s,
             a,
@@ -589,6 +633,7 @@ class icesCvaeStatePredictor(nn.Module):
         )
 
     def guide_global(self, s, a, s_prime=None):
+        """Evaluate the global variational guide with its matching prior and recognition networks."""
         self.guide(
             s,
             a,
@@ -600,6 +645,7 @@ class icesCvaeStatePredictor(nn.Module):
         )
 
     def guide_local(self, s, a, s_prime=None):
+        """Evaluate the local variational guide with its matching prior and recognition networks."""
         self.guide(
             s,
             a,

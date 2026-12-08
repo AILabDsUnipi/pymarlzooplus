@@ -1,3 +1,12 @@
+"""UPDeT action-value network using a self-observation token and a recurrent memory token.
+
+Multi-head self-attention over observation and recurrent-memory tokens.
+
+Residual self-attention and feed-forward block with layer normalization.
+
+Token encoder that appends the previous memory and transforms the full sequence.
+"""
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -6,6 +15,8 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class updetAgent(nn.Module):
+    """UPDeT action-value network using a self-observation token and a recurrent memory token."""
+
     # Adapted from the original UPDeT (SMAC) for gymma environments (LBF, RWARE, MPE).
     #
     # What was removed vs. the original and why:
@@ -25,6 +36,10 @@ class updetAgent(nn.Module):
     #   - Self-token output: after attention, token[0] (the agent's own token) aggregates
     #     context from all other tokens and is passed through a linear layer to produce Q-values.
     def __init__(self, input_shape, args):
+        """Construct the layers and configuration for this network.
+
+        UPDeT action-value network using a self-observation token and a recurrent memory token.
+        """
         super(updetAgent, self).__init__()
         self.args = args
 
@@ -37,24 +52,40 @@ class updetAgent(nn.Module):
 
         assert self.is_image is False, "UPDeT does not support image obs for the time being!"
 
-        self.transformer = updetTransformer(input_shape, args.transformer_embed_dim, args.transformer_num_heads, args.transformer_num_blocks, args.transformer_embed_dim)
+        self.transformer = updetTransformer(
+            input_shape,
+            args.transformer_embed_dim,
+            args.transformer_num_heads,
+            args.transformer_num_blocks,
+            args.transformer_embed_dim,
+        )
         self.q_linear = nn.Linear(args.transformer_embed_dim, args.n_actions)
 
     def init_hidden(self):
-        return self.transformer.token_embedding.weight.new(1, self.args.transformer_embed_dim).zero_()
+        """Return zero recurrent state on the same device and dtype as the network parameters."""
+        return self.transformer.token_embedding.weight.new(
+            1, self.args.transformer_embed_dim
+        ).zero_()
 
     def forward(self, inputs, hidden_state):
+        """Return Q-values from the first observation token and next memory from the last token."""
         outputs, _ = self.transformer.forward(inputs, hidden_state)
 
         # Self token (index 0) is enriched via attention over all entity tokens.
-        q = self.q_linear(outputs[:, 0, :])   # (batch, n_actions)
-        h = outputs[:, -1:, :]                 # (batch, 1, emb) — recurrent hidden state
+        q = self.q_linear(outputs[:, 0, :])  # (batch, n_actions)
+        h = outputs[:, -1:, :]  # (batch, 1, emb) — recurrent hidden state
 
         return q, h
 
 
 class updetSelfAttention(nn.Module):
+    """Multi-head self-attention over observation and recurrent-memory tokens."""
+
     def __init__(self, emb, heads=8):
+        """Construct the layers and configuration for this network.
+
+        Multi-head self-attention over observation and recurrent-memory tokens.
+        """
         super().__init__()
         self.emb = emb
         self.heads = heads
@@ -64,6 +95,7 @@ class updetSelfAttention(nn.Module):
         self.unifyheads = nn.Linear(heads * emb, emb)
 
     def forward(self, x):
+        """Attend over [batch, tokens, embedding] inputs and merge the attention heads."""
         b, t, e = x.size()
         h = self.heads
         keys = self.tokeys(x).view(b, t, h, e)
@@ -87,19 +119,24 @@ class updetSelfAttention(nn.Module):
 
 
 class updetTransformerBlock(nn.Module):
+    """Residual self-attention and feed-forward block with layer normalization."""
+
     def __init__(self, emb, heads, ff_hidden_mult=4, dropout=0.0):
+        """Construct the layers and configuration for this network.
+
+        Residual self-attention and feed-forward block with layer normalization.
+        """
         super().__init__()
         self.attention = updetSelfAttention(emb, heads=heads)
         self.norm1 = nn.LayerNorm(emb)
         self.norm2 = nn.LayerNorm(emb)
         self.ff = nn.Sequential(
-            nn.Linear(emb, ff_hidden_mult * emb),
-            nn.ReLU(),
-            nn.Linear(ff_hidden_mult * emb, emb)
+            nn.Linear(emb, ff_hidden_mult * emb), nn.ReLU(), nn.Linear(ff_hidden_mult * emb, emb)
         )
         self.do = nn.Dropout(dropout)
 
     def forward(self, x):
+        """Apply attention and feed-forward residual updates without changing the token layout."""
         attended = self.attention(x)
         x = self.norm1(attended + x)
         x = self.do(x)
@@ -110,7 +147,13 @@ class updetTransformerBlock(nn.Module):
 
 
 class updetTransformer(nn.Module):
+    """Token encoder that appends the previous memory and transforms the full sequence."""
+
     def __init__(self, input_dim, emb, heads, depth, output_dim):
+        """Construct the layers and configuration for this network.
+
+        Token encoder that appends the previous memory and transforms the full sequence.
+        """
         super().__init__()
         self.num_tokens = output_dim
         self.token_embedding = nn.Linear(input_dim, emb)
@@ -119,7 +162,12 @@ class updetTransformer(nn.Module):
         self.toprobs = nn.Linear(emb, output_dim)
 
     def forward(self, x, h):
+        """Append hidden token h to embedded observations and return transformed outputs and the
+        input tokens.
+        """
         tokens = self.token_embedding(x)
+        # The final token carries temporal memory; observation tokens provide the
+        # current inter-agent context. The controller stores only the new memory token.
         tokens = torch.cat((tokens, h), 1)
         b, t, e = tokens.size()
         x = self.tblocks(tokens)

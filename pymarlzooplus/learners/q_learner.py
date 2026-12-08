@@ -1,3 +1,7 @@
+"""Shared IQL, VDN, and QMIX temporal-difference learning, selected through the mixer
+configuration.
+"""
+
 import copy
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
@@ -9,9 +13,18 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 
 
 class qLearner:
+    """Shared IQL, VDN, and QMIX temporal-difference learning, selected through the mixer
+    configuration.
+    """
+
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.n_agents = args.n_agents
         self.mac = mac
@@ -47,12 +60,23 @@ class qLearner:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+        """Fit one-step TD targets using independent or mixed agent action values.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+
+        Optional per_weights correct the sampled episode losses. With prioritized replay
+        enabled, return one detached TD-error priority per episode; priorities exclude padding
+        and are independent of importance weights.
+        """
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
 
@@ -69,7 +93,9 @@ class qLearner:
         mac_out = th.stack(mac_out, dim=1)  # Concat over time
 
         # Pick the Q-Values for the actions taken by each agent
-        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(3)  # Remove the last dim
+        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
+            3
+        )  # Remove the last dim
 
         # Calculate the Q-Values necessary for the target
         target_mac_out = []
@@ -110,14 +136,16 @@ class qLearner:
             targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
 
         # Td-error
-        td_error = (chosen_action_qvals - targets.detach())
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
+        td_error = chosen_action_qvals - targets.detach()
         mask = mask.expand_as(td_error)
 
         # 0-out the targets that came from padded data
         masked_td_error = td_error * mask
 
         # Normal L2 loss, take mean over actual data
-        loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
+        loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
 
         # Optimise
         self.optimiser.zero_grad()
@@ -126,12 +154,10 @@ class qLearner:
         self.optimiser.step()
 
         self.training_steps += 1
-        if (
-                self.args.target_update_interval_or_tau > 1 and
-                (
-                        (self.training_steps - self.last_target_update_step) /
-                        self.args.target_update_interval_or_tau >= 1.0
-                )
+        if self.args.target_update_interval_or_tau > 1 and (
+            (self.training_steps - self.last_target_update_step)
+            / self.args.target_update_interval_or_tau
+            >= 1.0
         ):
             self._update_targets_hard()
             self.last_target_update_step = self.training_steps
@@ -142,20 +168,38 @@ class qLearner:
             self.logger.log_stat("loss", loss.item(), t_env)
             self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
             mask_elems = mask.sum().item()
-            self.logger.log_stat("td_error_abs", (masked_td_error.abs().sum().item()/mask_elems), t_env)
-            self.logger.log_stat("q_taken_mean", (chosen_action_qvals * mask).sum().item()/(mask_elems * self.args.n_agents), t_env)
-            self.logger.log_stat("target_mean", (targets * mask).sum().item()/(mask_elems * self.args.n_agents), t_env)
+            self.logger.log_stat(
+                "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
+            )
+            self.logger.log_stat(
+                "q_taken_mean",
+                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                t_env,
+            )
+            self.logger.log_stat(
+                "target_mean",
+                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                t_env,
+            )
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
+            # Priorities describe prediction error, so do not feed importance-weighted
+            # losses back into the replay sampling distribution.
             return episode_priorities(td_error, mask)
 
     def _update_targets_hard(self):
+        """Copy live network parameters into the corresponding target networks."""
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
 
     def _update_targets_soft(self, tau):
+        """Interpolate target parameters toward live parameters by tau.
+
+        Each target becomes (1 - tau) * target + tau * live without creating a training gradient
+        graph.
+        """
         for target_param, param in zip(self.target_mac.parameters(), self.mac.parameters()):
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
         if self.mixer is not None:
@@ -163,6 +207,7 @@ class qLearner:
                 target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.cuda()
         self.target_mac.cuda()
         if self.mixer is not None:
@@ -170,15 +215,21 @@ class qLearner:
             self.target_mixer.cuda()
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
         # Not quite right, but we don't want to save target networks
         self.target_mac.load_models(path)
         if self.mixer is not None:
-            self.mixer.load_state_dict(th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage))
-        self.optimiser.load_state_dict(th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage))
+            self.mixer.load_state_dict(
+                th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
+            )
+        self.optimiser.load_state_dict(
+            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
+        )

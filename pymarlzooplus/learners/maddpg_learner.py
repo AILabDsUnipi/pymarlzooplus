@@ -1,4 +1,6 @@
 # code heavily adapted from https://github.com/oxwhirl/facmac/
+"""Discrete MADDPG actor and centralized critic updates using target networks."""
+
 import copy
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
@@ -11,9 +13,16 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 
 
 class maddpgLearner:
+    """Discrete MADDPG actor and centralized critic updates using target networks."""
+
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -44,6 +53,16 @@ class maddpgLearner:
         assert self.critic.is_image == self.is_image, "Critic and MAC must have the same input type"
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+        """Fit the centralized critic and update discrete actors through the Gumbel-Softmax
+        estimator.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+
+        Optional per_weights correct the sampled episode losses. With prioritized replay
+        enabled, return one detached TD-error priority per episode; priorities exclude padding
+        and are independent of importance weights.
+        """
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -65,7 +84,9 @@ class maddpgLearner:
 
         # Train the critic
         inputs = self._build_inputs(batch)
-        actions = actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(-1, -1, self.n_agents, -1)
+        actions = actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(
+            -1, -1, self.n_agents, -1
+        )
         if self.is_image is False:  # Vector observation
             q_taken = self.critic(inputs[:, :-1], actions[:, :-1].detach())
         else:  # Image observation
@@ -80,7 +101,9 @@ class maddpgLearner:
             target_actions.append(agent_target_outs)
         target_actions = th.stack(target_actions, dim=1)  # Concat over time
 
-        target_actions = target_actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(-1, -1, self.n_agents, -1)
+        target_actions = target_actions.view(
+            batch_size, -1, 1, self.n_agents * self.n_actions
+        ).expand(-1, -1, self.n_agents, -1)
         if self.is_image is False:  # Vector observation
             target_vals = self.target_critic(inputs[:, 1:], target_actions.detach())
         else:  # Image observation
@@ -90,15 +113,22 @@ class maddpgLearner:
         if self.args.standardise_returns:
             target_vals = target_vals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
 
-        targets = rewards.reshape(-1, 1) + self.args.gamma * (1 - terminated.reshape(-1, 1)) * target_vals.reshape(-1, 1).detach()
+        targets = (
+            rewards.reshape(-1, 1)
+            + self.args.gamma
+            * (1 - terminated.reshape(-1, 1))
+            * target_vals.reshape(-1, 1).detach()
+        )
 
         if self.args.standardise_returns:
             self.ret_ms.update(targets)
             targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
 
-        td_error = (q_taken.view(-1, 1) - targets.detach())
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
+        td_error = q_taken.view(-1, 1) - targets.detach()
         masked_td_error = td_error * mask.reshape(-1, 1)
-        loss = weight_episodes((masked_td_error ** 2).reshape(batch_size, -1, 1), per_weights).mean()
+        loss = weight_episodes((masked_td_error**2).reshape(batch_size, -1, 1), per_weights).mean()
 
         self.critic_optimiser.zero_grad()
         loss.backward()
@@ -109,12 +139,14 @@ class maddpgLearner:
         self.mac.init_hidden(batch_size)
         pis = []
         actions = []
-        for t in range(batch.max_seq_length-1):
+        for t in range(batch.max_seq_length - 1):
             pi = self.mac.forward(batch, t=t).view(batch_size, 1, self.n_agents, -1)
             actions.append(gumbel_softmax(pi, hard=True))
             pis.append(pi)
         actions = th.cat(actions, dim=1)
-        actions = actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(-1, -1, self.n_agents, -1)
+        actions = actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(
+            -1, -1, self.n_agents, -1
+        )
 
         new_actions = []
         for i in range(self.n_agents):
@@ -141,7 +173,10 @@ class maddpgLearner:
 
         # Compute the actor loss
         pg_loss = -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).mean()
-        pg_loss += self.args.actor_logit_l2_coef * weight_episodes((pis ** 2).reshape(batch_size, -1, 1), per_weights).mean()
+        pg_loss += (
+            self.args.actor_logit_l2_coef
+            * weight_episodes((pis**2).reshape(batch_size, -1, 1), per_weights).mean()
+        )
 
         # Optimise agents
         self.agent_optimiser.zero_grad()
@@ -149,12 +184,10 @@ class maddpgLearner:
         agent_grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
         self.agent_optimiser.step()
 
-        if (
-                self.args.target_update_interval_or_tau > 1 and
-                (
-                        (episode_num - self.last_target_update_episode) /
-                        self.args.target_update_interval_or_tau >= 1.0
-                )
+        if self.args.target_update_interval_or_tau > 1 and (
+            (episode_num - self.last_target_update_episode)
+            / self.args.target_update_interval_or_tau
+            >= 1.0
         ):
             self._update_targets_hard()
             self.last_target_update_episode = episode_num
@@ -166,16 +199,25 @@ class maddpgLearner:
             self.logger.log_stat("critic_grad_norm", critic_grad_norm.item(), t_env)
             self.logger.log_stat("agent_grad_norm", agent_grad_norm.item(), t_env)
             mask_elems = mask.sum().item()
-            self.logger.log_stat("td_error_abs", masked_td_error.abs().sum().item() / mask_elems, t_env)
+            self.logger.log_stat(
+                "td_error_abs", masked_td_error.abs().sum().item() / mask_elems, t_env
+            )
             self.logger.log_stat("q_taken_mean", q_taken.sum().item() / mask_elems, t_env)
             self.logger.log_stat("target_mean", targets.sum().item() / mask_elems, t_env)
             self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
-            return episode_priorities(td_error.reshape(batch_size, -1, 1), mask.reshape(batch_size, -1, 1))
+            # Priorities describe prediction error, so do not feed importance-weighted
+            # losses back into the replay sampling distribution.
+            return episode_priorities(
+                td_error.reshape(batch_size, -1, 1), mask.reshape(batch_size, -1, 1)
+            )
 
     def _build_inputs(self, batch, t=None):
+        """Construct centralized critic context from global state and configured per-agent
+        auxiliary features.
+        """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
         ts = slice(None) if t is None else slice(t, t + 1)
@@ -198,32 +240,48 @@ class maddpgLearner:
                 inputs.append(batch["actions_onehot"][:, slice(t - 1, t)])
             else:
                 last_actions = th.cat(
-                    [th.zeros_like(batch["actions_onehot"][:, 0:1]), batch["actions_onehot"][:, :-1]],
-                    dim=1
+                    [
+                        th.zeros_like(batch["actions_onehot"][:, 0:1]),
+                        batch["actions_onehot"][:, :-1],
+                    ],
+                    dim=1,
                 )
                 inputs.append(last_actions)
 
         # agent id
         if self.args.obs_agent_id:
-            inputs.append(th.eye(self.n_agents, device=batch.device).unsqueeze(0).unsqueeze(0).expand(bs, max_t, -1, -1))
+            inputs.append(
+                th.eye(self.n_agents, device=batch.device)
+                .unsqueeze(0)
+                .unsqueeze(0)
+                .expand(bs, max_t, -1, -1)
+            )
 
         if self.is_image is False:  # Vector observation
             inputs = th.cat(inputs, dim=-1)
-        elif (
-                self.is_image is True and (self.args.obs_last_action is True or self.args.obs_agent_id is True)
+        elif self.is_image is True and (
+            self.args.obs_last_action is True or self.args.obs_agent_id is True
         ):  # Image observation
             extra_input_index = 2 if self.args.obs_individual_obs else 1
             inputs[extra_input_index] = th.cat([x for x in inputs[extra_input_index:]], dim=-1)
             if len(inputs) > extra_input_index + 1:
-                del inputs[extra_input_index + 1:]  # remove the last inputs since they are already concatenated
+                del inputs[
+                    extra_input_index + 1 :
+                ]  # remove the last inputs since they are already concatenated
 
         return inputs
 
     def _update_targets_hard(self):
+        """Copy live network parameters into the corresponding target networks."""
         self.target_mac.load_state(self.mac)
         self.target_critic.load_state_dict(self.critic.state_dict())
 
     def _update_targets_soft(self, tau):
+        """Interpolate target parameters toward live parameters by tau.
+
+        Each target becomes (1 - tau) * target + tau * live without creating a training gradient
+        graph.
+        """
         for target_param, param in zip(self.target_mac.parameters(), self.mac.parameters()):
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
@@ -231,18 +289,21 @@ class maddpgLearner:
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.cuda()
         self.target_mac.cuda()
         self.critic.cuda()
         self.target_critic.cuda()
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         th.save(self.critic.state_dict(), "{}/critic.th".format(path))
         th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
         th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)

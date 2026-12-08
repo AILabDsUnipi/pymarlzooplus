@@ -1,12 +1,22 @@
+"""MAT controller adapting autoregressive transformer policies to PyMARL episode batches."""
+
 from .basic_controller import basicController
 
 
 class matController(basicController):
-    """
-    MAT-Dec Policy class. Wraps actor and critic networks to compute actions and value function predictions.
+    """MAT controller adapting autoregressive transformer policies to PyMARL episode batches.
+
+    The runner calls select_actions during collection; learners call forward or evaluate_actions
+    on stored batches. Controller state belongs to the current rollout or recurrent unroll and
+    must be initialized at its start.
     """
 
     def __init__(self, scheme, groups, args):
+        """Build the controller from the batch scheme, agent groups, and merged configuration.
+
+        The scheme describes stored tensor shapes; args selects the agent implementation and its
+        action-selection behavior.
+        """
 
         super().__init__(scheme, groups, args)
 
@@ -16,61 +26,66 @@ class matController(basicController):
         self.n_embd = args.transformer_embed_dim
         self.use_rnn = args.use_rnn
 
-        assert self.agent_output_type == "pi_logits", f"'self.agent_output_type': {self.agent_output_type}"
-        assert args.action_selector == "soft_policies", f"'self.action_selector': {self.action_selector}"
+        assert self.agent_output_type == "pi_logits", (
+            f"'self.agent_output_type': {self.agent_output_type}"
+        )
+        assert args.action_selector == "soft_policies", (
+            f"'self.action_selector': {self.action_selector}"
+        )
         assert self.use_rnn is False, f"'self.use_rnn': {self.use_rnn}"
 
     def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False):
+        """Return sampled actions and detached behavior log probabilities and values for active
+        batch entries.
+
+        ParallelRunner stores the statistics beside the actions so PPO-style updates can compare
+        the current policy with the collection policy.
+        """
 
         extra_returns = {}
 
         values, actions, action_log_probs = self.forward(ep_batch, t_ep, test_mode=test_mode)
         values, actions, action_log_probs = values[bs], actions[bs], action_log_probs[bs]
 
-        extra_returns.update({'log_probs': action_log_probs.clone().detach(),
-                              'values': values.clone().detach()})
+        extra_returns.update(
+            {"log_probs": action_log_probs.clone().detach(), "values": values.clone().detach()}
+        )
 
         return actions, extra_returns
 
     def forward(self, ep_batch, t, test_mode=False):
+        """Build timestep inputs and return (values, actions, action_log_probs) from the
+        transformer.
+        """
 
         agent_inputs = self._build_inputs(ep_batch, t)
         avail_actions = ep_batch["avail_actions"][:, t]
 
-        values, actions, action_log_probs = self.get_actions(ep_batch, t, agent_inputs, avail_actions, test_mode)
+        values, actions, action_log_probs = self.get_actions(
+            ep_batch, t, agent_inputs, avail_actions, test_mode
+        )
 
         return values, actions, action_log_probs
 
     def get_actions(self, ep_batch, t, obs, available_actions=None, deterministic=False):
-        """
-        Compute actions and value function predictions for the given inputs.
-        :param obs: (np.ndarray) local agent inputs to the actor.
-        :param available_actions: (np.ndarray) denotes which actions are available to agent
-                                  (if None, all actions available)
-        :param deterministic: (bool) whether the action should be mode of distribution or should be sampled.
+        """Reshape inputs to [batch, agents, features] and obtain autoregressive joint actions.
 
-        :return values: (torch.Tensor) value function predictions.
-        :return actions: (torch.Tensor) actions to take.
-        :return action_log_probs: (torch.Tensor) log probabilities of chosen actions.
+        The agent returns actions first; this controller reorders the result to (values,
+        actions, action_log_probs). deterministic selects modal actions instead of sampling.
         """
 
         obs = obs.reshape(-1, self.n_agents, self.input_shape)
         if available_actions is not None:
             available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)
 
-        actions, action_log_probs, values = self.agent.get_actions(ep_batch, t, obs, available_actions, deterministic)
+        actions, action_log_probs, values = self.agent.get_actions(
+            ep_batch, t, obs, available_actions, deterministic
+        )
 
         return values, actions, action_log_probs
 
     def get_values(self, obs, available_actions=None):
-        """
-        Get value function predictions.
-        :param obs: (np.ndarray) local agent inputs to the actor.
-        :param available_actions: (np.ndarray) denotes which actions are available to agent
-                                  (if None, all actions available)
-
-        :return values: (torch.Tensor) value function predictions.
-        """
+        """Return critic estimates flattened to [batch * agents, 1] for the supplied observations."""
 
         obs = obs.reshape(-1, self.n_agents, self.input_shape)
         if available_actions is not None:
@@ -83,12 +98,10 @@ class matController(basicController):
         return values
 
     def evaluate_actions(self, ep_batch, t):
-        """
-        Get action logprobs / entropy and value function predictions for actor update.
+        """Evaluate the stored actions under the current policy for a learner update.
 
-        :return values: (torch.Tensor) value function predictions.
-        :return action_log_probs: (torch.Tensor) log probabilities of the input actions.
-        :return dist_entropy: (torch.Tensor) action distribution entropy for the given inputs.
+        Return flattened values, flattened action log probabilities, and mean action entropy.
+        Availability masks exclude invalid actions from the policy distribution.
         """
 
         agent_inputs = self._build_inputs(ep_batch, t)
@@ -100,11 +113,9 @@ class matController(basicController):
         if available_actions is not None:
             available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)
 
-        action_log_probs, values, entropy = self.agent.evaluate_actions(ep_batch,
-                                                                        t,
-                                                                        agent_inputs,
-                                                                        actions,
-                                                                        available_actions)
+        action_log_probs, values, entropy = self.agent.evaluate_actions(
+            ep_batch, t, agent_inputs, actions, available_actions
+        )
 
         action_log_probs = action_log_probs.view(-1, 1)
         values = values.view(-1, 1)
@@ -114,7 +125,5 @@ class matController(basicController):
         return values, action_log_probs, entropy
 
     def init_hidden(self, batch_size):
-        """
-        Just for compatibility
-        """
+        """Satisfy the controller interface; this transformer maintains no rollout recurrent state."""
         return

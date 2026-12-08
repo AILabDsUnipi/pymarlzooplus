@@ -1,6 +1,8 @@
 # Shared learner for QPLEX and CDS, with CDS-specific exploration and auxiliary losses.
 # Code adapted from: https://github.com/lich14/CDS
 
+"""Shared QPLEX/CDS training using dueling value decomposition and optional diversity rewards."""
+
 import copy
 import torch.nn.functional as F
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
@@ -15,10 +17,16 @@ import torch as th
 
 
 class qplexLearner:
+    """Shared QPLEX/CDS training using dueling value decomposition and optional diversity rewards."""
+
     supports_per = True
 
-
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.mac = mac
         self.logger = logger
@@ -31,7 +39,7 @@ class qplexLearner:
         if args.mixer is not None:
             if args.mixer == "dmaq":
                 self.mixer = qplexMixer(args)
-            elif args.mixer == 'dmaq_qatten':
+            elif args.mixer == "dmaq_qatten":
                 self.mixer = qplexQattenMixer(args)
             else:
                 raise ValueError("Mixer {} not recognised.".format(args.mixer))
@@ -43,7 +51,9 @@ class qplexLearner:
             assert self.args.obs_agent_id is False
             assert self.args.obs_last_action is True
 
-        self.optimiser = RMSprop(params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps)
+        self.optimiser = RMSprop(
+            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
+        )
 
         # a little wasteful to deepcopy (e.g., duplicates action selector), but should work for any MAC
         self.target_mac = copy.deepcopy(mac)
@@ -55,22 +65,21 @@ class qplexLearner:
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=self._device)
 
-    def sub_train(
-            self, batch,
-            t_env,
-            episode_num,
-            mac,
-            mixer,
-            optimiser,
-            params,
-            per_weights=None
-    ):
+    def sub_train(self, batch, t_env, episode_num, mac, mixer, optimiser, params, per_weights=None):
+        """Compute QPLEX or CDS targets and apply one optimizer update.
+
+        CDS also trains its observation predictors and regularizes agent-specific values.
+        Attention mixers contribute their regularization term. Return detached episode TD
+        priorities when PER is enabled.
+        """
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
         actions_onehot = batch["actions_onehot"][:, :-1]
@@ -89,10 +98,14 @@ class qplexLearner:
         # while non cds calculates hidden states all at once per batch
         if self.algo_name == "cds":
             initial_hidden = mac.hidden_states.clone().detach()
-            initial_hidden = initial_hidden.reshape(-1, initial_hidden.shape[-1]).to(self.args.device)
-            input_here = th.cat(
-                (batch["obs"], last_actions_onehot), dim=-1
-            ).permute(0, 2, 1, 3).to(self.args.device)
+            initial_hidden = initial_hidden.reshape(-1, initial_hidden.shape[-1]).to(
+                self.args.device
+            )
+            input_here = (
+                th.cat((batch["obs"], last_actions_onehot), dim=-1)
+                .permute(0, 2, 1, 3)
+                .to(self.args.device)
+            )
             mac_out, hidden_store, local_qs = mac.agent.forward(
                 input_here.clone().detach(), initial_hidden.clone().detach()
             )
@@ -106,7 +119,9 @@ class qplexLearner:
             mac_out = th.stack(mac_out, dim=1)  # Concat over time
 
         # Pick the Q-Values for the actions taken by each agent
-        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(3)  # Remove the last dim
+        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
+            3
+        )  # Remove the last dim
 
         x_mac_out = mac_out.clone().detach()
         x_mac_out[avail_actions == 0] = -9999999
@@ -145,7 +160,9 @@ class qplexLearner:
             cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[1]
             target_chosen_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
             target_max_qvals = target_mac_out.max(dim=3)[0]
-            cur_max_actions_onehot = th.zeros(cur_max_actions.squeeze(3).shape + (self.n_actions,)).to(self._device)
+            cur_max_actions_onehot = th.zeros(
+                cur_max_actions.squeeze(3).shape + (self.n_actions,)
+            ).to(self._device)
             cur_max_actions_onehot = cur_max_actions_onehot.scatter_(3, cur_max_actions, 1)
         else:
             # Calculate the Q-Values necessary for the target
@@ -161,28 +178,36 @@ class qplexLearner:
         if self.algo_name == "cds":
             # Intrinsic
             with th.no_grad():
-
                 obs = batch["obs"][:, :-1]
                 obs_next = batch["obs"][:, 1:]
-                mask_clone = mask.detach().clone().unsqueeze(-2).expand(obs.shape[:-1] + mask.shape[-1:])
+                mask_clone = (
+                    mask.detach().clone().unsqueeze(-2).expand(obs.shape[:-1] + mask.shape[-1:])
+                )
                 mask_clone = mask_clone.permute(0, 2, 1, 3)
                 mask_clone = mask_clone.reshape(-1, mask_clone.shape[-2], mask_clone.shape[-1])
                 mask_clone = mask_clone.reshape(-1, mask_clone.shape[-1])
 
                 obs_intrinsic = obs.clone().permute(0, 2, 1, 3)
-                obs_intrinsic = obs_intrinsic.reshape(-1, obs_intrinsic.shape[-2], obs_intrinsic.shape[-1])
+                obs_intrinsic = obs_intrinsic.reshape(
+                    -1, obs_intrinsic.shape[-2], obs_intrinsic.shape[-1]
+                )
                 eval_h_intrinsic = hidden_store.clone().permute(0, 2, 1, 3)
-                eval_h_intrinsic = eval_h_intrinsic.reshape(-1, eval_h_intrinsic.shape[-2], eval_h_intrinsic.shape[-1])
+                eval_h_intrinsic = eval_h_intrinsic.reshape(
+                    -1, eval_h_intrinsic.shape[-2], eval_h_intrinsic.shape[-1]
+                )
                 h_cat = th.cat(
                     [
                         initial_hidden.reshape(-1, initial_hidden.shape[-1]).unsqueeze(1),
-                        eval_h_intrinsic[:, :-2]
+                        eval_h_intrinsic[:, :-2],
                     ],
-                    dim=1
+                    dim=1,
                 )
-                add_id = th.eye(self.args.n_agents).to(obs.device).expand(
-                    [obs.shape[0], obs.shape[1], self.args.n_agents, self.args.n_agents]
-                ).permute(0, 2, 1, 3)
+                add_id = (
+                    th.eye(self.args.n_agents)
+                    .to(obs.device)
+                    .expand([obs.shape[0], obs.shape[1], self.args.n_agents, self.args.n_agents])
+                    .permute(0, 2, 1, 3)
+                )
 
                 actions_onehot_clone = actions_onehot.clone().permute(0, 2, 1, 3)
 
@@ -190,17 +215,16 @@ class qplexLearner:
                     [
                         h_cat,
                         obs_intrinsic,
-                        actions_onehot_clone.reshape(-1, actions_onehot_clone.shape[-2], actions_onehot_clone.shape[-1])
+                        actions_onehot_clone.reshape(
+                            -1, actions_onehot_clone.shape[-2], actions_onehot_clone.shape[-1]
+                        ),
                     ],
-                    dim=-1
+                    dim=-1,
                 )
 
                 intrinsic_input_2 = th.cat(
-                    [
-                        intrinsic_input_1,
-                        add_id.reshape(-1, add_id.shape[-2], add_id.shape[-1])
-                    ],
-                    dim=-1
+                    [intrinsic_input_1, add_id.reshape(-1, add_id.shape[-2], add_id.shape[-1])],
+                    dim=-1,
                 )
 
                 intrinsic_input_1 = intrinsic_input_1.reshape(-1, intrinsic_input_1.shape[-1])
@@ -210,11 +234,11 @@ class qplexLearner:
                 next_obs_intrinsic = next_obs_intrinsic.reshape(
                     -1, next_obs_intrinsic.shape[-2], next_obs_intrinsic.shape[-1]
                 )
-                next_obs_intrinsic = next_obs_intrinsic.reshape(
-                    -1, next_obs_intrinsic.shape[-1]
-                )
+                next_obs_intrinsic = next_obs_intrinsic.reshape(-1, next_obs_intrinsic.shape[-1])
 
-                log_p_o = self.explorer.target_predict_without_id.get_log_pi(intrinsic_input_1, next_obs_intrinsic)
+                log_p_o = self.explorer.target_predict_without_id.get_log_pi(
+                    intrinsic_input_1, next_obs_intrinsic
+                )
                 log_q_o = self.explorer.target_predict_with_id.get_log_pi(
                     intrinsic_input_2, next_obs_intrinsic, add_id.reshape([-1, add_id.shape[-1]])
                 )
@@ -222,38 +246,57 @@ class qplexLearner:
                 mean_p = th.softmax(mac_out[:, :-1], dim=-1).mean(dim=2)
                 q_pi = th.softmax(self.args.cds_identity_coef * mac_out[:, :-1], dim=-1)
 
-                pi_diverge = th.cat(
-                    [
-                        (q_pi[:, :, id] * th.log(q_pi[:, :, id] / mean_p)).sum(dim=-1, keepdim=True)
-                        for id in range(self.args.n_agents)
-                    ],
-                    dim=-1
-                ).permute(0, 2, 1).unsqueeze(-1)
+                pi_diverge = (
+                    th.cat(
+                        [
+                            (q_pi[:, :, id] * th.log(q_pi[:, :, id] / mean_p)).sum(
+                                dim=-1, keepdim=True
+                            )
+                            for id in range(self.args.n_agents)
+                        ],
+                        dim=-1,
+                    )
+                    .permute(0, 2, 1)
+                    .unsqueeze(-1)
+                )
 
                 intrinsic_rewards = self.args.cds_identity_coef * log_q_o - log_p_o
-                intrinsic_rewards = intrinsic_rewards.reshape(-1, obs_intrinsic.shape[1], intrinsic_rewards.shape[-1])
+                intrinsic_rewards = intrinsic_rewards.reshape(
+                    -1, obs_intrinsic.shape[1], intrinsic_rewards.shape[-1]
+                )
                 intrinsic_rewards = intrinsic_rewards.reshape(
                     -1, obs.shape[2], obs_intrinsic.shape[1], intrinsic_rewards.shape[-1]
                 )
-                intrinsic_rewards = intrinsic_rewards + self.args.cds_policy_diversity_coef * pi_diverge
+                intrinsic_rewards = (
+                    intrinsic_rewards + self.args.cds_policy_diversity_coef * pi_diverge
+                )
 
             # update predict network
             add_id = add_id.reshape([-1, add_id.shape[-1]])
             prediction_weights = None
             if per_weights is not None:
                 prediction_weights = th.as_tensor(per_weights, device=mask.device, dtype=mask.dtype)
-                prediction_weights = prediction_weights[:, None, None].expand(
-                    -1, self.args.n_agents, batch.max_seq_length - 1
-                ).reshape(-1)
+                prediction_weights = (
+                    prediction_weights[:, None, None]
+                    .expand(-1, self.args.n_agents, batch.max_seq_length - 1)
+                    .reshape(-1)
+                )
             for index in BatchSampler(
-                    SubsetRandomSampler(range(intrinsic_input_1.shape[0])), 256, False
+                SubsetRandomSampler(range(intrinsic_input_1.shape[0])), 256, False
             ):
                 sample_weights = None if prediction_weights is None else prediction_weights[index]
                 self.explorer.eval_predict_without_id.update(
-                    intrinsic_input_1[index], next_obs_intrinsic[index], mask_clone[index], sample_weights
+                    intrinsic_input_1[index],
+                    next_obs_intrinsic[index],
+                    mask_clone[index],
+                    sample_weights,
                 )
                 self.explorer.eval_predict_with_id.update(
-                    intrinsic_input_2[index], next_obs_intrinsic[index], add_id[index], mask_clone[index], sample_weights
+                    intrinsic_input_2[index],
+                    next_obs_intrinsic[index],
+                    add_id[index],
+                    mask_clone[index],
+                    sample_weights,
                 )
         # Mix
         if mixer is not None:
@@ -266,57 +309,62 @@ class qplexLearner:
                     batch["state"][:, :-1],
                     actions=actions_onehot,
                     max_q_i=max_action_qvals,
-                    is_v=False
+                    is_v=False,
                 )
             else:
-                ans_chosen = mixer(
-                    chosen_action_qvals,
-                    batch["state"][:, :-1],
-                    is_v=True
-                )
+                ans_chosen = mixer(chosen_action_qvals, batch["state"][:, :-1], is_v=True)
                 ans_adv = mixer(
                     chosen_action_qvals,
                     batch["state"][:, :-1],
                     actions=actions_onehot,
                     max_q_i=max_action_qvals,
-                    is_v=False
+                    is_v=False,
                 )
             chosen_action_qvals = ans_chosen + ans_adv
 
             if self.args.double_q:
                 if self.args.mixer == "dmaq_qatten":
-                    target_chosen, _, _ = self.target_mixer(target_chosen_qvals, batch["state"][:, 1:], is_v=True)
+                    target_chosen, _, _ = self.target_mixer(
+                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                    )
                     target_adv, _, _ = self.target_mixer(
                         target_chosen_qvals,
                         batch["state"][:, 1:],
                         actions=cur_max_actions_onehot,
                         max_q_i=target_max_qvals,
-                        is_v=False
+                        is_v=False,
                     )
                 else:
-                    target_chosen = self.target_mixer(target_chosen_qvals, batch["state"][:, 1:], is_v=True)
+                    target_chosen = self.target_mixer(
+                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                    )
                     target_adv = self.target_mixer(
                         target_chosen_qvals,
                         batch["state"][:, 1:],
                         actions=cur_max_actions_onehot,
                         max_q_i=target_max_qvals,
-                        is_v=False
+                        is_v=False,
                     )
                 target_max_qvals = target_chosen + target_adv
             else:
-                target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], is_v=True)
+                target_max_qvals = self.target_mixer(
+                    target_max_qvals, batch["state"][:, 1:], is_v=True
+                )
 
         # Calculate 1-step Q-Learning targets
         if self.algo_name == "cds":
             targets = (
-                    rewards + self.args.cds_intrinsic_reward_coef * intrinsic_rewards.mean(dim=1) +
-                    self.args.gamma * (1 - terminated) * target_max_qvals
+                rewards
+                + self.args.cds_intrinsic_reward_coef * intrinsic_rewards.mean(dim=1)
+                + self.args.gamma * (1 - terminated) * target_max_qvals
             )
         else:
             targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
 
         # Td-error
-        td_error = (chosen_action_qvals - targets.detach())
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
+        td_error = chosen_action_qvals - targets.detach()
 
         # 0-out the targets that came from padded data
         mask = mask.expand_as(td_error)
@@ -324,9 +372,11 @@ class qplexLearner:
 
         # Normal L2 loss, take mean over actual data
         if self.args.mixer == "dmaq_qatten":
-            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum() + q_attend_regs
+            loss = (
+                weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum() + q_attend_regs
+            )
         else:
-            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
+            loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
         if self.algo_name == "cds":
             norm_loss = weight_episodes(local_qs.abs(), per_weights).mean()
             loss += self.args.cds_local_q_l1_coef * norm_loss
@@ -345,36 +395,56 @@ class qplexLearner:
             self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
             mask_elems = mask.sum().item()
             self.logger.log_stat(
-                "td_error_abs",
-                (masked_td_error.abs().sum().item() / mask_elems),
-                t_env
+                "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
             )
             self.logger.log_stat(
                 "q_taken_mean",
                 (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
-                t_env
+                t_env,
             )
             self.logger.log_stat(
                 "target_mean",
                 (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
-                t_env
+                t_env,
             )
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
+            # Priorities describe prediction error, so do not feed importance-weighted
+            # losses back into the replay sampling distribution.
             return episode_priorities(td_error, mask)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+        """Train the dueling value decomposition, including CDS diversity objectives when
+        configured.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+
+        Optional per_weights correct the sampled episode losses. With prioritized replay
+        enabled, return one detached TD-error priority per episode; priorities exclude padding
+        and are independent of importance weights.
+        """
         priorities = self.sub_train(
-            batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params, per_weights
+            batch,
+            t_env,
+            episode_num,
+            self.mac,
+            self.mixer,
+            self.optimiser,
+            self.params,
+            per_weights,
         )
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
+        if (
+            episode_num - self.last_target_update_episode
+        ) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
 
         return priorities
 
     def _update_targets(self):
+        """Refresh the target networks from their live counterparts and log the synchronization."""
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
@@ -383,6 +453,7 @@ class qplexLearner:
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         self.mac.cuda()
         self.target_mac.cuda()
         if self.mixer is not None:
@@ -392,6 +463,7 @@ class qplexLearner:
             self.explorer.cuda()
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
@@ -400,6 +472,7 @@ class qplexLearner:
             self.explorer.save_models(path)
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
         # Not quite right, but we don't need to save target networks
         self.target_mac.load_models(path)

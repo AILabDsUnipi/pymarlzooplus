@@ -1,9 +1,14 @@
+"""Command-line demonstration of CLIP image/text similarity predictions."""
+
 import argparse
 from transformers import CLIPProcessor, CLIPModel
 import cv2
 
 
 def get_CLIP_preds(args):
+    """Load the configured CLIP model, encode image/text inputs, and report their similarity
+    predictions.
+    """
 
     # Define the model
     model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
@@ -31,11 +36,16 @@ def get_CLIP_preds(args):
 
 
 def parse_args():
+    """Parse command-line paths, model choice, and device options for the CLIP example."""
     parser = argparse.ArgumentParser()
 
     parser.add_argument("--input_path", type=str, required=True)
-    parser.add_argument("--prompts", nargs="+", required=True,
-                        help="The prompts to examined in the form 'prompt1', 'prompt2',... WITH spaces between prompts")
+    parser.add_argument(
+        "--prompts",
+        nargs="+",
+        required=True,
+        help="The prompts to examined in the form 'prompt1', 'prompt2',... WITH spaces between prompts",
+    )
 
     args = parser.parse_args()
 
@@ -43,8 +53,6 @@ def parse_args():
 
 
 if __name__ == "__main__":
-
     args_ = parse_args()
     print(args_)
     get_CLIP_preds(args_)
-

@@ -1,3 +1,5 @@
+"""Registry of critics used to construct algorithm components from configuration keys."""
+
 from .coma_critic import comaCritic
 from .centralV_critic import centralVCritic
 from .coma_ns_critic import comaNonSharedCritic
@@ -25,5 +27,5 @@ REGISTRY = {
     "happo_critic": happoCritic,
     "commformer_critic": commformerCritic,
     "magic_critic": magicCritic,
-    "ices_critic": icesCritic
+    "ices_critic": icesCritic,
 }

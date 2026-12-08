@@ -1,4 +1,6 @@
 # Needed for the imports
+"""Environment registry connecting configuration env keys to PyMARL-compatible factories."""
+
 REGISTRY_availability = [
     "gymma",
     "pettingzoo",
@@ -26,6 +28,7 @@ import pymarlzooplus.envs.rware_v1_registration  # noqa: E402
 
 
 def env_fn(env, **kwargs) -> MultiAgentEnv:
+    """Instantiate the supplied environment class with the registry-provided keyword arguments."""
     return env(**kwargs)
 
 
@@ -35,7 +38,5 @@ REGISTRY = {
     "overcooked": partial(env_fn, env=_OvercookedWrapper),
     "pressureplate": partial(env_fn, env=_PressurePlateWrapper),
     "capturetarget": partial(env_fn, env=_CaptureTargetWrapper),
-    "boxpushing": partial(env_fn, env=_BoxPushingWrapper)
+    "boxpushing": partial(env_fn, env=_BoxPushingWrapper),
 }
-
-

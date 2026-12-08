@@ -1,3 +1,5 @@
+"""Discrete Overcooked movement/interact actions and probability-distribution helpers."""
+
 import copy
 import itertools
 
@@ -17,10 +19,7 @@ class Direction(object):
     DIRECTION_TO_INDEX = {a: i for i, a in enumerate(INDEX_TO_DIRECTION)}
     OPPOSITE_DIRECTIONS = {NORTH: SOUTH, SOUTH: NORTH, EAST: WEST, WEST: EAST}
     DIRECTION_TO_NAME = {
-        d: name
-        for d, name in zip(
-            [NORTH, SOUTH, EAST, WEST], ["NORTH", "SOUTH", "EAST", "WEST"]
-        )
+        d: name for d, name in zip([NORTH, SOUTH, EAST, WEST], ["NORTH", "SOUTH", "EAST", "WEST"])
     }
 
     @staticmethod
@@ -91,17 +90,20 @@ class Action(object):
 
     @staticmethod
     def sample(action_probs):
-        return np.random.choice(
-            np.array(Action.ALL_ACTIONS, dtype=object), p=action_probs
-        )
+        """Sample an action object from probabilities ordered by ALL_ACTIONS."""
+        return np.random.choice(np.array(Action.ALL_ACTIONS, dtype=object), p=action_probs)
 
     @staticmethod
     def argmax(action_probs):
+        """Return the action with maximum probability, using NumPy's first-maximum tie convention."""
         action_idx = np.argmax(action_probs)
         return Action.INDEX_TO_ACTION[action_idx]
 
     @staticmethod
     def remove_indices_and_renormalize(probs, indices, eps=0.0):
+        """Copy probabilities, replace selected entries with eps, and renormalize the remaining
+        mass.
+        """
         probs = copy.deepcopy(probs)
         if len(np.array(probs).shape) > 1:
             probs = np.array(probs)
@@ -117,15 +119,18 @@ class Action(object):
 
     @staticmethod
     def to_char(action):
+        """Map a valid action to its display character."""
         assert action in Action.ALL_ACTIONS
         return Action.ACTION_TO_CHAR[action]
 
     @staticmethod
     def joint_action_to_char(joint_action):
+        """Convert each player's action into a tuple of display characters."""
         assert all([a in Action.ALL_ACTIONS for a in joint_action])
         return tuple(Action.to_char(a) for a in joint_action)
 
     @staticmethod
     def uniform_probs_over_actions():
+        """Return a uniform probability vector over all supported actions."""
         num_acts = len(Action.ALL_ACTIONS)
         return np.ones(num_acts) / num_acts

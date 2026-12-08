@@ -1,4 +1,6 @@
 # code adapted from https://github.com/AnujMahajanOxf/MAVEN
+"""Shared centralized value network using global state and configured auxiliary inputs."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,7 +9,13 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class centralVCritic(nn.Module):
+    """Shared centralized value network using global state and configured auxiliary inputs."""
+
     def __init__(self, scheme, args):
+        """Construct the layers and configuration for this network.
+
+        Shared centralized value network using global state and configured auxiliary inputs.
+        """
         super(centralVCritic, self).__init__()
 
         self.args = args
@@ -36,10 +44,14 @@ class centralVCritic(nn.Module):
         self.fc3 = nn.Linear(args.hidden_dim, 1)
 
     def forward(self, batch, t=None):
+        """Return per-agent scalar value estimates for one timestep or the full episode batch.
+
+        A supplied t retains a singleton time dimension; t=None evaluates all stored timesteps,
+        including the final bootstrap slot.
+        """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
 
         if self.is_image is True:
-
             ## State
             channels = inputs[0].shape[3]
             height = inputs[0].shape[4]
@@ -58,7 +70,9 @@ class centralVCritic(nn.Module):
             # to [batch size x max steps, n_agents, n_agents x cnn features dim]
             inputs[0] = inputs[0].unsqueeze(1).repeat(1, self.n_agents, 1)
             # to [batch size, max steps, n_agents, n_agents x cnn features dim]
-            inputs[0] = inputs[0].view(bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim)
+            inputs[0] = inputs[0].view(
+                bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim
+            )
 
             # Individual observations
             if self.args.obs_individual_obs:
@@ -75,7 +89,9 @@ class centralVCritic(nn.Module):
                 # to [batch size x max steps, n_agents, n_agents x cnn features dim]
                 inputs[1] = inputs[1].unsqueeze(1).repeat(1, self.n_agents, 1)
                 # to [batch size, max steps, n_agents, n_agents x cnn features dim]
-                inputs[1] = inputs[1].view(bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim)
+                inputs[1] = inputs[1].view(
+                    bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim
+                )
 
             # All inputs
             inputs = th.cat(inputs, dim=-1)
@@ -86,9 +102,15 @@ class centralVCritic(nn.Module):
         return q
 
     def _build_inputs(self, batch, t=None):
+        """Assemble global state and configured auxiliary observations/actions for one timestep or
+        the full episode.
+
+        Keep batch and time axes and return (inputs, batch_size, selected_timesteps). Image
+        features remain separate until the forward pass encodes them.
+        """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
-        ts = slice(None) if t is None else slice(t, t+1)
+        ts = slice(None) if t is None else slice(t, t + 1)
 
         # state
         if self.is_image is False:
@@ -99,7 +121,12 @@ class centralVCritic(nn.Module):
         # individual observations
         if self.args.obs_individual_obs:
             if self.is_image is False:
-                inputs.append(batch["obs"][:, ts].view(bs, max_t, -1).unsqueeze(2).repeat(1, 1, self.n_agents, 1))
+                inputs.append(
+                    batch["obs"][:, ts]
+                    .view(bs, max_t, -1)
+                    .unsqueeze(2)
+                    .repeat(1, 1, self.n_agents, 1)
+                )
             else:
                 inputs.append(batch["obs"][:, ts])
 
@@ -108,18 +135,25 @@ class centralVCritic(nn.Module):
             if t == 0:
                 inputs.append(th.zeros_like(batch["actions_onehot"][:, 0:1]).view(bs, max_t, 1, -1))
             elif isinstance(t, int):
-                inputs.append(batch["actions_onehot"][:, slice(t-1, t)].view(bs, max_t, 1, -1))
+                inputs.append(batch["actions_onehot"][:, slice(t - 1, t)].view(bs, max_t, 1, -1))
             else:
                 last_actions = th.cat(
-                    [th.zeros_like(batch["actions_onehot"][:, 0:1]),
-                     batch["actions_onehot"][:, :-1]],
-                    dim=1
+                    [
+                        th.zeros_like(batch["actions_onehot"][:, 0:1]),
+                        batch["actions_onehot"][:, :-1],
+                    ],
+                    dim=1,
                 )
                 last_actions = last_actions.view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
                 inputs.append(last_actions)
 
         # agent id
-        inputs.append(th.eye(self.n_agents, device=batch.device).unsqueeze(0).unsqueeze(0).expand(bs, max_t, -1, -1))
+        inputs.append(
+            th.eye(self.n_agents, device=batch.device)
+            .unsqueeze(0)
+            .unsqueeze(0)
+            .expand(bs, max_t, -1, -1)
+        )
 
         if self.is_image is False:
             inputs = th.cat(inputs, dim=-1)
@@ -127,11 +161,14 @@ class centralVCritic(nn.Module):
             extra_feats_index = 2 if self.args.obs_individual_obs else 1
             if len(inputs) > extra_feats_index:
                 inputs[extra_feats_index] = th.cat(inputs[extra_feats_index:], dim=-1)
-                del inputs[extra_feats_index + 1:]  # Delete the extra inputs since they have already been concatenated
+                del inputs[
+                    extra_feats_index + 1 :
+                ]  # Delete the extra inputs since they have already been concatenated
 
         return inputs, bs, max_t
 
     def _get_input_shape(self, scheme):
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
         # state
         input_shape = scheme["state"]["vshape"]
         if isinstance(input_shape, int):  # Vector input
@@ -148,7 +185,9 @@ class centralVCritic(nn.Module):
             # observations
             if self.args.obs_individual_obs:
                 input_shape[1] = (self.n_agents, *scheme["obs"]["vshape"])
-                assert input_shape[0] == input_shape[1], f"Image input shape mismatch: {input_shape}"
+                assert input_shape[0] == input_shape[1], (
+                    f"Image input shape mismatch: {input_shape}"
+                )
             if self.args.obs_last_action:
                 input_shape[2] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             input_shape[2] += self.n_agents

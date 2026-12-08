@@ -1,3 +1,5 @@
+"""Serialization, trajectory aggregation, grid arithmetic, and profiling helpers for Overcooked."""
+
 import cProfile
 import io
 import json
@@ -18,56 +20,67 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.static import LAYOUTS
 
 
 def save_pickle(data, filename):
+    """Serialize data with the highest pickle protocol, appending .pickle when absent."""
     with open(fix_filetype(filename, ".pickle"), "wb") as f:
         pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
 
 
 def load_pickle(filename):
+    """Deserialize a trusted pickle file, appending .pickle when absent."""
     with open(fix_filetype(filename, ".pickle"), "rb") as f:
         return pickle.load(f)
 
 
 def load_dict_from_file(filepath):
+    """Evaluate the Python expression stored in a trusted dictionary or layout file."""
     with open(filepath, "r") as f:
         return eval(f.read())
 
 
 def save_dict_to_file(dic, filename):
+    """Write a shallow dictionary conversion as a Python literal in a .txt file."""
     dic = dict(dic)
     with open(fix_filetype(filename, ".txt"), "w") as f:
         f.write(str(dic))
 
 
 def load_dict_from_txt(filename):
+    """Read a trusted dictionary literal, appending .txt when absent."""
     return load_dict_from_file(fix_filetype(filename, ".txt"))
 
 
 def save_as_json(data, filename):
+    """Serialize data to a .json file and return the original filename argument."""
     with open(fix_filetype(filename, ".json"), "w") as outfile:
         json.dump(data, outfile)
     return filename
 
 
 def load_from_json(filename):
+    """Decode JSON data from a filename with an optional .json suffix."""
     with open(fix_filetype(filename, ".json"), "r") as json_file:
         return json.load(json_file)
 
 
 def iterate_over_json_files_in_dir(dir_path):
+    """Return a list of .json paths directly inside the directory, without recursion."""
     pathlist = Path(dir_path).glob("*.json")
     return [str(path) for path in pathlist]
 
 
 def fix_filetype(path, filetype):
+    """Append the requested suffix unless the path already ends with it."""
     if path[-len(filetype) :] == filetype:
         return path
     else:
         return path + filetype
 
 
-def generate_temporary_file_path(
-    file_name=None, prefix="", suffix="", extension=""
-):
+def generate_temporary_file_path(file_name=None, prefix="", suffix="", extension=""):
+    """Build a path in the temporary directory without creating the file.
+
+    A UUID supplies the filename when omitted; prefix, suffix, and extension are then applied.
+    """
     if file_name is None:
         file_name = str(uuid.uuid1())
     if extension and not extension.startswith("."):
@@ -80,6 +93,11 @@ def generate_temporary_file_path(
 
 
 def cumulative_rewards_from_rew_list(rews):
+    """Return the reward accumulated strictly before each timestep.
+
+    The first entry is zero; entry t sums rews[:t] so HUD scores align with pre-action states.
+    """
+    # A recorded state precedes its transition reward, so the cumulative score excludes reward t.
     return [sum(rews[:t]) for t in range(len(rews))]
 
 
@@ -92,6 +110,7 @@ def manhattan_distance(pos1, pos2):
 
 
 def pos_distance(pos0, pos1):
+    """Return the signed coordinate displacement pos0 - pos1 as a tuple."""
     return tuple(np.array(pos0) - np.array(pos1))
 
 
@@ -99,12 +118,14 @@ def pos_distance(pos0, pos1):
 
 
 def rnd_uniform(low, high):
+    """Draw a continuous uniform sample, returning the bound itself for a degenerate interval."""
     if low == high:
         return low
     return np.random.uniform(low, high)
 
 
 def rnd_int_uniform(low, high):
+    """Draw an integer uniformly from the inclusive interval [low, high]."""
     if low == high:
         return low
     return np.random.choice(range(low, high + 1))
@@ -130,10 +151,7 @@ def mean_and_std_err(lst):
 
 
 def dict_mean_and_std_err(d):
-    """
-    Takes in a dictionary with lists as keys, and returns a dictionary
-    with mean and standard error for each list as values
-    """
+    """Map each dictionary key to the mean and standard error of its iterable value."""
     assert all(isinstance(v, Iterable) for v in d.values())
     result = {}
     for k, v in d.items():
@@ -147,9 +165,9 @@ def append_dictionaries(dictionaries):
 
     {a: 1, b: 2}, {a: 3, b: 0}  ->  {a: [1, 3], b: [2, 0]}
     """
-    assert all(
-        set(d.keys()) == set(dictionaries[0].keys()) for d in dictionaries
-    ), "All key sets are the same across all dicts"
+    assert all(set(d.keys()) == set(dictionaries[0].keys()) for d in dictionaries), (
+        "All key sets are the same across all dicts"
+    )
     final_dict = defaultdict(list)
     for d in dictionaries:
         for k, v in d.items():
@@ -162,9 +180,9 @@ def merge_dictionaries(dictionaries):
     Merge many dictionaries by extending them to one another.
     {a: [1, 7], b: [2, 5]}, {a: [3], b: [0]}  ->  {a: [1, 7, 3], b: [2, 5, 0]}
     """
-    assert all(
-        set(d.keys()) == set(dictionaries[0].keys()) for d in dictionaries
-    ), "All key sets are the same across all dicts"
+    assert all(set(d.keys()) == set(dictionaries[0].keys()) for d in dictionaries), (
+        "All key sets are the same across all dicts"
+    )
     final_dict = defaultdict(list)
     for d in dictionaries:
         for k, v in d.items():
@@ -206,6 +224,7 @@ def profile(fnc):
     """A decorator that uses cProfile to profile a function (from https://osf.io/upav8/)"""
 
     def inner(*args, **kwargs):
+        """Execute the wrapped call, print cumulative profiling statistics, and return its result."""
         pr = cProfile.Profile()
         pr.enable()
         retval = fnc(*args, **kwargs)
@@ -220,19 +239,24 @@ def profile(fnc):
 
 
 def read_layout_dict(layout_name):
-    return load_dict_from_file(
-        os.path.join(LAYOUTS_DIR, layout_name + ".layout")
-    )
+    """Evaluate the named bundled .layout file into its layout-parameter dictionary."""
+    return load_dict_from_file(os.path.join(LAYOUTS_DIR, layout_name + ".layout"))
 
 
 class classproperty(property):
+    """Descriptor that evaluates a getter on the owning class rather than an instance."""
+
     def __get__(self, cls, owner):
+        """Bind the getter as a class method and return its computed value."""
         return classmethod(self.fget).__get__(None, owner)()
 
 
 class OvercookedException(Exception):
+    """Base exception type for errors specific to the Overcooked implementation."""
+
     pass
 
 
 def is_iterable(obj):
+    """Return whether the object implements the collections Iterable interface."""
     return isinstance(obj, Iterable)
