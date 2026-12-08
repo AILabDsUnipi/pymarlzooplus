@@ -1,7 +1,7 @@
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-from pymarlzooplus.modules.critics.mlp import MLP
+from pymarlzooplus.modules.critics.mlp_critic import MLP
 
 
 class COMACriticNS(nn.Module):

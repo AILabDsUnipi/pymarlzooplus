@@ -7,7 +7,7 @@ import numpy as np
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.modules.mixers.qmix import QMixer
+from pymarlzooplus.modules.mixers.qmix_mixer import QMixer
 from pymarlzooplus.modules.critics.ices_critic import ICESCritic
 
 

@@ -3,9 +3,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 import pickle as pkl
-from .dmaq_qatten_weight import Qatten_Weight
-from .dmaq_si_weight import DMAQ_SI_Weight
-from .dmaq_simple_weight import DMAQ_Simple_Weight
+from .dmaq_qatten_weight_mixer import Qatten_Weight
+from .dmaq_si_weight_mixer import DMAQ_SI_Weight
+from .dmaq_simple_weight_mixer import DMAQ_Simple_Weight
 
 
 class DMAQ_QattenMixer(nn.Module):

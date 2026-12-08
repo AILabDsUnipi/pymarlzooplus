@@ -1,7 +1,7 @@
 import copy
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.qtran import QTranBase
+from pymarlzooplus.modules.mixers.qtran_mixer import QTranBase
 import torch as th
 from torch.optim import RMSprop, Adam
 

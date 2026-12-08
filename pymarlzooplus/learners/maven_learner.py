@@ -8,7 +8,7 @@ import numpy as np
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.maven import MavenMixer as MavenMixer
+from pymarlzooplus.modules.mixers.maven_mixer import MavenMixer as MavenMixer
 
 
 class mavenLearner:

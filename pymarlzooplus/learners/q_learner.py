@@ -1,8 +1,8 @@
 import copy
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.vdn import VDNMixer
-from pymarlzooplus.modules.mixers.qmix import QMixer
+from pymarlzooplus.modules.mixers.vdn_mixer import VDNMixer
+from pymarlzooplus.modules.mixers.qmix_mixer import QMixer
 import torch as th
 from torch.optim import Adam
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
