@@ -8,7 +8,7 @@ import pyro
 import torch
 import yaml
 
-from tests.test_prioritized_replay import ROOT, make_data, make_learner
+from tests.test_prioritized_replay import ROOT, buffers, make_data, make_learner
 
 
 def configured_args(name, **overrides):
@@ -59,8 +59,13 @@ class TestAlgorithmConfigs(unittest.TestCase):
                                        epochs=2, eps_clip=0.15)
                 scheme, groups, batch, _ = make_data(args)
                 mac, learner, _ = make_learner(args, scheme, groups)
-                batch.extend({'values': {'vshape': (1,), 'group': 'agents'},
-                              'log_probs': {'vshape': (1,), 'group': 'agents'}})
+                rollout_scheme = {key: value for key, value in scheme.items() if key != 'filled'}
+                rollout_scheme.update(values={'vshape': (1,), 'group': 'agents'},
+                                      log_probs={'vshape': (1,), 'group': 'agents'})
+                rollout = buffers.EpisodeBatch(rollout_scheme, groups, batch.batch_size, batch.max_seq_length)
+                for key in batch.scheme:
+                    rollout[key].copy_(batch[key])
+                batch = rollout
                 before = [p.detach().clone() for p in mac.parameters()]
                 self.assertEqual(learner.optimizer.defaults['eps'], 0.00003)
                 self.assertEqual(learner.eps_clip, 0.15)
