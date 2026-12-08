@@ -69,7 +69,6 @@ soft_update_tau: 0.005           # Online-network weight in the curiosity predic
 use_individual_q_outputs: False  # Request extra individual-Q outputs; keep False with the bundled EMC agent
 
 # --- EMC episodic memory ---
-use_emdqn: True             # Enable episodic-memory value targets and their auxiliary loss
 emdqn_loss_weight: 0.1      # Weight of the episodic-memory value-regression loss
 emdqn_buffer_size: 1000000  # Maximum number of states retained in episodic memory
 emdqn_latent_dim: 4         # Random-projection width used for episodic-memory lookup

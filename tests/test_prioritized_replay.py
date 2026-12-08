@@ -1,5 +1,6 @@
 """CPU tests of real off-policy learners and the shared PER training path."""
 
+import ast
 import copy
 import importlib
 import importlib.util
@@ -15,7 +16,7 @@ import pyro
 import torch
 import yaml
 
-from tests.test_ices_explorer import TRAINING
+from tests.test_ices_explorer import TRAINING, compile_block
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +69,6 @@ def config(name, **overrides):
                   device='cpu', device_cnn_modules='cpu', use_cuda=False, use_cuda_cnn_modules=False,
                   mixing_embed_dim=8, hypernet_hidden_dim=8, observation_predictor_hidden_dim=8, world_latent_dim=2, world_action_embed_dim=2,
                   emdqn_buffer_size=64, replay_burn_in_episodes=0, prioritized_buffer=True)
-    values.setdefault('use_emdqn', False)
     if name == 'qtran':
         values.update(name='qtran', learner='qtran_learner', mixer='qtran_base', network_size='small',
                       qtran_arch='qtran_paper', rnn_hidden_dim=8, optim_alpha=0.99, optim_eps=0.00001,
@@ -130,7 +130,45 @@ def make_learner(args, scheme, groups):
     return mac, learner, explorer
 
 
+def episodic_memory_blocks():
+    tree = ast.parse((ROOT / 'pymarlzooplus/run.py').read_text())
+    run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'run_sequential')
+    setup = next(node for node in run.body if isinstance(node, ast.If)
+                 and any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                         and child.func.id == 'EpisodicMemoryBuffer' for child in ast.walk(node)))
+    update = next(node for node in ast.walk(run) if isinstance(node, ast.If)
+                  and any(isinstance(child, ast.Expr) and isinstance(child.value, ast.Call)
+                          and isinstance(child.value.func, ast.Attribute)
+                          and child.value.func.attr == 'update_ec' for child in node.body))
+    setup_body = ast.parse('ec_buffer = None').body + [setup]
+    setup_body.append(ast.Return(value=ast.Name(id='ec_buffer', ctx=ast.Load())))
+    return (compile_block('memory_setup', 'args, scheme, EpisodicMemoryBuffer', setup_body),
+            compile_block('memory_update', 'args, ec_buffer, episode_batch', [update]))
+
+
+MEMORY_SETUP, MEMORY_UPDATE = episodic_memory_blocks()
+
+
 class TestReplayUtilities(unittest.TestCase):
+    def test_episodic_memory_is_exclusive_to_emc(self):
+        for name in ['emc', 'qmix', 'ices']:
+            with self.subTest(algorithm=name):
+                args = SimpleNamespace(name=name, explorer=None, prioritized_buffer=False)
+                scheme, episode_batch, sample = {}, object(), object()
+                memory_factory, learner = mock.Mock(), mock.Mock()
+                memory = MEMORY_SETUP(args, scheme, memory_factory)
+                MEMORY_UPDATE(args, memory, episode_batch)
+                TRAINING(args, learner, None, sample, SimpleNamespace(t_env=20), 1,
+                         object(), memory, None)
+                if name == 'emc':
+                    memory_factory.assert_called_once_with(args, scheme)
+                    memory.update_ec.assert_called_once_with(episode_batch)
+                    learner.train.assert_called_once_with(sample, 20, 1, ec_buffer=memory)
+                else:
+                    memory_factory.assert_not_called()
+                    self.assertIsNone(memory)
+                    learner.train.assert_called_once_with(sample, 20, 1)
+
     def test_masked_priorities_ignore_padding_agents_and_loss_weights(self):
         error = torch.tensor([[[1., -3.], [100., 100.]], [[-2., 4.], [2., 8.]]], requires_grad=True)
         mask = torch.tensor([[[1.], [0.]], [[1.], [1.]]])
@@ -218,7 +256,7 @@ class TestOffPolicyLearners(unittest.TestCase):
                     mac, learner, explorer = make_learner(args, scheme, groups)
                     before = [p.detach().clone() for p in mac.parameters()]
                     memory = None
-                    if args.use_emdqn:
+                    if args.name == 'emc':
                         memory = EpisodicMemoryBuffer(args, scheme)
                         for i in range(batch.batch_size):
                             memory.update_ec(batch[i:i + 1])
@@ -247,15 +285,31 @@ class TestOffPolicyLearners(unittest.TestCase):
                     self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, mac.parameters())))
                     self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
 
-    def test_emc_without_episodic_memory_updates_priorities(self):
-        pyro.set_rng_seed(12)
-        args = config('emc', use_emdqn=False)
-        scheme, groups, batch, buffer = make_data(args)
-        mac, learner, _ = make_learner(args, scheme, groups)
-        sample = batch[:args.batch_size]
-        priorities = learner.train(sample, 20, 1, per_weights=np.ones(args.batch_size))
-        self.assertEqual(priorities.shape, (args.batch_size,))
-        buffer.update_priority(range(args.batch_size), priorities)
+    def test_emc_episodic_memory_updates_targets_and_priorities(self):
+        for mixer in ['dmaq', 'dmaq_qatten']:
+            with self.subTest(mixer=mixer):
+                pyro.set_rng_seed(12)
+                args = config('emc', mixer=mixer, target_update_interval_episodes=1)
+                scheme, groups, batch, buffer = make_data(args)
+                _, learner, _ = make_learner(args, scheme, groups)
+                memory = MEMORY_SETUP(args, scheme, EpisodicMemoryBuffer)
+                for i in range(batch.batch_size):
+                    MEMORY_UPDATE(args, memory, batch[i:i + 1])
+                memory.update_kdtree()
+                self.assertGreater(memory.ec_buffer.curr_capacity, 0)
+                sample = batch[:args.batch_size]
+                with mock.patch.object(memory, 'update_kdtree', wraps=memory.update_kdtree) as rebuild:
+                    priorities = learner.train(sample, 20, 1, ec_buffer=memory,
+                                               per_weights=np.ones(args.batch_size))
+                rebuild.assert_called_once()
+                self.assertEqual(memory.update_counter, 1)
+                self.assertGreater(memory.qec_found, 0)
+                self.assertGreater(learner.logger.stats['emdqn_loss'], 0)
+                self.assertTrue(np.isfinite(learner.logger.stats['emdqn_loss']))
+                self.assertEqual(learner.last_target_update_episode, 1)
+                self.assertEqual(priorities.shape, (args.batch_size,))
+                self.assertTrue(np.isfinite(priorities).all())
+                buffer.update_priority(range(args.batch_size), priorities)
 
     def test_zero_importance_weights_block_q_gradient_but_not_priorities(self):
         pyro.set_rng_seed(12)
