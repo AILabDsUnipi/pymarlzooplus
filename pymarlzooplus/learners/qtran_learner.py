@@ -6,7 +6,7 @@ import torch as th
 from torch.optim import RMSprop, Adam
 
 
-class QLearner:
+class qtranLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):

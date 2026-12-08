@@ -45,10 +45,10 @@ def load_units():
         registry = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = registry
         spec.loader.exec_module(registry)
-    return explorer.ICESExplorer, learner.ICESLearner, buffers, per_buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
+    return explorer.ICESExplorer, learner.icesLearner, buffers, per_buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
 
 
-ICESExplorer, ICESLearner, buffers, per_buffers, EXPLORERS, icesMAC, OneHot = load_units()
+ICESExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesMAC, OneHot = load_units()
 
 
 class Logger:
@@ -220,7 +220,7 @@ class TestICESExplorer(unittest.TestCase):
                 scheme, groups, batch, buffer = sample_data(args)
                 explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
                 mac = icesMAC(scheme, groups, args)
-                learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
+                learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
                 critic_inputs = mac._build_int_inputs(batch, 0)
                 hidden = torch.randn(batch.batch_size, args.n_agents, args.hidden_dim, requires_grad=True)
                 values, next_hidden = learner.int_critic(critic_inputs, hidden)
@@ -266,7 +266,7 @@ class TestICESExplorer(unittest.TestCase):
         args = config(prioritized_buffer=True)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
-        learner = SETUP(args, icesMAC(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
+        learner = SETUP(args, icesMAC(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
         indices, sample, importance_weights = buffer.sample(args.batch_size, beta=1)
         before = [buffer.proportional.tree.get_val(i) for i in range(4)]
         with mock.patch.object(buffer, "update_priority", wraps=buffer.update_priority) as update:

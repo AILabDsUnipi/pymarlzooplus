@@ -11,7 +11,7 @@ from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weig
 from pymarlzooplus.modules.mixers.maven import MavenMixer as MavenMixer
 
 
-class MavenLearner:
+class mavenLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):

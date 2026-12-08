@@ -6,7 +6,7 @@ runner: "episode"                           # Episode collection backend (single
 mac: "emc_mac"                              # Multi-agent controller registered in controllers/REGISTRY
 agent: "rnn_emc"                            # Policy network registered in modules/agents/REGISTRY
 agent_output_type: "q"                      # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "emc_qplex_curiosity_vdn_learner"  # Training implementation registered in learners/REGISTRY
+learner: "emc_learner"                      # Training implementation registered in learners/REGISTRY
 
 # --- Episode collection and replay ---
 buffer_size: 5000                   # Replay capacity in episodes

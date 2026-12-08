@@ -12,7 +12,7 @@ from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weig
 from pymarlzooplus.modules.mixers.vdn import VDNMixer
 from pymarlzooplus.modules.mixers.qmix import QMixer
 
-class MASERQLearner:
+class maserLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):

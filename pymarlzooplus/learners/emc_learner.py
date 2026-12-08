@@ -9,11 +9,11 @@ from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weig
 from pymarlzooplus.modules.mixers.dmaq_general import DMAQer
 from pymarlzooplus.modules.mixers.dmaq_qatten import DMAQ_QattenMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
-from .vdn_learner import vdn_Learner
+from .vdn_learner import vdnLearner
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
-class EMC_qplex_curiosity_vdn_Learner:
+class emcLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):
@@ -26,7 +26,7 @@ class EMC_qplex_curiosity_vdn_Learner:
         self.last_target_update_episode = 0
 
         self.mixer = None
-        self.vdn_learner = vdn_Learner(mac, scheme, logger, args)
+        self.vdn_learner = vdnLearner(mac, scheme, logger, args)
         if args.mixer is not None:
             if args.mixer == "dmaq":
                 self.mixer = DMAQer(args)

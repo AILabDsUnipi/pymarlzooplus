@@ -15,7 +15,7 @@ from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
-class vdn_Learner:
+class vdnLearner:
     def __init__(self, mac, scheme, logger, args, groups=None):
         self.args = args
         self.mac = copy.deepcopy(mac)
