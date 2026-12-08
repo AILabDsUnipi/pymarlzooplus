@@ -3,6 +3,7 @@
 runner: "episode"
 
 buffer_size: 50000
+prioritized_buffer: False
 # update the target network every {} episodes
 target_update_interval_or_tau: 0.01
 

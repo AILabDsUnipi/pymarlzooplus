@@ -16,6 +16,7 @@ batch_size_run: 16
 
 # Replay buffer sizes
 buffer_size: 16
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
 batch_size: 16
 
 # Learning rate and model dimension
