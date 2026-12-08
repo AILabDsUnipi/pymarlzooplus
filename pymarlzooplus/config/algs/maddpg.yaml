@@ -1,32 +1,39 @@
-# --- MADDPG specific parameters ---
+# MADDPG algorithm configuration.
 
-runner: "episode"
+# --- Algorithm and components ---
+name: "maddpg"                  # Algorithm identifier used for dispatch, logging, and result directories
+runner: "episode"               # Episode collection backend (single environment or parallel environments)
+mac: "maddpg_mac"               # Multi-agent controller registered in controllers/REGISTRY
+agent_output_type: "pi_logits"  # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "maddpg_learner"       # Training implementation registered in learners/REGISTRY
+critic_type: "maddpg_critic"    # Critic network registered in modules/critics/REGISTRY
 
-buffer_size: 50000
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
-# update the target network every {} episodes
-target_update_interval_or_tau: 200
+# --- Episode collection and replay ---
+buffer_size: 50000  # Replay capacity in episodes
+batch_size: 32      # Number of episodes sampled for each learner update
 
-obs_agent_id: True
-obs_last_action: True
-obs_individual_obs: False
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
+# --- Observations ---
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs
+obs_last_action: True      # Append the previous action as a one-hot input
+obs_individual_obs: False  # Append each agent's local observation to critic inputs
 
-# use the madddpg_learner to train
-mac: "maddpg_mac"
-reg: 0.001
-batch_size: 32
-lr: 0.0005
-use_rnn: True
+# --- Policy and critic networks ---
+hidden_dim: 128  # Hidden width of policy and critic networks using this setting
+use_rnn: True    # Use recurrent policy state rather than a feed-forward hidden layer
 
-standardise_returns: False
-standardise_rewards: True
+# --- Optimization ---
+lr: 0.0005  # Learning rate for the main policy/learner optimizer
 
-learner: "maddpg_learner"
-agent_output_type: "pi_logits"
-hidden_dim: 128
-critic_type: "maddpg_critic"
-name: "maddpg"
+# --- Returns, normalization, and target networks ---
+standardise_returns: False          # Normalize return/value targets using running mean and variance
+standardise_rewards: True           # Normalize sampled rewards using running mean and variance
+target_update_interval_or_tau: 200  # >1: hard-copy interval in episodes; <=1: soft-update coefficient
+
+# --- Policy and value losses ---
+actor_logit_l2_coef: 0.001  # L2 penalty coefficient for raw actor logits

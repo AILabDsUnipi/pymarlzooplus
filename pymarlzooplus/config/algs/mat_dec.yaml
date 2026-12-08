@@ -1,59 +1,66 @@
-# --- MAT-Dec specific parameters ---
+# MAT_DEC algorithm configuration.
 
-action_selector: "soft_policies"
-mask_before_softmax: True                           
+# --- Algorithm and components ---
+name: "mat_dec"                 # Algorithm identifier used for dispatch, logging, and result directories
+runner: "parallel"              # Episode collection backend (single environment or parallel environments)
+mac: "mat_mac"                  # Multi-agent controller registered in controllers/REGISTRY
+agent: "mlp_mat"                # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "pi_logits"  # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "mat_learner"          # Training implementation registered in learners/REGISTRY
+critic_type: "mat_critic"       # Critic network registered in modules/critics/REGISTRY
 
-runner: "parallel"
+# --- Episode collection and replay ---
+batch_size_run: 10                        # Number of environments collecting episodes concurrently
+buffer_size: 10                           # Replay capacity in episodes
+batch_size: 10                            # Number of episodes sampled for each learner update
+extra_in_buffer: ["log_probs", "values"]  # Additional rollout fields stored with each episode
 
-buffer_size: 10
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
-batch_size_run: 10
-batch_size: 10
+# --- Prioritized replay ---
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
 
-# update the target network every {} training steps
-target_update_interval_or_tau: 200
+# --- Action selection and exploration ---
+action_selector: "soft_policies"  # Rule for converting policy outputs into environment actions
 
-obs_agent_id: True
-obs_last_action: False # It should be False
-obs_individual_obs: False                           
+# --- Observations ---
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs
+obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration
+obs_individual_obs: False  # Append each agent's local observation to critic inputs
+mask_before_softmax: True  # Unused legacy switch; transformer action heads always mask unavailable actions
 
-mac: "mat_mac"
-agent: "mlp_mat"
-agent_output_type: "pi_logits"                      
-learner: "mat_learner"
-use_rnn: False  # Should be False
-standardise_returns: False  # Should be False
-standardise_rewards: False  # Should be False
-critic_type: "mat_critic"
-name: "mat_dec"
+# --- Policy and critic networks ---
+use_rnn: False  # Keep False: this configuration uses a feed-forward transformer policy
 
-#     network parameters
-use_popart: True                       # help="by default False, use PopArt to normalize rewards."
+# --- Transformer architecture ---
+transformer_embed_dim: 64  # Transformer embedding width for policy and critic networks
+transformer_num_heads: 1   # Number of attention heads in each transformer block
+transformer_num_blocks: 1  # Number of stacked transformer blocks
 
-#     optimizer parameters
-lr: 5e-4                                # help='learning rate (default: 5e-4)'
-optim_eps: 0.00001 # Adam epsilon
-weight_decay: 0  
+# --- Optimization ---
+lr: 5e-4                  # Learning rate for the main policy/learner optimizer
+optim_eps: 0.00001        # Adam numerical-stability epsilon
+weight_decay: 0           # L2 weight decay used by the Adam optimizers
+use_grad_norm_clip: True  # Enable gradient clipping with the grad_norm_clip threshold
+grad_norm_clip: 10.0      # Maximum gradient L2 norm when gradient clipping is enabled
 
-#     ppo parameters
-epochs: 15 # PPO update epochs
-use_clipped_value_loss: True            # help="by default, clip loss value. If set, do not clip loss value."
-eps_clip: 0.2 # PPO policy and value clipping range
-num_mini_batch: 1                       # help='number of batches for ppo (default: 1)'
-entropy_coef: 0.01                      # help='entropy term coefficient (default: 0.01)'
-value_loss_coef: 1                      # help='value loss coefficient (default: 0.5)'
-use_max_grad_norm: True                 # help="by default, use max norm of gradients. If set, do not use."
-grad_norm_clip: 10.0 # Maximum gradient L2 norm
-use_gae: True                           # help='use generalized advantage estimation'
-gamma: 0.99                             # help='discount factor for rewards (default: 0.99)'
-gae_lambda: 0.95                        # help='gae lambda parameter (default: 0.95)'
-use_huber_loss: True                    # help="by default, use huber loss. If set, do not use huber loss."
-huber_delta: 10.0                       # help=" coefficience of huber loss."
+# --- Returns, normalization, and target networks ---
+gamma: 0.99                 # Discount factor for future rewards
+gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
+standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled
+standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled
+use_popart: True            # Adapt value normalization and output scaling with PopArt
 
-# transformer
-n_block: 1
-n_embd: 64
-n_head: 1
+# --- Policy and value losses ---
+entropy_coef: 0.01            # Entropy bonus coefficient encouraging policy exploration
+value_loss_coef: 1            # Coefficient multiplying the value-function regression loss
+use_clipped_value_loss: True  # Use the larger of clipped and unclipped value-regression losses
+use_huber_loss: True          # Use Huber loss instead of squared error for value regression
+huber_delta: 10.0             # Error threshold where Huber loss changes from quadratic to linear
 
-# buffer
-extra_in_buffer: ["log_probs", "values"]
+# --- PPO updates ---
+ppo_epochs: 15          # Number of PPO optimization passes over each sampled episode batch
+ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
+ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
+
+# --- Legacy options (currently unused) ---
+use_gae: True                       # Unused legacy switch; this learner always computes GAE returns
+target_update_interval_or_tau: 200  # Unused legacy setting; this learner has no target network

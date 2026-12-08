@@ -141,7 +141,7 @@ class MADDPGLearner:
 
         # Compute the actor loss
         pg_loss = -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).mean()
-        pg_loss += self.args.reg * weight_episodes((pis ** 2).reshape(batch_size, -1, 1), per_weights).mean()
+        pg_loss += self.args.actor_logit_l2_coef * weight_episodes((pis ** 2).reshape(batch_size, -1, 1), per_weights).mean()
 
         # Optimise agents
         self.agent_optimiser.zero_grad()

@@ -1,63 +1,73 @@
-# --- Qatten specific parameters ---
+# CDS algorithm configuration.
 
-# use epsilon greedy action selector
-action_selector: "epsilon_greedy"
-action_selector_strategy: "basic_selector_strategy"
-epsilon_start: 1.0
-epsilon_finish: 0.05
-epsilon_anneal_time: 50000
-evaluation_epsilon: 0
+# --- Algorithm and components ---
+name: "cds"                     # Algorithm identifier used for dispatch, logging, and result directories
+runner: "episode"               # Episode collection backend (single environment or parallel environments)
+mac: "cds_mac"                  # Multi-agent controller registered in controllers/REGISTRY
+agent: "rnn_cds"                # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "q"          # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "dmaq_qatten_learner"  # Training implementation registered in learners/REGISTRY
 
-runner: "episode"
+# --- Episode collection and replay ---
+buffer_size: 5000           # Replay capacity in episodes
+replay_burn_in_episodes: 2  # Minimum stored episodes before replay sampling can start
 
-# Buffer
-buffer_size: 5000
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
-burn_in_period: 2
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
-# update the target network every {} episodes
-target_update_interval: 200
+# --- Action selection and exploration ---
+action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Initial probability of selecting a random available action
+epsilon_finish: 0.05                                 # Final probability of selecting a random available action
+epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
+evaluation_epsilon: 0                                # Random-action probability during evaluation (0 is greedy)
 
-# use the Q_Learner to train
-agent_output_type: "q"
-learner: "dmaq_qatten_learner"
-optim_alpha: 0.99 # RMSProp alpha
-optim_eps: 0.00001 # RMSProp epsilon
-double_q: True
-mixer: "dmaq_qatten"
-mixing_embed_dim: 32
-hypernet_embed: 64
-adv_hypernet_layers: 1
-adv_hypernet_embed: 64
-obs_agent_id: False # It should be False, otherwise it will not run
-obs_last_action: True # It should be True, otherwise it will not run
-standardise_rewards: True
+# --- Observations ---
+obs_agent_id: False    # Keep False: this controller expects inputs without an appended agent identifier
+obs_last_action: True  # Keep True: CDS predictors expect previous-action inputs
 
-num_kernel: 4
-is_minus_one: True
-is_adv_attention: True
-is_stop_gradient: True
-use_rnn: True
-hidden_dim: 64 # Hidden width of the policy/critic networks
+# --- Policy and critic networks ---
+hidden_dim: 64  # Hidden width of policy and critic networks using this setting
+use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
 
-n_head: 4 # attention head number
-attend_reg_coef: 0.001 # attention regulation coefficient  # For MMM2 and 3s5z_vs_3s6z, it is 0.001
-state_bias: True # the constant value c(s) in the paper
-mask_dead: False
-weighted_head: False # weighted head Q-values, for MMM2 and 3s5z_vs_3s6z, it is True
-nonlinear: False # non-linearity
+# --- Optimization ---
+optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
+optim_eps: 0.00001  # RMSProp numerical-stability epsilon
 
-predict_net_dim: 128 # hidden dim
-beta1: 0.5
-beta2: 1.0
-beta: 0.1
-alpha: 0.6
-lambda_: 0.1
+# --- Returns, normalization, and target networks ---
+double_q: True                        # Select target actions with the online network and evaluate them with the target network
+standardise_rewards: True             # Normalize sampled rewards using running mean and variance
+target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
-mac: "cds_mac"
-agent: "rnn_cds"
+# --- Value mixing ---
+mixer: "dmaq_qatten"                       # Network combining per-agent action values into a joint value
+mixing_embed_dim: 32                       # Hidden embedding width of the value mixer
+hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
+adv_hypernet_layers: 1                     # Number of layers in advantage-weight hypernetworks
+advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks
+advantage_attention_heads: 4               # Number of state-action weighting heads for advantage mixing
+subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages
+use_advantage_attention: True              # Use state-action attention rather than simple advantage weights
+use_mixer_state_weights: False             # Learn state-dependent weights for Qatten attention heads
 
-name: "cds"
+# --- Mixer attention ---
+mixer_attention_heads: 4                   # Number of attention heads in the Qatten value mixer
+attention_logit_reg_coef: 0.001            # Penalty coefficient for squared attention logits
+use_mixer_state_bias: True                 # Add a learned state-dependent scalar bias to the mixed value
+mask_inactive_agents_in_attention: False   # Mask agents taking action 0 (assumed inactive) in mixer attention
+include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys
+
+# --- CDS diversity and prediction ---
+observation_predictor_hidden_dim: 128  # Hidden width of the CDS next-observation predictors
+cds_identity_coef: 0.5                 # Scale identity-conditioned log likelihood and Q-policy logits in the diversity reward
+cds_policy_diversity_coef: 1.0         # Coefficient for divergence from the mean agent policy in the diversity reward
+cds_intrinsic_reward_coef: 0.1         # Coefficient adding the CDS intrinsic reward to TD targets
+cds_local_q_l1_coef: 0.1               # L1 regularization coefficient for agent-specific Q-values
+
+# --- Legacy options (currently unused) ---
+legacy_stop_advantage_gradient: True  # Unused legacy flag; advantage gradients are detached unconditionally
+legacy_cds_alpha: 0.6                 # Unused legacy CDS coefficient; currently has no effect

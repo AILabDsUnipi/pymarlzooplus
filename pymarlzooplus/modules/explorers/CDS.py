@@ -27,7 +27,7 @@ class CDSExplorer:
 
         self.obs_shape = scheme["obs"]["vshape"]
         input_shape_without_id = args.hidden_dim + self.obs_shape + args.n_actions
-        hidden_dim = args.predict_net_dim
+        hidden_dim = args.observation_predictor_hidden_dim
         num_outputs = self.obs_shape
 
         input_shape_with_id = args.hidden_dim + self.obs_shape + args.n_actions + args.n_agents

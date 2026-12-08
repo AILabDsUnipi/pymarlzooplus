@@ -20,7 +20,7 @@ class DMAQer(nn.Module):
 
         self.embed_dim = args.mixing_embed_dim
 
-        hypernet_embed = self.args.hypernet_embed
+        hypernet_embed = self.args.hypernet_hidden_dim
         self.hyper_w_final = nn.Sequential(nn.Linear(self.state_dim, hypernet_embed),
                                            nn.ReLU(),
                                            nn.Linear(hypernet_embed, self.n_agents))
@@ -46,7 +46,7 @@ class DMAQer(nn.Module):
         adv_w_final = self.si_weight(states, actions)
         adv_w_final = adv_w_final.view(-1, self.n_agents)
 
-        if self.args.is_minus_one:
+        if self.args.subtract_one_from_advantage_weights:
             adv_tot = th.sum(adv_q * (adv_w_final - 1.), dim=1)
         else:
             adv_tot = th.sum(adv_q * adv_w_final, dim=1)
@@ -72,11 +72,11 @@ class DMAQer(nn.Module):
         v = self.V(states)
         v = v.view(-1, self.n_agents)
 
-        if self.args.weighted_head:
+        if self.args.use_mixer_state_weights:
             agent_qs = w_final * agent_qs + v
         if not is_v:
             max_q_i = max_q_i.view(-1, self.n_agents)
-            if self.args.weighted_head:
+            if self.args.use_mixer_state_weights:
                 max_q_i = w_final * max_q_i + v
 
         y = self.calc(agent_qs, states, actions=actions, max_q_i=max_q_i, is_v=is_v)

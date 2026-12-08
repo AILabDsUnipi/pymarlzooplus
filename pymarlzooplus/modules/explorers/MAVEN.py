@@ -16,7 +16,7 @@ class Policy(nn.Module):
         super(Policy, self).__init__()
         self.args = args
         self.affine1 = nn.Linear(args.state_shape, 128)
-        self.affine2 = nn.Linear(128, args.noise_dim)
+        self.affine2 = nn.Linear(128, args.num_latent_skills)
 
     def forward(self, x):
         x = x.view(-1, self.args.state_shape)
@@ -36,9 +36,9 @@ class EZExplorer:
         self.optimizer = optim.Adam(self.policy.parameters(), lr=self.lr)
 
         # Scaling factor for entropy, it would roughly be similar to MI scaling
-        self.entropy_scaling = args.entropy_scaling
+        self.entropy_scaling = args.bandit_entropy_coef
 
-        self.buffer = deque(maxlen=self.args.bandit_buffer)
+        self.buffer = deque(maxlen=self.args.bandit_buffer_size)
         self.logger = logger
 
     def sample(self, state):
@@ -52,8 +52,8 @@ class EZExplorer:
         for s, a, r in zip(states, actions, returns):
             self.buffer.append((s, a, torch.tensor(r, dtype=torch.float)))
 
-        for _ in range(self.args.bandit_iters):
-            idxs = np.random.randint(0, len(self.buffer), size=self.args.bandit_batch)
+        for _ in range(self.args.bandit_update_epochs):
+            idxs = np.random.randint(0, len(self.buffer), size=self.args.bandit_batch_size)
             batch_elems = [self.buffer[i] for i in idxs]
             states_ = torch.stack([x[0] for x in batch_elems]).to(states.device)
             actions_ = torch.stack([x[1] for x in batch_elems]).to(states.device)

@@ -24,7 +24,7 @@ class ICESLearner:
 
         self.last_target_update_episode = 0
         self.n_agents = args.n_agents
-        self.step_penalty = args.step_penalty
+        self.step_penalty = args.extrinsic_step_penalty
 
         # Mixer
         self.mixer = QMixer(args)
@@ -45,12 +45,12 @@ class ICESLearner:
         )
         self.int_optimiser = Adam(
             params=self.int_params,
-            lr=args.int_lr,
+            lr=args.intrinsic_actor_lr,
             weight_decay=args.weight_decay,
         )
         self.int_c_optimiser = Adam(
             params=self.int_critic.parameters(),
-            lr=args.int_c_lr,
+            lr=args.intrinsic_critic_lr,
             weight_decay=args.weight_decay,
         )
 
@@ -200,7 +200,7 @@ class ICESLearner:
             -1.0
             * (
                 weight_episodes(masked_adv * int_mac_out_pi, per_weights).sum()
-                + self.args.int_ent_coef * weight_episodes(mask_entropy, per_weights).sum()
+                + self.args.intrinsic_entropy_coef * weight_episodes(mask_entropy, per_weights).sum()
             )
             / mask.sum()
         )
@@ -224,7 +224,7 @@ class ICESLearner:
 
         if (
             episode_num - self.last_target_update_episode
-        ) / self.args.target_update_interval >= 1.0:
+        ) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
 

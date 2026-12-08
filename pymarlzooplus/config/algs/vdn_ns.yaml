@@ -1,40 +1,44 @@
-# --- QMIX specific parameters ---
+# VDN (non-shared) algorithm configuration.
 
-# use epsilon greedy action selector
-action_selector: "epsilon_greedy"
-action_selector_strategy: "basic_selector_strategy"
-epsilon_start: 1.0
-epsilon_finish: 0.05
-epsilon_anneal_time: 50000
-evaluation_epsilon: 0.0
+# --- Algorithm and components ---
+name: "vdn_ns"          # Algorithm identifier used for dispatch, logging, and result directories
+runner: "episode"       # Episode collection backend (single environment or parallel environments)
+mac: "non_shared_mac"   # Multi-agent controller registered in controllers/REGISTRY
+agent: "rnn_ns"         # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "q"  # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "q_learner"    # Training implementation registered in learners/REGISTRY
 
-runner: "episode"
+# --- Episode collection and replay ---
+buffer_size: 5000  # Replay capacity in episodes
 
-buffer_size: 5000
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
-# update the target network every {} episodes
-target_update_interval_or_tau: 200
+# --- Action selection and exploration ---
+action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Initial probability of selecting a random available action
+epsilon_finish: 0.05                                 # Final probability of selecting a random available action
+epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
+evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
 
-obs_agent_id: False
-obs_last_action: False
-obs_individual_obs: False
+# --- Observations ---
+obs_agent_id: False        # Append a one-hot agent identifier to network inputs
+obs_last_action: False     # Append the previous action as a one-hot input
+obs_individual_obs: False  # Unused by this value-based learner; retained for critic-based configurations
 
+# --- Policy and critic networks ---
+hidden_dim: 64  # Hidden width of policy and critic networks using this setting
+use_rnn: False  # Use recurrent policy state rather than a feed-forward hidden layer
 
-# use the Q_Learner to train
-mac: "non_shared_mac"
-agent: "rnn_ns"
-standardise_returns: False
-standardise_rewards: True
-use_rnn: False
-hidden_dim: 64 # Hidden width of the policy/critic networks
-agent_output_type: "q"
-learner: "q_learner"
-double_q: True
-mixer: "vdn"
+# --- Returns, normalization, and target networks ---
+double_q: True                      # Select target actions with the online network and evaluate them with the target network
+standardise_returns: False          # Normalize return/value targets using running mean and variance
+standardise_rewards: True           # Normalize sampled rewards using running mean and variance
+target_update_interval_or_tau: 200  # >1: hard-copy interval in learner updates; <=1: soft-update coefficient
 
-name: "vdn_ns"
-
+# --- Value mixing ---
+mixer: "vdn"  # Network combining per-agent action values into a joint value

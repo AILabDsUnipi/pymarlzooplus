@@ -111,11 +111,11 @@ class UPDeTAgent(nn.Module):
 
         assert self.is_image is False, "UPDeT does not support image obs for the time being!"
 
-        self.transformer = Transformer(input_shape, args.emb, args.heads, args.depth, args.emb)
-        self.q_linear = nn.Linear(args.emb, args.n_actions)
+        self.transformer = Transformer(input_shape, args.transformer_embed_dim, args.transformer_num_heads, args.transformer_num_blocks, args.transformer_embed_dim)
+        self.q_linear = nn.Linear(args.transformer_embed_dim, args.n_actions)
 
     def init_hidden(self):
-        return self.transformer.token_embedding.weight.new(1, self.args.emb).zero_()
+        return self.transformer.token_embedding.weight.new(1, self.args.transformer_embed_dim).zero_()
 
     def forward(self, inputs, hidden_state):
         outputs, _ = self.transformer.forward(inputs, hidden_state)

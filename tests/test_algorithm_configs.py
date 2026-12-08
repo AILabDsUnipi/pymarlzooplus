@@ -8,7 +8,9 @@ import pyro
 import torch
 import yaml
 
+from tests.test_ices_explorer import EXPLORERS
 from tests.test_prioritized_replay import ROOT, buffers, make_data, make_learner
+from tests.test_prioritized_replay import Logger
 
 
 def configured_args(name, **overrides):
@@ -42,6 +44,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 args = configured_args(path.stem)
                 scheme, groups, _, _ = make_data(args)
                 _, learner, _ = make_learner(args, scheme, groups)
+                if args.has_explorer and path.stem != 'ices':
+                    EXPLORERS[args.explorer](scheme, groups, args, args.episode_limit, Logger())
                 if path.stem in {'cds', 'qplex', 'emc', 'maser', 'maven', 'magic'}:
                     optimizer = learner.optimiser
                     self.assertIsInstance(optimizer, torch.optim.RMSprop)
@@ -56,7 +60,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.subTest(algorithm=name):
                 torch.manual_seed(12)
                 args = configured_args(name, optim_eps=0.00003, grad_norm_clip=0.7,
-                                       epochs=2, eps_clip=0.15)
+                                       ppo_epochs=2, ppo_clip_epsilon=0.15)
                 scheme, groups, batch, _ = make_data(args)
                 mac, learner, _ = make_learner(args, scheme, groups)
                 rollout_scheme = {key: value for key, value in scheme.items() if key != 'filled'}
@@ -78,6 +82,40 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 self.assertTrue(all(call.args[1] == 0.7 for call in clip.call_args_list))
                 self.assertTrue(any(not torch.equal(old, new) for old, new in zip(before, mac.parameters())))
                 self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
+
+    def test_maven_bandit_updates_with_descriptive_config(self):
+        torch.manual_seed(12)
+        args = configured_args('maven')
+        scheme, groups, _, _ = make_data(args)
+        explorer = EXPLORERS[args.explorer](scheme, groups, args, args.episode_limit, Logger())
+        states = torch.randn(args.batch_size, args.state_shape)
+        skills = explorer.sample(states)
+        self.assertEqual(skills.shape, (args.batch_size, args.num_latent_skills))
+        before = [p.detach().clone() for p in explorer.policy.parameters()]
+        explorer.train(states, skills, [1.0, 2.0, 3.0], t=10)
+        self.assertEqual(explorer.buffer.maxlen, args.bandit_buffer_size)
+        self.assertTrue(any(not torch.equal(old, new) for old, new in zip(before, explorer.policy.parameters())))
+        self.assertTrue(all(torch.isfinite(p).all() for p in explorer.policy.parameters()))
+
+    def test_eoi_explorer_updates_and_overrides_actions(self):
+        torch.manual_seed(12)
+        args = configured_args('eoi', eoi_batch_size=4, eoi_exploration_episode_prob=1.0,
+                               eoi_action_override_prob=1.0)
+        scheme, groups, batch, _ = make_data(args)
+        explorer = EXPLORERS[args.explorer](scheme, groups, args, args.episode_limit, Logger())
+        modules = [explorer.eoi_net, explorer.ivf]
+        before = [[p.detach().clone() for p in module.parameters()] for module in modules]
+        explorer.train(batch[:args.batch_size])
+        for old_parameters, module in zip(before, modules):
+            self.assertTrue(any(not torch.equal(old, new) for old, new in zip(old_parameters, module.parameters())))
+            self.assertTrue(all(torch.isfinite(p).all() for p in module.parameters()))
+        data = {'obs': [[batch['obs'][b, 0, a].numpy().copy() for a in range(args.n_agents)]
+                        for b in range(args.batch_size)],
+                'avail_actions': batch['avail_actions'][:args.batch_size, 0].numpy().copy()}
+        actions = torch.zeros(args.batch_size, args.n_agents, dtype=torch.long)
+        explorer.select_actions(actions, t=0, test_mode=False, data=data)
+        self.assertEqual(explorer.ivf_flag, [True] * args.batch_size)
+        self.assertTrue(((actions >= 0) & (actions < args.n_actions)).all())
 
     def test_magic_uses_canonical_optimizer_and_value_loss_options(self):
         torch.manual_seed(12)

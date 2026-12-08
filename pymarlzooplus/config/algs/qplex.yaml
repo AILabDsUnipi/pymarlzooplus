@@ -1,47 +1,52 @@
-# --- Qatten specific parameters ---
+# QPLEX algorithm configuration.
 
-# use epsilon greedy action selector
-action_selector: "epsilon_greedy"
-action_selector_strategy: "basic_selector_strategy"
-epsilon_start: 1.0
-epsilon_finish: 0.05
-epsilon_anneal_time: 200000
-evaluation_epsilon: 0.0
+# --- Algorithm and components ---
+name: "qplex"                   # Algorithm identifier used for dispatch, logging, and result directories
+runner: "episode"               # Episode collection backend (single environment or parallel environments)
+agent_output_type: "q"          # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "dmaq_qatten_learner"  # Training implementation registered in learners/REGISTRY
 
-runner: "episode"
+# --- Episode collection and replay ---
+buffer_size: 5000  # Replay capacity in episodes
 
-# Buffer
-buffer_size: 5000
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
-# update the target network every {} episodes
-target_update_interval: 200
+# --- Action selection and exploration ---
+action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Initial probability of selecting a random available action
+epsilon_finish: 0.05                                 # Final probability of selecting a random available action
+epsilon_anneal_time: 200000                          # Environment steps over which epsilon decreases linearly
+evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
 
-obs_agent_id: True
-obs_last_action: True
-obs_individual_obs: False
+# --- Observations ---
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs
+obs_last_action: True      # Append the previous action as a one-hot input
+obs_individual_obs: False  # Unused by this value-based learner; retained for critic-based configurations
 
-standardise_rewards: True
+# --- Policy and critic networks ---
+hidden_dim: 64  # Hidden width of policy and critic networks using this setting
+use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
 
-# use the Q_Learner to train
-agent_output_type: "q"
-learner: "dmaq_qatten_learner"
-optim_alpha: 0.99 # RMSProp alpha
-optim_eps: 0.00001 # RMSProp epsilon
-double_q: True
-mixer: "dmaq"
-use_rnn: True
-hidden_dim: 64 # Hidden width of the policy/critic networks
-mixing_embed_dim: 32
-hypernet_embed: 64
-adv_hypernet_layers: 3
-adv_hypernet_embed: 64
+# --- Optimization ---
+optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
+optim_eps: 0.00001  # RMSProp numerical-stability epsilon
 
-num_kernel: 10
-is_minus_one: True
-weighted_head: True
+# --- Returns, normalization, and target networks ---
+double_q: True                        # Select target actions with the online network and evaluate them with the target network
+standardise_rewards: True             # Normalize sampled rewards using running mean and variance
+target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
-name: "qplex"
+# --- Value mixing ---
+mixer: "dmaq"                              # Network combining per-agent action values into a joint value
+mixing_embed_dim: 32                       # Hidden embedding width of the value mixer
+hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
+adv_hypernet_layers: 3                     # Number of layers in advantage-weight hypernetworks
+advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks
+advantage_attention_heads: 10              # Number of state-action weighting heads for advantage mixing
+subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages
+use_mixer_state_weights: True              # Learn state-dependent weights for the mixer outputs

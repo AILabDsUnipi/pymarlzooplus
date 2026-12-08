@@ -7,7 +7,7 @@ class emcMAC(BasicMAC):
     def __init__(self, scheme, groups, args):
         super().__init__(scheme, groups, args)
 
-        self.use_individual_Q = self.args.use_individual_Q
+        self.use_individual_Q = self.args.use_individual_q_outputs
 
         assert self.is_image is False, "EMC does not support image obs for the time being!"
 

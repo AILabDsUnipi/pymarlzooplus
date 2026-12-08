@@ -142,7 +142,7 @@ def run_sequential(args, logger):
     }
     # In the case of MAVEN, we need to add the noise vector dimension to the scheme
     if args.has_explorer is True and args.explorer == 'maven':
-        scheme["noise"] = {"vshape": (args.noise_dim,)}
+        scheme["noise"] = {"vshape": (args.num_latent_skills,)}
     
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
@@ -173,7 +173,7 @@ def run_sequential(args, logger):
             args.prioritized_buffer_alpha,
             preprocess=preprocess,
             device="cpu" if args.buffer_cpu_only else args.device,
-            burn_in_period=getattr(args, "burn_in_period", None)
+            burn_in_period=getattr(args, "replay_burn_in_episodes", None)
         )
     else:
         buffer = ReplayBuffer(
@@ -279,7 +279,7 @@ def run_sequential(args, logger):
         buffer.insert_episode_batch(episode_batch)
 
         # Run training iterations
-        for _ in range(args.num_circle):
+        for _ in range(args.training_updates_per_collection):
             if buffer.can_sample(args.batch_size):
                 if args.prioritized_buffer is True:
                     sample_indices, episode_sample, importance_weights = buffer.sample(

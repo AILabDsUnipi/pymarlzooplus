@@ -265,7 +265,7 @@ class EMC_qplex_curiosity_vdn_Learner:
             intrinsic_rewards=intrinsic_rewards, ec_buffer=ec_buffer, per_weights=per_weights
         )
 
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
+        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets(ec_buffer)
             self.last_target_update_episode = episode_num
 

@@ -15,7 +15,7 @@ class StatePredBL(nn.Module):
         super().__init__()
 
         hidden_dim = args.hidden_dim
-        embedding_dim = args.embedding_dim
+        embedding_dim = args.world_action_embed_dim
         n_actions = args.n_actions
         state_dim = int(np.prod(args.state_shape))
         self.n_agents = args.n_agents
@@ -126,9 +126,9 @@ class StatePredCVAE(nn.Module):
     def __init__(self, args, baseline_net_global, baseline_net_local):
         super().__init__()
 
-        z_dim = args.z_dim
+        z_dim = args.world_latent_dim
         hidden_dim = args.hidden_dim
-        embedding_dim = args.embedding_dim
+        embedding_dim = args.world_action_embed_dim
         n_actions = args.n_actions
         n_agents = args.n_agents
         state_dim = int(np.prod(args.state_shape))
@@ -299,7 +299,7 @@ class ICESExplorer:
         self.args = args
         self.logger = logger
         self.episode_limit = episode_limit
-        self.pred_s_len = args.pred_s_len
+        self.pred_s_len = args.world_prediction_horizon
         self._param_store_state = {"params": {}, "constraints": {}}
 
         self.world_bl_global = StatePredBL(args)
@@ -318,25 +318,25 @@ class ICESExplorer:
         args = self.args
         self.world_bl_optimizer_global = torch.optim.Adam(
             self.world_model.baseline_net_global.parameters(),
-            lr=args.world_bl_lr,
+            lr=args.world_baseline_lr,
             eps=args.optim_eps,
             weight_decay=args.weight_decay,
         )
         self.world_bl_optimizer_local = torch.optim.Adam(
             self.world_model.baseline_net_local.parameters(),
-            lr=args.world_bl_lr,
+            lr=args.world_baseline_lr,
             eps=args.optim_eps,
             weight_decay=args.weight_decay,
         )
         num_steps = args.t_max // self.episode_limit * self.pred_s_len
-        lrd = args.world_gamma ** (1 / num_steps)
+        lrd = args.world_lr_decay_factor ** (1 / num_steps)
 
         self.world_optimizer_global = pyro.optim.ClippedAdam(
             {
                 "lr": args.world_lr,
                 "betas": (0.95, 0.999),
                 "lrd": lrd,
-                "clip_norm": args.world_clip_param,
+                "clip_norm": args.world_grad_clip,
             }
         )
         self.world_optimizer_local = pyro.optim.ClippedAdam(
@@ -344,7 +344,7 @@ class ICESExplorer:
                 "lr": args.world_lr,
                 "betas": (0.95, 0.999),
                 "lrd": lrd,
-                "clip_norm": args.world_clip_param,
+                "clip_norm": args.world_grad_clip,
             }
         )
 

@@ -63,7 +63,7 @@ class PPOLearner:
         old_pi_taken = th.gather(old_pi, dim=3, index=actions).squeeze(3)
         old_log_pi_taken = th.log(old_pi_taken + 1e-10)
 
-        for k in range(self.args.epochs):
+        for k in range(self.args.ppo_epochs):
 
             mac_out = []
             self.mac.init_hidden(batch.batch_size)
@@ -86,7 +86,7 @@ class PPOLearner:
 
             ratios = th.exp(log_pi_taken - old_log_pi_taken.detach())
             surr1 = ratios * advantages
-            surr2 = th.clamp(ratios, 1 - self.args.eps_clip, 1 + self.args.eps_clip) * advantages
+            surr2 = th.clamp(ratios, 1 - self.args.ppo_clip_epsilon, 1 + self.args.ppo_clip_epsilon) * advantages
 
             entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
             pg_loss = -((th.min(surr1, surr2) + self.args.entropy_coef * entropy) * mask).sum() / mask.sum()

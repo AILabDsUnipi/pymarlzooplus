@@ -73,13 +73,13 @@ class CommFormerCritic(nn.Module):
         self.n_agents = args.n_agents
         self.is_image = False  # Image input
         self.input_shape = self._get_input_shape(scheme)
-        self.n_block = args.n_block
-        self.n_embd = args.n_embd
-        self.n_head = args.n_head
-        self.warmup = args.warmup
-        self.post_stable = args.post_stable
-        self.post_ratio = args.post_ratio
-        self.dec_agent = args.dec_agent
+        self.n_block = args.transformer_num_blocks
+        self.n_embd = args.transformer_embed_dim
+        self.n_head = args.transformer_num_heads
+        self.warmup = args.communication_graph_warmup_steps
+        self.post_stable = args.freeze_communication_graph
+        self.post_ratio = args.communication_graph_freeze_fraction
+        self.dec_agent = args.use_decentralized_actor
         self.encoder = Encoder(self.input_shape, self.n_block, self.n_embd, self.n_head, self.n_agents)
         self.edges = nn.Parameter(torch.ones(self.n_agents, self.n_agents), requires_grad=True)
         self.edges_embed = nn.Embedding(2, self.n_embd)

@@ -168,8 +168,8 @@ class Explorer(object):
 
     def __init__(self, scheme, groups, args, episode_limit, logger):
 
-        self.episode_ratio = args.episode_ratio
-        self.explore_ratio = args.explore_ratio
+        self.episode_ratio = args.eoi_exploration_episode_prob
+        self.explore_ratio = args.eoi_action_override_prob
         self.n_agents = groups["agents"]
         self.device = args.device
 
@@ -197,11 +197,11 @@ class Explorer(object):
             self.n_agents,
             scheme["obs"]["vshape"],
             args.ivf_gamma,
-            args.ivf_tau,
+            args.ivf_target_update_coef,
             args.ivf_lr,
-            args.ivf_alpha_intrinsic_r,
+            args.ivf_intrinsic_reward_coef,
             args.eoi_lr,
-            args.eoi_b2_reg,
+            args.eoi_entropy_coef,
             self.device
         )
 

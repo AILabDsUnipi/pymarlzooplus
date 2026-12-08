@@ -13,7 +13,7 @@ class MATMAC(BasicMAC):
         self.n_agents = args.n_agents
         self.input_shape = self.agent.input_shape
         self.n_actions = args.n_actions
-        self.n_embd = args.n_embd
+        self.n_embd = args.transformer_embed_dim
         self.use_rnn = args.use_rnn
 
         assert self.agent_output_type == "pi_logits", f"'self.agent_output_type': {self.agent_output_type}"

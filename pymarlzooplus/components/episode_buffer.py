@@ -250,7 +250,7 @@ class ReplayBuffer(EpisodeBatch):
             preprocess=preprocess,
             device=device
         )
-        self.burn_in_period = getattr(args, "burn_in_period", None)
+        self.burn_in_period = getattr(args, "replay_burn_in_episodes", None)
         self.buffer_size = buffer_size  # same as self.batch_size but more explicit
         self.buffer_index = 0
         self.episodes_in_buffer = 0

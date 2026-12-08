@@ -1,41 +1,49 @@
-# --- MASER specific parameters ---
+# MASER algorithm configuration.
 
-# use epsilon greedy action selector
-action_selector: "epsilon_greedy"
-action_selector_strategy: "maser_selector_strategy"
-epsilon_start: 1.0
-epsilon_finish: 0.05
-epsilon_anneal_time: 50000
-evaluation_epsilon: 0.0
+# --- Algorithm and components ---
+name: "maser"               # Algorithm identifier used for dispatch, logging, and result directories
+runner: "episode"           # Episode collection backend (single environment or parallel environments)
+agent_output_type: "q"      # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "maser_q_learner"  # Training implementation registered in learners/REGISTRY
 
-runner: "episode"
-batch_size_run: 1
+# --- Episode collection and replay ---
+batch_size_run: 1  # Number of environments collecting episodes concurrently
+buffer_size: 5000  # Replay capacity in episodes
 
-# Buffer
-buffer_size: 5000
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
-# update the target network every {} episodes
-target_update_interval: 200
+# --- Action selection and exploration ---
+action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector_strategy: "maser_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Initial probability of selecting a random available action
+epsilon_finish: 0.05                                 # Final probability of selecting a random available action
+epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
+evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
 
-# use the Q_Learner to train
-agent_output_type: "q"
-learner: "maser_q_learner"
-optim_alpha: 0.99 # RMSProp alpha
-optim_eps: 0.00001 # RMSProp epsilon
-mixer: "qmix"
-use_rnn: True
-hidden_dim: 64 # Hidden width of the policy/critic networks
-distance_embed_dim: 128
-mixing_embed_dim: 32
-lam: 0.03
-alpha: 0.5
-ind: 0.8
-mix: 0.2
-expl: 0.3
-dis: 0.7
+# --- Policy and critic networks ---
+hidden_dim: 64  # Hidden width of policy and critic networks using this setting
+use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
 
-name: "maser"
+# --- Optimization ---
+optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
+optim_eps: 0.00001  # RMSProp numerical-stability epsilon
+
+# --- Returns, normalization, and target networks ---
+target_update_interval_episodes: 200  # Episodes between hard target-network copies
+
+# --- Value mixing ---
+mixer: "qmix"         # Network combining per-agent action values into a joint value
+mixing_embed_dim: 32  # Hidden embedding width of the value mixer
+
+# --- MASER subgoals and auxiliary losses ---
+distance_embed_dim: 128                 # Hidden width of the MASER observation-distance network
+maser_intrinsic_reward_coef: 0.03       # Coefficient of distance-based intrinsic rewards in team and individual targets
+maser_individual_td_loss_coef: 0.8      # Individual TD-loss weight inside the auxiliary term scaled by 0.001
+maser_auxiliary_loss_coef: 0.2          # Exploration/distance loss weight inside the auxiliary term scaled by 0.001
+maser_exploration_loss_coef: 0.3        # Weight of the exploration-distillation term in the auxiliary loss
+maser_distance_loss_coef: 0.7           # Weight of the learned-distance regression term in the auxiliary loss
+maser_subgoal_individual_q_weight: 0.5  # Individual-Q weight when selecting subgoals; 1-weight uses mean joint Q

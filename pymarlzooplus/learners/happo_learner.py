@@ -159,7 +159,7 @@ class HAPPO:
         self.gamma = args.gamma
         self.gae_lambda = args.gae_lambda
         self.data_chunk_length = args.data_chunk_length
-        self.num_mini_batch = args.num_mini_batch
+        self.num_mini_batch = args.ppo_num_minibatches
         self.value_loss_coef = args.value_loss_coef
 
     def compute_returns(self, batch):
@@ -281,7 +281,7 @@ class HAPPO:
         actor_train_stats = None
         critic_train_stats = None
 
-        for _ in range(self.args.epochs):
+        for _ in range(self.args.ppo_epochs):
 
             batch_size = batch["batch_size"] * (batch["max_seq_length"]-1)
             data_chunks = batch_size // self.data_chunk_length
@@ -335,7 +335,7 @@ class HAPPO:
         log_pi_taken, entropy, pi = self.evaluate_actions(batch, during_training=True)
         ratios = th.prod(th.exp(log_pi_taken - old_log_pi_taken.detach()), dim=-1, keepdim=True)
         surr1 = ratios * adv_targ
-        surr2 = th.clamp(ratios, 1 - self.args.eps_clip, 1 + self.args.eps_clip) * adv_targ
+        surr2 = th.clamp(ratios, 1 - self.args.ppo_clip_epsilon, 1 + self.args.ppo_clip_epsilon) * adv_targ
         pg_loss = -(
                 th.sum(
                     factor.detach() * th.min(surr1, surr2),
@@ -387,7 +387,7 @@ class HAPPO:
         )
         values = critic_returns[0]
         value_pred_clipped = old_values + \
-                             (values - old_values).clamp(-self.args.eps_clip, self.args.eps_clip)
+                             (values - old_values).clamp(-self.args.ppo_clip_epsilon, self.args.ppo_clip_epsilon)
         error_clipped = self.value_normalizer(returns) - value_pred_clipped
         error_original = self.value_normalizer(returns) - values
 

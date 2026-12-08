@@ -13,7 +13,7 @@ class MavenMixer(nn.Module):
         self.args = args
         self.n_agents = args.n_agents
 
-        self.state_dim = int(np.prod(args.state_shape)) + args.noise_dim
+        self.state_dim = int(np.prod(args.state_shape)) + args.num_latent_skills
         self.embed_dim = args.mixing_embed_dim
 
         self.hyper_w_1 = nn.Linear(self.state_dim, self.embed_dim * self.n_agents)

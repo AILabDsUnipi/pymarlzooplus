@@ -1,37 +1,48 @@
-# --- IPPO NS specific parameters ---
+# IPPO (non-shared) algorithm configuration.
 
-action_selector: "soft_policies"
-mask_before_softmax: True
+# --- Algorithm and components ---
+name: "ippo_ns"                 # Algorithm identifier used for dispatch, logging, and result directories
+runner: "parallel"              # Episode collection backend (single environment or parallel environments)
+mac: "non_shared_mac"           # Multi-agent controller registered in controllers/REGISTRY
+agent: "rnn_ns"                 # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "pi_logits"  # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "ppo_learner"          # Training implementation registered in learners/REGISTRY
+critic_type: "ac_critic_ns"     # Critic network registered in modules/critics/REGISTRY
 
-runner: "parallel"
+# --- Episode collection and replay ---
+batch_size_run: 10  # Number of environments collecting episodes concurrently
+buffer_size: 10     # Replay capacity in episodes
+batch_size: 10      # Number of episodes sampled for each learner update
 
-buffer_size: 10
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
-batch_size_run: 10
-batch_size: 10
+# --- Prioritized replay ---
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
 
-# update the target network every {} training steps
-target_update_interval_or_tau: 200
+# --- Action selection and exploration ---
+action_selector: "soft_policies"  # Rule for converting policy outputs into environment actions
 
-lr: 0.0003
+# --- Observations ---
+obs_agent_id: False        # Append a one-hot agent identifier to network inputs
+obs_last_action: False     # Append the previous action as a one-hot input
+obs_individual_obs: False  # Append each agent's local observation to critic inputs
+mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities
 
-obs_agent_id: False
-obs_last_action: False
-obs_individual_obs: False
+# --- Policy and critic networks ---
+hidden_dim: 64  # Hidden width of policy and critic networks using this setting
+use_rnn: False  # Use recurrent policy state rather than a feed-forward hidden layer
 
-mac: "non_shared_mac"
-agent: "rnn_ns"
-agent_output_type: "pi_logits"
-learner: "ppo_learner"
-entropy_coef: 0.01
-standardise_returns: False
-standardise_rewards: True
-use_rnn: False
-hidden_dim: 64 # Hidden width of the policy/critic networks
-epochs: 4
-eps_clip: 0.2
-q_nstep: 5 # 1 corresponds to normal r + gammaV
-add_value_last_step: True # Bootstrap the final step of an n-step return
-critic_type: "ac_critic_ns"
-name: "ippo_ns"
+# --- Optimization ---
+lr: 0.0003  # Learning rate for the main policy/learner optimizer
 
+# --- Returns, normalization, and target networks ---
+q_nstep: 5                          # Number of reward steps in bootstrapped return targets
+add_value_last_step: True           # Bootstrap from the last available value when an n-step target reaches the batch end
+standardise_returns: False          # Normalize return/value targets using running mean and variance
+standardise_rewards: True           # Normalize sampled rewards using running mean and variance
+target_update_interval_or_tau: 200  # >1: hard-copy interval in critic updates; <=1: soft-update coefficient
+
+# --- Policy and value losses ---
+entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration
+
+# --- PPO updates ---
+ppo_epochs: 4          # Number of PPO optimization passes over each sampled episode batch
+ppo_clip_epsilon: 0.2  # PPO policy-ratio clipping epsilon

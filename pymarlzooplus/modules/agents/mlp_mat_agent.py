@@ -16,7 +16,7 @@ class MLPMATAgent(nn.Module):
 
         self.n_agent = args.n_agents
         self.input_shape = input_shape
-        self.decoder = Decoder(input_shape, args.n_actions, args.n_embd)
+        self.decoder = Decoder(input_shape, args.n_actions, args.transformer_embed_dim)
         self.critic = None
         self.device = None
 

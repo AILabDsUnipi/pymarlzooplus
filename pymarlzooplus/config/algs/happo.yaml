@@ -1,47 +1,59 @@
-# --- HAPPO specific parameters ---
+# HAPPO algorithm configuration.
 
-action_selector: "soft_policies"
-mask_before_softmax: True
+# --- Algorithm and components ---
+name: "happo"                   # Algorithm identifier used for dispatch, logging, and result directories
+runner: "parallel"              # Episode collection backend (single environment or parallel environments)
+mac: "happo_mac"                # Multi-agent controller registered in controllers/REGISTRY
+agent: "rnn_happo"              # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "pi_logits"  # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "happo_learner"        # Training implementation registered in learners/REGISTRY
+critic_type: "happo_critic"     # Critic network registered in modules/critics/REGISTRY
 
-runner: "parallel"
+# --- Episode collection and replay ---
+batch_size_run: 10                                                                 # Number of environments collecting episodes concurrently
+buffer_size: 10                                                                    # Replay capacity in episodes
+batch_size: 10                                                                     # Number of episodes sampled for each learner update
+extra_in_buffer: ["log_probs", "values", "hidden_states", "hidden_states_critic"]  # Additional rollout fields stored with each episode
 
-buffer_size: 10
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
-batch_size_run: 10
-batch_size: 10
+# --- Prioritized replay ---
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
 
-lr: 0.0005
+# --- Action selection and exploration ---
+action_selector: "soft_policies"  # Rule for converting policy outputs into environment actions
 
-obs_agent_id: False # This is meaningless since each agent has its own actor network
-obs_last_action: False
-obs_individual_obs: False
+# --- Observations ---
+obs_agent_id: False        # Append a one-hot agent identifier to network inputs
+obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration
+obs_individual_obs: False  # Append each agent's local observation to critic inputs
+mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities
 
-mac: "happo_mac"
-agent: "rnn_happo"
-agent_output_type: "pi_logits"
-learner: "happo_learner"
-standardise_returns: False # Must remain False for HAPPO
-standardise_rewards: False # Must remain False for HAPPO
-use_rnn: True
-hidden_dim: 64 # Hidden width of the policy/critic networks
-use_orthogonal_init_rnn: True
-use_feature_normalization: True
-use_rnn_critic: True
-use_orthogonal_init_rnn_critic: True
-use_feature_normalization_critic: True
-use_huber_loss: True
-gamma: 0.99
-gae_lambda: 0.95
-critic_type: "happo_critic"
-epochs: 5
-num_mini_batch: 1
-eps_clip: 0.2
-name: "happo"
-huber_delta: 10.0
-entropy_coef: 0.01
-grad_norm_clip: 10
-value_loss_coef: 1
-data_chunk_length: 10
+# --- Policy and critic networks ---
+hidden_dim: 64                          # Hidden width of policy and critic networks using this setting
+use_rnn: True                           # Use recurrent policy state rather than a feed-forward hidden layer
+use_rnn_critic: True                    # Use recurrent state in the HAPPO critic; must match use_rnn
+use_orthogonal_init_rnn: True           # Orthogonally initialize HAPPO policy linear/recurrent layers
+use_orthogonal_init_rnn_critic: True    # Orthogonally initialize HAPPO critic linear/recurrent layers
+use_feature_normalization: True         # Apply layer normalization to HAPPO policy inputs
+use_feature_normalization_critic: True  # Apply layer normalization to HAPPO critic inputs
 
-extra_in_buffer: ["log_probs", "values", "hidden_states", "hidden_states_critic"]
+# --- Optimization ---
+lr: 0.0005          # Learning rate for the main policy/learner optimizer
+grad_norm_clip: 10  # Maximum gradient L2 norm when gradient clipping is enabled
 
+# --- Returns, normalization, and target networks ---
+gamma: 0.99                 # Discount factor for future rewards
+gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
+standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled
+standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled
+
+# --- Policy and value losses ---
+entropy_coef: 0.01    # Entropy bonus coefficient encouraging policy exploration
+value_loss_coef: 1    # Coefficient multiplying the value-function regression loss
+use_huber_loss: True  # Use Huber loss instead of squared error for value regression
+huber_delta: 10.0     # Error threshold where Huber loss changes from quadratic to linear
+
+# --- PPO updates ---
+ppo_epochs: 5           # Number of PPO optimization passes over each sampled episode batch
+ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
+ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
+data_chunk_length: 10   # Timesteps per recurrent HAPPO training chunk
