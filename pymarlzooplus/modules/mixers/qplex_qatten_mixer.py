@@ -3,13 +3,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 import pickle as pkl
-from .qplex_mixer import DMAQ_SI_Weight
+from .qplex_mixer import qplexAdvantageWeights
 
 
 # Attention weights for the Qatten mixing variant.
-class Qatten_Weight(nn.Module):
+class qplexAttentionWeights(nn.Module):
     def __init__(self, args):
-        super(Qatten_Weight, self).__init__()
+        super(qplexAttentionWeights, self).__init__()
 
         self.name = 'qatten_weight'
         self.args = args
@@ -109,9 +109,9 @@ class Qatten_Weight(nn.Module):
 
 
 # Alternative advantage weights when advantage attention is disabled.
-class DMAQ_Simple_Weight(nn.Module):
+class qplexSimpleAdvantageWeights(nn.Module):
     def __init__(self, args):
-        super(DMAQ_Simple_Weight, self).__init__()
+        super(qplexSimpleAdvantageWeights, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents
@@ -143,9 +143,9 @@ class DMAQ_Simple_Weight(nn.Module):
         return weights
 
 
-class DMAQ_QattenMixer(nn.Module):
+class qplexQattenMixer(nn.Module):
     def __init__(self, args):
-        super(DMAQ_QattenMixer, self).__init__()
+        super(qplexQattenMixer, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents
@@ -154,8 +154,8 @@ class DMAQ_QattenMixer(nn.Module):
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim + 1
 
-        self.attention_weight = Qatten_Weight(args)
-        self.si_weight = DMAQ_SI_Weight(args) if self.args.use_advantage_attention else DMAQ_Simple_Weight(args)
+        self.attention_weight = qplexAttentionWeights(args)
+        self.si_weight = qplexAdvantageWeights(args) if self.args.use_advantage_attention else qplexSimpleAdvantageWeights(args)
 
     def calc_v(self, agent_qs):
         agent_qs = agent_qs.view(-1, self.n_agents)

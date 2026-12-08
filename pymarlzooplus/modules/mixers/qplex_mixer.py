@@ -5,9 +5,9 @@ import torch.nn.functional as F
 
 
 # Advantage-weight network shared by both QPLEX mixer variants.
-class DMAQ_SI_Weight(nn.Module):
+class qplexAdvantageWeights(nn.Module):
     def __init__(self, args):
-        super(DMAQ_SI_Weight, self).__init__()
+        super(qplexAdvantageWeights, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents
@@ -81,9 +81,9 @@ class DMAQ_SI_Weight(nn.Module):
         return head_attend
 
 
-class DMAQer(nn.Module):
+class qplexMixer(nn.Module):
     def __init__(self, args):
-        super(DMAQer, self).__init__()
+        super(qplexMixer, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents
@@ -105,7 +105,7 @@ class DMAQer(nn.Module):
                                nn.ReLU(),
                                nn.Linear(hypernet_embed, self.n_agents))
 
-        self.si_weight = DMAQ_SI_Weight(args)
+        self.si_weight = qplexAdvantageWeights(args)
 
     def calc_v(self, agent_qs):
         agent_qs = agent_qs.view(-1, self.n_agents)
