@@ -66,7 +66,7 @@ class commformerAgent(nn.Module):
 
     def model_parameters(self):
         """Return model parameters for the policy/value optimizer."""
-        return list(self.parameters())
+        return [parameter for name, parameter in self.named_parameters() if name != "critic.edges"]
 
     def discrete_autoregreesive_act(
         self,
@@ -139,7 +139,9 @@ class commformerAgent(nn.Module):
         collection.
         """
         batch_size = np.shape(obs)[0]
-        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t)
+        v_loc, obs_rep, relations, relations_embed = self.critic(
+            ep_batch, t, deterministic=deterministic
+        )
 
         output_action, output_action_log = self.discrete_autoregreesive_act(
             obs_rep, obs, relations_embed, relations, batch_size, available_actions, deterministic
@@ -147,10 +149,10 @@ class commformerAgent(nn.Module):
 
         return output_action, output_action_log, v_loc
 
-    def get_values(self, obs):
-        """Return the attached critic's value estimates for the supplied observations."""
-        v_tot = self.critic(obs)
-        return v_tot
+    def get_values(self, ep_batch, t=None):
+        """Extract value estimates from the critic's tuple using its deterministic graph."""
+        values, _, _, _ = self.critic(ep_batch, t, deterministic=True)
+        return values
 
     def evaluate_actions(
         self, ep_batch, t, agent_inputs, actions, available_actions, steps=0, total_step=0

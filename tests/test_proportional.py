@@ -10,6 +10,10 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
+# Import native dependencies before patching sys.modules. Restoring that mapping must
+# not unload torch and force later test modules to initialize its extensions twice.
+import torch  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[1]
 packages = {}
 for name in ["pymarlzooplus", "pymarlzooplus.components"]:

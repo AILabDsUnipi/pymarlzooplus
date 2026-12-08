@@ -1,6 +1,7 @@
 """EMC value learning combining curiosity rewards, QPLEX mixing, and episodic-memory targets."""
 
 import copy
+from pathlib import Path
 
 import torch as th
 from torch.optim import RMSprop
@@ -364,6 +365,10 @@ class emcLearner:
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        # Curiosity has its own policy, predictor and optimizers, separate from EMC's mixer.
+        curiosity_path = Path(path) / "curiosity"
+        curiosity_path.mkdir(parents=True, exist_ok=True)
+        self.vdn_learner.save_models(str(curiosity_path))
 
     def load_models(self, path):
         """Restore the learner's saved model and optimizer states from the checkpoint directory."""
@@ -380,3 +385,7 @@ class emcLearner:
         self.optimiser.load_state_dict(
             th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
         )
+        curiosity_path = Path(path) / "curiosity"
+        # Older checkpoints contain only the primary EMC learner.
+        if curiosity_path.is_dir():
+            self.vdn_learner.load_models(str(curiosity_path))

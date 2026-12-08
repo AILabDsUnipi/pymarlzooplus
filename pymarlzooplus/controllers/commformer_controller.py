@@ -72,20 +72,15 @@ class commformerController(basicController):
         )
         return values, actions, action_log_probs
 
-    def get_values(self, obs, available_actions=None):
-        """Return critic estimates flattened to [batch * agents, 1] for the supplied observations."""
-        obs = obs.reshape(-1, self.n_agents, self.input_shape)
-        if available_actions is not None:
-            available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)
-        values = self.agent.get_values(obs)
-        values = values.view(-1, 1)
-        return values
+    def get_values(self, ep_batch, t=None):
+        """Return flattened batch/time/agent values using the deterministic communication graph."""
+        return self.agent.get_values(ep_batch, t).reshape(-1, 1)
 
     def evaluate_actions(self, ep_batch, t, steps=0, total_step=0):
         """Evaluate stored actions, flatten both agent outputs, and average their entropy.
 
-        The current agent returns (action_log_probs, values, entropy). This controller preserves
-        that positional order despite the local variable names.
+        Reorder the agent's (action_log_probs, values, entropy) result to the learner's
+        (values, action_log_probs, entropy) contract.
         """
         agent_inputs = self._build_inputs(ep_batch, t)
         actions = ep_batch["actions"][:, t]
@@ -94,7 +89,7 @@ class commformerController(basicController):
         actions = actions.reshape(-1, self.n_agents, 1)
         if available_actions is not None:
             available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)
-        values, action_log_probs, entropy = self.agent.evaluate_actions(
+        action_log_probs, values, entropy = self.agent.evaluate_actions(
             ep_batch, t, agent_inputs, actions, available_actions, steps, total_step
         )
         action_log_probs = action_log_probs.view(-1, 1)

@@ -100,12 +100,9 @@ class matMlpAgent(nn.Module):
 
         return output_action, output_action_log
 
-    def get_values(self, obs):
-        """Return the attached critic's value estimates for the supplied observations."""
-
-        v_tot = self.critic(obs)
-
-        return v_tot
+    def get_values(self, ep_batch, t=None):
+        """Return centralized values from the same episode inputs used during policy evaluation."""
+        return self.critic(ep_batch, t)
 
     def evaluate_actions(self, ep_batch, t, agent_inputs, actions, available_actions):
         """Return (action_log_probs, values, entropy) for stored actions under the current

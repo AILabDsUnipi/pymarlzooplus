@@ -1,6 +1,7 @@
 """EMC auxiliary curiosity learner using predictive errors and value-decomposition updates."""
 
 import copy
+from pathlib import Path
 
 import numpy as np
 import torch as th
@@ -312,6 +313,7 @@ class vdnLearner:
     def save_models(self, path):
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
+        (Path(path) / "predict_mac").mkdir(parents=True, exist_ok=True)
         self.predict_mac.save_models("{}/predict_mac".format(path))
 
         if self.mixer is not None:

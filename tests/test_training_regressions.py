@@ -1,0 +1,296 @@
+"""Regression checks for policy/value contracts, episode boundaries, and recurrent batching."""
+
+import copy
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from tests.test_algorithm_configs import configured_args
+from tests.test_prioritized_replay import buffers, config, make_data, make_learner
+
+
+def rollout(name, count=2, **overrides):
+    """Construct real components and a small rollout with the extra on-policy statistics."""
+    options = dict(ppo_epochs=1, use_popart=False, transformer_embed_dim=8, hidden_dim=8)
+    options.update(overrides)
+    args = configured_args(name, **options)
+    scheme, groups, data, _ = make_data(args, count=count)
+    mac, learner, _ = make_learner(args, scheme, groups)
+    scheme = {key: value for key, value in scheme.items() if key != "filled"}
+    scheme.update(
+        values={"vshape": (1,), "group": "agents"}, log_probs={"vshape": (1,), "group": "agents"}
+    )
+    if name == "happo":
+        for key in ("hidden_states", "hidden_states_critic"):
+            scheme[key] = {"vshape": (args.hidden_dim,), "group": "agents"}
+    batch = buffers.EpisodeBatch(scheme, groups, count, data.max_seq_length)
+    for key in data.scheme:
+        batch[key].copy_(data[key])
+    batch["terminated"].zero_()
+    batch["terminated"][:, -2] = 1
+    batch["filled"].fill_(1)
+    return args, mac, learner, batch
+
+
+class TestTrainingRegressions(unittest.TestCase):
+    """Exercise real learning paths with deliberately distinct values and episode lengths."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Keep the small CPU updates deterministic and inexpensive."""
+        torch.set_num_threads(1)
+
+    def setUp(self):
+        """Reset random state before constructing each set of networks."""
+        torch.manual_seed(19)
+
+    def test_commformer_preserves_agent_output_meaning(self):
+        """Controller outputs must contain critic values and policy log probabilities in order."""
+        _, mac, _, batch = rollout("commformer")
+        inputs = mac._build_inputs(batch, 0).reshape(batch.batch_size, mac.n_agents, -1)
+        expected_log, expected_value, expected_entropy = mac.agent.evaluate_actions(
+            batch, 0, inputs, batch["actions"][:, 0], batch["avail_actions"][:, 0], steps=10
+        )
+        value, log_prob, entropy = mac.evaluate_actions(batch, 0, steps=10)
+        torch.testing.assert_close(value, expected_value.reshape(-1, 1))
+        torch.testing.assert_close(log_prob, expected_log.reshape(-1, 1))
+        torch.testing.assert_close(entropy, expected_entropy.mean())
+
+    def test_huber_penalizes_both_error_signs(self):
+        """Large negative errors must receive the same loss and opposite gradient as positives."""
+        for name in ("mat_dec", "commformer", "happo"):
+            with self.subTest(algorithm=name):
+                _, _, learner, _ = rollout(name)
+                learner = learner.learners[0] if name == "happo" else learner
+                errors = torch.tensor([-20.0, -2.0, 0.0, 2.0, 20.0], requires_grad=True)
+                actual = (
+                    learner.huber_loss(errors)
+                    if name == "happo"
+                    else learner.huber_loss(errors, 10.0)
+                )
+                expected = F.huber_loss(
+                    errors, torch.zeros_like(errors), delta=10.0, reduction="none"
+                )
+                torch.testing.assert_close(actual, expected)
+                actual.sum().backward()
+                self.assertEqual(errors.grad[0].item(), -10.0)
+                self.assertEqual(errors.grad[-1].item(), 10.0)
+
+    def test_transformer_value_queries_use_the_critic_batch_contract(self):
+        """Value-only queries support a full episode or one timestep and return only values."""
+        for name in ("mat_dec", "commformer"):
+            for step in (None, 0):
+                with self.subTest(algorithm=name, timestep=step):
+                    args, mac, _, batch = rollout(name)
+                    if name == "commformer":
+                        expected = mac.agent.critic(batch, step, deterministic=True)[0]
+                    else:
+                        expected = mac.agent.critic(batch, step)
+                    values = mac.get_values(batch, step)
+                    time_steps = batch.max_seq_length if step is None else 1
+                    self.assertEqual(
+                        values.shape, (batch.batch_size * time_steps * args.n_agents, 1)
+                    )
+                    torch.testing.assert_close(values, expected.reshape(-1, 1))
+
+    def test_gae_stops_at_terminal_but_bootstraps_time_limits(self):
+        """A true terminal yields reward only; a truncation includes exactly its final value."""
+        for name in ("mat_dec", "commformer", "happo"):
+            with self.subTest(algorithm=name):
+                _, _, learner, batch = rollout(name, gamma=0.9, gae_lambda=0.95)
+                unit = learner.learners[0] if name == "happo" else learner
+                if name == "happo":
+                    unit.value_normalizer = SimpleNamespace(denormalize=lambda values: values)
+                batch["filled"].zero_()
+                batch["filled"][:, :2] = 1  # one transition and its bootstrap state
+                batch["terminated"].zero_()
+                batch["terminated"][0, 0] = 1
+                batch["reward"].fill_(1000)  # invalid rewards must not leak backward
+                batch["reward"][:, 0] = 2
+                batch["values"].fill_(500)
+                batch["values"][:, 0] = 3
+                batch["values"][:, 1] = 7
+                returns = unit.compute_returns(batch)
+                torch.testing.assert_close(returns[0, 0], torch.full_like(returns[0, 0], 2))
+                torch.testing.assert_close(returns[1, 0], torch.full_like(returns[1, 0], 8.3))
+
+    def test_disabling_gradient_clipping_still_updates(self):
+        """Both transformer learners support the advertised unclipped-gradient option."""
+        for name in ("mat_dec", "commformer"):
+            with self.subTest(algorithm=name):
+                _, mac, learner, batch = rollout(name, use_grad_norm_clip=False)
+                before = [p.detach().clone() for p in mac.parameters()]
+                learner.train(batch, 10, 0)
+                self.assertTrue(np.isfinite(learner.logger.stats["grad_norm"]))
+                self.assertTrue(
+                    any(not torch.equal(p, q) for p, q in zip(before, mac.parameters()))
+                )
+
+    def test_transformer_minibatches_exclude_padding_and_keep_remainder(self):
+        """Every valid transition is visited once, even with uneven or oversized minibatch counts."""
+        for name in ("mat_dec", "commformer"):
+            for num_batches in (3, 10):
+                with self.subTest(algorithm=name, minibatches=num_batches):
+                    _, _, learner, batch = rollout(name, ppo_num_minibatches=num_batches)
+                    batch["filled"][0, 2:] = 0
+                    batch["terminated"][0].zero_()
+                    batch["terminated"][0, 0] = 1
+                    for b in range(2):
+                        for t in range(5):
+                            batch["state"][b, t, 0] = 10 * b + t
+                    observed = []
+
+                    def collect(sample, stats, *args, **kwargs):
+                        """Record actual sampled transitions without replacing batch preparation."""
+                        self.assertGreater(sample["batch_size"], 0)
+                        self.assertTrue(sample["mask"].bool().all())
+                        observed.extend(sample["state"][:, 0, 0].tolist())
+                        return {"value_loss": [0.0]}
+
+                    with mock.patch.object(learner, "ppo_update", side_effect=collect):
+                        learner.train(batch, 10, 0)
+                    self.assertCountEqual(observed, [0, 10, 11, 12, 13])
+
+    def test_commformer_graph_optimizer_is_separate(self):
+        """Model updates must not update graph scores; scheduled graph updates must not update the model."""
+        _, mac, learner, batch = rollout("commformer", communication_graph_warmup_steps=0)
+        model_ids = {id(p) for g in learner.optimizer.param_groups for p in g["params"]}
+        edge_ids = {id(p) for g in learner.edge_optimizer.param_groups for p in g["params"]}
+        self.assertFalse(model_ids & edge_ids)
+        prepared = learner.prepare_data(
+            batch, learner.compute_returns(batch), torch.ones_like(batch["values"][:, :-1])
+        )
+        sample = learner.create_mini_batch(prepared, np.arange(2), 2, 1, "cpu")
+        for index in (0, 4):
+            before_model = [p.detach().clone() for p in learner.actor_critic_params]
+            before_edges = [p.detach().clone() for p in learner.edge_params]
+            learner.ppo_update(sample, None, steps=10, index=index, total_step=100)
+            model_changed = any(
+                not torch.equal(p, q) for p, q in zip(before_model, learner.actor_critic_params)
+            )
+            edges_changed = any(
+                not torch.equal(p, q) for p, q in zip(before_edges, learner.edge_params)
+            )
+            self.assertEqual(model_changed, index == 0)
+            self.assertEqual(edges_changed, index == 4)
+
+    def test_commformer_test_mode_does_not_sample_the_graph(self):
+        """Greedy evaluation must use a deterministic graph as well as deterministic actions."""
+        _, mac, _, batch = rollout("commformer", n_agents=3)
+        before = torch.random.get_rng_state().clone()
+        mac.select_actions(batch, 0, 10, test_mode=True)
+        self.assertTrue(torch.equal(before, torch.random.get_rng_state()))
+
+    def test_happo_chunks_keep_episode_time_and_hidden_state_aligned(self):
+        """Each recurrent chunk follows one episode and starts with its matching stored state."""
+        _, _, learner, batch = rollout("happo", data_chunk_length=2)
+        unit = learner.learners[0]
+        for b in range(2):
+            for t in range(5):
+                batch["obs"][b, t].fill_(10 * b + t)
+                batch["hidden_states"][b, t].fill_(100 + 10 * b + t)
+                batch["hidden_states_critic"][b, t].fill_(200 + 10 * b + t)
+        zeros = torch.zeros(2, 4, 1)
+        sample = unit.create_mini_batch(batch, zeros, zeros, torch.ones_like(zeros), [0, 2], 2)
+        self.assertEqual(sample["obs"][:, 0, 0, 0].tolist(), [0, 10, 1, 11])
+        self.assertEqual(sample["hidden_states"][:, 0, 0].tolist(), [100, 110])
+        self.assertEqual(sample["hidden_states_critic"][:, 0, 0].tolist(), [200, 210])
+
+    def test_happo_short_episodes_train_with_long_chunks(self):
+        """Single-step chunks, padded tails, and feed-forward minibatches produce finite updates."""
+        for chunk, recurrent in ((1, True), (3, True), (10, True), (3, False)):
+            with self.subTest(chunk_length=chunk, recurrent=recurrent):
+                _, _, learner, batch = rollout(
+                    "happo",
+                    count=1,
+                    data_chunk_length=chunk,
+                    ppo_num_minibatches=10,
+                    use_rnn=recurrent,
+                    use_rnn_critic=recurrent,
+                    use_orthogonal_init_rnn=recurrent,
+                    use_orthogonal_init_rnn_critic=recurrent,
+                )
+                learner.train(batch, 10, 0)
+                for unit in learner.learners:
+                    self.assertTrue(np.isfinite(unit.logger.stats["critic_loss"]))
+                    self.assertTrue(np.isfinite(unit.logger.stats["pg_loss"]))
+
+    def test_happo_chunks_reproduce_collected_policy_and_values(self):
+        """Shuffled chunks initialized from rollout states reproduce step-by-step inference."""
+        _, _, learner, batch = rollout("happo", data_chunk_length=2)
+        batch["terminated"].zero_()
+        learner.init_hidden(batch.batch_size)
+        with torch.no_grad():
+            for step in range(batch.max_seq_length - 1):
+                actions, extra = learner.select_actions(batch, step, 0)
+                batch.update(
+                    {
+                        "actions": actions.unsqueeze(1),
+                        "log_probs": extra["log_probs"].unsqueeze(1),
+                        "values": extra["values"].unsqueeze(1),
+                    },
+                    ts=step,
+                    mark_filled=False,
+                )
+                for key in ("hidden_states", "hidden_states_critic"):
+                    batch[key][:, step + 1].copy_(extra[key])
+        batch["terminated"][:, -2] = 1
+        zeros = torch.zeros(2, 4, 1)
+        for unit in learner.learners:
+            sample = unit.create_mini_batch(
+                batch, zeros, zeros, torch.ones_like(zeros), [3, 0, 2, 1], 4
+            )
+            log_prob, _, _ = unit.evaluate_actions(sample, during_training=True)
+            values = unit.critic(
+                sample,
+                t=0,
+                hidden_states=sample["hidden_states_critic"],
+                masks=sample["mask"].squeeze(2),
+            )[0]
+            torch.testing.assert_close(log_prob, sample["log_probs"].squeeze(3))
+            torch.testing.assert_close(values, sample["values"].reshape(-1, 1))
+
+    def test_happo_padding_does_not_change_critic_update_or_normalization(self):
+        """Changing only padded targets leaves real-transition losses, moments and updates equal."""
+        _, _, learner, batch = rollout("happo", count=1, data_chunk_length=10)
+        unit = learner.learners[0]
+        restored = copy.deepcopy(unit)
+        returns = torch.tensor([[[1.0], [2.0], [3.0], [4.0]]])
+        sample = unit.create_mini_batch(batch, returns, returns, torch.ones_like(returns), [0], 1)
+        altered = copy.deepcopy(sample)
+        invalid = ~sample["mask"].reshape(-1).bool()
+        altered["returns"][invalid] = 10000
+        altered["values"][invalid] = -10000
+        original_log = unit.train_critic(sample, None)
+        altered_log = restored.train_critic(altered, None)
+        self.assertEqual(original_log["critic_loss"], altered_log["critic_loss"])
+        for key, value in unit.value_normalizer.state_dict().items():
+            torch.testing.assert_close(value, restored.value_normalizer.state_dict()[key])
+        for original, changed in zip(unit.critic.parameters(), restored.critic.parameters()):
+            torch.testing.assert_close(original, changed)
+
+    def test_maddpg_learns_from_terminal_transitions_with_either_replay(self):
+        """The terminal reward is a training target with both uniform replay and unit PER weights."""
+        losses = []
+        for use_per in (False, True):
+            torch.manual_seed(19)
+            args = config("maddpg", prioritized_buffer=use_per)
+            scheme, groups, batch, _ = make_data(args, count=2)
+            _, learner, _ = make_learner(args, scheme, groups)
+            batch["filled"].zero_()
+            batch["filled"][:, :2] = 1
+            batch["terminated"].zero_()
+            batch["terminated"][:, 0] = 1
+            batch["reward"][:, 0] = 100
+            learner.train(batch, 10, 0, per_weights=np.ones(2) if use_per else None)
+            losses.append(learner.logger.stats["critic_loss"])
+            self.assertGreater(losses[-1], 0)
+        self.assertAlmostEqual(*losses)
+
+
+if __name__ == "__main__":
+    unittest.main()

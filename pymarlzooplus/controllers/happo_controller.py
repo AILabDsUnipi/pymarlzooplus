@@ -97,6 +97,9 @@ class happoController(basicController):
             else:
                 raise NotImplementedError
 
+        if batch_inf is False:
+            masks = masks.reshape(-1, 1)
+
         # Get hidden states
         # Training can supply the state saved at a chunk boundary. Reusing the live
         # rollout state here would mix histories from unrelated recurrent chunks.

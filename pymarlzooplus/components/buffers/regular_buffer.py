@@ -359,3 +359,15 @@ class ReplayBuffer(EpisodeBatch):
         return "ReplayBuffer. {}/{} episodes. Keys:{} Groups:{}".format(
             self.episodes_in_buffer, self.buffer_size, self.scheme.keys(), self.groups.keys()
         )
+
+
+def transition_mask(batch):
+    """Return [batch, time, 1] validity for transitions, excluding bootstrap-only states.
+
+    Runners mark the final observation as filled too. A transition requires both its current
+    and next observation; termination at t still permits learning from transition t, while
+    preventing the next slot from being treated as another transition.
+    """
+    mask = batch["filled"][:, :-1].float() * batch["filled"][:, 1:].float()
+    mask[:, 1:] *= 1 - batch["terminated"][:, :-2].float()
+    return mask
