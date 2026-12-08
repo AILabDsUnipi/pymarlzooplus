@@ -1,11 +1,14 @@
 import copy
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.qtran import QTranBase
 import torch as th
 from torch.optim import RMSprop, Adam
 
 
 class QLearner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.mac = mac
@@ -31,7 +34,7 @@ class QLearner:
 
         self.log_stats_t = -self.args.learner_log_interval - 1
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
@@ -98,7 +101,7 @@ class QLearner:
             td_targets = rewards.reshape(-1,1) + self.args.gamma * (1 - terminated.reshape(-1, 1)) * target_joint_qs
             td_error = (joint_qs - td_targets.detach())
             masked_td_error = td_error * mask.reshape(-1, 1)
-            td_loss = (masked_td_error ** 2).sum() / mask.sum()
+            td_loss = weight_episodes((masked_td_error ** 2).reshape(batch.batch_size, -1, 1), per_weights).sum() / mask.sum()
             # -- TD Loss --
 
             # -- Opt Loss --
@@ -111,7 +114,7 @@ class QLearner:
             # max_actions_qvals = th.gather(mac_out[:, :-1], dim=3, index=max_actions_current[:,:-1])
             opt_error = max_actions_qvals[:,:-1].sum(dim=2).reshape(-1, 1) - max_joint_qs.detach() + vs
             masked_opt_error = opt_error * mask.reshape(-1, 1)
-            opt_loss = (masked_opt_error ** 2).sum() / mask.sum()
+            opt_loss = weight_episodes((masked_opt_error ** 2).reshape(batch.batch_size, -1, 1), per_weights).sum() / mask.sum()
             # -- Opt Loss --
 
             # -- Nopt Loss --
@@ -119,7 +122,7 @@ class QLearner:
             nopt_values = chosen_action_qvals.sum(dim=2).reshape(-1, 1) - joint_qs.detach() + vs # Don't use target networks here either
             nopt_error = nopt_values.clamp(max=0)
             masked_nopt_error = nopt_error * mask.reshape(-1, 1)
-            nopt_loss = (masked_nopt_error ** 2).sum() / mask.sum()
+            nopt_loss = weight_episodes((masked_nopt_error ** 2).reshape(batch.batch_size, -1, 1), per_weights).sum() / mask.sum()
             # -- Nopt loss --
 
         elif self.args.mixer == "qtran_alt":
@@ -151,6 +154,9 @@ class QLearner:
                 self.logger.log_stat("v_mean", (vs.sum().item()/mask_elems), t_env)
                 self.logger.log_stat("agent_indiv_qs", ((chosen_action_qvals * mask).sum().item()/(mask_elems * self.args.n_agents)), t_env)
             self.log_stats_t = t_env
+
+        if self.args.prioritized_buffer:
+            return episode_priorities(td_error.reshape(batch.batch_size, -1, 1), mask)
 
     def _update_targets(self):
         self.target_mac.load_state(self.mac)

@@ -1,6 +1,7 @@
 # code heavily adapted from https://github.com/oxwhirl/facmac/
 import copy
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 
 import torch as th
 from torch.optim import Adam
@@ -10,6 +11,8 @@ from pymarlzooplus.components.standarize_stream import RunningMeanStd
 
 
 class MADDPGLearner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.n_agents = args.n_agents
@@ -40,7 +43,7 @@ class MADDPGLearner:
         self.is_image = self.mac.is_image
         assert self.critic.is_image == self.is_image, "Critic and MAC must have the same input type"
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -49,6 +52,11 @@ class MADDPGLearner:
         rewards = rewards.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
         terminated = terminated.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
         mask = 1 - terminated
+        if self.args.prioritized_buffer:
+            # Include terminal transitions, excluding padding and post-terminal steps.
+            valid = batch["filled"][:, :-1].float().clone()
+            valid[:, 1:] *= 1 - batch["terminated"][:, :-2].float()
+            mask = valid.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
         batch_size = batch.batch_size
 
         if self.args.standardise_rewards:
@@ -90,7 +98,7 @@ class MADDPGLearner:
 
         td_error = (q_taken.view(-1, 1) - targets.detach())
         masked_td_error = td_error * mask.reshape(-1, 1)
-        loss = (masked_td_error ** 2).mean()
+        loss = weight_episodes((masked_td_error ** 2).reshape(batch_size, -1, 1), per_weights).mean()
 
         self.critic_optimiser.zero_grad()
         loss.backward()
@@ -132,7 +140,8 @@ class MADDPGLearner:
         mask = mask.reshape(-1, 1)
 
         # Compute the actor loss
-        pg_loss = -(q * mask).mean() + self.args.reg * (pis ** 2).mean()
+        pg_loss = -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).mean()
+        pg_loss += self.args.reg * weight_episodes((pis ** 2).reshape(batch_size, -1, 1), per_weights).mean()
 
         # Optimise agents
         self.agent_optimiser.zero_grad()
@@ -163,6 +172,9 @@ class MADDPGLearner:
             self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
             self.log_stats_t = t_env
 
+        if self.args.prioritized_buffer:
+            return episode_priorities(td_error.reshape(batch_size, -1, 1), mask.reshape(batch_size, -1, 1))
+
     def _build_inputs(self, batch, t=None):
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
@@ -184,56 +196,4 @@ class MADDPGLearner:
                 inputs.append(th.zeros_like(batch["actions_onehot"][:, 0:1]))
             elif isinstance(t, int):
                 inputs.append(batch["actions_onehot"][:, slice(t - 1, t)])
-            else:
-                last_actions = th.cat(
-                    [th.zeros_like(batch["actions_onehot"][:, 0:1]), batch["actions_onehot"][:, :-1]],
-                    dim=1
-                )
-                inputs.append(last_actions)
-
-        # agent id
-        if self.args.obs_agent_id:
-            inputs.append(th.eye(self.n_agents, device=batch.device).unsqueeze(0).unsqueeze(0).expand(bs, max_t, -1, -1))
-
-        if self.is_image is False:  # Vector observation
-            inputs = th.cat(inputs, dim=-1)
-        elif (
-                self.is_image is True and (self.args.obs_last_action is True or self.args.obs_agent_id is True)
-        ):  # Image observation
-            extra_input_index = 2 if self.args.obs_individual_obs else 1
-            inputs[extra_input_index] = th.cat([x for x in inputs[extra_input_index:]], dim=-1)
-            if len(inputs) > extra_input_index + 1:
-                del inputs[extra_input_index + 1:]  # remove the last inputs since they are already concatenated
-
-        return inputs
-
-    def _update_targets_hard(self):
-        self.target_mac.load_state(self.mac)
-        self.target_critic.load_state_dict(self.critic.state_dict())
-
-    def _update_targets_soft(self, tau):
-        for target_param, param in zip(self.target_mac.parameters(), self.mac.parameters()):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
-
-        for target_param, param in zip(self.target_critic.parameters(), self.critic.parameters()):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
-
-    def cuda(self):
-        self.mac.cuda()
-        self.target_mac.cuda()
-        self.critic.cuda()
-        self.target_critic.cuda()
-
-    def save_models(self, path):
-        self.mac.save_models(path)
-        th.save(self.critic.state_dict(), "{}/critic.th".format(path))
-        th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
-        th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
-
-    def load_models(self, path):
-        self.mac.load_models(path)
-        # Not quite right, but I don't want to save target networks
-        self.target_mac.load_models(path)
-        self.agent_optimiser.load_state_dict(
-            th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+ …8448 tokens truncated…map_location=lambda storage, loc: storage))

@@ -7,10 +7,13 @@ from torch.optim import RMSprop
 import numpy as np
 
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.maven import MavenMixer as MavenMixer
 
 
 class MavenLearner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.mac = mac
@@ -37,7 +40,7 @@ class MavenLearner:
         self.log_stats_t = -self.args.learner_log_interval - 1
         self.last_target_update_episode = 0
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -108,7 +111,7 @@ class MavenLearner:
             1, target_repeats
         ).reshape(-1)
         discrim_loss = self.discrim_loss(discrim_prediction, discrim_target)
-        averaged_discrim_loss = discrim_loss.mean()
+        averaged_discrim_loss = weight_episodes(discrim_loss, per_weights).mean()
 
         # Calculate 1-step Q-Learning targets
         targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
@@ -119,7 +122,7 @@ class MavenLearner:
         # Normal L2 loss, take mean over actual data
         mask_expanded = mask.expand_as(td_error)
         masked_td_error = td_error * mask_expanded
-        loss = (masked_td_error ** 2).sum() / mask_expanded.sum()
+        loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask_expanded.sum()
         loss = loss + self.args.mi_loss * averaged_discrim_loss
 
         # Optimise
@@ -149,6 +152,9 @@ class MavenLearner:
             )
             self.logger.log_stat("discrim_loss", averaged_discrim_loss.item(), t_env)
             self.log_stats_t = t_env
+
+        if self.args.prioritized_buffer:
+            return episode_priorities(td_error, mask_expanded)
 
     def _update_targets(self):
         self.target_mac.load_state(self.mac)

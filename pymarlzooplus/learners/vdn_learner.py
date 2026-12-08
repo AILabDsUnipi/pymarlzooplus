@@ -7,6 +7,7 @@ from torch.optim import Adam
 import torch.nn.functional as func
 
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import weight_episodes
 from pymarlzooplus.modules.mixers.vdn import VDNMixer
 from pymarlzooplus.modules.mixers.qmix import QMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
@@ -45,7 +46,7 @@ class vdn_Learner:
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=self._device)
 
-    def subtrain(self, batch: EpisodeBatch, t_env: int, episode_num: int, mac, imac=None, timac=None):
+    def subtrain(self, batch: EpisodeBatch, t_env: int, episode_num: int, mac, imac=None, timac=None, per_weights=None):
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -85,7 +86,7 @@ class vdn_Learner:
             intrinsic_rewards = self.args.curiosity_scale * (prediction_error.mean(dim=-1, keepdim=True).detach())
 
         # Loss and optimization
-        prediction_loss = prediction_error.sum() / prediction_mask.sum()
+        prediction_loss = weight_episodes(prediction_error, per_weights).sum() / prediction_mask.sum()
         self.predict_optimiser.zero_grad()
         prediction_loss.backward()
         predict_grad_norm = th.nn.utils.clip_grad_norm_(self.predict_params, self.args.grad_norm_clip)
@@ -132,7 +133,7 @@ class vdn_Learner:
             intrinsic_rewards = self.args.curiosity_scale * th.abs(masked_td_error.clone().detach())
 
         # Normal L2 loss, take mean over actual data
-        loss = (masked_td_error ** 2).sum() / mask.sum()
+        loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
 
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
         hit_prob = masked_hit_prob.sum() / mask.sum()
@@ -187,9 +188,9 @@ class vdn_Learner:
 
         return intrinsic_rewards
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, imac=None, timac=None):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, imac=None, timac=None, per_weights=None):
 
-        intrinsic_rewards = self.subtrain(batch, t_env, episode_num, self.mac, imac=imac, timac=timac)
+        intrinsic_rewards = self.subtrain(batch, t_env, episode_num, self.mac, imac=imac, timac=timac, per_weights=per_weights)
 
         self._smooth_update_predict_targets()
         if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:

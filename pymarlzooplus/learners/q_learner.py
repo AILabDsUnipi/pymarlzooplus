@@ -1,5 +1,6 @@
 import copy
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.vdn import VDNMixer
 from pymarlzooplus.modules.mixers.qmix import QMixer
 import torch as th
@@ -8,6 +9,8 @@ from pymarlzooplus.components.standarize_stream import RunningMeanStd
 
 
 class QLearner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.n_agents = args.n_agents
@@ -43,7 +46,7 @@ class QLearner:
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -114,7 +117,7 @@ class QLearner:
         masked_td_error = td_error * mask
 
         # Normal L2 loss, take mean over actual data
-        loss = (masked_td_error ** 2).sum() / mask.sum()
+        loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
 
         # Optimise
         self.optimiser.zero_grad()
@@ -145,7 +148,7 @@ class QLearner:
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
-            return masked_td_error ** 2
+            return episode_priorities(td_error, mask)
 
     def _update_targets_hard(self):
         self.target_mac.load_state(self.mac)

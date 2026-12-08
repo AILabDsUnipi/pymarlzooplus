@@ -128,14 +128,11 @@ def run_blocks():
     setup_body = run.body[learner_index:learner_index + 3]
     setup_body.append(ast.Return(value=ast.Name(id="learner", ctx=ast.Load())))
     setup = compile_block("setup", "args, mac, buffer, logger, explorer, has_explorer, le_REGISTRY", setup_body)
-    dispatch = next(node for node in ast.walk(run) if isinstance(node, ast.If)
-                    and isinstance(node.test, ast.Compare)
-                    and isinstance(node.test.left, ast.Attribute)
-                    and node.test.left.attr == "prioritized_buffer"
-                    and any(isinstance(child, ast.Attribute) and child.attr == "update_priority" for child in ast.walk(node)))
+    dispatch = next(node for node in ast.walk(run) if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "train_kwargs" for target in node.targets))
     parent = next(node for node in ast.walk(run) if hasattr(node, "body") and dispatch in node.body)
     dispatch_index = parent.body.index(dispatch)
-    training = compile_block("training", "args, learner, explorer, episode_sample, runner, episode, buffer, ec_buffer, sample_indices",
+    training = compile_block("training", "args, learner, explorer, episode_sample, runner, episode, buffer, ec_buffer, sample_indices, importance_weights=None",
                              parent.body[dispatch_index:])
     return setup, training
 
@@ -267,18 +264,19 @@ class TestICESExplorer(unittest.TestCase):
         scheme, groups, batch, buffer = sample_data(args)
         explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
         learner = SETUP(args, icesMAC(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": ICESLearner})
-        indices, sample = buffer.sample(args.batch_size)
+        indices, sample, importance_weights = buffer.sample(args.batch_size, beta=1)
         before = [buffer.proportional.tree.get_val(i) for i in range(4)]
         with mock.patch.object(buffer, "update_priority", wraps=buffer.update_priority) as update:
             with mock.patch.object(explorer, "train", wraps=explorer.train) as train_world:
-                TRAINING(args, learner, explorer, sample, SimpleNamespace(t_env=20), 1, buffer, None, indices)
+                TRAINING(args, learner, explorer, sample, SimpleNamespace(t_env=20), 1, buffer, None, indices, importance_weights)
         update.assert_called_once()
         train_world.assert_called_once_with(buffer, 20)
         priority_indices, priorities = update.call_args.args
         self.assertEqual(priorities.shape, (args.batch_size,))
         self.assertTrue(np.isfinite(priorities).all())
-        for index, value in zip(priority_indices, priorities):
-            before[index] = value ** args.prioritized_buffer_alpha
+        for index in set(priority_indices):
+            value = max(p for i, p in zip(priority_indices, priorities) if i == index)
+            before[index] = max(value, buffer.proportional.epsilon) ** args.prioritized_buffer_alpha
         np.testing.assert_allclose(before, [buffer.proportional.tree.get_val(i) for i in range(4)])
 
     def test_training_dispatch_uses_explorer_setting(self):

@@ -3,6 +3,7 @@
 import copy
 import torch.nn.functional as F
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.dmaq_general import DMAQer
 from pymarlzooplus.modules.mixers.dmaq_qatten import DMAQ_QattenMixer
 from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
@@ -13,6 +14,8 @@ import torch as th
 
 
 class DMAQ_qattenLearner:
+    supports_per = True
+
 
     def __init__(self, mac, scheme, logger, args):
         self.args = args
@@ -58,7 +61,8 @@ class DMAQ_qattenLearner:
             mac,
             mixer,
             optimiser,
-            params
+            params,
+            per_weights=None
     ):
 
         # Get the relevant quantities
@@ -312,9 +316,9 @@ class DMAQ_qattenLearner:
 
         # Normal L2 loss, take mean over actual data
         if self.args.mixer == "dmaq_qatten":
-            loss = (masked_td_error ** 2).sum() / mask.sum() + q_attend_regs
+            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum() + q_attend_regs
         else:
-            loss = (masked_td_error ** 2).sum() / mask.sum()
+            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
         if self.algo_name == "cds":
             norm_loss = F.l1_loss(local_qs, target=th.zeros_like(
                 local_qs), reduction='mean')
@@ -351,13 +355,17 @@ class DMAQ_qattenLearner:
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
-            return masked_td_error ** 2
+            return episode_priorities(td_error, mask)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
-        self.sub_train(batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params)
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+        priorities = self.sub_train(
+            batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params, per_weights
+        )
         if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
+
+        return priorities
 
     def _update_targets(self):
         self.target_mac.load_state(self.mac)
