@@ -1,3 +1,4 @@
+# Shared learner for QPLEX and CDS, with CDS-specific exploration and auxiliary losses.
 # Code adapted from: https://github.com/lich14/CDS
 
 import copy

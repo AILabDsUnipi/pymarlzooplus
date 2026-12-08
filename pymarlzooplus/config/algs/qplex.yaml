@@ -4,7 +4,7 @@
 name: "qplex"                   # Algorithm identifier used for dispatch, logging, and result directories
 runner: "episode"               # Episode collection backend (single environment or parallel environments)
 agent_output_type: "q"          # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "dmaq_qatten_learner"  # Training implementation registered in learners/REGISTRY
+learner: "qplex_learner"        # Training implementation registered in learners/REGISTRY
 
 # --- Episode collection and replay ---
 buffer_size: 5000  # Replay capacity in episodes
