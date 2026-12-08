@@ -1,3 +1,5 @@
+"""Integration checks generating plots from representative saved experiment results."""
+
 import os
 import sys
 import subprocess
@@ -19,10 +21,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SEARCH_CMD = [
     sys.executable,
     str(PROJECT_ROOT / "pymarlzooplus/search.py"),
-    "run", "--config", "./tests/search.config.yaml", "--yes","locally","--cpus","1"
+    "run",
+    "--config",
+    "./tests/search.config.yaml",
+    "--yes",
+    "locally",
+    "--cpus",
+    "1",
 ]
 
-SINGLE_PATH = os.path.expanduser(f"{PROJECT_ROOT}/pymarlzooplus/results/sacred/maa2c/pistonball_v6/3/")
+SINGLE_PATH = os.path.expanduser(
+    f"{PROJECT_ROOT}/pymarlzooplus/results/sacred/maa2c/pistonball_v6/3/"
+)
 SINGLE_ALGO_NAME = "maa2c"
 SINGLE_ENV_NAME = "pistonball_v6"
 
@@ -35,17 +45,21 @@ BENCHMARK_PICKLES = [
     ),
     os.path.expanduser(
         f"{PROJECT_ROOT}/pymarlzooplus/results/multiple-exps-plots/cooperative_pong_v5/all_results_env=cooperative_pong_v5.pkl"
-    )
+    ),
 ]
 BENCHMARK_TITLE = "PettingZoo"
-BENCHMARK_SAVE_PATH = os.path.expanduser(f"{PROJECT_ROOT}/pymarlzooplus/results/multiple-exps-plots/")
+BENCHMARK_SAVE_PATH = os.path.expanduser(
+    f"{PROJECT_ROOT}/pymarlzooplus/results/multiple-exps-plots/"
+)
 BENCHMARK_PLOT_LEGEND = True
 
 
 class TestPlotUtilsIntegration(unittest.TestCase):
+    """Exercise saved-result plotting across single runs, algorithm comparisons, and benchmarks."""
 
     @classmethod
     def setUpClass(cls):
+        """Generate real experiment results for the plotting integration checks."""
         if not SEARCH_CMD:
             raise RuntimeError(
                 "SEARCH_CMD is empty. Fill it with the correct command to run search.py."
@@ -74,6 +88,7 @@ class TestPlotUtilsIntegration(unittest.TestCase):
             raise RuntimeError(msg)
 
     def test_single_algo_plot(self):
+        """Verify single algo plot."""
         self.assertTrue(
             os.path.isdir(SINGLE_PATH),
             f"Single-experiment path does not exist: {SINGLE_PATH}. "
@@ -98,20 +113,24 @@ class TestPlotUtilsIntegration(unittest.TestCase):
         )
 
     def test_multiple_algos_plot(self):
+        """Verify multiple algos plot."""
         for MULTI_ENV_NAME in MULTI_ENV_NAMES:
             multi_paths = [
-                os.path.expanduser(f"{PROJECT_ROOT}/pymarlzooplus/results/sacred/qplex/{MULTI_ENV_NAME}"),
-                os.path.expanduser(f"{PROJECT_ROOT}/pymarlzooplus/results/sacred/maa2c/{MULTI_ENV_NAME}"),
+                os.path.expanduser(
+                    f"{PROJECT_ROOT}/pymarlzooplus/results/sacred/qplex/{MULTI_ENV_NAME}"
+                ),
+                os.path.expanduser(
+                    f"{PROJECT_ROOT}/pymarlzooplus/results/sacred/maa2c/{MULTI_ENV_NAME}"
+                ),
             ]
 
-
-            multi_save_path = os.path.expanduser(f"{PROJECT_ROOT}/pymarlzooplus/results/multiple-exps-plots/{MULTI_ENV_NAME}/")
+            multi_save_path = os.path.expanduser(
+                f"{PROJECT_ROOT}/pymarlzooplus/results/multiple-exps-plots/{MULTI_ENV_NAME}/"
+            )
 
             existing_paths = [p for p in multi_paths if os.path.isdir(p)]
             existing_names = [
-                name
-                for p, name in zip(multi_paths, MULTI_ALGO_NAMES)
-                if os.path.isdir(p)
+                name for p, name in zip(multi_paths, MULTI_ALGO_NAMES) if os.path.isdir(p)
             ]
 
             self.assertTrue(
@@ -148,13 +167,13 @@ class TestPlotUtilsIntegration(unittest.TestCase):
             )
 
     def test_benchmark_average_plot(self):
+        """Verify benchmark average plot."""
         os.makedirs(BENCHMARK_SAVE_PATH, exist_ok=True)
 
         existing_pickles = [p for p in BENCHMARK_PICKLES if os.path.isfile(p)]
         self.assertTrue(
             existing_pickles,
-            "None of the BENCHMARK_PICKLES exist. "
-            "Make sure you ran multiple-exps plotting first.",
+            "None of the BENCHMARK_PICKLES exist. Make sure you ran multiple-exps plotting first.",
         )
 
         plot_average_per_algo_for_all_tasks_of_a_benchmark(
@@ -175,9 +194,9 @@ if __name__ == "__main__":
     # Create a TestSuite to enforce specific order
     suite = unittest.TestSuite()
 
-    suite.addTest(TestPlotUtilsIntegration('test_single_algo_plot'))
-    suite.addTest(TestPlotUtilsIntegration('test_multiple_algos_plot'))
-    suite.addTest(TestPlotUtilsIntegration('test_benchmark_average_plot'))
+    suite.addTest(TestPlotUtilsIntegration("test_single_algo_plot"))
+    suite.addTest(TestPlotUtilsIntegration("test_multiple_algos_plot"))
+    suite.addTest(TestPlotUtilsIntegration("test_benchmark_average_plot"))
 
     # Run the suite
     runner = unittest.TextTestRunner()

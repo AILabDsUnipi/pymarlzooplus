@@ -1,3 +1,5 @@
+"""Training smoke tests spanning configured algorithms and environment families."""
+
 import time
 import traceback
 import unittest
@@ -9,16 +11,33 @@ from pymarlzooplus import pymarlzooplus
 
 
 parser = argparse.ArgumentParser(add_help=False)
-parser.add_argument('--algo', help='Comma-separated list of algorithm names to test', default="QMIX")
-parser.add_argument('--env', help='Comma-separated list of environment types to test')
+parser.add_argument(
+    "--algo", help="Comma-separated list of algorithm names to test", default="QMIX"
+)
+parser.add_argument("--env", help="Comma-separated list of environment types to test")
 args, remaining = parser.parse_known_args()
 sys.argv = [sys.argv[0]] + remaining
-FILTER_ALGOS = [a.strip().upper() for a in args.algo.split(',')] if args.algo else None
-FILTER_ENVS = [e.strip().lower() for e in args.env.split(',')] if args.env else None
-ALGO_RAW_IMGS_NOT_SUPPORTED = ["CDS", "MASER", "EMC", "EOI", "MAT-DEC", "HAPPO", "QPLEX", "MAVEN", "CommFormer", "MAGIC", "UPDET"]
+FILTER_ALGOS = [a.strip().upper() for a in args.algo.split(",")] if args.algo else None
+FILTER_ENVS = [e.strip().lower() for e in args.env.split(",")] if args.env else None
+ALGO_RAW_IMGS_NOT_SUPPORTED = [
+    "CDS",
+    "MASER",
+    "EMC",
+    "EOI",
+    "MAT-DEC",
+    "HAPPO",
+    "QPLEX",
+    "MAVEN",
+    "CommFormer",
+    "MAGIC",
+    "UPDET",
+]
 
 
 def generate_training_configs(env_type, keys, common_args, algo_names, variants=None):
+    """Expand environment keys, algorithms, and optional variants into training smoke-test
+    configurations.
+    """
     if variants is None:
         variants = {"": {}}
     configs = {}
@@ -39,9 +58,13 @@ def generate_training_configs(env_type, keys, common_args, algo_names, variants=
 
 
 class TestsTrainingFramework(unittest.TestCase):
+    """Exercise configured algorithm/environment combinations through the public training entry
+    point.
+    """
 
     @classmethod
     def setUpClass(self):
+        """Build algorithm/environment combinations for training smoke tests."""
         self.train_framework_params_dict = {}
 
         all_algos = list(algorithms.keys())
@@ -57,33 +80,40 @@ class TestsTrainingFramework(unittest.TestCase):
         }
         fully_coop_variants = {
             "_encoded": {"trainable_cnn": False},
-            "_raw": {"trainable_cnn": True,  "centralized_image_encoding": False},
+            "_raw": {"trainable_cnn": True, "centralized_image_encoding": False},
         }
         fc_configs = generate_training_configs(
             env_type="pettingzoo",
             keys=["pistonball_v6"],
             common_args=pettingzoo_common,
             variants=fully_coop_variants,
-            algo_names=all_algos
+            algo_names=all_algos,
         )
         self.train_framework_params_dict.update(fc_configs)
 
         partial_obs_variants = {
             "_partial_observation_encoded": {"trainable_cnn": False, "partial_observation": True},
             "_partial_observation_raw": {
-                "trainable_cnn": True, "partial_observation": True,  "centralized_image_encoding": False
+                "trainable_cnn": True,
+                "partial_observation": True,
+                "centralized_image_encoding": False,
             },
         }
         partial_configs = generate_training_configs(
             env_type="pettingzoo",
-            keys=["entombed_cooperative_v3",],
+            keys=[
+                "entombed_cooperative_v3",
+            ],
             common_args=pettingzoo_common,
             variants=partial_obs_variants,
-            algo_names=all_algos
+            algo_names=all_algos,
         )
         self.train_framework_params_dict.update(partial_configs)
 
-        overcooked_variants = {"_sparse": {"reward_type": "sparse"}, "_shaped": {"reward_type": "shaped"}}
+        overcooked_variants = {
+            "_sparse": {"reward_type": "sparse"},
+            "_shaped": {"reward_type": "shaped"},
+        }
         overcooked_configs = generate_training_configs(
             env_type="overcooked",
             keys=["coordination_ring"],
@@ -101,7 +131,6 @@ class TestsTrainingFramework(unittest.TestCase):
         )
         self.train_framework_params_dict.update(pressureplate_configs)
 
-
         lbf_v2_configs = generate_training_configs(
             env_type="gymma",
             keys=["lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"],
@@ -117,7 +146,6 @@ class TestsTrainingFramework(unittest.TestCase):
             algo_names=all_algos,
         )
         self.train_framework_params_dict.update(lbf_v3_configs)
-
 
         rware_configs = generate_training_configs(
             env_type="gymma",
@@ -136,7 +164,9 @@ class TestsTrainingFramework(unittest.TestCase):
         self.train_framework_params_dict.update(mpe_configs)
 
         capturetarget_variants = {
-            "": {}, "_obs_one_hot": {"obs_one_hot": True}, "_wo_tgt_avoid_agent": {"tgt_avoid_agent": False}
+            "": {},
+            "_obs_one_hot": {"obs_one_hot": True},
+            "_wo_tgt_avoid_agent": {"tgt_avoid_agent": False},
         }
         capturetarget_configs = generate_training_configs(
             env_type="capturetarget",
@@ -155,21 +185,21 @@ class TestsTrainingFramework(unittest.TestCase):
         )
         self.train_framework_params_dict.update(boxpushing_configs)
 
-
         if FILTER_ALGOS:
             self.train_framework_params_dict = {
-                name: cfg for name, cfg in self.train_framework_params_dict.items()
-                if any(
-                    name.endswith(f"_{algo}") or f"_{algo}_" in name for algo in FILTER_ALGOS
-                )
+                name: cfg
+                for name, cfg in self.train_framework_params_dict.items()
+                if any(name.endswith(f"_{algo}") or f"_{algo}_" in name for algo in FILTER_ALGOS)
             }
         if FILTER_ENVS:
             self.train_framework_params_dict = {
-                name: cfg for name, cfg in self.train_framework_params_dict.items()
-                if name.split('_', 1)[0] in FILTER_ENVS
+                name: cfg
+                for name, cfg in self.train_framework_params_dict.items()
+                if name.split("_", 1)[0] in FILTER_ENVS
             }
 
     def test_training_framework(self):
+        """Verify training framework."""
         completed = []
         failed = {}
         print(f"Number of tests to run: {len(self.train_framework_params_dict)}")
@@ -184,11 +214,11 @@ class TestsTrainingFramework(unittest.TestCase):
                     pymarlzooplus(params)
                     completed.append(name)
                 except (Exception, SystemExit) as e:
-                    tb_str = ''.join(traceback.format_exc())
+                    tb_str = "".join(traceback.format_exc())
                     if (
-                            "AssertionError" in tb_str and
-                            "raw" in name and
-                            any(algo in name for algo in ALGO_RAW_IMGS_NOT_SUPPORTED)
+                        "AssertionError" in tb_str
+                        and "raw" in name
+                        and any(algo in name for algo in ALGO_RAW_IMGS_NOT_SUPPORTED)
                     ):
                         completed.append(name)
                     else:

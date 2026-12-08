@@ -1,5 +1,13 @@
-"""
-Code based on: https://github.com/jiechuanjiang/eoi_pymarl/tree/main
+"""Emergence-of-individuality explorer combining identity classification and intrinsic action
+values.
+
+Observation classifier estimating the probability of each agent identity.
+
+Intrinsic action-value network conditioned on observation and agent identity.
+
+Optimizer for the EOI identity classifier and intrinsic value network.
+
+Adapter converting episode batches into per-agent EOI training transitions.
 """
 
 import torch
@@ -10,29 +18,34 @@ import numpy as np
 
 
 class eoiExplorer(object):
+    """Emergence-of-individuality explorer combining identity classification and intrinsic action
+    values.
+    """
 
     def __init__(self, scheme, groups, args, episode_limit, logger):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Emergence-of-individuality explorer combining identity classification and intrinsic
+        action values.
+        """
 
         self.episode_ratio = args.eoi_exploration_episode_prob
         self.explore_ratio = args.eoi_action_override_prob
         self.n_agents = groups["agents"]
         self.device = args.device
 
-        assert not isinstance(scheme["obs"]["vshape"], tuple), "EOI does not support image obs for the time being!"
+        assert not isinstance(scheme["obs"]["vshape"], tuple), (
+            "EOI does not support image obs for the time being!"
+        )
 
-        self.eoi_net = eoiIdentityNetwork(
-            scheme["obs"]["vshape"],
-            self.n_agents
-        ).to(self.device)
+        self.eoi_net = eoiIdentityNetwork(scheme["obs"]["vshape"], self.n_agents).to(self.device)
 
         self.ivf = eoiIntrinsicValueNetwork(
-            scheme["obs"]["vshape"] + self.n_agents,
-            scheme["avail_actions"]["vshape"][0]
+            scheme["obs"]["vshape"] + self.n_agents, scheme["avail_actions"]["vshape"][0]
         ).to(self.device)
 
         self.ivf_tar = eoiIntrinsicValueNetwork(
-            scheme["obs"]["vshape"] + self.n_agents,
-            scheme["avail_actions"]["vshape"][0]
+            scheme["obs"]["vshape"] + self.n_agents, scheme["avail_actions"]["vshape"][0]
         ).to(self.device)
 
         eoi_trainer = eoiTrainer(
@@ -47,7 +60,7 @@ class eoiExplorer(object):
             args.ivf_intrinsic_reward_coef,
             args.eoi_lr,
             args.eoi_entropy_coef,
-            self.device
+            self.device,
         )
 
         self.trainer = eoiBatchTrainer(
@@ -56,15 +69,21 @@ class eoiExplorer(object):
             scheme["obs"]["vshape"],
             episode_limit,
             args.batch_size,
-            args.eoi_batch_size
+            args.eoi_batch_size,
         )
 
         self.ivf_flag = [False]
 
     def train(self, episode_sample):
+        """Convert a replay episode sample into batches for identity and intrinsic-value updates."""
         self.trainer.train_batch(episode_sample)
 
     def build_obs(self, obs):
+        """Append one-hot agent identities and convert observations to a float tensor on the
+        explorer device.
+
+        The supplied observation container is updated while features are assembled.
+        """
         for i in range(self.n_agents):
             index = np.zeros(self.n_agents)
             index[i] = 1
@@ -81,26 +100,27 @@ class eoiExplorer(object):
         return obs
 
     def select_actions(self, actions, t, test_mode, data):
-        """
-        actions: torch tensor of shape [batch_size, n_agents]
-        data["obs"]: list with "batch_size" elements, each with
-                     "n_agents" elements, each with a numpy array (observation)
+        """Optionally replace one agent's action with its greedy intrinsic-value action.
+
+        An episode-level flag and per-step probability gate exploration during training only.
+        Availability masks exclude invalid replacements; actions are updated in place and
+        returned.
         """
 
         # batch_size
         bs = len(data["obs"])
         for batch_idx in range(bs):
-
             if t == 0:
-                if len(self.ivf_flag) < batch_idx+1:
+                if len(self.ivf_flag) < batch_idx + 1:
                     self.ivf_flag.append(False)
-                self.ivf_flag[batch_idx] = (np.random.rand() < self.episode_ratio)
+                self.ivf_flag[batch_idx] = np.random.rand() < self.episode_ratio
             else:
-                assert len(self.ivf_flag) >= bs, f"len(self.ivf_flag): {len(self.ivf_flag)}, bs: {bs}"
+                assert len(self.ivf_flag) >= bs, (
+                    f"len(self.ivf_flag): {len(self.ivf_flag)}, bs: {bs}"
+                )
 
             if (test_mode is False) & (self.ivf_flag[batch_idx] is True):
                 if np.random.rand() < self.explore_ratio:
-
                     obs = data["obs"][batch_idx]
 
                     # tuple to list
@@ -119,6 +139,7 @@ class eoiExplorer(object):
         return actions
 
     def save_models(self, path):
+        """Persist the explorer's model state and any associated checkpoint data."""
         torch.save(self.eoi_net.state_dict(), f"{path}/eoi_net.th")
         torch.save(self.ivf.state_dict(), f"{path}/ivf.th")
         torch.save(self.ivf_tar.state_dict(), f"{path}/ivf_tar.th")
@@ -126,6 +147,7 @@ class eoiExplorer(object):
         torch.save(self.trainer.eoi_trainer.optimizer_ivf.state_dict(), f"{path}/ivf_optimizer.th")
 
     def load_models(self, path):
+        """Restore the explorer's saved model state and associated checkpoint data."""
         self.eoi_net.load_state_dict(
             torch.load(f"{path}/eoi_net.th", map_location=lambda storage, loc: storage)
         )
@@ -144,13 +166,20 @@ class eoiExplorer(object):
 
 
 class eoiIdentityNetwork(nn.Module):
+    """Observation classifier estimating the probability of each agent identity."""
+
     def __init__(self, obs_len, n_agent):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Observation classifier estimating the probability of each agent identity.
+        """
         super(eoiIdentityNetwork, self).__init__()
         self.fc1 = nn.Linear(obs_len, 64)
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_agent)
 
     def forward(self, x):
+        """Return agent-identity probabilities for observation features."""
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = F.softmax(self.fc3(y), dim=1)
@@ -158,13 +187,20 @@ class eoiIdentityNetwork(nn.Module):
 
 
 class eoiIntrinsicValueNetwork(nn.Module):
+    """Intrinsic action-value network conditioned on observation and agent identity."""
+
     def __init__(self, obs_len, n_action):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Intrinsic action-value network conditioned on observation and agent identity.
+        """
         super(eoiIntrinsicValueNetwork, self).__init__()
         self.fc1 = nn.Linear(obs_len, 64)
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_action)
 
     def forward(self, x):
+        """Return intrinsic action values for observation-and-identity features."""
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = self.fc3(y)
@@ -172,21 +208,27 @@ class eoiIntrinsicValueNetwork(nn.Module):
 
 
 class eoiTrainer(object):
+    """Optimizer for the EOI identity classifier and intrinsic value network."""
+
     def __init__(
-            self,
-            eoi_net,
-            ivf,
-            ivf_tar,
-            n_agent,
-            n_feature,
-            ivf_gamma,
-            ivf_tau,
-            ivf_lr,
-            ivf_alpha_intrinsic_r,
-            eoi_lr,
-            eoi_b2_reg,
-            device
+        self,
+        eoi_net,
+        ivf,
+        ivf_tar,
+        n_agent,
+        n_feature,
+        ivf_gamma,
+        ivf_tau,
+        ivf_lr,
+        ivf_alpha_intrinsic_r,
+        eoi_lr,
+        eoi_b2_reg,
+        device,
     ):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Optimizer for the EOI identity classifier and intrinsic value network.
+        """
 
         super(eoiTrainer, self).__init__()
 
@@ -211,6 +253,11 @@ class eoiTrainer(object):
         self.device = device
 
     def train(self, obs, obs_next, actions, episode_end):
+        """Update identity classification and intrinsic TD prediction on one transition minibatch.
+
+        Classifier probabilities supply intrinsic rewards; episode_end disables bootstrapping
+        and the intrinsic target network is softly updated afterward.
+        """
 
         # numpy to tensor
         obs = torch.from_numpy(obs).to(torch.float32).to(self.device)
@@ -219,13 +266,13 @@ class eoiTrainer(object):
         episode_end = torch.from_numpy(episode_end).to(torch.float32).to(self.device)
 
         ## EOI net optimisation
-        x = obs_next[:, 0: self.n_feature]
-        y = obs_next[:, self.n_feature: self.n_feature + self.n_agent]
+        x = obs_next[:, 0 : self.n_feature]
+        y = obs_next[:, self.n_feature : self.n_feature + self.n_agent]
         # Get classifier probabilities
         p = self.eoi_net(x)
         # Compute EOI losses
-        loss_ce_p_obs_onehot = - (y * (torch.log(p + 1e-8))).mean()
-        loss_ce_p_obs_p_obs = - (p * (torch.log(p + 1e-8))).mean()
+        loss_ce_p_obs_onehot = -(y * (torch.log(p + 1e-8))).mean()
+        loss_ce_p_obs_p_obs = -(p * (torch.log(p + 1e-8))).mean()
         # EOI total loss
         eoi_loss = loss_ce_p_obs_onehot + (self.b2_reg * loss_ce_p_obs_p_obs)
         self.optimizer_eoi.zero_grad()
@@ -233,14 +280,20 @@ class eoiTrainer(object):
         self.optimizer_eoi.step()
 
         ## IVF net optimisation
-        agent_ids = obs[:, self.n_feature: self.n_feature + self.n_agent].argmax(axis=1, keepdim=True).long()
-        intrinsic_r = self.eoi_net(obs[:, 0: self.n_feature]).gather(dim=-1, index=agent_ids)
+        agent_ids = (
+            obs[:, self.n_feature : self.n_feature + self.n_agent]
+            .argmax(axis=1, keepdim=True)
+            .long()
+        )
+        intrinsic_r = self.eoi_net(obs[:, 0 : self.n_feature]).gather(dim=-1, index=agent_ids)
         # Get intrinsic Q-values for obs
         q_intrinsic = self.ivf(obs)
         tar_q_intrinsic = q_intrinsic.clone().detach()
         # Get max intrinsic Q-values for next obs
         next_q_intrinsic = self.ivf_tar(obs_next).max(axis=1, keepdim=True)[0]
-        next_q_intrinsic = (self.alpha_intrinsic_r * intrinsic_r) + (self.gamma * (1 - episode_end) * next_q_intrinsic)
+        next_q_intrinsic = (self.alpha_intrinsic_r * intrinsic_r) + (
+            self.gamma * (1 - episode_end) * next_q_intrinsic
+        )
         tar_q_intrinsic.scatter_(dim=-1, index=actions, src=next_q_intrinsic)
         # IVF loss
         ivf_loss = (q_intrinsic - tar_q_intrinsic).pow(2).mean()
@@ -256,7 +309,13 @@ class eoiTrainer(object):
 
 
 class eoiBatchTrainer(object):
+    """Adapter converting episode batches into per-agent EOI training transitions."""
+
     def __init__(self, eoi_trainer, n_agent, n_feature, max_step, batch_size, eoi_batch_size):
+        """Initialize the configured dimensions, networks, and component state.
+
+        Adapter converting episode batches into per-agent EOI training transitions.
+        """
         super(eoiBatchTrainer, self).__init__()
 
         self.batch_size = batch_size
@@ -269,6 +328,9 @@ class eoiBatchTrainer(object):
         self.eoi_trainer = eoi_trainer
 
     def train_batch(self, episode_sample):
+        """Extract consecutive per-agent transitions, append identity features, and train complete
+        EOI minibatches.
+        """
         episode_obs = np.array(episode_sample["obs"])
         episode_actions = np.array(episode_sample["actions"])
         episode_terminated = np.array(episode_sample["terminated"])
@@ -291,8 +353,8 @@ class eoiBatchTrainer(object):
         # Train in batches
         for k in range(int((ind - 1) / self.eoi_batch_size)):
             self.eoi_trainer.train(
-                self.o_t[k * self.eoi_batch_size: (k + 1) * self.eoi_batch_size],
-                self.next_o_t[k * self.eoi_batch_size: (k + 1) * self.eoi_batch_size],
-                self.a_t[k * self.eoi_batch_size: (k + 1) * self.eoi_batch_size],
-                self.d_t[k * self.eoi_batch_size: (k + 1) * self.eoi_batch_size]
+                self.o_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
+                self.next_o_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
+                self.a_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
+                self.d_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
             )

@@ -1,10 +1,21 @@
+"""A speaker communicates a landmark goal to a mobile listener.
+
+Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
+particle-world environment.
+"""
+
 import numpy as np
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
 
 
 class Scenario(BaseScenario):
+    """A speaker communicates a landmark goal to a mobile listener."""
+
     def make_world(self):
+        """Construct this scenario's agents, landmarks, communication dimensions, and physical
+        settings, then reset it.
+        """
         world = World()
         # set any world properties first
         world.dim_c = 3
@@ -13,7 +24,7 @@ class Scenario(BaseScenario):
         # add agents
         world.agents = [Agent() for i in range(2)]
         for i, agent in enumerate(world.agents):
-            agent.name = 'agent %d' % i
+            agent.name = "agent %d" % i
             agent.collide = False
             agent.size = 0.075
         # speaker
@@ -23,7 +34,7 @@ class Scenario(BaseScenario):
         # add landmarks
         world.landmarks = [Landmark() for i in range(num_landmarks)]
         for i, landmark in enumerate(world.landmarks):
-            landmark.name = 'landmark %d' % i
+            landmark.name = "landmark %d" % i
             landmark.collide = False
             landmark.movable = False
             landmark.size = 0.04
@@ -32,6 +43,9 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world):
+        """Initialize episode positions, velocities, communications, colors, and role-specific
+        goals for this scenario.
+        """
         # assign goals to agents
         for agent in world.agents:
             agent.goal_a = None
@@ -42,28 +56,30 @@ class Scenario(BaseScenario):
 
         # random properties for agents
         for i, agent in enumerate(world.agents):
-            agent.color = np.array([0.25,0.25,0.25])               
+            agent.color = np.array([0.25, 0.25, 0.25])
         # random properties for landmarks
-        world.landmarks[0].color = np.array([0.65,0.15,0.15])
-        world.landmarks[1].color = np.array([0.15,0.65,0.15])
-        world.landmarks[2].color = np.array([0.15,0.15,0.65])
+        world.landmarks[0].color = np.array([0.65, 0.15, 0.15])
+        world.landmarks[1].color = np.array([0.15, 0.65, 0.15])
+        world.landmarks[2].color = np.array([0.15, 0.15, 0.65])
         # special colors for goals
         world.agents[0].goal_a.color = world.agents[0].goal_b.color + np.array([0.45, 0.45, 0.45])
         # set random initial states
         for agent in world.agents:
-            agent.state.p_pos = world.np_random.uniform(-1,+1, world.dim_p)
+            agent.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             agent.state.p_vel = np.zeros(world.dim_p)
             agent.state.c = np.zeros(world.dim_c)
         for i, landmark in enumerate(world.landmarks):
-            landmark.state.p_pos = world.np_random.uniform(-1,+1, world.dim_p)
+            landmark.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             landmark.state.p_vel = np.zeros(world.dim_p)
 
     def benchmark_data(self, agent, world):
+        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
         # returns data for benchmarking purposes
         return self.reward(agent, world)
 
     @staticmethod
     def reward(agent, world):
+        """Return negative squared listener-to-goal distance."""
         # squared distance from listener to landmark
         a = world.agents[0]
         dist2 = np.sum(np.square(a.goal_a.state.p_pos - a.goal_b.state.p_pos))
@@ -71,6 +87,9 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def observation(agent, world):
+        """Give the speaker its goal color; give the listener velocity, relative landmarks, and
+        received messages.
+        """
         # goal color
         goal_color = np.zeros(world.dim_color)
         if agent.goal_b is not None:
@@ -84,13 +103,13 @@ class Scenario(BaseScenario):
         # communication of all other agents
         comm = []
         for other in world.agents:
-            if other is agent or (other.state.c is None): continue
+            if other is agent or (other.state.c is None):
+                continue
             comm.append(other.state.c)
-        
+
         # speaker
         if not agent.movable:
             return np.concatenate([goal_color])
         # listener
         if agent.silent:
             return np.concatenate([agent.state.p_vel] + entity_pos + comm)
-            

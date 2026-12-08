@@ -1,3 +1,10 @@
+"""Expand YAML hyperparameter grids into independent training processes.
+
+Click commands prepare the same command-line arguments accepted by ``main``.
+Grouped settings stay together while independent settings and seeds form a
+Cartesian product. Optional plotting reads the resulting Sacred directories.
+"""
+
 import multiprocessing
 import subprocess
 from itertools import product
@@ -13,7 +20,9 @@ from pymarlzooplus.utils.plot_utils import plot_multiple_experiment_results
 _CPU_COUNT = multiprocessing.cpu_count() - 1
 MAIN_PY_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "main.py")
 
+
 def _flatten_lists(_object):
+    """Yield leaves from nested lists, tuples, and sets while preserving traversal order."""
     for item in _object:
         if isinstance(item, (list, tuple, set)):
             yield from _flatten_lists(item)
@@ -22,6 +31,12 @@ def _flatten_lists(_object):
 
 
 def _compute_combinations(config, shuffle, seeds):
+    """Build command-line combinations for independent grids, groups, and seeds.
+
+    Each grouped mapping contributes one inseparable option bundle. Hypergroup
+    labels identify parameter combinations before seed expansion. When requested,
+    the final order is shuffled with the fixed seed 1337 for reproducibility.
+    """
     combinations = []
     for k, v in config["grid-search"].items():
         if type(v) is not list:
@@ -40,6 +55,8 @@ def _compute_combinations(config, shuffle, seeds):
     click.echo("Found following combinations: ")
     click.echo(click.style(" X ", fg="red", bold=True).join([str(s) for s in combinations]))
 
+    # Form the parameter grid before adding seeds, so repetitions of the same
+    # setting share a hypergroup label in downstream result aggregation.
     configs = list(product(*combinations))
     configs = [list(_flatten_lists(c)) for c in configs]
 
@@ -55,12 +72,14 @@ def _compute_combinations(config, shuffle, seeds):
 
 
 def work(cmd):
+    """Execute a space-delimited training command without a shell and return its exit code."""
     cmd = cmd.split(" ")
     return subprocess.call(cmd, shell=False)
 
 
 @click.group()
 def cli():
+    """Expose the root Click command group for hyperparameter searches."""
     pass
 
 
@@ -72,6 +91,9 @@ def cli():
 @click.option("--plot/--no-plot", default=True, help="Whether to plot results after running")
 @click.pass_context
 def run(ctx, config, shuffle, seeds, plot, yes):
+    """Load the search YAML and store combinations, plotting options, and confirmation settings in
+    Click context.
+    """
     config = yaml.load(config, Loader=yaml.FullLoader)
     combos = _compute_combinations(config, shuffle, seeds)
     if len(combos) == 0:
@@ -89,9 +111,23 @@ def run(ctx, config, shuffle, seeds, plot, yes):
 )
 @click.pass_obj
 def locally(obj, cpus):
+    """Execute prepared experiment commands in a local multiprocessing pool.
+
+    Args:
+        obj: Prepared combinations, YAML settings, plotting flag, and confirmation flag.
+        cpus: Maximum number of concurrent worker processes.
+
+    After the subprocesses return, optional aggregate plots are generated from
+    the configured Sacred directories. Plotting failures are reported separately.
+    """
     (combos, config, plot, yes) = obj
-    configs = [f"python {MAIN_PY_PATH} " + " ".join([c for c in combo if c.startswith("--")]) + " with " + " ".join(
-        [c for c in combo if not c.startswith("--")]) for combo in combos]
+    configs = [
+        f"python {MAIN_PY_PATH} "
+        + " ".join([c for c in combo if c.startswith("--")])
+        + " with "
+        + " ".join([c for c in combo if not c.startswith("--")])
+        for combo in combos
+    ]
     if not yes:
         click.confirm(
             f"There are {click.style(str(len(combos)), fg='red')} combinations of configurations "
@@ -102,7 +138,6 @@ def locally(obj, cpus):
         )
     pool = multiprocessing.Pool(processes=cpus)
     print(pool.map(work, configs))
-
 
     if plot and "plotting" in config:
         print("\nHyperparameter search finished. Triggering plots...")
@@ -115,7 +150,8 @@ def locally(obj, cpus):
 
             if "--config" not in config.get("grid-search", {}):
                 print(
-                    "\nError: 'grid-search' block must contain '--config' list to auto-generate plots. Skipping plotting.")
+                    "\nError: 'grid-search' block must contain '--config' list to auto-generate plots. Skipping plotting."
+                )
                 return
 
             algo_configs = config["grid-search"]["--config"]
@@ -144,13 +180,14 @@ def locally(obj, cpus):
                 env_name=env_name,
                 path_to_save=path_to_save,
                 plot_train=plot_train,
-                plot_legend_bool=plot_legend_bool
+                plot_legend_bool=plot_legend_bool,
             )
             print(f"\nSuccessfully generated plots and saved to: {path_to_save}")
 
         except KeyError as e:
             print(
-                f"\nError in 'plotting' config: Missing key {e}. Please ensure 'base_sacred_path', 'base_save_path', and 'env_name' are set.")
+                f"\nError in 'plotting' config: Missing key {e}. Please ensure 'base_sacred_path', 'base_save_path', and 'env_name' are set."
+            )
         except Exception as e:
             print(f"\nAn error occurred during plotting: {e}. Skipping plotting.")
     else:
@@ -159,16 +196,25 @@ def locally(obj, cpus):
 
 @run.command()
 @click.argument(
-    "index", type=int,
+    "index",
+    type=int,
 )
 @click.pass_obj
 def single(combos, index):
-    """Runs a single hyperparameter combination
-    INDEX is the index of the combination to run in the generated combination list
+    """Execute the indexed entry from a supplied list of command-line combinations.
+
+    Args:
+        combos: Sequence whose selected entry contains the experiment arguments.
+        index: Zero-based position of the combination to execute.
     """
 
     config = combos[index]
-    cmd = f"python {MAIN_PY_PATH} " + " ".join([c for c in config if c.startswith("--")]) + " with " + " ".join([c for c in config if not c.startswith("--")])
+    cmd = (
+        f"python {MAIN_PY_PATH} "
+        + " ".join([c for c in config if c.startswith("--")])
+        + " with "
+        + " ".join([c for c in config if not c.startswith("--")])
+    )
     print(cmd)
     work(cmd)
 

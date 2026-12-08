@@ -1,3 +1,10 @@
+"""Adapt PettingZoo environments, observation encoders, and Atari frame synchronization.
+
+Cooperative tasks expose the scalar team-reward interface used in training. Non-cooperative API
+calls retain per-agent dictionaries. Raw images may be encoded here or centrally by
+ParallelRunner.
+"""
+
 import os
 
 import numpy as np
@@ -11,12 +18,17 @@ from pymarlzooplus.utils.env_utils import pettingzoo_make
 
 
 class TimeLimitPZ(object):
-    """Custom TimeLimit wrapper for PettingZoo environments."""
-    def __init__(self, env, key, max_episode_steps):
+    """PettingZoo step adapter handling time limits and synchronized Atari frames."""
 
-        assert (
-                isinstance(max_episode_steps, int) and max_episode_steps > 0
-        ), f"Expect the `max_episode_steps` to be positive, actually: {max_episode_steps}"
+    def __init__(self, env, key, max_episode_steps):
+        """Initialize the wrapped environment, spaces, and episode bookkeeping.
+
+        PettingZoo step adapter handling time limits and synchronized Atari frames.
+        """
+
+        assert isinstance(max_episode_steps, int) and max_episode_steps > 0, (
+            f"Expect the `max_episode_steps` to be positive, actually: {max_episode_steps}"
+        )
 
         self.env = env
         self._key = key
@@ -27,51 +39,87 @@ class TimeLimitPZ(object):
         self._obs_wrapper = None
 
     def timelimit_step(self, actions):
-        assert (self._elapsed_steps is not None), "Cannot call env.step() before calling reset()"
+        """Advance a logical joint action, synchronizing multiple Atari frames when required.
+
+        Entombed and Space Invaders need game-specific substeps to align agent actions and
+        observations. Accumulate rewards across those substeps, stop on termination/truncation,
+        and count each underlying step toward the time limit.
+        """
+        assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
 
         infos = {}
 
         if self._key == "entombed_cooperative_v3":
-
             # In this step, agent 1 is moving
-            previous_observations_, previous_rewards_, previous_terminations_, previous_truncations_, _ = \
-                self.env.step(actions)
-            previous_terminations__all = any([termination for termination in previous_terminations_.values()])
-            previous_truncations__all = any([truncation for truncation in previous_truncations_.values()])
+            (
+                previous_observations_,
+                previous_rewards_,
+                previous_terminations_,
+                previous_truncations_,
+                _,
+            ) = self.env.step(actions)
+            previous_terminations__all = any(
+                [termination for termination in previous_terminations_.values()]
+            )
+            previous_truncations__all = any(
+                [truncation for truncation in previous_truncations_.values()]
+            )
 
             if previous_terminations__all is False and previous_truncations__all is False:
-
                 # In this step, agent 2 is moving
                 observations_, rewards_, terminations_, truncations_, _ = self.env.step(actions)
                 terminations__all = any([termination for termination in terminations_.values()])
                 truncations__all = any([truncation for truncation in truncations_.values()])
 
                 if terminations__all is False and truncations__all is False:
-
                     ## Perform no action 2 times in order to sync obs and actions
-                    no_actions = {'first_0': 0, 'second_0': 0}
+                    no_actions = {"first_0": 0, "second_0": 0}
 
                     # First no action
-                    previous_observations, previous_rewards, previous_terminations, previous_truncations, _ = \
-                        self.env.step(no_actions)
+                    (
+                        previous_observations,
+                        previous_rewards,
+                        previous_terminations,
+                        previous_truncations,
+                        _,
+                    ) = self.env.step(no_actions)
                     previous_obs = list(previous_observations.values())[0]
-                    previous_terminations_all = any([termination for termination in previous_terminations.values()])
-                    previous_truncations_all = any([truncation for truncation in previous_truncations.values()])
+                    previous_terminations_all = any(
+                        [termination for termination in previous_terminations.values()]
+                    )
+                    previous_truncations_all = any(
+                        [truncation for truncation in previous_truncations.values()]
+                    )
 
                     if previous_terminations_all is False and previous_truncations_all is False:
-
                         # Second no action
-                        observations, rewards, terminations, truncations, infos = self.env.step(no_actions)
+                        observations, rewards, terminations, truncations, infos = self.env.step(
+                            no_actions
+                        )
                         current_obs = list(observations.values())[1]
 
                         # Get the combined obs
-                        observations = \
-                            self._obs_wrapper.entombed_cooperative_v3_get_combined_images(previous_obs, current_obs)
+                        observations = (
+                            self._obs_wrapper.entombed_cooperative_v3_get_combined_images(
+                                previous_obs, current_obs
+                            )
+                        )
 
                         rewards = {
                             reward_key: sum([reward, reward_, previous_reward, previous_reward_])
-                            for (reward_key, reward, reward_, previous_reward, previous_reward_) in
-                            zip(rewards.keys(), rewards.values(), rewards_.values(), previous_rewards.values(), previous_rewards_.values())
+                            for (
+                                reward_key,
+                                reward,
+                                reward_,
+                                previous_reward,
+                                previous_reward_,
+                            ) in zip(
+                                rewards.keys(),
+                                rewards.values(),
+                                rewards_.values(),
+                                previous_rewards.values(),
+                                previous_rewards_.values(),
+                            )
                         }
 
                         self._elapsed_steps += 4
@@ -81,8 +129,12 @@ class TimeLimitPZ(object):
                         observations = previous_observations
                         rewards = {
                             reward_key: sum([reward_, previous_reward, previous_reward_])
-                            for (reward_key, reward_, previous_reward, previous_reward_) in
-                            zip(rewards_.keys(), rewards_.values(), previous_rewards.values(), previous_rewards_.values())
+                            for (reward_key, reward_, previous_reward, previous_reward_) in zip(
+                                rewards_.keys(),
+                                rewards_.values(),
+                                previous_rewards.values(),
+                                previous_rewards_.values(),
+                            )
                         }
                         terminations = previous_terminations
                         truncations = previous_truncations
@@ -92,8 +144,10 @@ class TimeLimitPZ(object):
                     # since it's the last step (due to termination)
                     observations = observations_
                     rewards = {
-                        reward_key: sum([reward_, previous_reward_]) for (reward_key, reward_, previous_reward_) in
-                        zip(rewards_.keys(), rewards_.values(), previous_rewards_.values())
+                        reward_key: sum([reward_, previous_reward_])
+                        for (reward_key, reward_, previous_reward_) in zip(
+                            rewards_.keys(), rewards_.values(), previous_rewards_.values()
+                        )
                     }
                     terminations = terminations_
                     truncations = truncations_
@@ -111,31 +165,46 @@ class TimeLimitPZ(object):
             # After extensive investigation, we found out that the "move" actions should be applied at the first step
             # and the "fire" actions at the second step, in order to apply the actions consistently.
             move_actions = {
-                'first_0': actions['first_0'] if actions['first_0'] != 1 else 0,
-                'second_0': actions['second_0'] if actions['second_0'] != 1 else 0
+                "first_0": actions["first_0"] if actions["first_0"] != 1 else 0,
+                "second_0": actions["second_0"] if actions["second_0"] != 1 else 0,
             }
             fire_actions = {
-                'first_0': actions['first_0'] if actions['first_0'] == 1 else 0,
-                'second_0': actions['second_0'] if actions['second_0'] == 1 else 0
+                "first_0": actions["first_0"] if actions["first_0"] == 1 else 0,
+                "second_0": actions["second_0"] if actions["second_0"] == 1 else 0,
             }
             # Perform the decided actions in order to get the state which is not full due to flickering
-            previous_observations, previous_rewards, previous_terminations, previous_truncations, _ = \
-                self.env.step(move_actions)
+            (
+                previous_observations,
+                previous_rewards,
+                previous_terminations,
+                previous_truncations,
+                _,
+            ) = self.env.step(move_actions)
             previous_obs = list(previous_observations.values())[0]
-            previous_terminations_all = any([termination for termination in previous_terminations.values()])
-            previous_truncations_all = any([truncation for truncation in previous_truncations.values()])
+            previous_terminations_all = any(
+                [termination for termination in previous_terminations.values()]
+            )
+            previous_truncations_all = any(
+                [truncation for truncation in previous_truncations.values()]
+            )
 
             if previous_terminations_all is False and previous_truncations_all is False:
                 # Perform no action and get the next state which is not full due to flickering
-                observations, rewards, terminations, truncations, infos = self.env.step(fire_actions)
+                observations, rewards, terminations, truncations, infos = self.env.step(
+                    fire_actions
+                )
                 current_obs = list(observations.values())[1]
 
                 # Combine the two states to get the full state after applying the actions
-                observations = self._obs_wrapper.space_invaders_v2_get_combined_images(previous_obs, current_obs)
+                observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
+                    previous_obs, current_obs
+                )
 
                 rewards = {
-                    reward_key: sum([reward, previous_reward]) for (reward_key, reward, previous_reward) in
-                    zip(rewards.keys(), rewards.values(), previous_rewards.values())
+                    reward_key: sum([reward, previous_reward])
+                    for (reward_key, reward, previous_reward) in zip(
+                        rewards.keys(), rewards.values(), previous_rewards.values()
+                    )
                 }
 
                 self._elapsed_steps += 2
@@ -161,38 +230,45 @@ class TimeLimitPZ(object):
         return observations, rewards, terminations, truncations, infos
 
     def reset(self, seed=None, options=None):
+        """Clear the elapsed-step counter and forward reset seed and options to the wrapped
+        environment.
+        """
         self._elapsed_steps = 0
         return self.env.reset(seed=seed, options=options)
 
     def close(self):
+        """Release the underlying environment and any rendering resources."""
         return self.env.close()
 
     @property
     def action_space(self):
+        """Expose the wrapped environment's action-space accessor."""
         return self.env.action_space
 
     @property
     def observation_space(self):
+        """Expose the wrapped environment's observation-space accessor."""
         return self.env.observation_space
 
 
 class ObservationPZ(object):
-    """
-    Custom Observation wrapper for converting images to vectors (using a pretrained image encoder) or
-    for preparing images to be fed to a CNN.
-    """
+    """Observation preprocessing and image-encoding adapter around a PettingZoo environment."""
 
     def __init__(
-            self,
-            env,
-            partial_observation,
-            trainable_cnn,
-            image_encoder,
-            image_encoder_batch_size,
-            image_encoder_use_cuda,
-            centralized_image_encoding,
-            given_observation_space
+        self,
+        env,
+        partial_observation,
+        trainable_cnn,
+        image_encoder,
+        image_encoder_batch_size,
+        image_encoder_use_cuda,
+        centralized_image_encoding,
+        given_observation_space,
     ):
+        """Initialize the wrapped environment, spaces, and episode bookkeeping.
+
+        Observation preprocessing and image-encoding adapter around a PettingZoo environment.
+        """
 
         # Keep the parent environment
         self.env = env
@@ -210,16 +286,23 @@ class ObservationPZ(object):
             trainable_cnn,
             image_encoder,
             image_encoder_batch_size,
-            image_encoder_use_cuda
+            image_encoder_use_cuda,
         )
         self.print_info = self.image_encoder.print_info
         self.observation_space = self.image_encoder.observation_space
 
         self.partial_observation = partial_observation
-        self.original_observation_space = self.original_env.observation_space(self.original_env.possible_agents[0])
+        self.original_observation_space = self.original_env.observation_space(
+            self.original_env.possible_agents[0]
+        )
         self.original_observation_space_shape = self.original_observation_space.shape
-        self._is_image = len(self.original_observation_space_shape) == 3 and self.original_observation_space_shape[2] == 3
-        assert self._is_image, f"Only images are supported, shape: {self.original_observation_space_shape}"
+        self._is_image = (
+            len(self.original_observation_space_shape) == 3
+            and self.original_observation_space_shape[2] == 3
+        )
+        assert self._is_image, (
+            f"Only images are supported, shape: {self.original_observation_space_shape}"
+        )
 
         self.given_observation_space = given_observation_space
         if given_observation_space is not None:
@@ -228,20 +311,32 @@ class ObservationPZ(object):
         assert not (given_observation_space is not None and centralized_image_encoding is False)
 
     def step(self, actions):
-        if hasattr(self.timelimit_env, 'timelimit_step'):
-            observations, rewards, terminations, truncations, infos = self.timelimit_env.timelimit_step(actions)
+        """Apply the time-limit adapter and encode observations while preserving rewards and
+        termination dictionaries.
+        """
+        if hasattr(self.timelimit_env, "timelimit_step"):
+            observations, rewards, terminations, truncations, infos = (
+                self.timelimit_env.timelimit_step(actions)
+            )
             return self.observation(observations), rewards, terminations, truncations, infos
-        raise AttributeError("The 'timelimit_step' method is not implemented in the 'ObservationPZ'")
+        raise AttributeError(
+            "The 'timelimit_step' method is not implemented in the 'ObservationPZ'"
+        )
 
     def observation(self, observations):
+        """Preprocess or encode the observations with the configured shared image-encoder
+        interface.
+        """
         return self.image_encoder.observation(observations)
 
     def reset(self, seed=None, options=None):
+        """Reset the environment and apply the same observation preprocessing used after each step."""
         obs, info = self.env.reset(seed=seed, options=options)
         return self.observation(obs), info
 
     @staticmethod
     def replace_color(image_, target_color, replacement_color):
+        """Replace matching RGB pixels with the requested color in the supplied image."""
         # Find all pixels matching the target color
         matches = np.all(image_ == target_color, axis=-1)
         # Replace these pixels with the replacement color
@@ -250,6 +345,9 @@ class ObservationPZ(object):
         return image_
 
     def space_invaders_v2_get_combined_images(self, image_a, image_b, sensitivity=0):
+        """Combine complementary Space Invaders frames to reduce flickering while preserving
+        agent-specific views.
+        """
         # We should remove the red ship, and the two agents from image A in order to get
         # just their final position from image B, otherwise artifacts will be created due
         # to the minor movements of these objects.
@@ -284,13 +382,14 @@ class ObservationPZ(object):
         agent_2_obs_ = self.replace_color(combined_image.copy(), agent_1_rgb_values, [0, 0, 0])
 
         if self.partial_observation is True:
-            obs = {'first_0': agent_1_obs_, 'second_0': agent_2_obs_}
+            obs = {"first_0": agent_1_obs_, "second_0": agent_2_obs_}
         else:
-            obs = {'first_0': combined_image.copy(), 'second_0': combined_image.copy()}
+            obs = {"first_0": combined_image.copy(), "second_0": combined_image.copy()}
 
         return obs
 
     def entombed_cooperative_v3_get_combined_images(self, image_a, image_b):
+        """Combine alternating Entombed frames into synchronized observations for both agents."""
         # Define the RGB values of agent 1
         agent_1_rgb_values = np.array([232, 232, 74])
         # Define the RGB values of agent 2
@@ -308,47 +407,61 @@ class ObservationPZ(object):
         combined_image[mask] = agent_1_rgb_values
         # Create partial obs of agent 1 by removing agent 2 from the combined image
         black_rgb_values = [0, 0, 0]
-        agent_1_obs_ = self.replace_color(combined_image.copy(), agent_1_rgb_values, black_rgb_values)
+        agent_1_obs_ = self.replace_color(
+            combined_image.copy(), agent_1_rgb_values, black_rgb_values
+        )
         # Create partial obe of agent 2 by removing agent 1 from the combined image
-        agent_2_obs_ = self.replace_color(combined_image.copy(), agent_2_rgb_values, black_rgb_values)
+        agent_2_obs_ = self.replace_color(
+            combined_image.copy(), agent_2_rgb_values, black_rgb_values
+        )
 
         if self.partial_observation is True:
-            obs = {'first_0': agent_1_obs_, 'second_0': agent_2_obs_}
+            obs = {"first_0": agent_1_obs_, "second_0": agent_2_obs_}
         else:
-            obs = {'first_0': combined_image.copy(), 'second_0': combined_image.copy()}
+            obs = {"first_0": combined_image.copy(), "second_0": combined_image.copy()}
 
         return obs
 
     def close(self):
+        """Release the underlying environment and any rendering resources."""
         return self.env.close()
 
     @property
     def action_space(self):
+        """Expose the wrapped environment's action-space accessor."""
         return self.env.action_space
 
 
 class _PettingZooWrapper(MultiAgentEnv):
-    def __init__(
-            self,
-            key,
-            time_limit=None,
-            seed=1,
-            render_mode="rgb_array",
-            partial_observation=False,
-            trainable_cnn=False,
-            image_encoder="ResNet18",
-            image_encoder_batch_size=1,
-            image_encoder_use_cuda=False,
-            centralized_image_encoding=False,
-            kwargs="",
-            given_observation_space=None
-    ):
+    """Public adapter preserving agent order across PettingZoo action and observation dictionaries."""
 
-        assert (partial_observation is False) or (key in ["entombed_cooperative_v3", "space_invaders_v2"]), \
-            (
-                "'partial_observation' should be False when the selected game is other than "
-                "'entombed_cooperative_v3' or 'space_invaders_v2'!"
-            )
+    def __init__(
+        self,
+        key,
+        time_limit=None,
+        seed=1,
+        render_mode="rgb_array",
+        partial_observation=False,
+        trainable_cnn=False,
+        image_encoder="ResNet18",
+        image_encoder_batch_size=1,
+        image_encoder_use_cuda=False,
+        centralized_image_encoding=False,
+        kwargs="",
+        given_observation_space=None,
+    ):
+        """Initialize the wrapped environment, spaces, and episode bookkeeping.
+
+        Public adapter preserving agent order across PettingZoo action and observation
+        dictionaries.
+        """
+
+        assert (partial_observation is False) or (
+            key in ["entombed_cooperative_v3", "space_invaders_v2"]
+        ), (
+            "'partial_observation' should be False when the selected game is other than "
+            "'entombed_cooperative_v3' or 'space_invaders_v2'!"
+        )
 
         super().__init__()
 
@@ -385,7 +498,7 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         # Check the consistency between the 'render_mode' and the display capabilities of the machine
         self.render_capable = True
-        if self.render_mode == "human" and 'DISPLAY' not in os.environ:
+        if self.render_mode == "human" and "DISPLAY" not in os.environ:
             self.render_mode = "rgb_array"
             self.internal_print_info = (
                 "\n\n###########################################################"
@@ -399,7 +512,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             "pistonball_v6",
             "cooperative_pong_v5",
             "entombed_cooperative_v3",
-            "space_invaders_v2"
+            "space_invaders_v2",
         ]
         self.classic_task_keys = [
             "chess_v6",
@@ -411,7 +524,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             "rps_v2",
             "texas_holdem_no_limit_v6",
             "texas_holdem_v4",
-            "tictactoe_v3"
+            "tictactoe_v3",
         ]
 
         # Environment
@@ -426,23 +539,28 @@ class _PettingZooWrapper(MultiAgentEnv):
             self.image_encoder_use_cuda,
             self.centralized_image_encoding,
             self._kwargs,
-            self.given_observation_space
+            self.given_observation_space,
         )
 
     def set_environment(
-            self,
-            key,
-            max_cycles,
-            render_mode,
-            partial_observation,
-            trainable_cnn,
-            image_encoder,
-            image_encoder_batch_size,
-            image_encoder_use_cuda,
-            centralized_image_encoding,
-            kwargs,
-            given_observation_space
+        self,
+        key,
+        max_cycles,
+        render_mode,
+        partial_observation,
+        trainable_cnn,
+        image_encoder,
+        image_encoder_batch_size,
+        image_encoder_use_cuda,
+        centralized_image_encoding,
+        kwargs,
+        given_observation_space,
     ):
+        """Construct the selected PettingZoo task and attach its time-limit and observation
+        adapters.
+
+        Record observation/action spaces and choose the step function used by the public API.
+        """
 
         # Convert list of kwargs to dictionary
         self.kwargs = kwargs
@@ -462,57 +580,60 @@ class _PettingZooWrapper(MultiAgentEnv):
             return
 
         # Define episode horizon
-        if hasattr(self.original_env.unwrapped, 'max_cycles'):
+        if hasattr(self.original_env.unwrapped, "max_cycles"):
             self.episode_limit = self.original_env.unwrapped.max_cycles
         else:
-            assert hasattr(self.original_env.unwrapped.env, 'max_cycles')
+            assert hasattr(self.original_env.unwrapped.env, "max_cycles")
             self.episode_limit = self.original_env.unwrapped.env.max_cycles
             assert self.episode_limit > 1, "self.episode_limit should be > 1: {self.episode_limit}"
 
         # Define the number of agents
         self.n_agents = self.original_env.max_num_agents
-        assert (self.n_agents == 2) or (key not in ["entombed_cooperative_v3", "space_invaders_v2"]), \
-            (
-                "Only 2 agents have been considered for 'entombed_cooperative_v3' and 'space_invaders_v2'! "
-                "'n_agents': {}".format(self.n_agents)
-            )
+        assert (self.n_agents == 2) or (
+            key not in ["entombed_cooperative_v3", "space_invaders_v2"]
+        ), (
+            "Only 2 agents have been considered for 'entombed_cooperative_v3' and 'space_invaders_v2'! "
+            "'n_agents': {}".format(self.n_agents)
+        )
 
         # Define TimeLimit wrapper
-        self.__env = TimeLimitPZ(
-            self.original_env,
-            key,
-            max_episode_steps=self.episode_limit
-        )
+        self.__env = TimeLimitPZ(self.original_env, key, max_episode_steps=self.episode_limit)
         # In the case of "entombed_cooperative_v3" and "space_invaders_v2" games,
         # fix the "self.episode_limit" after passing it to the "TimeLimitPZ"
         if key == "entombed_cooperative_v3":
             # At each timestep, we apply 4 pettingzoo timesteps,
             # in order to synchronize actions and obs
             assert self.episode_limit % 4 == 0, (
-                "When 'entombed_cooperative_v3' is used the specified 'episode_limit' should be divisible by 4: {}"
-                .format(self.episode_limit)
+                "When 'entombed_cooperative_v3' is used the specified 'episode_limit' should be divisible by 4: {}".format(
+                    self.episode_limit
+                )
             )
             self.episode_limit = int(self.episode_limit / 4)
         elif key == "space_invaders_v2":
             # At each timestep, we apply 2 pettingzoo timesteps,
             # in order to synchronize actions and obs
             assert self.episode_limit % 2 == 0, (
-                "When 'space_invaders_v2' is used the specified 'episode_limit' should be divisible by 2: {}"
-                .format(self.episode_limit)
+                "When 'space_invaders_v2' is used the specified 'episode_limit' should be divisible by 2: {}".format(
+                    self.episode_limit
+                )
             )
             self.episode_limit = int(self.episode_limit / 2)
 
         # Define Observation wrapper
-        self.original_observation_space = self.__env.observation_space(self.original_env.possible_agents[0])
+        self.original_observation_space = self.__env.observation_space(
+            self.original_env.possible_agents[0]
+        )
         self._common_observation_space = all(
             [
-                self.original_observation_space == self.__env.observation_space(
-                    self.original_env.possible_agents[agent_id]
-                )
+                self.original_observation_space
+                == self.__env.observation_space(self.original_env.possible_agents[agent_id])
                 for agent_id in range(self.n_agents)
             ]
         )
-        self._is_image = len(self.original_observation_space.shape) == 3 and self.original_observation_space.shape[2] == 3
+        self._is_image = (
+            len(self.original_observation_space.shape) == 3
+            and self.original_observation_space.shape[2] == 3
+        )
         if self._is_image is True:
             self._env = ObservationPZ(
                 self.__env,
@@ -522,7 +643,7 @@ class _PettingZooWrapper(MultiAgentEnv):
                 image_encoder_batch_size,
                 image_encoder_use_cuda,
                 centralized_image_encoding,
-                given_observation_space
+                given_observation_space,
             )
             self.__env._obs_wrapper = self._env
             # Define the observation space
@@ -543,7 +664,8 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         ## Define the action space
         tmp_action_spaces_list = [
-            self.original_env.action_space(possible_agent) for possible_agent in self.original_env.possible_agents
+            self.original_env.action_space(possible_agent)
+            for possible_agent in self.original_env.possible_agents
         ]
         tmp_action_space = tmp_action_spaces_list[0]
         if key in self.fully_cooperative_task_keys:
@@ -563,11 +685,20 @@ class _PettingZooWrapper(MultiAgentEnv):
         self.np_random, self._seed = seeding.np_random(self._seed)
 
     def get_kwargs(self, max_cycles, render_mode):
-        if (
-                isinstance(self.kwargs, (list, tuple)) or
-                (isinstance(self.kwargs, str) and len(self.kwargs) > 0 and isinstance(eval(self.kwargs), tuple))
+        """Normalize configured environment options and add supplied cycle-limit and render-mode
+        settings.
+
+        The existing string-expression format is evaluated here and therefore expects trusted
+        configuration input.
+        """
+        if isinstance(self.kwargs, (list, tuple)) or (
+            isinstance(self.kwargs, str)
+            and len(self.kwargs) > 0
+            and isinstance(eval(self.kwargs), tuple)
         ):
-            if not isinstance(self.kwargs, (list, tuple)) and isinstance(eval(self.kwargs), (tuple, list)):
+            if not isinstance(self.kwargs, (list, tuple)) and isinstance(
+                eval(self.kwargs), (tuple, list)
+            ):
                 self.kwargs = eval(self.kwargs)
             if isinstance(self.kwargs[0], (list, tuple)):
                 # Convert the list to dict
@@ -587,15 +718,21 @@ class _PettingZooWrapper(MultiAgentEnv):
             self.kwargs["render_mode"] = render_mode
 
     def common_observation_space(self):
+        """Return whether all agents share a common observation-space specification."""
         return self._common_observation_space
 
     def is_image(self):
+        """Return whether this task provides image observations."""
         return self._is_image
 
     def get_agent_prefix(self):
+        """Return the ordered PettingZoo agent identifiers used to map joint actions and
+        observations.
+        """
         return self._agent_prefix
 
     def get_print_info(self):
+        """Return the environment description used in experiment logging."""
         # Get print info from image encoder
         print_info = self._env.print_info
         self._env.print_info = None
@@ -612,14 +749,21 @@ class _PettingZooWrapper(MultiAgentEnv):
         return print_info
 
     def step(self, actions):
-        """ Returns reward, terminated, info """
+        """Convert ordered joint actions into the environment's agent-keyed action dictionary.
+
+        Cooperative mode sums rewards and ends on any termination or truncation. Non-cooperative
+        mode retains reward/termination dictionaries and returns truncations and task
+        information separately in info.
+        """
 
         # Fix the actions' type
+        # The controller uses positional agent axes; PettingZoo uses names. Keep
+        # this ordering consistent with get_obs when converting actions.
         fixed_actions = {}
         for action_idx, action in enumerate(actions):
-            if (
-                    isinstance(action, (np.int64, np.int32, np.float64, np.float32)) or
-                    (isinstance(action, np.ndarray) and str(action.dtype) in ["int64", "int32", "float64", "float32"])
+            if isinstance(action, (np.int64, np.int32, np.float64, np.float32)) or (
+                isinstance(action, np.ndarray)
+                and str(action.dtype) in ["int64", "int32", "float64", "float32"]
             ):
                 if len(action.flatten()) == 1:
                     tmp_action = action.item()
@@ -633,22 +777,25 @@ class _PettingZooWrapper(MultiAgentEnv):
             elif isinstance(action, torch.Tensor):
                 tmp_action = action.detach().cpu().item()
             else:
-                raise NotImplementedError(f"Not supported action type! type(action): {type(action)}")
+                raise NotImplementedError(
+                    f"Not supported action type! type(action): {type(action)}"
+                )
             fixed_actions[self._agent_prefix[action_idx]] = tmp_action
 
         # Apply action for each agent
-        self._obs, rewards, terminations, truncations, self._info = self.step_function(fixed_actions)
+        self._obs, rewards, terminations, truncations, self._info = self.step_function(
+            fixed_actions
+        )
 
         if self.sum_rewards is True:  # The case of fully cooperative tasks
             # Add all rewards together
             reward = float(sum(rewards.values()))
             # 'done' is True if there is at least a single truncation or termination
-            done = (
-                    any([termination for termination in terminations.values()]) or
-                    any([truncation for truncation in truncations.values()])
+            done = any([termination for termination in terminations.values()]) or any(
+                [truncation for truncation in truncations.values()]
             )
             # Keep only 'TimeLimit.truncated' in 'self._info'
-            self._info = {'TimeLimit.truncated': self._info['TimeLimit.truncated']}
+            self._info = {"TimeLimit.truncated": self._info["TimeLimit.truncated"]}
             return reward, done, {}
 
         else:  # The case of non-fully cooperative tasks
@@ -662,70 +809,92 @@ class _PettingZooWrapper(MultiAgentEnv):
             else:
                 assert isinstance(self._obs, dict)
             # Handle the timelimit truncation
-            timelimit_truncated = self._info['TimeLimit.truncated']
-            del self._info['TimeLimit.truncated']
+            timelimit_truncated = self._info["TimeLimit.truncated"]
+            del self._info["TimeLimit.truncated"]
             return (
                 rewards,
                 terminations,
-                {'truncations': truncations, 'infos': self._info, 'TimeLimit.truncated': timelimit_truncated}
+                {
+                    "truncations": truncations,
+                    "infos": self._info,
+                    "TimeLimit.truncated": timelimit_truncated,
+                },
             )
 
     def get_obs(self):
-        """ Returns all agent observations """
+        """Return the current observations in the environment's agent order."""
         return self._obs
 
     def get_obs_agent(self, agent_id):
-        """ Returns observation for agent_id """
+        """Return the current observation for the selected agent."""
         return self._obs[agent_id]
 
     def get_obs_size(self):
-        """ Returns the shape of the observation """
+        """Return the observation feature dimension or image shape advertised to the runner."""
 
         # Image observations
         if self._is_image is True:
-            assert (
-                    (len(self.observation_space) == 1 and self.trainable_cnn is False) or
-                    (len(self.observation_space) == 3 and self.trainable_cnn is True)
-            ), f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
-            return self.observation_space[0] if self.trainable_cnn is False else self.observation_space
+            assert (len(self.observation_space) == 1 and self.trainable_cnn is False) or (
+                len(self.observation_space) == 3 and self.trainable_cnn is True
+            ), (
+                f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
+            )
+            return (
+                self.observation_space[0] if self.trainable_cnn is False else self.observation_space
+            )
 
         # Vector observations
         else:
             if self._common_observation_space is False:
                 return self.observation_space
             else:
-                if (
-                        (isinstance(self._obs, tuple) and len(self._obs) == 2) or
-                        (isinstance(self._obs, dict) and len(self._obs) == self.n_agents)
+                if (isinstance(self._obs, tuple) and len(self._obs) == 2) or (
+                    isinstance(self._obs, dict) and len(self._obs) == self.n_agents
                 ):
                     if isinstance(self._obs, tuple):
-                        assert all([self._obs[1][_agent_prefix] == {} for _agent_prefix in self._agent_prefix]), \
-                            f"self._obs: {self._obs}"
+                        assert all(
+                            [
+                                self._obs[1][_agent_prefix] == {}
+                                for _agent_prefix in self._agent_prefix
+                            ]
+                        ), f"self._obs: {self._obs}"
                     return self.observation_space.shape
                 else:
                     raise NotImplementedError
 
     def get_state(self):
+        """Build centralized state from the cached vector, encoded-image, or raw-image
+        observations.
+
+        Centralized image encoding returns None here because ParallelRunner's parent process
+        encodes and assembles state after receiving worker observations.
+        """
 
         # Image observations
         if self._is_image is True:
             # The case of encoded images (both for env API and training framework)
             if self.trainable_cnn is False and self.centralized_image_encoding is False:
                 if isinstance(self._obs, dict):  # The case of non-fully cooperative tasks
-                    return np.concatenate([_obs for _obs in self._obs.values()], axis=0).astype(np.float32)
+                    return np.concatenate([_obs for _obs in self._obs.values()], axis=0).astype(
+                        np.float32
+                    )
                 else:  # The case of fully cooperative tasks
                     assert isinstance(self._obs, tuple)
                     return np.concatenate(self._obs, axis=0).astype(np.float32)
             # The case of raw images (both for env API and training framework)
             elif self.trainable_cnn is True and self.centralized_image_encoding is False:
                 if isinstance(self._obs, dict):  # The case of non-fully cooperative tasks
-                    return np.stack([_obs for _obs in self._obs.values()], axis=0).astype(np.float32)
+                    return np.stack([_obs for _obs in self._obs.values()], axis=0).astype(
+                        np.float32
+                    )
                 else:  # The case of fully cooperative tasks
                     assert isinstance(self._obs, tuple)
                     return np.stack(self._obs, axis=0).astype(np.float32)
             # The case of encoded images with centralized encoding (only for the training framework)
             elif self.trainable_cnn is False and self.centralized_image_encoding is True:
                 # In this case, the centralized encoder will encode observations and combine them to create the state
+                # Central encoding is deferred to the parent runner process, which owns
+                # the shared encoder and constructs the concatenated state.
                 return None
             else:
                 raise NotImplementedError()
@@ -738,13 +907,16 @@ class _PettingZooWrapper(MultiAgentEnv):
                 _obs = np.concatenate(_obs, axis=0).astype(np.float32)
                 return _obs
             else:
-                if (
-                        (isinstance(self._obs, tuple) and len(self._obs) == 2) or
-                        (isinstance(self._obs, dict) and len(self._obs) == self.n_agents)
+                if (isinstance(self._obs, tuple) and len(self._obs) == 2) or (
+                    isinstance(self._obs, dict) and len(self._obs) == self.n_agents
                 ):
                     if isinstance(self._obs, tuple):
-                        assert all([self._obs[1][_agent_prefix] == {} for _agent_prefix in self._agent_prefix]), \
-                            f"self._obs: {self._obs}"
+                        assert all(
+                            [
+                                self._obs[1][_agent_prefix] == {}
+                                for _agent_prefix in self._agent_prefix
+                            ]
+                        ), f"self._obs: {self._obs}"
                         self._obs = self._obs[0]
                     _obs = [self._obs[_agent_prefix] for _agent_prefix in self._agent_prefix]
                     return np.stack(_obs, axis=0).astype(np.float32)
@@ -752,35 +924,42 @@ class _PettingZooWrapper(MultiAgentEnv):
                     raise NotImplementedError
 
     def get_state_size(self):
-        """ Returns the shape of the state"""
+        """Return the centralized state dimensions used when allocating episode batches."""
 
         # Image observations
         if self._is_image is True:
-            assert (
-                    (len(self.observation_space) == 1 and self.trainable_cnn is False) or
-                    (len(self.observation_space) == 3 and self.trainable_cnn is True)
-            ), f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
-            return self.n_agents * self.observation_space[0] if self.trainable_cnn is False \
-                                                             else \
-                   (self.n_agents, *self.observation_space)
+            assert (len(self.observation_space) == 1 and self.trainable_cnn is False) or (
+                len(self.observation_space) == 3 and self.trainable_cnn is True
+            ), (
+                f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
+            )
+            return (
+                self.n_agents * self.observation_space[0]
+                if self.trainable_cnn is False
+                else (self.n_agents, *self.observation_space)
+            )
 
         # Vector observations
         else:
             if self._common_observation_space is False:
                 raise NotImplementedError
             else:
-                if (
-                        (isinstance(self._obs, tuple) and len(self._obs) == 2) or
-                        (isinstance(self._obs, dict) and len(self._obs) == self.n_agents)
+                if (isinstance(self._obs, tuple) and len(self._obs) == 2) or (
+                    isinstance(self._obs, dict) and len(self._obs) == self.n_agents
                 ):
                     if isinstance(self._obs, tuple):
-                        assert all([self._obs[1][_agent_prefix] == {} for _agent_prefix in self._agent_prefix]), \
-                            f"self._obs: {self._obs}"
+                        assert all(
+                            [
+                                self._obs[1][_agent_prefix] == {}
+                                for _agent_prefix in self._agent_prefix
+                            ]
+                        ), f"self._obs: {self._obs}"
                     return tuple((self.n_agents, *self.observation_space.shape))
                 else:
                     raise NotImplementedError
 
     def get_avail_actions(self):
+        """Return action-availability masks for all agents in their established order."""
 
         if isinstance(self.action_space, int):
             avail_actions = []
@@ -793,21 +972,21 @@ class _PettingZooWrapper(MultiAgentEnv):
             raise NotImplementedError
 
     def get_avail_agent_actions(self, agent_id):
-        """ Returns the available actions for agent_id """
+        """Return a binary mask of actions supported by the selected agent."""
         if isinstance(self.action_space, int):
             return self._env.action_space(agent_id).n * [1]  # 1 indicates availability of actions
         else:
             raise NotImplementedError
 
     def get_total_actions(self):
-        """ Returns the total number of actions an agent could ever take """
+        """Return the common action-space width exposed to the controller."""
         if isinstance(self.action_space, int):
             return self.action_space
         else:
             raise NotImplementedError
 
     def sample_actions(self):
-        """ Returns a random sample of actions """
+        """Sample an action for each agent using this adapter's action representation."""
         sampled_actions = []
         for agent in self.original_env.agents:
             agent_sampled_action = self.original_env.action_space(agent).sample()
@@ -820,7 +999,11 @@ class _PettingZooWrapper(MultiAgentEnv):
         return sampled_actions
 
     def reset(self, seed=None):
-        """ Returns initial observations and states"""
+        """Reset the underlying environment and refresh cached observations.
+
+        Return (observations, centralized_state), applying the adapter's existing seed handling
+        when seed is supplied.
+        """
 
         # Control seed
         if seed is None:
@@ -829,7 +1012,6 @@ class _PettingZooWrapper(MultiAgentEnv):
             self.np_random, self._seed = seeding.np_random(self._seed)
 
         if self.key in ["entombed_cooperative_v3", "space_invaders_v2"]:
-
             # Here we fix the flickering issue of Atari 'entombed_cooperative_v3' and 'space_invaders_v2'
             # games when resetting the game.
 
@@ -838,15 +1020,21 @@ class _PettingZooWrapper(MultiAgentEnv):
             previous_obs = list(previous_observations.values())[0]
 
             # Perform no action in order to sync obs and actions
-            no_actions = {'first_0': 0, 'second_0': 0}
-            observations, rewards, terminations, truncations, infos = self.original_env.step(no_actions)
+            no_actions = {"first_0": 0, "second_0": 0}
+            observations, rewards, terminations, truncations, infos = self.original_env.step(
+                no_actions
+            )
             current_obs = list(observations.values())[1]
             reward = sum(rewards.values())
-            assert reward == 0, f"Reward greater than 0 found during resetting the game! Reward: {reward}"
+            assert reward == 0, (
+                f"Reward greater than 0 found during resetting the game! Reward: {reward}"
+            )
 
             # Get the first combined obs of agents
             if self.key == "entombed_cooperative_v3":
-                obs = self._env.entombed_cooperative_v3_get_combined_images(previous_obs, current_obs)
+                obs = self._env.entombed_cooperative_v3_get_combined_images(
+                    previous_obs, current_obs
+                )
             elif self.key == "space_invaders_v2":
                 obs = self._env.space_invaders_v2_get_combined_images(previous_obs, current_obs)
             else:
@@ -874,6 +1062,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         return self.get_obs(), self.get_state()
 
     def render(self):
+        """Render the current environment state through the underlying environment."""
         if self.render_capable is True:
             try:
                 if self.render_mode != "human":  # otherwise it is already rendered
@@ -894,20 +1083,28 @@ class _PettingZooWrapper(MultiAgentEnv):
                 self.render_capable = False
 
     def get_info(self):
+        """Return information retained from the latest environment interaction."""
         return self._info
 
     def get_n_agents(self):
+        """Return the number of agents exposed by this environment."""
         return self.n_agents
 
     def close(self):
+        """Release the underlying environment and any rendering resources."""
         self._env.close()
 
     def seed(self):
+        """Return the seed currently stored by this adapter."""
         return self._seed
 
     def save_replay(self):
+        """Satisfy the runner replay interface; this adapter does not write a replay."""
         pass
 
     @staticmethod
     def get_stats():
+        """Return environment-specific episode statistics; these adapters expose an empty
+        dictionary.
+        """
         return {}

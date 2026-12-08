@@ -1,3 +1,5 @@
+"""CommFormer PPO updates with separate optimization of communication-edge parameters."""
+
 import torch as th
 import torch.nn as nn
 
@@ -6,7 +8,14 @@ from pymarlzooplus.learners.mat_learner import matLearner
 
 
 class commformerLearner(matLearner):
+    """CommFormer PPO updates with separate optimization of communication-edge parameters."""
+
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
 
         super().__init__(mac, scheme, logger, args)
 
@@ -20,6 +29,12 @@ class commformerLearner(matLearner):
         self.post_ratio = args.communication_graph_freeze_fraction
 
     def ppo_update(self, sample, train_stats, steps=0, index=0, total_step=0):
+        """Apply one clipped policy/value minibatch update and append its diagnostics to
+        train_stats.
+
+        Stored behavior log probabilities define the policy ratio; stored behavior values anchor
+        optional value clipping.
+        """
         if train_stats is None:
             train_stats = {
                 "value_loss": [],
@@ -49,7 +64,9 @@ class commformerLearner(matLearner):
 
         if self.use_bilevel:
             if (index + 1) % 5 == 0 and (
-                    (self.post_stable and steps <= int(self.post_ratio * total_step)) or not self.post_stable):
+                (self.post_stable and steps <= int(self.post_ratio * total_step))
+                or not self.post_stable
+            ):
                 self.edge_optimizer.zero_grad()
             else:
                 self.optimizer.zero_grad()
@@ -66,7 +83,9 @@ class commformerLearner(matLearner):
 
         if self.use_bilevel:
             if (index + 1) % 5 == 0 and (
-                    (self.post_stable and steps <= int(self.post_ratio * total_step)) or not self.post_stable):
+                (self.post_stable and steps <= int(self.post_ratio * total_step))
+                or not self.post_stable
+            ):
                 self.edge_optimizer.step()
             else:
                 self.optimizer.step()
@@ -82,6 +101,12 @@ class commformerLearner(matLearner):
         return train_stats
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+        """Run PPO minibatch epochs with the configured alternating policy/value and
+        communication-graph updates.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+        """
         returns = self.compute_returns(batch)
         advantages = self.compute_advantages(batch, returns)
 
@@ -93,10 +118,15 @@ class commformerLearner(matLearner):
             batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
             mini_batch_size = batch_size // self.num_mini_batch
             rand = th.randperm(batch_size).numpy()
-            sampler = [rand[i * mini_batch_size:(i + 1) * mini_batch_size] for i in range(self.num_mini_batch)]
+            sampler = [
+                rand[i * mini_batch_size : (i + 1) * mini_batch_size]
+                for i in range(self.num_mini_batch)
+            ]
             prepared_data = self.prepare_data(batch, returns, advantages)
             for indices in sampler:
-                mini_batch = self.create_mini_batch(prepared_data, indices, mini_batch_size, 1, batch["device"])
+                mini_batch = self.create_mini_batch(
+                    prepared_data, indices, mini_batch_size, 1, batch["device"]
+                )
                 train_stats = self.ppo_update(
                     mini_batch, train_stats, steps=t_env, index=step_idx, total_step=self.args.t_max
                 )

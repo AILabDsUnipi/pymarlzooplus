@@ -1,3 +1,5 @@
+"""Reusable MLP value head supporting vectors or separately encoded image and auxiliary inputs."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -6,7 +8,14 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class mlpCritic(nn.Module):
+    """Reusable MLP value head supporting vectors or separately encoded image and auxiliary inputs."""
+
     def __init__(self, input_shape, args, output_dim):
+        """Construct the layers and configuration for this network.
+
+        Reusable MLP value head supporting vectors or separately encoded image and auxiliary
+        inputs.
+        """
         super(mlpCritic, self).__init__()
 
         self.n_agents = args.n_agents
@@ -26,7 +35,11 @@ class mlpCritic(nn.Module):
             else:  # The entire state consists of the individual observations of all agents
                 mlp_input_shape = self.cnn.features_dim * self.n_agents
             # observation
-            if self.obs_individual_obs is True and len(self.input_shape) > 1 and len(self.input_shape[1]) == 3:
+            if (
+                self.obs_individual_obs is True
+                and len(self.input_shape) > 1
+                and len(self.input_shape[1]) == 3
+            ):
                 if self.critic_type == "cv_critic_ns":  # All individual observations
                     mlp_input_shape += self.cnn.features_dim * self.n_agents
                 else:  # Single individual observation
@@ -44,9 +57,13 @@ class mlpCritic(nn.Module):
         self.fc3 = nn.Linear(hidden_dim, output_dim)
 
     def forward(self, inputs):
+        """Encode optional images, concatenate auxiliary features, and apply the MLP value head.
+
+        Copy the input containers or vector tensor before feature assembly so repeated critic
+        evaluations can reuse the original inputs.
+        """
 
         if self.is_image is True:
-
             # Use another variable than 'input' to avoid changing the original input which probably are used repeatedly
             x = [None]
             if self.obs_individual_obs:
@@ -70,15 +87,21 @@ class mlpCritic(nn.Module):
                     #                 (bs * max_t * n_agents_for_state, n_agents_for_state * cnn_features_dim)
                     x[0] = x[0].repeat(1, self.n_agents)
                 else:
-                    assert self.n_agents_for_state == 1, "'self.n_agents_for_state' should be 1 or 'n_agents'"
+                    assert self.n_agents_for_state == 1, (
+                        "'self.n_agents_for_state' should be 1 or 'n_agents'"
+                    )
                     if n_agents_for_state == self.n_agents:
                         # x shape: (bs * max_t * n_agents, cnn_features_dim) →
                         #          (bs * max_t * n_agents_for_state, n_agents * cnn_features_dim)
                         x[0] = x[0].view(-1, self.n_agents * self.cnn.features_dim)
                     else:
-                        assert n_agents_for_state == 1, "'n_agents_for_state' should be 1 or 'n_agents'"
+                        assert n_agents_for_state == 1, (
+                            "'n_agents_for_state' should be 1 or 'n_agents'"
+                        )
             else:
-                raise NotImplementedError("Unsupported input shape for CNN: {}".format(inputs[0].shape))
+                raise NotImplementedError(
+                    "Unsupported input shape for CNN: {}".format(inputs[0].shape)
+                )
 
             # observation
             if self.obs_individual_obs:
@@ -94,7 +117,9 @@ class mlpCritic(nn.Module):
                     #              (bs * max_t * n_agents_for_state, cnn_features_dim)
                     x[1] = self.cnn(inputs[1].reshape(-1, img_ch, img_h, img_w))
                 else:
-                    raise NotImplementedError("Unsupported input shape for CNN: {}".format(inputs[1].shape))
+                    raise NotImplementedError(
+                        "Unsupported input shape for CNN: {}".format(inputs[1].shape)
+                    )
 
             # action / last action / agent id
             if len(self.input_shape) > 2 and self.input_shape[2] > 0:
@@ -107,10 +132,14 @@ class mlpCritic(nn.Module):
                     extra_feats_dim = inputs[extra_feats_index].shape[3]
                     # shape: (bs, max_t, n_agents_for_state, extra_feats_dim) →
                     #        (bs * max_t * n_agents_for_state, extra_feats_dim)
-                    x[extra_feats_index] = inputs[extra_feats_index].clone().reshape(-1, extra_feats_dim)
+                    x[extra_feats_index] = (
+                        inputs[extra_feats_index].clone().reshape(-1, extra_feats_dim)
+                    )
                 else:
                     raise NotImplementedError(
-                        "Unsupported input shape for MLP: {}".format(inputs[extra_feats_index].shape)
+                        "Unsupported input shape for MLP: {}".format(
+                            inputs[extra_feats_index].shape
+                        )
                     )
 
             if len(inputs) > 1:

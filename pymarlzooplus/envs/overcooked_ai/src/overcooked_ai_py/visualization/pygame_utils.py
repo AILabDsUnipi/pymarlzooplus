@@ -1,3 +1,5 @@
+"""Pygame surface composition, sprite-sheet loading, and resizable preview windows."""
+
 import pygame
 from pygame.locals import DOUBLEBUF, HWSURFACE, QUIT, RESIZABLE, VIDEORESIZE
 
@@ -10,9 +12,7 @@ def run_static_resizeable_window(surface, fps=30):
     """
     pygame.init()
     clock = pygame.time.Clock()
-    window = pygame.display.set_mode(
-        surface.get_size(), HWSURFACE | DOUBLEBUF | RESIZABLE
-    )
+    window = pygame.display.set_mode(surface.get_size(), HWSURFACE | DOUBLEBUF | RESIZABLE)
     window.blit(surface, (0, 0))
     pygame.display.flip()
     try:
@@ -26,9 +26,7 @@ def run_static_resizeable_window(surface, fps=30):
                 window = pygame.display.set_mode(
                     event.dict["size"], HWSURFACE | DOUBLEBUF | RESIZABLE
                 )
-                window.blit(
-                    pygame.transform.scale(surface, event.dict["size"]), (0, 0)
-                )
+                window.blit(pygame.transform.scale(surface, event.dict["size"]), (0, 0))
                 pygame.display.flip()
                 clock.tick(fps)
     except:
@@ -80,28 +78,26 @@ class MultiFramePygameImage:
     """use to read frames of images from overcooked-demo repo easily"""
 
     def __init__(self, img_path, frames_path):
+        """Load the sprite sheet and its mapping from frame names to source rectangles."""
         self.image = pygame.image.load(img_path)
-        self.frames_rectangles = MultiFramePygameImage.load_frames_rectangles(
-            frames_path
-        )
+        self.frames_rectangles = MultiFramePygameImage.load_frames_rectangles(frames_path)
 
-    def blit_on_surface(
-        self, surface, top_left_pixel_position, frame_name, **kwargs
-    ):
+    def blit_on_surface(self, surface, top_left_pixel_position, frame_name, **kwargs):
+        """Copy a named sprite frame to the destination surface at a pixel coordinate."""
         surface.blit(
-            self.image,
-            top_left_pixel_position,
-            area=self.frames_rectangles[frame_name],
-            **kwargs
+            self.image, top_left_pixel_position, area=self.frames_rectangles[frame_name], **kwargs
         )
 
     @staticmethod
     def load_frames_rectangles(json_path):
+        """Parse either supported sprite-metadata layout into name-to-Rect mappings.
+
+        Scaled, rotated, and trimmed frames are rejected because their coordinate transforms are
+        not implemented.
+        """
         frames_json = load_from_json(json_path)
 
-        if (
-            "textures" in frames_json.keys()
-        ):  # check if its format of soups.json
+        if "textures" in frames_json.keys():  # check if its format of soups.json
             assert (
                 frames_json["textures"][0]["scale"] == 1
             )  # not implemented support for scale here

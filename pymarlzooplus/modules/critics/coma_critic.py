@@ -1,3 +1,9 @@
+"""COMA counterfactual critic predicting values for every action of each focal agent.
+
+The focal agent's current action is masked from the input; other agents' actions remain
+available to condition the counterfactual estimates.
+"""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -6,7 +12,17 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class comaCritic(nn.Module):
+    """COMA counterfactual critic predicting values for every action of each focal agent.
+
+    The focal agent's current action is masked from the input; other agents' actions remain
+    available to condition the counterfactual estimates.
+    """
+
     def __init__(self, scheme, args):
+        """Construct the layers and configuration for this network.
+
+        COMA counterfactual critic predicting values for every action of each focal agent.
+        """
         super(comaCritic, self).__init__()
 
         self.args = args
@@ -35,6 +51,11 @@ class comaCritic(nn.Module):
         self.fc3 = nn.Linear(args.hidden_dim, self.n_actions)
 
     def forward(self, batch, t=None):
+        """Return [batch, time, agents, actions] counterfactual action values.
+
+        Each agent's output enumerates its possible actions while conditioning on the other
+        agents' recorded actions.
+        """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
 
         if self.is_image is True:
@@ -56,7 +77,9 @@ class comaCritic(nn.Module):
             # to [batch size x max steps, n_agents, n_agents x cnn features dim]
             inputs[0] = inputs[0].unsqueeze(1).repeat(1, self.n_agents, 1)
             # to [batch size, max steps, n_agents, n_agents x cnn features dim]
-            inputs[0] = inputs[0].view(bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim)
+            inputs[0] = inputs[0].view(
+                bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim
+            )
 
             # Individual observations
             if self.args.obs_individual_obs:
@@ -80,9 +103,14 @@ class comaCritic(nn.Module):
         return q
 
     def _build_inputs(self, batch, t=None):
+        """Build centralized counterfactual inputs with each focal agent's own action removed.
+
+        Optional observations, previous joint actions, and identity features follow the
+        configured input scheme. Previous actions are zero at the episode start.
+        """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
-        ts = slice(None) if t is None else slice(t, t+1)
+        ts = slice(None) if t is None else slice(t, t + 1)
         inputs = []
 
         # state
@@ -96,8 +124,12 @@ class comaCritic(nn.Module):
             inputs.append(batch["obs"][:, ts])
 
         # actions (masked out by agent)
-        actions = batch["actions_onehot"][:, ts].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
-        agent_mask = (1 - th.eye(self.n_agents, device=batch.device))
+        actions = (
+            batch["actions_onehot"][:, ts].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+        )
+        # The critic predicts every action for the focal agent. Its actual action
+        # must be removed from the conditioning input to form counterfactual values.
+        agent_mask = 1 - th.eye(self.n_agents, device=batch.device)
         agent_mask = agent_mask.view(-1, 1).repeat(1, self.n_actions).view(self.n_agents, -1)
         inputs.append(actions * agent_mask.unsqueeze(0).unsqueeze(0))
 
@@ -105,24 +137,33 @@ class comaCritic(nn.Module):
         if self.args.obs_last_action:
             if t == 0:
                 inputs.append(
-                    th.zeros_like(batch["actions_onehot"][:, 0:1]).view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                    th.zeros_like(batch["actions_onehot"][:, 0:1])
+                    .view(bs, max_t, 1, -1)
+                    .repeat(1, 1, self.n_agents, 1)
                 )
             elif isinstance(t, int):
                 inputs.append(
-                    batch["actions_onehot"][:, slice(t-1, t)].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                    batch["actions_onehot"][:, slice(t - 1, t)]
+                    .view(bs, max_t, 1, -1)
+                    .repeat(1, 1, self.n_agents, 1)
                 )
             else:
                 last_actions = th.cat(
-                    [th.zeros_like(batch["actions_onehot"][:, 0:1]),
-                     batch["actions_onehot"][:, :-1]],
-                    dim=1
+                    [
+                        th.zeros_like(batch["actions_onehot"][:, 0:1]),
+                        batch["actions_onehot"][:, :-1],
+                    ],
+                    dim=1,
                 )
                 last_actions = last_actions.view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
                 inputs.append(last_actions)
 
         if self.args.obs_agent_id:
             inputs.append(
-                th.eye(self.n_agents, device=batch.device).unsqueeze(0).unsqueeze(0).expand(bs, max_t, -1, -1)
+                th.eye(self.n_agents, device=batch.device)
+                .unsqueeze(0)
+                .unsqueeze(0)
+                .expand(bs, max_t, -1, -1)
             )
 
         if self.is_image is False:
@@ -131,11 +172,14 @@ class comaCritic(nn.Module):
             extra_feats_index = 2 if self.args.obs_individual_obs else 1
             if len(inputs) > extra_feats_index:
                 inputs[extra_feats_index] = th.cat(inputs[extra_feats_index:], dim=-1)
-                del inputs[extra_feats_index + 1:]  # Delete the extra inputs since they have already been concatenated
+                del inputs[
+                    extra_feats_index + 1 :
+                ]  # Delete the extra inputs since they have already been concatenated
 
         return inputs, bs, max_t
 
     def _get_input_shape(self, scheme):
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
         # state
         input_shape = scheme["state"]["vshape"]
         if isinstance(input_shape, int):
@@ -152,11 +196,17 @@ class comaCritic(nn.Module):
                 input_shape += self.n_agents
         elif isinstance(input_shape, tuple):
             self.is_image = True
-            input_shape = [input_shape, (), 0]  # state, individual obs, last actions / actions / agent ids
+            input_shape = [
+                input_shape,
+                (),
+                0,
+            ]  # state, individual obs, last actions / actions / agent ids
             # observations
             if self.args.obs_individual_obs:
                 input_shape[1] = (1, *scheme["obs"]["vshape"])
-                assert input_shape[0][1:] == input_shape[1][1:], f"Image input shape mismatch: {input_shape}"
+                assert input_shape[0][1:] == input_shape[1][1:], (
+                    f"Image input shape mismatch: {input_shape}"
+                )
             # actions
             input_shape[2] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             # last action

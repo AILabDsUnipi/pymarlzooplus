@@ -1,3 +1,9 @@
+"""Cached low-level motion plans and medium-level interaction goals for Overcooked agents.
+
+Motion planners reason over positions/orientations; the action manager converts object pickup,
+cooking, and delivery objectives into reachable motion goals.
+"""
+
 import itertools
 import os
 import pickle
@@ -17,7 +23,10 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp im
     OvercookedState,
     PlayerState,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.search import Graph, NotConnectedError
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.search import (
+    Graph,
+    NotConnectedError,
+)
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import manhattan_distance
 
 # Run planning logic with additional checks and
@@ -54,6 +63,7 @@ class MotionPlanner(object):
     """
 
     def __init__(self, mdp, counter_goals=()):
+        """Build the position/orientation graph, valid motion goals, and cached single-agent plans."""
         self.mdp = mdp
 
         # If positions facing counters should be
@@ -68,11 +78,13 @@ class MotionPlanner(object):
         self.all_plans = self._populate_all_plans()
 
     def save_to_file(self, filename):
+        """Serialize this motion planner to the supplied pickle filename."""
         with open(filename, "wb") as output:
             pickle.dump(self, output, pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
     def from_file(filename):
+        """Load a saved motion planner from the bundled planner cache."""
         return load_saved_motion_planner(filename)
 
     @staticmethod
@@ -83,13 +95,12 @@ class MotionPlanner(object):
         force_compute=False,
         info=False,
     ):
+        """Load a compatible cached planner or compute and save one when absent, incompatible, or
+        explicitly forced.
+        """
         assert isinstance(mdp, OvercookedGridworld)
 
-        filename = (
-            custom_filename
-            if custom_filename is not None
-            else mdp.layout_name + "_mp.pkl"
-        )
+        filename = custom_filename if custom_filename is not None else mdp.layout_name + "_mp.pkl"
 
         if force_compute:
             return MotionPlanner.compute_mp(filename, mdp, counter_goals)
@@ -115,24 +126,17 @@ class MotionPlanner(object):
             return MotionPlanner.compute_mp(filename, mdp, counter_goals)
 
         if info:
-            print(
-                "Loaded MotionPlanner from {}".format(
-                    os.path.join(PLANNERS_DIR, filename)
-                )
-            )
+            print("Loaded MotionPlanner from {}".format(os.path.join(PLANNERS_DIR, filename)))
         return mp
 
     @staticmethod
     def compute_mp(filename, mdp, counter_goals):
+        """Construct a motion planner, save it in the planner directory, and return it."""
         final_filepath = os.path.join(PLANNERS_DIR, filename)
-        print(
-            "Computing MotionPlanner to be saved in {}".format(final_filepath)
-        )
+        print("Computing MotionPlanner to be saved in {}".format(final_filepath))
         start_time = time.time()
         mp = MotionPlanner(mdp, counter_goals)
-        print(
-            "It took {} seconds to create mp".format(time.time() - start_time)
-        )
+        print("It took {} seconds to create mp".format(time.time() - start_time))
         mp.save_to_file(final_filepath)
         return mp
 
@@ -153,9 +157,9 @@ class MotionPlanner(object):
         """Number of actions necessary to go from starting position
         and orientations to goal position and orientation (not including
         interaction action)"""
-        assert self.is_valid_motion_start_goal_pair(
-            start_pos_and_or, goal_pos_and_or
-        ), "Goal position and orientation were not a valid motion goal"
+        assert self.is_valid_motion_start_goal_pair(start_pos_and_or, goal_pos_and_or), (
+            "Goal position and orientation were not a valid motion goal"
+        )
         _, _, plan_cost = self.get_plan(start_pos_and_or, goal_pos_and_or)
         # Removing interaction cost
         return plan_cost - 1
@@ -178,18 +182,12 @@ class MotionPlanner(object):
     def _populate_all_plans(self):
         """Pre-computes all valid plans from any valid pos_or to any valid motion_goal"""
         all_plans = {}
-        valid_pos_and_ors = (
-            self.mdp.get_valid_player_positions_and_orientations()
-        )
-        valid_motion_goals = filter(
-            self.is_valid_motion_goal, valid_pos_and_ors
-        )
+        valid_pos_and_ors = self.mdp.get_valid_player_positions_and_orientations()
+        valid_motion_goals = filter(self.is_valid_motion_goal, valid_pos_and_ors)
         for start_motion_state, goal_motion_state in itertools.product(
             valid_pos_and_ors, valid_motion_goals
         ):
-            if not self.is_valid_motion_start_goal_pair(
-                start_motion_state, goal_motion_state
-            ):
+            if not self.is_valid_motion_start_goal_pair(start_motion_state, goal_motion_state):
                 continue
             action_plan, pos_and_or_path, plan_cost = self._compute_plan(
                 start_motion_state, goal_motion_state
@@ -198,9 +196,8 @@ class MotionPlanner(object):
             all_plans[plan_key] = (action_plan, pos_and_or_path, plan_cost)
         return all_plans
 
-    def is_valid_motion_start_goal_pair(
-        self, start_pos_and_or, goal_pos_and_or
-    ):
+    def is_valid_motion_start_goal_pair(self, start_pos_and_or, goal_pos_and_or):
+        """Check that a motion goal is legal and reachable from the starting position/orientation."""
         if not self.is_valid_motion_goal(goal_pos_and_or):
             return False
         # the valid motion start goal needs to be in the same connected component
@@ -216,15 +213,10 @@ class MotionPlanner(object):
             return False
 
         # Restricting goals to be facing a terrain feature
-        pos_of_facing_terrain = Action.move_in_direction(
-            goal_position, goal_orientation
-        )
-        facing_terrain_type = self.mdp.get_terrain_type_at_pos(
-            pos_of_facing_terrain
-        )
+        pos_of_facing_terrain = Action.move_in_direction(goal_position, goal_orientation)
+        facing_terrain_type = self.mdp.get_terrain_type_at_pos(pos_of_facing_terrain)
         if facing_terrain_type == " " or (
-            facing_terrain_type == "X"
-            and pos_of_facing_terrain not in self.counter_goals
+            facing_terrain_type == "X" and pos_of_facing_terrain not in self.counter_goals
         ):
             return False
         return True
@@ -236,25 +228,18 @@ class MotionPlanner(object):
             start_motion_state (tuple): starting positions and orientations
             goal_motion_state (tuple): goal positions and orientations
         """
-        assert self.is_valid_motion_start_goal_pair(
-            start_motion_state, goal_motion_state
-        )
-        positions_plan = self._get_position_plan_from_graph(
-            start_motion_state, goal_motion_state
-        )
+        assert self.is_valid_motion_start_goal_pair(start_motion_state, goal_motion_state)
+        positions_plan = self._get_position_plan_from_graph(start_motion_state, goal_motion_state)
         (
             action_plan,
             pos_and_or_path,
             plan_length,
-        ) = self.action_plan_from_positions(
-            positions_plan, start_motion_state, goal_motion_state
-        )
+        ) = self.action_plan_from_positions(positions_plan, start_motion_state, goal_motion_state)
         return action_plan, pos_and_or_path, plan_length
 
     def positions_are_connected(self, start_pos_and_or, goal_pos_and_or):
-        return self.graph_problem.are_in_same_cc(
-            start_pos_and_or, goal_pos_and_or
-        )
+        """Return whether the two position/orientation nodes lie in the same graph component."""
+        return self.graph_problem.are_in_same_cc(start_pos_and_or, goal_pos_and_or)
 
     def _get_position_plan_from_graph(self, start_node, end_node):
         """Recovers positions to be reached by agent after the start node to reach the end node"""
@@ -263,9 +248,7 @@ class MotionPlanner(object):
         positions_plan = [state_node[0] for state_node in node_path[1:]]
         return positions_plan
 
-    def action_plan_from_positions(
-        self, position_list, start_motion_state, goal_motion_state
-    ):
+    def action_plan_from_positions(self, position_list, start_motion_state, goal_motion_state):
         """
         Recovers an action plan reaches the goal motion position and orientation, and executes
         and interact action.
@@ -289,9 +272,7 @@ class MotionPlanner(object):
         # Get agent to goal position
         while position_to_go and curr_pos != goal_position:
             next_pos = position_to_go.pop(0)
-            action = Action.determine_action_for_change_in_pos(
-                curr_pos, next_pos
-            )
+            action = Action.determine_action_for_change_in_pos(curr_pos, next_pos)
             action_plan.append(action)
             curr_or = action if action != Action.STAY else curr_or
             pos_and_or_path.append((next_pos, curr_or))
@@ -299,9 +280,7 @@ class MotionPlanner(object):
 
         # Fix agent orientation if necessary
         if curr_or != goal_orientation:
-            new_pos, _ = self.mdp._move_if_direction(
-                curr_pos, curr_or, goal_orientation
-            )
+            new_pos, _ = self.mdp._move_if_direction(curr_pos, curr_or, goal_orientation)
             assert new_pos == goal_position
             action_plan.append(goal_orientation)
             pos_and_or_path.append((goal_position, goal_orientation))
@@ -321,8 +300,7 @@ class MotionPlanner(object):
             state_decoder[state_index] = motion_state
 
         pos_encoder = {
-            motion_state: state_index
-            for state_index, motion_state in state_decoder.items()
+            motion_state: state_index for state_index, motion_state in state_decoder.items()
         }
         num_graph_nodes = len(state_decoder)
 
@@ -333,9 +311,7 @@ class MotionPlanner(object):
                 successor_motion_state,
             ) in self._get_valid_successor_motion_states(start_motion_state):
                 adj_pos_index = pos_encoder[successor_motion_state]
-                adjacency_matrix[state_index][
-                    adj_pos_index
-                ] = self._graph_action_cost(action)
+                adjacency_matrix[state_index][adj_pos_index] = self._graph_action_cost(action)
 
         return Graph(adjacency_matrix, pos_encoder, state_decoder)
 
@@ -351,16 +327,12 @@ class MotionPlanner(object):
         return [
             (
                 action,
-                self.mdp._move_if_direction(
-                    start_position, start_orientation, action
-                ),
+                self.mdp._move_if_direction(start_position, start_orientation, action),
             )
             for action in Action.ALL_ACTIONS
         ]
 
-    def min_cost_between_features(
-        self, pos_list1, pos_list2, manhattan_if_fail=False
-    ):
+    def min_cost_between_features(self, pos_list1, pos_list2, manhattan_if_fail=False):
         """
         Determines the minimum number of timesteps necessary for a player to go from any
         terrain feature in list1 to any feature in list2 and perform an interact action
@@ -406,13 +378,9 @@ class MotionPlanner(object):
         best_feature = None
         for feature_pos in feature_pos_list:
             for feature_goal in self.motion_goals_for_pos[feature_pos]:
-                if not self.is_valid_motion_start_goal_pair(
-                    start_pos_and_or, feature_goal
-                ):
+                if not self.is_valid_motion_start_goal_pair(start_pos_and_or, feature_goal):
                     continue
-                curr_dist = self.get_gridworld_distance(
-                    start_pos_and_or, feature_goal
-                )
+                curr_dist = self.get_gridworld_distance(start_pos_and_or, feature_goal)
                 if curr_dist < min_dist:
                     best_feature = feature_pos
                     min_dist = curr_dist
@@ -431,9 +399,7 @@ class MotionPlanner(object):
             if terrain_type != " ":
                 terrain_feature_locations += pos_list
         return {
-            feature_pos: self._get_possible_motion_goals_for_feature(
-                feature_pos
-            )
+            feature_pos: self._get_possible_motion_goals_for_feature(feature_pos)
             for feature_pos in terrain_feature_locations
         }
 
@@ -460,6 +426,9 @@ class JointMotionPlanner(object):
     """
 
     def __init__(self, mdp, params, debug=False):
+        """Configure joint-goal constraints and build single-agent and joint-position planning
+        structures.
+        """
         self.mdp = mdp
 
         # Whether starting orientations should be accounted for when solving all motion problems
@@ -472,9 +441,7 @@ class JointMotionPlanner(object):
         self.same_motion_goals = params["same_motion_goals"]
 
         # Single agent motion planner
-        self.motion_planner = MotionPlanner(
-            mdp, counter_goals=params["counter_goals"]
-        )
+        self.motion_planner = MotionPlanner(mdp, counter_goals=params["counter_goals"])
 
         # Graph problem that returns optimal paths from
         # starting positions to goal positions (without accounting for orientations)
@@ -497,21 +464,17 @@ class JointMotionPlanner(object):
                 goal_jm_state, as one agent will end before other).
             plan_lengths (tuple): lengths for each agent's plan
         """
-        assert self.is_valid_joint_motion_pair(
-            start_jm_state, goal_jm_state
-        ), "start: {} \t end: {} was not a valid motion goal pair".format(
-            start_jm_state, goal_jm_state
+        assert self.is_valid_joint_motion_pair(start_jm_state, goal_jm_state), (
+            "start: {} \t end: {} was not a valid motion goal pair".format(
+                start_jm_state, goal_jm_state
+            )
         )
 
         if self.start_orientations:
             plan_key = (start_jm_state, goal_jm_state)
         else:
-            starting_positions = tuple(
-                player_pos_and_or[0] for player_pos_and_or in start_jm_state
-            )
-            goal_positions = tuple(
-                player_pos_and_or[0] for player_pos_and_or in goal_jm_state
-            )
+            starting_positions = tuple(player_pos_and_or[0] for player_pos_and_or in start_jm_state)
+            goal_positions = tuple(player_pos_and_or[0] for player_pos_and_or in goal_jm_state)
             # If beginning positions are equal to end positions, the pre-stored
             # plan (not dependent on initial positions) will likely return a
             # wrong answer, so we compute it from scratch.
@@ -526,23 +489,19 @@ class JointMotionPlanner(object):
             # We also compute the plan for any shared motion goal with SAFE_RUN,
             # as there are some minor edge cases that could not be accounted for,
             # but I expect it should not make a difference in nearly all scenarios
-            if any(
-                [s == g for s, g in zip(starting_positions, goal_positions)]
-            ) or (SAFE_RUN and goal_positions[0] == goal_positions[1]):
+            if any([s == g for s, g in zip(starting_positions, goal_positions)]) or (
+                SAFE_RUN and goal_positions[0] == goal_positions[1]
+            ):
                 return self._obtain_plan(start_jm_state, goal_jm_state)
 
             dummy_orientation = Direction.NORTH
-            dummy_start_jm_state = tuple(
-                (pos, dummy_orientation) for pos in starting_positions
-            )
+            dummy_start_jm_state = tuple((pos, dummy_orientation) for pos in starting_positions)
             plan_key = (dummy_start_jm_state, goal_jm_state)
 
         if plan_key not in self.all_plans:
             num_player = len(goal_jm_state)
             return [], None, [np.inf] * num_player
-        joint_action_plan, end_jm_state, plan_lengths = self.all_plans[
-            plan_key
-        ]
+        joint_action_plan, end_jm_state, plan_lengths = self.all_plans[plan_key]
         return joint_action_plan, end_jm_state, plan_lengths
 
     def _populate_all_plans(self):
@@ -551,20 +510,12 @@ class JointMotionPlanner(object):
 
         # Joint states are valid if players are not in same location
         if self.start_orientations:
-            valid_joint_start_states = (
-                self.mdp.get_valid_joint_player_positions_and_orientations()
-            )
+            valid_joint_start_states = self.mdp.get_valid_joint_player_positions_and_orientations()
         else:
-            valid_joint_start_states = (
-                self.mdp.get_valid_joint_player_positions()
-            )
+            valid_joint_start_states = self.mdp.get_valid_joint_player_positions()
 
-        valid_player_states = (
-            self.mdp.get_valid_player_positions_and_orientations()
-        )
-        possible_joint_goal_states = list(
-            itertools.product(valid_player_states, repeat=2)
-        )
+        valid_player_states = self.mdp.get_valid_player_positions_and_orientations()
+        possible_joint_goal_states = list(itertools.product(valid_player_states, repeat=2))
         valid_joint_goal_states = list(
             filter(self.is_valid_joint_motion_goal, possible_joint_goal_states)
         )
@@ -580,14 +531,10 @@ class JointMotionPlanner(object):
             # If orientations not present, joint_start_state just includes positions.
             if not self.start_orientations:
                 dummy_orientation = Direction.NORTH
-                joint_start_state = tuple(
-                    (pos, dummy_orientation) for pos in joint_start_state
-                )
+                joint_start_state = tuple((pos, dummy_orientation) for pos in joint_start_state)
 
             # If start-end states are not connected, skip to the next plan
-            if not self.is_valid_jm_start_goal_pair(
-                joint_start_state, joint_goal_state
-            ):
+            if not self.is_valid_jm_start_goal_pair(joint_start_state, joint_goal_state):
                 continue
 
             # Note: we might fail to get the plan, just due to the nature of the layouts
@@ -609,12 +556,7 @@ class JointMotionPlanner(object):
         if not self.is_valid_joint_motion_goal(joint_goal_state):
             return False
         check_valid_fn = self.motion_planner.is_valid_motion_start_goal_pair
-        return all(
-            [
-                check_valid_fn(joint_start_state[i], joint_goal_state[i])
-                for i in range(2)
-            ]
-        )
+        return all([check_valid_fn(joint_start_state[i], joint_goal_state[i]) for i in range(2)])
 
     def _obtain_plan(self, joint_start_state, joint_goal_state):
         """Either use motion planner or actually compute a joint plan"""
@@ -623,9 +565,7 @@ class JointMotionPlanner(object):
             action_plans,
             pos_and_or_paths,
             plan_lengths,
-        ) = self._get_plans_from_single_planner(
-            joint_start_state, joint_goal_state
-        )
+        ) = self._get_plans_from_single_planner(joint_start_state, joint_goal_state)
 
         # Check if individual plans conflict
         have_conflict = self.plans_have_conflict(
@@ -662,13 +602,9 @@ class JointMotionPlanner(object):
             return joint_action_plan, end_pos_and_orientations, plan_lengths
 
         # If there is a conflict, and the agents have different goals, we can use solve the joint graph problem
-        return self._compute_plan_from_joint_graph(
-            joint_start_state, joint_goal_state
-        )
+        return self._compute_plan_from_joint_graph(joint_start_state, joint_goal_state)
 
-    def _get_plans_from_single_planner(
-        self, joint_start_state, joint_goal_state
-    ):
+    def _get_plans_from_single_planner(self, joint_start_state, joint_goal_state):
         """
         Get individual action plans for each agent from the MotionPlanner to get each agent
         independently to their goal state. NOTE: these plans might conflict
@@ -682,9 +618,7 @@ class JointMotionPlanner(object):
             action_plans.append(action_plan)
             pos_and_or_paths.append(pos_and_or_path)
         plan_lengths = tuple(len(p) for p in action_plans)
-        assert all(
-            [plan_lengths[i] == len(pos_and_or_paths[i]) for i in range(2)]
-        )
+        assert all([plan_lengths[i] == len(pos_and_or_paths[i]) for i in range(2)])
         return action_plans, pos_and_or_paths, plan_lengths
 
     def plans_have_conflict(
@@ -703,16 +637,14 @@ class JointMotionPlanner(object):
                 pos_and_or_paths[1][t],
             )
             curr_positions = (curr_pos_or0[0], curr_pos_or1[0])
-            if self.mdp.is_transition_collision(
-                prev_positions, curr_positions
-            ):
+            if self.mdp.is_transition_collision(prev_positions, curr_positions):
                 return True
             prev_positions = curr_positions
         return False
 
     @staticmethod
     def _join_single_agent_action_plans(
-            joint_start_state, action_plans, pos_and_or_paths, finishing_time
+        joint_start_state, action_plans, pos_and_or_paths, finishing_time
     ):
         """Returns the joint action plan and end joint state obtained by joining the individual action plans"""
         assert finishing_time > 0
@@ -790,18 +722,14 @@ class JointMotionPlanner(object):
         in an endless conflict. In this case, we return infinite finishing times.
         """
         idx0, idx1 = 0, 0
-        prev_positions = [
-            start_pos_and_or[0] for start_pos_and_or in joint_start_state
-        ]
+        prev_positions = [start_pos_and_or[0] for start_pos_and_or in joint_start_state]
         curr_pos_or0, curr_pos_or1 = joint_start_state
 
         agent0_plan_original, agent1_plan_original = action_plans
 
         joint_plan = []
         # While either agent hasn't finished their plan
-        while idx0 != len(agent0_plan_original) and idx1 != len(
-            agent1_plan_original
-        ):
+        while idx0 != len(agent0_plan_original) and idx1 != len(agent1_plan_original):
             next_pos_or0, next_pos_or1 = (
                 pos_and_or_paths[0][idx0],
                 pos_and_or_paths[1][idx1],
@@ -809,13 +737,9 @@ class JointMotionPlanner(object):
             next_positions = (next_pos_or0[0], next_pos_or1[0])
 
             # If agents collide, let the waiting agent to wait and the non-waiting agent to take a step
-            if self.mdp.is_transition_collision(
-                prev_positions, next_positions
-            ):
+            if self.mdp.is_transition_collision(prev_positions, next_positions):
                 if wait_agent_idx == 0:
-                    curr_pos_or0 = (
-                        curr_pos_or0  # Agent 0 will wait, stays the same
-                    )
+                    curr_pos_or0 = curr_pos_or0  # Agent 0 will wait, stays the same
                     curr_pos_or1 = next_pos_or1
                     curr_joint_action = [
                         Action.STAY,
@@ -824,9 +748,7 @@ class JointMotionPlanner(object):
                     idx1 += 1
                 elif wait_agent_idx == 1:
                     curr_pos_or0 = next_pos_or0
-                    curr_pos_or1 = (
-                        curr_pos_or1  # Agent 1 will wait, stays the same
-                    )
+                    curr_pos_or1 = curr_pos_or1  # Agent 1 will wait, stays the same
                     curr_joint_action = [
                         agent0_plan_original[idx0],
                         Action.STAY,
@@ -836,9 +758,7 @@ class JointMotionPlanner(object):
                 curr_positions = (curr_pos_or0[0], curr_pos_or1[0])
 
                 # If one agent waiting causes other to crash into it, return None
-                if self._agents_are_in_same_position(
-                    (curr_pos_or0, curr_pos_or1)
-                ):
+                if self._agents_are_in_same_position((curr_pos_or0, curr_pos_or1)):
                     return None, None, [np.inf, np.inf]
 
             else:
@@ -857,20 +777,14 @@ class JointMotionPlanner(object):
         assert idx0 != idx1, "No conflict found"
 
         end_pos_and_or = (curr_pos_or0, curr_pos_or1)
-        finishing_times = (
-            (np.inf, idx1) if wait_agent_idx == 0 else (idx0, np.inf)
-        )
+        finishing_times = (np.inf, idx1) if wait_agent_idx == 0 else (idx0, np.inf)
         return joint_plan, end_pos_and_or, finishing_times
 
     def is_valid_joint_motion_goal(self, joint_goal_state):
         """Checks whether the goal joint positions and orientations are a valid goal"""
-        if not self.same_motion_goals and self._agents_are_in_same_position(
-            joint_goal_state
-        ):
+        if not self.same_motion_goals and self._agents_are_in_same_position(joint_goal_state):
             return False
-        multi_cc_map = (
-            len(self.motion_planner.graph_problem.connected_components) > 1
-        )
+        multi_cc_map = len(self.motion_planner.graph_problem.connected_components) > 1
         players_in_same_cc = self.motion_planner.graph_problem.are_in_same_cc(
             joint_goal_state[0], joint_goal_state[1]
         )
@@ -884,6 +798,7 @@ class JointMotionPlanner(object):
         )
 
     def is_valid_joint_motion_pair(self, joint_start_state, joint_goal_state):
+        """Validate the joint goal and each agent's individual start-to-goal connectivity."""
         if not self.is_valid_joint_motion_goal(joint_goal_state):
             return False
         return all(
@@ -897,14 +812,11 @@ class JointMotionPlanner(object):
 
     @staticmethod
     def _agents_are_in_same_position(joint_motion_state):
-        agent_positions = [
-            player_pos_and_or[0] for player_pos_and_or in joint_motion_state
-        ]
+        """Detect duplicate player positions in a joint motion state."""
+        agent_positions = [player_pos_and_or[0] for player_pos_and_or in joint_motion_state]
         return len(agent_positions) != len(set(agent_positions))
 
-    def _compute_plan_from_joint_graph(
-        self, joint_start_state, joint_goal_state
-    ):
+    def _compute_plan_from_joint_graph(self, joint_start_state, joint_goal_state):
         """Compute joint action plan for two agents to achieve a
         certain position and orientation with the joint motion graph
 
@@ -912,9 +824,9 @@ class JointMotionPlanner(object):
             joint_start_state: pair of start (pos, or)
             joint_goal_state: pair of goal (pos, or)
         """
-        assert self.is_valid_joint_motion_pair(
-            joint_start_state, joint_goal_state
-        ), joint_goal_state
+        assert self.is_valid_joint_motion_pair(joint_start_state, joint_goal_state), (
+            joint_goal_state
+        )
         # Solve a shortest-path graph problem
         start_positions = list(zip(*joint_start_state))[0]
         goal_positions = list(zip(*joint_goal_state))[0]
@@ -949,9 +861,7 @@ class JointMotionPlanner(object):
         """
         action_plans = []
         for i in range(2):
-            agent_position_sequence = [
-                joint_position[i] for joint_position in joint_positions
-            ]
+            agent_position_sequence = [joint_position[i] for joint_position in joint_positions]
             action_plan, _, _ = self.motion_planner.action_plan_from_positions(
                 agent_position_sequence,
                 joint_start_state[i],
@@ -975,9 +885,7 @@ class JointMotionPlanner(object):
         delta_length = max(finishing_times) - min(finishing_times)
         if delta_length != 0:
             index_long_plan = np.argmax(finishing_times)
-            plans[index_long_plan] = plans[index_long_plan][
-                : min(finishing_times)
-            ]
+            plans[index_long_plan] = plans[index_long_plan][: min(finishing_times)]
         return plans
 
     def _rollout_end_pos_and_or(self, joint_start_state, joint_action_plan):
@@ -986,7 +894,9 @@ class JointMotionPlanner(object):
         # (not on objects and other aspects of state).
         # Also assumes can't deliver more than two orders in one motion goal
         # (otherwise Environment will terminate)
-        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import OvercookedEnv
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
 
         dummy_state = OvercookedState.from_players_pos_and_or(
             joint_start_state, all_orders=self.mdp.start_all_orders
@@ -994,9 +904,7 @@ class JointMotionPlanner(object):
         env = OvercookedEnv.from_mdp(
             self.mdp, horizon=200, info_level=int(self.debug)
         )  # Plans should be shorter than 200 timesteps, or something is likely wrong
-        successor_state, is_done = env.execute_plan(
-            dummy_state, joint_action_plan
-        )
+        successor_state, is_done = env.execute_plan(dummy_state, joint_action_plan)
         assert not is_done
         return successor_state.players_pos_and_or
 
@@ -1016,29 +924,21 @@ class JointMotionPlanner(object):
             for (
                 joint_action,
                 successor_jm_state,
-            ) in self._get_valid_successor_joint_positions(
-                start_joint_positions
-            ).items():
+            ) in self._get_valid_successor_joint_positions(start_joint_positions).items():
                 successor_node_index = state_encoder[successor_jm_state]
 
                 this_action_cost = self._graph_joint_action_cost(joint_action)
-                current_cost = adjacency_matrix[start_state_index][
-                    successor_node_index
-                ]
+                current_cost = adjacency_matrix[start_state_index][successor_node_index]
 
                 if current_cost == 0 or this_action_cost < current_cost:
-                    adjacency_matrix[start_state_index][
-                        successor_node_index
-                    ] = this_action_cost
+                    adjacency_matrix[start_state_index][successor_node_index] = this_action_cost
 
         return Graph(adjacency_matrix, state_encoder, state_decoder)
 
     @staticmethod
     def _graph_joint_action_cost(joint_action):
         """The cost used in the graph shortest-path problem for a certain joint-action"""
-        num_of_non_stay_actions = len(
-            [a for a in joint_action if a != Action.STAY]
-        )
+        num_of_non_stay_actions = len([a for a in joint_action if a != Action.STAY])
         # NOTE: Removing the possibility of having 0 cost joint_actions
         if num_of_non_stay_actions == 0:
             return 1
@@ -1049,15 +949,11 @@ class JointMotionPlanner(object):
         NOTE: this DOES NOT include joint positions with superimposed agents.
         """
         successor_joint_positions = {}
-        joint_motion_actions = itertools.product(
-            Action.MOTION_ACTIONS, Action.MOTION_ACTIONS
-        )
+        joint_motion_actions = itertools.product(Action.MOTION_ACTIONS, Action.MOTION_ACTIONS)
 
         # Under the assumption that orientation doesn't matter
         dummy_orientation = Direction.NORTH
-        dummy_player_states = [
-            PlayerState(pos, dummy_orientation) for pos in starting_positions
-        ]
+        dummy_player_states = [PlayerState(pos, dummy_orientation) for pos in starting_positions]
         for joint_action in joint_motion_actions:
             new_positions, _ = self.mdp.compute_new_positions_and_orientations(
                 dummy_player_states, joint_action
@@ -1091,13 +987,10 @@ class JointMotionPlanner(object):
 
         # Interacts
         last_joint_action = tuple(
-            a if a == Action.INTERACT else Action.STAY
-            for a in action_plans[-1]
+            a if a == Action.INTERACT else Action.STAY for a in action_plans[-1]
         )
 
-        events_dict = {
-            k: [[] for _ in range(self.mdp.num_players)] for k in EVENT_TYPES
-        }
+        events_dict = {k: [[] for _ in range(self.mdp.num_players)] for k in EVENT_TYPES}
         self.mdp.resolve_interacts(end_state, last_joint_action, events_dict)
         self.mdp.resolve_movement(end_state, last_joint_action)
         self.mdp.step_environment_effects(end_state)
@@ -1115,6 +1008,9 @@ class MediumLevelActionManager(object):
     """
 
     def __init__(self, mdp, mlam_params):
+        """Store pickup/drop/wait settings and construct the joint and single-agent motion
+        planners.
+        """
         self.mdp = mdp
 
         self.params = mlam_params
@@ -1126,29 +1022,26 @@ class MediumLevelActionManager(object):
         self.motion_planner = self.joint_motion_planner.motion_planner
 
     def save_to_file(self, filename):
+        """Serialize the action manager and its planning structures to a pickle file."""
         with open(filename, "wb") as output:
             pickle.dump(self, output, pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
     def from_file(filename):
+        """Load a saved action manager from the bundled planner cache."""
         return load_saved_action_manager(filename)
 
     @staticmethod
     def from_pickle_or_compute(
         mdp, mlam_params, custom_filename=None, force_compute=False, info=False
     ):
+        """Reuse a compatible saved action manager or compute and persist a replacement."""
         assert isinstance(mdp, OvercookedGridworld)
 
-        filename = (
-            custom_filename
-            if custom_filename is not None
-            else mdp.layout_name + "_am.pkl"
-        )
+        filename = custom_filename if custom_filename is not None else mdp.layout_name + "_am.pkl"
 
         if force_compute:
-            return MediumLevelActionManager.compute_mlam(
-                filename, mdp, mlam_params, info=info
-            )
+            return MediumLevelActionManager.compute_mlam(filename, mdp, mlam_params, info=info)
 
         try:
             mlam = MediumLevelActionManager.from_file(filename)
@@ -1158,9 +1051,7 @@ class MediumLevelActionManager(object):
                     print(
                         "medium level action manager with different params or mdp found, computing from scratch"
                     )
-                return MediumLevelActionManager.compute_mlam(
-                    filename, mdp, mlam_params, info=info
-                )
+                return MediumLevelActionManager.compute_mlam(filename, mdp, mlam_params, info=info)
 
         except (
             FileNotFoundError,
@@ -1170,9 +1061,7 @@ class MediumLevelActionManager(object):
         ) as e:
             if info:
                 print("Recomputing planner due to:", e)
-            return MediumLevelActionManager.compute_mlam(
-                filename, mdp, mlam_params, info=info
-            )
+            return MediumLevelActionManager.compute_mlam(filename, mdp, mlam_params, info=info)
 
         if info:
             print(
@@ -1184,39 +1073,29 @@ class MediumLevelActionManager(object):
 
     @staticmethod
     def compute_mlam(filename, mdp, mlam_params, info=False):
+        """Construct an action manager for the MDP, save it in the planner directory, and return
+        it.
+        """
         final_filepath = os.path.join(PLANNERS_DIR, filename)
         if info:
-            print(
-                "Computing MediumLevelActionManager to be saved in {}".format(
-                    final_filepath
-                )
-            )
+            print("Computing MediumLevelActionManager to be saved in {}".format(final_filepath))
         start_time = time.time()
         mlam = MediumLevelActionManager(mdp, mlam_params=mlam_params)
         if info:
-            print(
-                "It took {} seconds to create mlam".format(
-                    time.time() - start_time
-                )
-            )
+            print("It took {} seconds to create mlam".format(time.time() - start_time))
         mlam.save_to_file(final_filepath)
         return mlam
 
     def joint_ml_actions(self, state):
         """Determine all possible joint medium level actions for a certain state"""
         agent1_actions, agent2_actions = tuple(
-            self.get_medium_level_actions(state, player)
-            for player in state.players
+            self.get_medium_level_actions(state, player) for player in state.players
         )
-        joint_ml_actions = list(
-            itertools.product(agent1_actions, agent2_actions)
-        )
+        joint_ml_actions = list(itertools.product(agent1_actions, agent2_actions))
 
         # ml actions are nothing but specific joint motion goals
         valid_joint_ml_actions = list(
-            filter(
-                lambda a: self.is_valid_ml_action(state, a), joint_ml_actions
-            )
+            filter(lambda a: self.is_valid_ml_action(state, a), joint_ml_actions)
         )
 
         # HACK: Could cause things to break.
@@ -1224,14 +1103,10 @@ class MediumLevelActionManager(object):
         # causing A* to not find a solution
         if len(valid_joint_ml_actions) == 0:
             agent1_actions, agent2_actions = tuple(
-                self.get_medium_level_actions(
-                    state, player, waiting_substitute=True
-                )
+                self.get_medium_level_actions(state, player, waiting_substitute=True)
                 for player in state.players
             )
-            joint_ml_actions = list(
-                itertools.product(agent1_actions, agent2_actions)
-            )
+            joint_ml_actions = list(itertools.product(agent1_actions, agent2_actions))
             valid_joint_ml_actions = list(
                 filter(
                     lambda a: self.is_valid_ml_action(state, a),
@@ -1247,13 +1122,14 @@ class MediumLevelActionManager(object):
         return valid_joint_ml_actions
 
     def is_valid_ml_action(self, state, ml_action):
+        """Check whether the requested medium-level joint goal is valid from the current player
+        poses.
+        """
         return self.joint_motion_planner.is_valid_jm_start_goal_pair(
             state.players_pos_and_or, ml_action
         )
 
-    def get_medium_level_actions(
-        self, state, player, waiting_substitute=False
-    ):
+    def get_medium_level_actions(self, state, player, waiting_substitute=False):
         """
         Determine valid medium level actions for a player.
 
@@ -1267,25 +1143,17 @@ class MediumLevelActionManager(object):
             player_actions (list): possible motion goals (pairs of goal positions and orientations)
         """
         player_actions = []
-        counter_pickup_objects = self.mdp.get_counter_objects_dict(
-            state, self.counter_pickup
-        )
+        counter_pickup_objects = self.mdp.get_counter_objects_dict(state, self.counter_pickup)
         if not player.has_object():
             onion_pickup = self.pickup_onion_actions(counter_pickup_objects)
             tomato_pickup = self.pickup_tomato_actions(counter_pickup_objects)
             dish_pickup = self.pickup_dish_actions(counter_pickup_objects)
-            soup_pickup = self.pickup_counter_soup_actions(
-                counter_pickup_objects
-            )
+            soup_pickup = self.pickup_counter_soup_actions(counter_pickup_objects)
 
             pot_states_dict = self.mdp.get_pot_states(state)
             start_cooking = self.start_cooking_actions(pot_states_dict)
             player_actions.extend(
-                onion_pickup
-                + tomato_pickup
-                + dish_pickup
-                + soup_pickup
-                + start_cooking
+                onion_pickup + tomato_pickup + dish_pickup + soup_pickup + start_cooking
             )
 
         else:
@@ -1299,21 +1167,15 @@ class MediumLevelActionManager(object):
             if player_object.name == "soup":
                 player_actions.extend(self.deliver_soup_actions())
             elif player_object.name == "onion":
-                player_actions.extend(
-                    self.put_onion_in_pot_actions(pot_states_dict)
-                )
+                player_actions.extend(self.put_onion_in_pot_actions(pot_states_dict))
             elif player_object.name == "tomato":
-                player_actions.extend(
-                    self.put_tomato_in_pot_actions(pot_states_dict)
-                )
+                player_actions.extend(self.put_tomato_in_pot_actions(pot_states_dict))
             elif player_object.name == "dish":
                 # Not considering all pots (only ones close to ready) to reduce computation
                 # NOTE: could try to calculate which pots are eligible, but would probably take
                 # a lot of compute
                 player_actions.extend(
-                    self.pickup_soup_with_dish_actions(
-                        pot_states_dict, only_nearly_ready=False
-                    )
+                    self.pickup_soup_with_dish_actions(pot_states_dict, only_nearly_ready=False)
                 )
             else:
                 raise ValueError("Unrecognized object")
@@ -1327,14 +1189,10 @@ class MediumLevelActionManager(object):
             # are not considered valid
             player_actions.extend(self.go_to_closest_feature_actions(player))
 
-        is_valid_goal_given_start = (
-            lambda goal: self.motion_planner.is_valid_motion_start_goal_pair(
-                player.pos_and_or, goal
-            )
+        is_valid_goal_given_start = lambda goal: (
+            self.motion_planner.is_valid_motion_start_goal_pair(player.pos_and_or, goal)
         )
-        player_actions = list(
-            filter(is_valid_goal_given_start, player_actions)
-        )
+        player_actions = list(filter(is_valid_goal_given_start, player_actions))
         return player_actions
 
     def pickup_onion_actions(self, counter_objects, only_use_dispensers=False):
@@ -1345,10 +1203,9 @@ class MediumLevelActionManager(object):
         return self._get_ml_actions_for_positions(onion_pickup_locations)
 
     def pickup_tomato_actions(self, counter_objects):
+        """Generate interaction poses for tomato dispensers and tomatoes already on counters."""
         tomato_dispenser_locations = self.mdp.get_tomato_dispenser_locations()
-        tomato_pickup_locations = (
-            tomato_dispenser_locations + counter_objects["tomato"]
-        )
+        tomato_pickup_locations = tomato_dispenser_locations + counter_objects["tomato"]
         return self._get_ml_actions_for_positions(tomato_pickup_locations)
 
     def pickup_dish_actions(self, counter_objects, only_use_dispensers=False):
@@ -1359,6 +1216,7 @@ class MediumLevelActionManager(object):
         return self._get_ml_actions_for_positions(dish_pickup_locations)
 
     def pickup_counter_soup_actions(self, counter_objects):
+        """Generate interaction poses for soups currently on counters."""
         soup_pickup_locations = counter_objects["soup"]
         return self._get_ml_actions_for_positions(soup_pickup_locations)
 
@@ -1370,49 +1228,43 @@ class MediumLevelActionManager(object):
         return self._get_ml_actions_for_positions(cookable_pots_location)
 
     def place_obj_on_counter_actions(self, state):
+        """Generate drop poses for allowed counter locations that are currently empty."""
         all_empty_counters = set(self.mdp.get_empty_counter_locations(state))
-        valid_empty_counters = [
-            c_pos for c_pos in self.counter_drop if c_pos in all_empty_counters
-        ]
+        valid_empty_counters = [c_pos for c_pos in self.counter_drop if c_pos in all_empty_counters]
         return self._get_ml_actions_for_positions(valid_empty_counters)
 
     def deliver_soup_actions(self):
+        """Generate interaction poses at serving stations."""
         serving_locations = self.mdp.get_serving_locations()
         return self._get_ml_actions_for_positions(serving_locations)
 
     def put_onion_in_pot_actions(self, pot_states_dict):
-        partially_full_onion_pots = self.mdp.get_partially_full_pots(
-            pot_states_dict
-        )
+        """Generate interaction poses at empty or partially filled pots for adding an onion."""
+        partially_full_onion_pots = self.mdp.get_partially_full_pots(pot_states_dict)
         fillable_pots = partially_full_onion_pots + pot_states_dict["empty"]
         return self._get_ml_actions_for_positions(fillable_pots)
 
     def put_tomato_in_pot_actions(self, pot_states_dict):
-        partially_full_onion_pots = self.mdp.get_partially_full_pots(
-            pot_states_dict
-        )
+        """Generate interaction poses at empty or partially filled pots for adding a tomato."""
+        partially_full_onion_pots = self.mdp.get_partially_full_pots(pot_states_dict)
         fillable_pots = partially_full_onion_pots + pot_states_dict["empty"]
         return self._get_ml_actions_for_positions(fillable_pots)
 
-    def pickup_soup_with_dish_actions(
-        self, pot_states_dict, only_nearly_ready=False
-    ):
+    def pickup_soup_with_dish_actions(self, pot_states_dict, only_nearly_ready=False):
+        """Generate dish-to-pot interaction goals, optionally limiting them to ready or
+        already-cooking pots.
+        """
         ready_pot_locations = pot_states_dict["ready"]
         nearly_ready_pot_locations = pot_states_dict["cooking"]
         if not only_nearly_ready:
-            partially_full_pots = self.mdp.get_partially_full_pots(
-                pot_states_dict
-            )
+            partially_full_pots = self.mdp.get_partially_full_pots(pot_states_dict)
             nearly_ready_pot_locations = (
-                nearly_ready_pot_locations
-                + pot_states_dict["empty"]
-                + partially_full_pots
+                nearly_ready_pot_locations + pot_states_dict["empty"] + partially_full_pots
             )
-        return self._get_ml_actions_for_positions(
-            ready_pot_locations + nearly_ready_pot_locations
-        )
+        return self._get_ml_actions_for_positions(ready_pot_locations + nearly_ready_pot_locations)
 
     def go_to_closest_feature_actions(self, player):
+        """Find the cheapest reachable relevant kitchen feature and return its interaction poses."""
         feature_locations = (
             self.mdp.get_onion_dispenser_locations()
             + self.mdp.get_tomato_dispenser_locations()
@@ -1424,9 +1276,7 @@ class MediumLevelActionManager(object):
         )[1]
         return self._get_ml_actions_for_positions([closest_feature_pos])
 
-    def go_to_closest_feature_or_counter_to_goal(
-        self, goal_pos_and_or, goal_location
-    ):
+    def go_to_closest_feature_or_counter_to_goal(self, goal_pos_and_or, goal_location):
         """
         Instead of going to goal_pos_and_or, go to the closest feature or counter to this goal,
         that ISN'T the goal itself
@@ -1442,12 +1292,11 @@ class MediumLevelActionManager(object):
         closest_non_goal_feature_pos = self.motion_planner.min_cost_to_feature(
             goal_pos_and_or, valid_locations, with_argmin=True
         )[1]
-        return self._get_ml_actions_for_positions(
-            [closest_non_goal_feature_pos]
-        )
+        return self._get_ml_actions_for_positions([closest_non_goal_feature_pos])
 
     @staticmethod
     def wait_actions(player):
+        """Represent waiting as the player's current position and orientation goal."""
         waiting_motion_goal = (player.position, player.orientation)
         return [waiting_motion_goal]
 
@@ -1460,11 +1309,6 @@ class MediumLevelActionManager(object):
         possible_motion_goals = []
         for pos in positions_list:
             # All possible ways to reach the target feature
-            for (
-                motion_goal
-            ) in self.joint_motion_planner.motion_planner.motion_goals_for_pos[
-                pos
-            ]:
+            for motion_goal in self.joint_motion_planner.motion_planner.motion_goals_for_pos[pos]:
                 possible_motion_goals.append(motion_goal)
         return possible_motion_goals
-

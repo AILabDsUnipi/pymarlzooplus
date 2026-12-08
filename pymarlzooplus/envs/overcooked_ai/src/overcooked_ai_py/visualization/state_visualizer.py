@@ -1,3 +1,9 @@
+"""Render Overcooked terrain, players, objects, and trajectory metadata as Pygame surfaces.
+
+Sprites are composed at their native tile resolution before scaling; text and action-probability
+overlays are drawn at the final tile size.
+"""
+
 import copy
 import math
 import os
@@ -36,6 +42,10 @@ roboto_path = os.path.join(FONTS_DIR, "Roboto-Regular.ttf")
 
 
 class StateVisualizer:
+    """Compose kitchen state images with configurable sprites, timers, HUD text, and policy
+    overlays.
+    """
+
     TERRAINS_IMG = MultiFramePygameImage(
         os.path.join(GRAPHICS_DIR, "terrain.png"),
         os.path.join(GRAPHICS_DIR, "terrain.json"),
@@ -53,9 +63,7 @@ class StateVisualizer:
         os.path.join(GRAPHICS_DIR, "chefs.json"),
     )
     ARROW_IMG = pygame.image.load(os.path.join(GRAPHICS_DIR, "arrow.png"))
-    INTERACT_IMG = pygame.image.load(
-        os.path.join(GRAPHICS_DIR, "interact.png")
-    )
+    INTERACT_IMG = pygame.image.load(os.path.join(GRAPHICS_DIR, "interact.png"))
     STAY_IMG = pygame.image.load(os.path.join(GRAPHICS_DIR, "stay.png"))
     UNSCALED_TILE_SIZE = 15
     DEFAULT_VALUES = {
@@ -103,12 +111,14 @@ class StateVisualizer:
     }
 
     def __init__(self, **kwargs):
+        """Copy default rendering settings, apply overrides, and initialize enabled fonts."""
         params = copy.deepcopy(self.DEFAULT_VALUES)
         params.update(kwargs)
         self.configure(**params)
         self.reload_fonts()
 
     def reload_fonts(self):
+        """Initialize fonts for enabled text layers and clear references for disabled layers."""
         pygame.font.init()
         if not hasattr(self, "_font"):
             self._fonts = {}
@@ -134,16 +144,19 @@ class StateVisualizer:
 
     @classmethod
     def configure_defaults(cls, **kwargs):
+        """Validate and copy overrides into the defaults used by future visualizers."""
         cls._check_config_validity(kwargs)
         cls.DEFAULT_VALUES.update(copy.deepcopy(kwargs))
 
     def configure(self, **kwargs):
+        """Validate setting names and copy their values onto this visualizer."""
         StateVisualizer._check_config_validity(kwargs)
         for param_name, param_value in copy.deepcopy(kwargs).items():
             setattr(self, param_name, param_value)
 
     @staticmethod
     def default_hud_data(state, **kwargs):
+        """Build timestep and order metadata, then apply caller-provided HUD overrides."""
         result = {
             "timestep": state.timestep,
             "all_orders": [r.to_dict() for r in state.all_orders],
@@ -154,14 +167,11 @@ class StateVisualizer:
 
     @staticmethod
     def default_hud_data_from_trajectories(trajectories, trajectory_idx=0):
-        scores = cumulative_rewards_from_rew_list(
-            trajectories["ep_rewards"][trajectory_idx]
-        )
+        """Build one HUD dictionary per state, using the score accumulated before its action."""
+        scores = cumulative_rewards_from_rew_list(trajectories["ep_rewards"][trajectory_idx])
         return [
             StateVisualizer.default_hud_data(state, score=scores[i])
-            for i, state in enumerate(
-                trajectories["ep_states"][trajectory_idx]
-            )
+            for i, state in enumerate(trajectories["ep_states"][trajectory_idx])
         ]
 
     def display_rendered_trajectory(
@@ -243,12 +253,10 @@ class StateVisualizer:
         window_display (bool): if True render state into pygame window
         action_probs(list(list(float))): action probs for every player acessed in the way action_probs[player][action]
         """
-        assert (
-            window_display or img_path or ipython_display
-        ), "specify at least one of the ways to output result state image: window_display, img_path, or ipython_display"
-        surface = self.render_state(
-            state, grid, hud_data, action_probs=action_probs
+        assert window_display or img_path or ipython_display, (
+            "specify at least one of the ways to output result state image: window_display, img_path, or ipython_display"
         )
+        surface = self.render_state(state, grid, hud_data, action_probs=action_probs)
 
         if img_path is None and ipython_display:
             img_path = generate_temporary_file_path(
@@ -274,17 +282,14 @@ class StateVisualizer:
         pygame.init()
         grid = grid or self.grid
         assert grid
-        grid_surface = pygame.surface.Surface(
-            self._unscaled_grid_pixel_size(grid)
-        )
+        grid_surface = pygame.surface.Surface(self._unscaled_grid_pixel_size(grid))
+        # Compose pixel-art layers at native resolution so sprite alignment is exact. Text and probability icons are added after scaling to keep them legible.
         self._render_grid(grid_surface, grid)
         self._render_players(grid_surface, state.players)
         self._render_objects(grid_surface, state.objects, grid)
 
         if self.scale_by_factor != 1:
-            grid_surface = scale_surface_by_factor(
-                grid_surface, self.scale_by_factor
-            )
+            grid_surface = scale_surface_by_factor(grid_surface, self.scale_by_factor)
 
         # render text after rescaling as text looks bad when is rendered small resolution and then rescalled to bigger one
         if self.is_rendering_cooking_timer:
@@ -292,20 +297,14 @@ class StateVisualizer:
 
         # arrows does not seem good when rendered in very small resolution
         if self.is_rendering_action_probs and action_probs is not None:
-            self._render_actions_probs(
-                grid_surface, state.players, action_probs
-            )
+            self._render_actions_probs(grid_surface, state.players, action_probs)
 
         if self.is_rendering_hud and hud_data:
             hud_width = self.width or grid_surface.get_width()
-            hud_surface = pygame.surface.Surface(
-                (hud_width, self._calculate_hud_height(hud_data))
-            )
+            hud_surface = pygame.surface.Surface((hud_width, self._calculate_hud_height(hud_data)))
             hud_surface.fill(self.background_color)
             self._render_hud_data(hud_surface, hud_data)
-            rendered_surface = vstack_surfaces(
-                [hud_surface, grid_surface], self.background_color
-            )
+            rendered_surface = vstack_surfaces([hud_surface, grid_surface], self.background_color)
         else:
             hud_width = None
             rendered_surface = grid_surface
@@ -328,33 +327,32 @@ class StateVisualizer:
 
     @property
     def scale_by_factor(self):
+        """Return the configured tile size divided by the native sprite tile size."""
         return self.tile_size / StateVisualizer.UNSCALED_TILE_SIZE
 
     @property
     def hud_line_height(self):
+        """Return the vertical spacing occupied by one HUD text line."""
         return self.hud_interline_size + self.hud_font_size
 
     @staticmethod
     def _check_config_validity(config):
-        assert set(config.keys()).issubset(
-            set(StateVisualizer.DEFAULT_VALUES.keys())
-        )
+        """Reject configuration keys that are absent from the known rendering defaults."""
+        assert set(config.keys()).issubset(set(StateVisualizer.DEFAULT_VALUES.keys()))
 
     def _init_font(self, font_size, font_path=None, system_font_name=None):
+        """Return a font cached by size and system name or file path."""
         if system_font_name:
             key = "%i-sys:%s" % (font_size, system_font_name)
-            font = self._fonts.get(key) or pygame.font.SysFont(
-                system_font_name, font_size
-            )
+            font = self._fonts.get(key) or pygame.font.SysFont(system_font_name, font_size)
         else:
             key = "%i-path:%s" % (font_size, font_path)
-            font = self._fonts.get(key) or pygame.font.Font(
-                font_path, font_size
-            )
+            font = self._fonts.get(key) or pygame.font.Font(font_path, font_size)
         self._fonts[key] = font
         return font
 
     def _unscaled_grid_pixel_size(self, grid):
+        """Convert row-major grid dimensions into native-resolution pixel width and height."""
         y_tiles = len(grid)
         x_tiles = len(grid[0])
         return (
@@ -363,6 +361,7 @@ class StateVisualizer:
         )
 
     def _render_grid(self, surface, grid):
+        """Draw terrain sprites using grid[y][x] and pixel positions derived from (x, y)."""
         for y_tile, row in enumerate(grid):
             for x_tile, tile in enumerate(row):
                 self.TERRAINS_IMG.blit_on_surface(
@@ -386,13 +385,17 @@ class StateVisualizer:
         return self.tile_size * x, self.tile_size * y
 
     def _render_players(self, surface, players):
+        """Draw oriented chef sprites with held objects, followed by player-colored hats."""
+
         def chef_frame_name(direction_name, held_object_name):
+            """Combine the facing direction and optional held-object suffix into a sprite name."""
             frame_name = direction_name
             if held_object_name:
                 frame_name += "-" + held_object_name
             return frame_name
 
         def hat_frame_name(direction_name, player_color_name):
+            """Select the hat sprite for the chef orientation and player color."""
             return "%s-%shat" % (direction_name, player_color_name)
 
         for player_num, player in enumerate(players):
@@ -424,6 +427,7 @@ class StateVisualizer:
 
     @staticmethod
     def _soup_frame_name(ingredients_names, status):
+        """Encode soup status and onion/tomato counts in the sprite-sheet frame name."""
         num_onions = ingredients_names.count("onion")
         num_tomatoes = ingredients_names.count("tomato")
         return "soup_%s_tomato_%i_onion_%i" % (
@@ -433,7 +437,10 @@ class StateVisualizer:
         )
 
     def _render_objects(self, surface, objects, grid):
+        """Draw loose ingredients, dishes, and soups at their grid positions."""
+
         def render_soup(surface, obj, grid):
+            """Choose a soup sprite from its ingredients, readiness, and whether it occupies a pot."""
             (x_pos, y_pos) = obj.position
             if grid[y_pos][x_pos] == POT:
                 if obj.is_ready:
@@ -442,9 +449,7 @@ class StateVisualizer:
                     soup_status = "idle"
             else:  # grid[x][y] != POT
                 soup_status = "done"
-            frame_name = StateVisualizer._soup_frame_name(
-                obj.ingredients, soup_status
-            )
+            frame_name = StateVisualizer._soup_frame_name(obj.ingredients, soup_status)
             self.SOUPS_IMG.blit_on_surface(
                 surface,
                 self._position_in_unscaled_pixels(obj.position),
@@ -462,37 +467,32 @@ class StateVisualizer:
                 )
 
     def _render_cooking_timers(self, surface, objects, grid):
+        """Overlay elapsed cooking ticks on pot soups whose timers are enabled and started."""
         for key, obj in objects.items():
             (x_pos, y_pos) = obj.position
             if obj.name == "soup" and grid[y_pos][x_pos] == POT:
                 if obj._cooking_tick != -1 and (
-                    obj._cooking_tick <= obj.cook_time
-                    or self.show_timer_when_cooked
+                    obj._cooking_tick <= obj.cook_time or self.show_timer_when_cooked
                 ):
                     text_surface = self.cooking_timer_font.render(
                         str(obj._cooking_tick),
                         True,
                         self.cooking_timer_font_color,
                     )
-                    (tile_pos_x, tile_pos_y) = self._position_in_scaled_pixels(
-                        obj.position
-                    )
+                    (tile_pos_x, tile_pos_y) = self._position_in_scaled_pixels(obj.position)
 
                     # calculate font position to be in a center on x-axis, and 0.9 from top on y-axis
                     font_position = (
-                        tile_pos_x
-                        + int(
-                            (self.tile_size - text_surface.get_width()) * 0.5
-                        ),
-                        tile_pos_y
-                        + int(
-                            (self.tile_size - text_surface.get_height()) * 0.9
-                        ),
+                        tile_pos_x + int((self.tile_size - text_surface.get_width()) * 0.5),
+                        tile_pos_y + int((self.tile_size - text_surface.get_height()) * 0.9),
                     )
                     surface.blit(text_surface, font_position)
 
     def _sorted_hud_items(self, hud_data):
+        """Sort configured HUD keys first, then remaining keys alphabetically."""
+
         def default_order_then_alphabetic(item):
+            """Return a sort key that prioritizes the configured HUD ordering."""
             key = item[0]
             try:
                 i = self.hud_data_default_key_order.index(key)
@@ -504,20 +504,26 @@ class StateVisualizer:
 
     @staticmethod
     def _key_to_hud_text(key):
+        """Convert a snake-case metadata key into a title-cased label followed by a colon."""
         return key.replace("_", " ").title() + ": "
 
     def _render_hud_data(self, surface, hud_data):
+        """Draw ordered metadata lines, representing recipe lists with soup sprites."""
+
         def hud_text_position(line_num):
+            """Calculate the pixel origin of a HUD line from margins and line spacing."""
             return (
                 self.hud_margin_left,
                 self.hud_margin_top + self.hud_line_height * line_num,
             )
 
         def hud_recipes_position(text_surface, text_surface_position):
+            """Place recipe sprites immediately to the right of their text label."""
             (text_surface_x, text_surface_y) = text_surface_position
             return text_surface_x + text_surface.get_width(), text_surface_y
 
         def get_hud_recipes_surface(orders_dicts):
+            """Compose a horizontal strip of scaled soup icons for a nonempty recipe list."""
             order_width = order_height = self.hud_order_size
             scaled_order_size = (order_width, order_width)
             orders_surface_height = order_height
@@ -530,22 +536,14 @@ class StateVisualizer:
                 self.UNSCALED_TILE_SIZE,
             )
 
-            recipes_surface = pygame.surface.Surface(
-                (orders_surface_width, orders_surface_height)
-            )
+            recipes_surface = pygame.surface.Surface((orders_surface_width, orders_surface_height))
             recipes_surface.fill(self.background_color)
             next_surface_x = 0
             for order_dict in orders_dicts:
-                frame_name = StateVisualizer._soup_frame_name(
-                    order_dict["ingredients"], "done"
-                )
-                unscaled_order_surface = pygame.surface.Surface(
-                    unscaled_order_size
-                )
+                frame_name = StateVisualizer._soup_frame_name(order_dict["ingredients"], "done")
+                unscaled_order_surface = pygame.surface.Surface(unscaled_order_size)
                 unscaled_order_surface.fill(self.background_color)
-                self.SOUPS_IMG.blit_on_surface(
-                    unscaled_order_surface, (0, 0), frame_name
-                )
+                self.SOUPS_IMG.blit_on_surface(unscaled_order_surface, (0, 0), frame_name)
                 if scaled_order_size == unscaled_order_size:
                     scaled_order_surface = unscaled_order_surface
                 else:
@@ -553,14 +551,10 @@ class StateVisualizer:
                         unscaled_order_surface, (order_width, order_width)
                     )
                 recipes_surface.blit(scaled_order_surface, (next_surface_x, 0))
-                next_surface_x += (
-                    order_width + self.hud_distance_between_orders
-                )
+                next_surface_x += order_width + self.hud_distance_between_orders
             return recipes_surface
 
-        for hud_line_num, (key, value) in enumerate(
-            self._sorted_hud_items(hud_data)
-        ):
+        for hud_line_num, (key, value) in enumerate(self._sorted_hud_items(hud_data)):
             hud_text = self._key_to_hud_text(key)
             if key not in [
                 "all_orders",
@@ -570,9 +564,7 @@ class StateVisualizer:
             ]:
                 hud_text += str(value)
 
-            text_surface = self.hud_font.render(
-                hud_text, True, self.hud_font_color
-            )
+            text_surface = self.hud_font.render(hud_text, True, self.hud_font_color)
             text_surface_position = hud_text_position(hud_line_num)
             surface.blit(text_surface, text_surface_position)
 
@@ -586,22 +578,16 @@ class StateVisualizer:
                 ]
                 and value
             ):
-                recipes_surface_position = hud_recipes_position(
-                    text_surface, text_surface_position
-                )
+                recipes_surface_position = hud_recipes_position(text_surface, text_surface_position)
                 recipes_surface = get_hud_recipes_surface(value)
                 assert (
-                    recipes_surface.get_width() + text_surface.get_width()
-                    <= surface.get_width()
+                    recipes_surface.get_width() + text_surface.get_width() <= surface.get_width()
                 ), "surface width is too small to fit recipes in single line"
                 surface.blit(recipes_surface, recipes_surface_position)
 
     def _calculate_hud_height(self, hud_data):
-        return (
-            self.hud_margin_top
-            + len(hud_data) * self.hud_line_height
-            + self.hud_margin_bottom
-        )
+        """Compute HUD height from its number of entries, line spacing, and vertical margins."""
+        return self.hud_margin_top + len(hud_data) * self.hud_line_height + self.hud_margin_bottom
 
     def _render_on_tile_position(
         self,
@@ -611,6 +597,7 @@ class StateVisualizer:
         horizontal_align="left",
         vertical_align="top",
     ):
+        """Align and blit a source surface within a tile of the scaled grid surface."""
         assert vertical_align in ["top", "center", "bottom"]
         left_x, top_y = self._position_in_scaled_pixels(tile_position)
         if horizontal_align == "left":
@@ -621,8 +608,7 @@ class StateVisualizer:
             x = left_x + self.tile_size - source_surface.get_width()
         else:
             raise ValueError(
-                "horizontal_align can have one of the values: "
-                + str(["left", "center", "right"])
+                "horizontal_align can have one of the values: " + str(["left", "center", "right"])
             )
 
         if vertical_align == "top":
@@ -633,13 +619,17 @@ class StateVisualizer:
             y = top_y + self.tile_size - source_surface.get_height()
         else:
             raise ValueError(
-                "vertical_align can have one of the values: "
-                + str(["top", "center", "bottom"])
+                "vertical_align can have one of the values: " + str(["top", "center", "bottom"])
             )
 
         scaled_grid_surface.blit(source_surface, (x, y))
 
     def _render_actions_probs(self, surface, players, action_probs):
+        """Draw action icons with areas proportional to their probabilities.
+
+        Movement arrows occupy neighboring tiles; interact and stay icons share the player tile.
+        Square-root scaling makes icon area follow probability.
+        """
         direction_to_rotation = {
             Direction.NORTH: 0,
             Direction.WEST: 90,
@@ -665,9 +655,7 @@ class StateVisualizer:
             },
         }
 
-        rescaled_arrow = pygame.transform.scale(
-            self.ARROW_IMG, (self.tile_size, self.tile_size)
-        )
+        rescaled_arrow = pygame.transform.scale(self.ARROW_IMG, (self.tile_size, self.tile_size))
         # divide width by math.sqrt(2) to always fit both interacted icon and stay icon into a single tile
         rescaled_interact = pygame.transform.scale(
             self.INTERACT_IMG,
@@ -682,9 +670,7 @@ class StateVisualizer:
                     # use math sqrt to make probability proportional to area of the image
                     size = math.sqrt(probs[Action.ACTION_TO_INDEX[action]])
                     if action == "interact":
-                        img = pygame.transform.rotozoom(
-                            rescaled_interact, 0, size
-                        )
+                        img = pygame.transform.rotozoom(rescaled_interact, 0, size)
                         self._render_on_tile_position(
                             surface,
                             img,
@@ -702,15 +688,10 @@ class StateVisualizer:
                             vertical_align="center",
                         )
                     else:
-                        position = Action.move_in_direction(
-                            player.position, action
-                        )
+                        position = Action.move_in_direction(player.position, action)
                         img = pygame.transform.rotozoom(
                             rescaled_arrow, direction_to_rotation[action], size
                         )
                         self._render_on_tile_position(
-                            surface,
-                            img,
-                            position,
-                            **direction_to_aligns[action]
+                            surface, img, position, **direction_to_aligns[action]
                         )

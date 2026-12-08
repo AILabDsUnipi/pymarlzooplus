@@ -1,12 +1,23 @@
+"""Regression checks for bundled warehouse env behavior."""
+
 import pytest
 import gymnasium as gym
 from gymnasium import spaces
 
-from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import ObserationType, Warehouse, Direction, Action, RewardType
+from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
+    ObserationType,
+    Warehouse,
+    Direction,
+    Action,
+    RewardType,
+)
 
 
 @pytest.fixture
 def env_single_agent():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
     return env
@@ -14,6 +25,9 @@ def env_single_agent():
 
 @pytest.fixture
 def env_0():
+    """Create the controlled environment fixture used to isolate the following layout, movement, or
+    reward checks.
+    """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, 10, None, RewardType.GLOBAL)
     env.reset()
 
@@ -32,6 +46,7 @@ def env_0():
 
 
 def test_grid_size():
+    """Check grid size under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -61,6 +76,7 @@ def test_grid_size():
 
 
 def test_action_space_0():
+    """Check action space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -74,11 +90,12 @@ def test_action_space_0():
         reward_type=RewardType.GLOBAL,
     )
     env.reset()
-    assert env.action_space == spaces.Tuple(2 * (spaces.Discrete(len(Action)), ))
+    assert env.action_space == spaces.Tuple(2 * (spaces.Discrete(len(Action)),))
     env.step(env.action_space.sample())
 
 
 def test_action_space_1():
+    """Check action space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -92,11 +109,12 @@ def test_action_space_1():
         reward_type=RewardType.GLOBAL,
     )
     env.reset()
-    assert env.action_space == spaces.Tuple(2 * (spaces.MultiDiscrete([len(Action), 2]), ))
+    assert env.action_space == spaces.Tuple(2 * (spaces.MultiDiscrete([len(Action), 2]),))
     env.step(env.action_space.sample())
 
 
 def test_action_space_2():
+    """Check action space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -110,11 +128,12 @@ def test_action_space_2():
         reward_type=RewardType.GLOBAL,
     )
     env.reset()
-    assert env.action_space == spaces.Tuple(2 * (spaces.MultiDiscrete([len(Action), 2, 2]), ))
+    assert env.action_space == spaces.Tuple(2 * (spaces.MultiDiscrete([len(Action), 2, 2]),))
     env.step(env.action_space.sample())
 
 
 def test_action_space_3():
+    """Check action space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -128,11 +147,12 @@ def test_action_space_3():
         reward_type=RewardType.GLOBAL,
     )
     env.reset()
-    assert env.action_space == spaces.Tuple(10 * (spaces.MultiDiscrete([len(Action), *5 * (2,)]), ))
+    assert env.action_space == spaces.Tuple(10 * (spaces.MultiDiscrete([len(Action), *5 * (2,)]),))
     env.step(env.action_space.sample())
 
 
 def test_obs_space_0():
+    """Check observation space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -155,6 +175,7 @@ def test_obs_space_0():
 
 
 def test_obs_space_1():
+    """Check observation space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -174,6 +195,7 @@ def test_obs_space_1():
 
 
 def test_obs_space_2():
+    """Check observation space under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -192,6 +214,7 @@ def test_obs_space_2():
 
 
 def test_inactivity_0(env_0):
+    """Check inactivity under the specified environment configuration and action sequence."""
     env = env_0
     for i in range(9):
         _, _, done, _, _ = env.step([Action.NOOP])
@@ -201,6 +224,7 @@ def test_inactivity_0(env_0):
 
 
 def test_inactivity_1(env_0):
+    """Check inactivity under the specified environment configuration and action sequence."""
     env = env_0
     for i in range(4):
         _, _, done, _, _ = env.step([Action.NOOP])
@@ -218,6 +242,7 @@ def test_inactivity_1(env_0):
 
 @pytest.mark.parametrize("time_limit,", [1, 100, 200])
 def test_time_limit(time_limit):
+    """Check time limit under the specified environment configuration and action sequence."""
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -241,6 +266,7 @@ def test_time_limit(time_limit):
 
 
 def test_inactivity_2(env_0):
+    """Check inactivity under the specified environment configuration and action sequence."""
     env = env_0
     for i in range(9):
         _, _, done, _, _ = env.step([Action.NOOP])
@@ -256,7 +282,10 @@ def test_inactivity_2(env_0):
 
 
 def test_fast_obs_0():
-    env = Warehouse(3, 8, 3, 2, 0, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT)
+    """Check fast observation under the specified environment configuration and action sequence."""
+    env = Warehouse(
+        3, 8, 3, 2, 0, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT
+    )
     env.reset()
 
     slow_obs_space = env.observation_space
@@ -272,14 +301,17 @@ def test_fast_obs_0():
 
         for i in range(len(fast_obs)):
             print(slow_obs[0])
-            assert list(fast_obs[i]) ==  list(flattened_slow[i])
+            assert list(fast_obs[i]) == list(flattened_slow[i])
 
         env._use_slow_obs()
         env.step(env.action_space.sample())
 
 
 def test_fast_obs_1():
-    env = Warehouse(3, 8, 3, 3, 0, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT)
+    """Check fast observation under the specified environment configuration and action sequence."""
+    env = Warehouse(
+        3, 8, 3, 3, 0, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT
+    )
     env.reset()
 
     slow_obs_space = env.observation_space
@@ -302,7 +334,10 @@ def test_fast_obs_1():
 
 
 def test_fast_obs_2():
-    env = Warehouse(3, 8, 3, 3, 2, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT)
+    """Check fast observation under the specified environment configuration and action sequence."""
+    env = Warehouse(
+        3, 8, 3, 3, 2, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT
+    )
     env.reset()
 
     slow_obs_space = env.observation_space
@@ -322,4 +357,3 @@ def test_fast_obs_2():
 
         env._use_slow_obs()
         env.step(env.action_space.sample())
-        

@@ -1,3 +1,5 @@
+"""Read experiment metrics and plot individual runs, repeated runs, and benchmark summaries."""
+
 import json
 import os
 import random
@@ -12,23 +14,23 @@ import pandas as pd
 
 
 PREDEFINED_MAP_ALGO_COLORS = {
-    'QMIX': '#4169E1',  # Royal blue
-    'QPLEX': '#32CD32',  # Lime green
-    'MAA2C': '#FF6347',  # Tomato
-    'MAPPO': '#40E0D0',  # Turquoise
-    'HAPPO': '#AFEEEE',  # Pale turquoise (more vibrant than pastel green)
-    'MAT-DEC': '#000000',  # Black
-    'COMA': '#9370DB',  # Medium purple (richer than plum)
-    'EOI': '#FFD700',  # Gold (bright alternative to yellow)
-    'MASER': '#C71585',  # Medium violet red (stronger than light red)
-    'EMC': '#A9A9A9',  # Dark gray (more visible than light gray)
-    'CDS': '#964B00',  # Brown
-    'MAVEN': '#FF69B4',  # Pink
-    'CommFormer': '#008000',  # Green
-    'MAGIC': '#00A6D6',  # Cyan
-    'IQL': '#FF8C00',  # Dark orange
-
+    "QMIX": "#4169E1",  # Royal blue
+    "QPLEX": "#32CD32",  # Lime green
+    "MAA2C": "#FF6347",  # Tomato
+    "MAPPO": "#40E0D0",  # Turquoise
+    "HAPPO": "#AFEEEE",  # Pale turquoise (more vibrant than pastel green)
+    "MAT-DEC": "#000000",  # Black
+    "COMA": "#9370DB",  # Medium purple (richer than plum)
+    "EOI": "#FFD700",  # Gold (bright alternative to yellow)
+    "MASER": "#C71585",  # Medium violet red (stronger than light red)
+    "EMC": "#A9A9A9",  # Dark gray (more visible than light gray)
+    "CDS": "#964B00",  # Brown
+    "MAVEN": "#FF69B4",  # Pink
+    "CommFormer": "#008000",  # Green
+    "MAGIC": "#00A6D6",  # Cyan
+    "IQL": "#FF8C00",  # Dark orange
 }
+
 
 def _plot_custom_legend():
     """
@@ -36,12 +38,28 @@ def _plot_custom_legend():
     below the current figure.
     """
     patches = [
-        plt.Line2D([0], [0], color=color, marker='o', markersize=10, label=algo, linestyle='None',
-                   markeredgewidth=1.5)
+        plt.Line2D(
+            [0],
+            [0],
+            color=color,
+            marker="o",
+            markersize=10,
+            label=algo,
+            linestyle="None",
+            markeredgewidth=1.5,
+        )
         for algo, color in PREDEFINED_MAP_ALGO_COLORS.items()
     ]
-    plt.legend(handles=patches, loc='upper center', bbox_to_anchor=(0.5, -0.15),
-               ncol=6, frameon=False, fontsize='small', handletextpad=0.5, columnspacing=1)
+    plt.legend(
+        handles=patches,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.15),
+        ncol=6,
+        frameon=False,
+        fontsize="small",
+        handletextpad=0.5,
+        columnspacing=1,
+    )
 
 
 def base_read_json(json_path):
@@ -49,11 +67,12 @@ def base_read_json(json_path):
     json_path: The path to a .json file
     """
 
-    assert os.path.exists(json_path), \
+    assert os.path.exists(json_path), (
         f"The provided path to json file does not exist! \n'json_path': {json_path}"
+    )
 
     # Open the file for reading
-    with open(json_path, 'r') as file:
+    with open(json_path, "r") as file:
         # Load data from the file into a Python dictionary
         data = json.load(file)
 
@@ -62,11 +81,12 @@ def base_read_json(json_path):
 
 def read_json(json_path):
     """
-        json_path: The path to info.json file
-        """
+    json_path: The path to info.json file
+    """
 
-    assert os.path.basename(json_path) == 'info.json', \
+    assert os.path.basename(json_path) == "info.json", (
         f"The provided path {json_path} is not a path of a info.json file!"
+    )
 
     try:
         data = base_read_json(json_path)
@@ -78,36 +98,31 @@ def read_json(json_path):
         # Transform data in the form of info.json
         new_data = {}
         for data_key in data.keys():
-            data_values = data[data_key]['values']
-            data_t = data[data_key]['steps']
+            data_values = data[data_key]["values"]
+            data_t = data[data_key]["steps"]
             new_data[data_key] = data_values
-            new_data[data_key + '_T'] = data_t
+            new_data[data_key + "_T"] = data_t
         data = new_data
 
     return data
 
 
 def create_plot(
-        x_data,
-        y_data_mean,
-        y_data_std,
-        path_to_save,
-        x_label,
-        y_label,
-        plot_title,
-        legend_labels=None
+    x_data, y_data_mean, y_data_std, path_to_save, x_label, y_label, plot_title, legend_labels=None
 ):
+    """Write a metric plot with optional per-series uncertainty bands and legend labels."""
 
-    assert len(x_data) == len(y_data_mean), \
+    assert len(x_data) == len(y_data_mean), (
         f"'len(x_data)': {len(x_data)}, 'len(y_data_mean)': {len(y_data_mean)}"
-    assert len(y_data_std) == len(y_data_mean), \
+    )
+    assert len(y_data_std) == len(y_data_mean), (
         f"'len(y_data_std)': {len(y_data_std)}, 'len(y_data_mean)': {len(y_data_mean)}"
+    )
 
     # Create a new figure
     plt.figure()
 
     for data_idx in range(len(x_data)):
-
         # Plot the data
         plt.plot(
             x_data[data_idx],
@@ -118,8 +133,12 @@ def create_plot(
         # Add std if available
         if y_data_std[data_idx] is not None:
             # Calculate the upper and lower bounds of the standard deviation
-            std_upper = np.array(y_data_mean[data_idx]) + 1.15*np.array(y_data_std[data_idx])  # 75%
-            std_lower = np.array(y_data_mean[data_idx]) - 1.15*np.array(y_data_std[data_idx])  # 75%
+            std_upper = np.array(y_data_mean[data_idx]) + 1.15 * np.array(
+                y_data_std[data_idx]
+            )  # 75%
+            std_lower = np.array(y_data_mean[data_idx]) - 1.15 * np.array(
+                y_data_std[data_idx]
+            )  # 75%
             # Add a shaded area for the standard deviation
             plt.fill_between(x_data[data_idx], std_lower, std_upper, alpha=0.2)
 
@@ -139,22 +158,32 @@ def create_plot(
 
 
 def _extract_metric_values(metric_data):
+    """Decode plain or Sacred-serialized metric values into a NumPy array.
+
+    Return None for empty metrics or entries without recorded values. Serialized dtype metadata
+    is preserved when present; numeric zero remains a valid observation.
+    """
     if metric_data is None or len(metric_data) == 0:
         return None
     values = []
     dtype = None
     for item in metric_data:
         if isinstance(item, dict):
-            if 'value' not in item:  # No values recorded, skip this metric
+            if "value" not in item:  # No values recorded, skip this metric
                 return None
-            dtype = dtype or item.get('dtype', None)
-            values.append(item['value'])
+            dtype = dtype or item.get("dtype", None)
+            values.append(item["value"])
         else:
             values.append(item)
     return np.array(values, dtype=dtype)
 
 
 def get_mean_and_std_data(results_data, results_type):
+    """Return timestamps, decoded means, and an optional matching standard-deviation series.
+
+    Missing means return three None values. Missing or length-mismatched deviations suppress
+    only the uncertainty band, preserving the mean curve.
+    """
 
     # Mean values
     x_data = results_data[results_type + "_T"]
@@ -164,7 +193,13 @@ def get_mean_and_std_data(results_data, results_type):
 
     # Std values
     std_data_key = "_".join(results_type.split("_")[:-1]) + "_std"
-    std_data = None if std_data_key not in results_data.keys() else _extract_metric_values(results_data[std_data_key])
+    std_data = (
+        None
+        if std_data_key not in results_data.keys()
+        else _extract_metric_values(results_data[std_data_key])
+    )
+    # A partial deviation series cannot define a matching uncertainty band.
+    # Keep the valid mean curve and omit only that band.
     if std_data is not None and len(std_data) != len(mean_data):
         std_data = None
 
@@ -172,36 +207,47 @@ def get_mean_and_std_data(results_data, results_type):
 
 
 def get_return_data(results_data):
+    """Extract training/evaluation returns and normalize them by mean episode length.
+
+    Return both raw and normalized mean/deviation series with their timestamps. Missing standard
+    deviations remain None instead of discarding valid mean returns.
+    """
 
     # Get "return" data for x and y axes
-    x_return_data, return_mean_data, return_std_data = \
-        get_mean_and_std_data(results_data, "return_mean")
+    x_return_data, return_mean_data, return_std_data = get_mean_and_std_data(
+        results_data, "return_mean"
+    )
     # Get "test_return" data for x and y axes
-    x_test_return_data, test_return_mean_data, test_return_std_data = \
-        get_mean_and_std_data(results_data, "test_return_mean")
+    x_test_return_data, test_return_mean_data, test_return_std_data = get_mean_and_std_data(
+        results_data, "test_return_mean"
+    )
 
     # Get "ep_length_mean" to divide "return_mean_data"
-    _, ep_length_mean_data, _ = \
-        get_mean_and_std_data(results_data, "ep_length_mean")
+    _, ep_length_mean_data, _ = get_mean_and_std_data(results_data, "ep_length_mean")
     # Get "test_ep_length_mean" to divide "test_return_mean_data"
-    _, test_ep_length_mean_data, _ = \
-        get_mean_and_std_data(results_data, "test_ep_length_mean")
+    _, test_ep_length_mean_data, _ = get_mean_and_std_data(results_data, "test_ep_length_mean")
 
     # Calculate the normalized returns
-    assert len(return_mean_data) == len(ep_length_mean_data), \
-        f"'len(return_mean_data)': {len(return_mean_data)}, " + \
-        f"'len(ep_length_mean_data)': {len(ep_length_mean_data)}"
+    assert len(return_mean_data) == len(ep_length_mean_data), (
+        f"'len(return_mean_data)': {len(return_mean_data)}, "
+        + f"'len(ep_length_mean_data)': {len(ep_length_mean_data)}"
+    )
     normalized_return_mean_data = np.array(return_mean_data) / np.array(ep_length_mean_data)
     normalized_return_std_data = (
-        None if return_std_data is None
+        None
+        if return_std_data is None
         else np.array(return_std_data) / np.array(ep_length_mean_data)
     )
-    assert len(test_return_mean_data) == len(test_ep_length_mean_data), \
-        f"'len(test_return_mean_data)': {len(test_return_mean_data)}, " + \
-        f"'len(test_ep_length_mean_data)': {len(test_ep_length_mean_data)}"
-    test_normalized_return_mean_data = np.array(test_return_mean_data) / np.array(test_ep_length_mean_data)
+    assert len(test_return_mean_data) == len(test_ep_length_mean_data), (
+        f"'len(test_return_mean_data)': {len(test_return_mean_data)}, "
+        + f"'len(test_ep_length_mean_data)': {len(test_ep_length_mean_data)}"
+    )
+    test_normalized_return_mean_data = np.array(test_return_mean_data) / np.array(
+        test_ep_length_mean_data
+    )
     test_normalized_return_std_data = (
-        None if test_return_std_data is None
+        None
+        if test_return_std_data is None
         else np.array(test_return_std_data) / np.array(test_ep_length_mean_data)
     )
 
@@ -215,7 +261,7 @@ def get_return_data(results_data):
         normalized_return_mean_data,
         normalized_return_std_data,
         test_normalized_return_mean_data,
-        test_normalized_return_std_data
+        test_normalized_return_std_data,
     )
 
 
@@ -226,11 +272,12 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
     env_name: str, name of the environment, e.g., "rware_v1:rware_v1-tiny-2ag-v1"
     """
 
-    assert os.path.exists(path_to_results), \
+    assert os.path.exists(path_to_results), (
         f"The provided path to results does not exist! \n'path_to_results': {path_to_results}"
+    )
 
     # Get results
-    path_to_info_json = os.path.join(path_to_results, 'info.json')
+    path_to_info_json = os.path.join(path_to_results, "info.json")
     results_data = read_json(path_to_info_json)
 
     plot_title = "Algo: " + algo_name + ", Env: " + env_name
@@ -239,18 +286,18 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
         os.mkdir(path_to_save_results)
 
     for results_type in results_data.keys():
-
         # Ignore "timesteps" and "std".
         # These are used only in combination with mean metric values.
         # Also, completely ignore "episode", and "test_return" since it will be plotted with "return".
-        if "_T" in results_type or \
-           "_std" in results_type or \
-           "episode" in results_type or \
-           "test_return" in results_type:
+        if (
+            "_T" in results_type
+            or "_std" in results_type
+            or "episode" in results_type
+            or "test_return" in results_type
+        ):
             continue
 
         if "return" in results_type:
-
             # Get "returns" and normalized "returns" data
             (
                 x_return_data,
@@ -262,8 +309,8 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
                 normalized_return_mean_data,
                 normalized_return_std_data,
                 test_normalized_return_mean_data,
-                test_normalized_return_std_data
-             ) = get_return_data(results_data)
+                test_normalized_return_std_data,
+            ) = get_return_data(results_data)
 
             # Create the plot for the unnormalized returns
             path_to_save = os.path.join(path_to_save_results, "return_mean")
@@ -275,7 +322,7 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
                 "Steps",
                 "Episodic Reward",
                 plot_title,
-                legend_labels=["Train", "Test"]
+                legend_labels=["Train", "Test"],
             )
 
             # Create the plot for the normalized returns
@@ -288,7 +335,7 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
                 "Steps",
                 "Per-Step Episodic Reward",
                 plot_title,
-                legend_labels=["Train", "Test"]
+                legend_labels=["Train", "Test"],
             )
 
         else:
@@ -297,7 +344,9 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
             if mean_data is None:  # No values found, skip it
                 continue
             # Define y_label
-            results_type_for_y_axis_label = " ".join([elem for elem in results_type.split("_") if elem != "mean"])
+            results_type_for_y_axis_label = " ".join(
+                [elem for elem in results_type.split("_") if elem != "mean"]
+            )
             # Define where to save the plot
             path_to_save = os.path.join(path_to_save_results, results_type)
             # Create the plot
@@ -308,14 +357,19 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
                 path_to_save,
                 "Steps",
                 results_type_for_y_axis_label,
-                plot_title
+                plot_title,
             )
 
 
 def calculate_mean_and_std_of_multiple_exps(x_data_list, mean_data_list):
+    """Aggregate repeated runs over their shared time horizon.
+
+    Truncate to the earliest ending run, interpolate onto a common timeline, and return mean,
+    standard deviation, timeline, and number of runs.
+    """
 
     def truncate_data(x, y, max_time):
-        """ Truncate data to minimum max_time """
+        """Truncate data to minimum max_time"""
         valid_indices = x <= max_time
         return x[valid_indices], y[valid_indices]
 
@@ -324,12 +378,13 @@ def calculate_mean_and_std_of_multiple_exps(x_data_list, mean_data_list):
 
     # Step 2: Truncate all datasets
     truncated_data = [
-        truncate_data(np.array(x), np.array(y), max_common_time) for x, y in zip(x_data_list, mean_data_list)
+        truncate_data(np.array(x), np.array(y), max_common_time)
+        for x, y in zip(x_data_list, mean_data_list)
     ]
 
     # Step 3: Define a common set of timesteps and interpolate
     # Increase the data resolution by a factor of 10.
-    common_timeline = np.linspace(1, max_common_time, num=len(truncated_data[0][0])*10)
+    common_timeline = np.linspace(1, max_common_time, num=len(truncated_data[0][0]) * 10)
     interpolated_data = np.array([np.interp(common_timeline, x, y) for x, y in truncated_data])
 
     # Step 4: Calculate mean and standard deviation
@@ -342,21 +397,24 @@ def calculate_mean_and_std_of_multiple_exps(x_data_list, mean_data_list):
 
 
 def create_multiple_exps_plot(
-        all_results,
-        path_to_save,
-        plot_title,
-        legend_labels,  # Algorithm names
-        env_name,
-        plot_train=True,
-        plot_legend_bool=False
+    all_results,
+    path_to_save,
+    plot_title,
+    legend_labels,  # Algorithm names
+    env_name,
+    plot_train=True,
+    plot_legend_bool=False,
 ):
+    """Plot aggregate training and evaluation curves for multiple algorithms and save the
+    comparison artifacts.
+    """
     # Font size configuration
     title_fontsize = 18
     label_fontsize = 16
 
     # Set global parameters for font sizes
-    mpl.rcParams['xtick.labelsize'] = 14  # X-axis tick label font size
-    mpl.rcParams['ytick.labelsize'] = 14  # Y-axis tick label font size
+    mpl.rcParams["xtick.labelsize"] = 14  # X-axis tick label font size
+    mpl.rcParams["ytick.labelsize"] = 14  # Y-axis tick label font size
 
     # Create new figures, one for returns and another one for per-set returns.
     plt.figure(1)
@@ -375,7 +433,6 @@ def create_multiple_exps_plot(
     extra_plot_legends = []  # To track labels not in PREDEFINED_MAP_ALGO_COLORS
 
     for alg_idx in range(len(all_results)):
-
         mean_data = all_results[alg_idx][0]
         std_data = all_results[alg_idx][1]
         norm_mean_data = all_results[alg_idx][2]
@@ -389,31 +446,27 @@ def create_multiple_exps_plot(
         n_samples = all_results[alg_idx][10]
 
         # Check data consistency
-        assert (len(mean_data) ==
-                len(norm_mean_data) ==
-                len(common_timeline)), \
-            (f"'len(mean_data)': {len(mean_data)}, "
-             f"\n'len(norm_mean_data)': {len(norm_mean_data)}, "
-             f"\n'len(common_timeline)': {len(common_timeline)}, ")
-        assert (len(test_mean_data) ==
-                len(norm_test_mean_data) ==
-                len(test_common_timeline)), \
-            (f"'len(test_mean_data)': {len(test_mean_data)}, "
-             f"\n'len(norm_test_mean_data)': {len(norm_test_mean_data)}, "
-             f"\n'len(test_common_timeline)': {len(test_common_timeline)}, ")
+        assert len(mean_data) == len(norm_mean_data) == len(common_timeline), (
+            f"'len(mean_data)': {len(mean_data)}, "
+            f"\n'len(norm_mean_data)': {len(norm_mean_data)}, "
+            f"\n'len(common_timeline)': {len(common_timeline)}, "
+        )
+        assert len(test_mean_data) == len(norm_test_mean_data) == len(test_common_timeline), (
+            f"'len(test_mean_data)': {len(test_mean_data)}, "
+            f"\n'len(norm_test_mean_data)': {len(norm_test_mean_data)}, "
+            f"\n'len(test_common_timeline)': {len(test_common_timeline)}, "
+        )
         if std_data is not None:
-            assert (len(std_data) ==
-                    len(norm_std_data) ==
-                    len(common_timeline)), \
-                (f"'len(std_data)': {len(std_data)}, "
-                 f"'len(norm_std_data)': {len(norm_std_data)}, "
-                 f"'len(common_timeline)': {len(common_timeline)}")
-            assert (len(test_std_data) ==
-                    len(norm_test_std_data) ==
-                    len(test_common_timeline)), \
-                (f"'len(test_std_data)': {len(test_std_data)}, "
-                 f"'len(norm_test_std_data)': {len(norm_test_std_data)}, "
-                 f"'len(test_common_timeline)': {len(test_common_timeline)}")
+            assert len(std_data) == len(norm_std_data) == len(common_timeline), (
+                f"'len(std_data)': {len(std_data)}, "
+                f"'len(norm_std_data)': {len(norm_std_data)}, "
+                f"'len(common_timeline)': {len(common_timeline)}"
+            )
+            assert len(test_std_data) == len(norm_test_std_data) == len(test_common_timeline), (
+                f"'len(test_std_data)': {len(test_std_data)}, "
+                f"'len(norm_test_std_data)': {len(norm_test_std_data)}, "
+                f"'len(test_common_timeline)': {len(test_common_timeline)}"
+            )
 
         data_for_plots = [
             [
@@ -422,7 +475,7 @@ def create_multiple_exps_plot(
                 common_timeline,
                 test_mean_data,
                 test_std_data,
-                test_common_timeline
+                test_common_timeline,
             ],
             [
                 norm_mean_data,
@@ -430,15 +483,17 @@ def create_multiple_exps_plot(
                 common_timeline,
                 norm_test_mean_data,
                 norm_test_std_data,
-                test_common_timeline
-            ]
+                test_common_timeline,
+            ],
         ]
 
         # Define the label to plot in legend
-        plot_legend = legend_labels[alg_idx] if plot_train is False else legend_labels[alg_idx] + "-test"
+        plot_legend = (
+            legend_labels[alg_idx] if plot_train is False else legend_labels[alg_idx] + "-test"
+        )
 
         # Retrieve color based on 'plot_legend', or generate a random color if label is not in color_map
-        color = PREDEFINED_MAP_ALGO_COLORS.get(plot_legend, f'#{random.randint(0, 0xFFFFFF):06x}')
+        color = PREDEFINED_MAP_ALGO_COLORS.get(plot_legend, f"#{random.randint(0, 0xFFFFFF):06x}")
 
         # Keep the used plot_legend
         if plot_legend in PREDEFINED_MAP_ALGO_COLORS:
@@ -447,17 +502,11 @@ def create_multiple_exps_plot(
             extra_plot_legends.append(plot_legend)
 
         for data_for_plot_idx, data_for_plot in enumerate(data_for_plots):
-
             # Set which figure to update
-            plt.figure(data_for_plot_idx+1)
+            plt.figure(data_for_plot_idx + 1)
 
             # Plot the test data
-            line, = plt.plot(
-                data_for_plot[5],
-                data_for_plot[3],
-                label=plot_legend,
-                color=color
-            )
+            (line,) = plt.plot(data_for_plot[5], data_for_plot[3], label=plot_legend, color=color)
 
             # Append to either main or extra lines list
             if plot_legend in PREDEFINED_MAP_ALGO_COLORS:
@@ -471,10 +520,13 @@ def create_multiple_exps_plot(
 
             # Add std if available
             if data_for_plot[4] is not None:
-
                 # Calculate the upper and lower bounds of the standard deviation
-                std_upper = np.array(data_for_plot[3]) + 1.15*np.array(data_for_plot[4]) / np.sqrt(n_samples)  # 75%
-                std_lower = np.array(data_for_plot[3]) - 1.15*np.array(data_for_plot[4]) / np.sqrt(n_samples)  # 75%
+                std_upper = np.array(data_for_plot[3]) + 1.15 * np.array(
+                    data_for_plot[4]
+                ) / np.sqrt(n_samples)  # 75%
+                std_lower = np.array(data_for_plot[3]) - 1.15 * np.array(
+                    data_for_plot[4]
+                ) / np.sqrt(n_samples)  # 75%
 
                 # Add a shaded area for the standard deviation
                 plt.fill_between(data_for_plot[5], std_lower, std_upper, alpha=0.2, color=color)
@@ -482,12 +534,9 @@ def create_multiple_exps_plot(
             # Plot the train data
             if plot_train is True:
                 train_plot_legend = legend_labels[alg_idx] + "-train"
-                train_color = f'#{random.randint(0, 0xFFFFFF):06x}'
-                line, = plt.plot(
-                    data_for_plot[2],
-                    data_for_plot[0],
-                    label=train_plot_legend,
-                    color=train_color
+                train_color = f"#{random.randint(0, 0xFFFFFF):06x}"
+                (line,) = plt.plot(
+                    data_for_plot[2], data_for_plot[0], label=train_plot_legend, color=train_color
                 )
 
                 # Append to either main or extra lines list
@@ -504,7 +553,9 @@ def create_multiple_exps_plot(
                     std_upper = np.array(data_for_plot[0]) + np.array(data_for_plot[1])
                     std_lower = np.array(data_for_plot[0]) - np.array(data_for_plot[1])
                     # Add a shaded area for the standard deviation
-                    plt.fill_between(data_for_plot[2], std_lower, std_upper, alpha=0.2, color=train_color)
+                    plt.fill_between(
+                        data_for_plot[2], std_lower, std_upper, alpha=0.2, color=train_color
+                    )
 
     ## Custom legend creation
     legend_order = list(PREDEFINED_MAP_ALGO_COLORS.keys())
@@ -533,7 +584,7 @@ def create_multiple_exps_plot(
         _plot_custom_legend()
 
     path_to_save_plot = os.path.join(path_to_save, f"return_mean_env={env_name}")
-    plt.savefig(path_to_save_plot, bbox_inches='tight')
+    plt.savefig(path_to_save_plot, bbox_inches="tight")
     plt.close()
 
     plt.figure(2)
@@ -542,55 +593,79 @@ def create_multiple_exps_plot(
         _plot_custom_legend()
 
     path_to_save_plot = os.path.join(path_to_save, f"normalized_return_mean_env={env_name}")
-    plt.savefig(path_to_save_plot, bbox_inches='tight')
+    plt.savefig(path_to_save_plot, bbox_inches="tight")
     plt.close()
 
     # Resetting the following parameters to their default values
-    mpl.rcParams['xtick.labelsize'] = mpl.rcParamsDefault['xtick.labelsize']
-    mpl.rcParams['ytick.labelsize'] = mpl.rcParamsDefault['ytick.labelsize']
+    mpl.rcParams["xtick.labelsize"] = mpl.rcParamsDefault["xtick.labelsize"]
+    mpl.rcParams["ytick.labelsize"] = mpl.rcParamsDefault["ytick.labelsize"]
 
 
 def calculate_mean_best_reward_over_multiple_experiments(
-        all_results,
-        path_to_save,
-        algo_names,
-        env_name,
-        n_last_values=50
+    all_results, path_to_save, algo_names, env_name, n_last_values=50
 ):
+    """Summarize best normalized return statistics across repeated runs and save per-algorithm
+    results.
+
+    Compare full-history maxima and the final n_last_values window using the aligned run
+    summaries.
+    """
 
     def truncate_data(y, max_time):
-        """ Truncate data to minimum max_time """
+        """Truncate data to minimum max_time"""
         y = np.array([y_element[:max_time] for y_element in y])
         return y
 
     def get_max_indices(_data):
+        """Locate best mean-return indices over the full series and the configured final window."""
         all_values_best_idx = np.argmax(_data, axis=1)
         last_values_best_idx = np.argmax(np.array(_data)[:, -n_last_values:], axis=1)
         return all_values_best_idx, last_values_best_idx
 
     def get_best_rewards(_data, all_values_best_idx, last_values_best_idx):
+        """Collect mean and spread statistics at the selected full-history and final-window
+        indices.
+        """
 
         _best_rewards = {}
 
         row_indices = np.arange(_data.shape[0])
-        _best_rewards['overall_mean_max_reward'] = np.mean(_data[row_indices, all_values_best_idx])
-        _best_rewards['overall_std_max_reward'] = np.std(_data[row_indices, all_values_best_idx])
-        _best_rewards['overall_median_max_reward'] = np.median(_data[row_indices, all_values_best_idx])
-        _best_rewards['overall_25_percentile_max_reward'] = np.percentile(_data[row_indices, all_values_best_idx], 25)
-        _best_rewards['overall_75_percentile_max_reward'] = np.percentile(_data[row_indices, all_values_best_idx], 75)
-        _best_rewards['overall_min_max_reward'] = np.min(_data[row_indices, all_values_best_idx])
-        _best_rewards['overall_max_max_reward'] = np.max(_data[row_indices, all_values_best_idx])
+        _best_rewards["overall_mean_max_reward"] = np.mean(_data[row_indices, all_values_best_idx])
+        _best_rewards["overall_std_max_reward"] = np.std(_data[row_indices, all_values_best_idx])
+        _best_rewards["overall_median_max_reward"] = np.median(
+            _data[row_indices, all_values_best_idx]
+        )
+        _best_rewards["overall_25_percentile_max_reward"] = np.percentile(
+            _data[row_indices, all_values_best_idx], 25
+        )
+        _best_rewards["overall_75_percentile_max_reward"] = np.percentile(
+            _data[row_indices, all_values_best_idx], 75
+        )
+        _best_rewards["overall_min_max_reward"] = np.min(_data[row_indices, all_values_best_idx])
+        _best_rewards["overall_max_max_reward"] = np.max(_data[row_indices, all_values_best_idx])
 
         last_values_data = _data[:, -n_last_values:]
-        _best_rewards['last_values_mean_max_reward'] = np.mean(last_values_data[row_indices, last_values_best_idx])
-        _best_rewards['last_values_std_max_reward'] = np.std(last_values_data[row_indices, last_values_best_idx])
-        _best_rewards['last_values_median_max_reward'] = np.median(last_values_data[row_indices, last_values_best_idx])
-        _best_rewards['last_values_25_percentile_max_reward'] = \
-            np.percentile(last_values_data[row_indices, last_values_best_idx], 25)
-        _best_rewards['last_values_75_percentile_max_reward'] = \
-            np.percentile(last_values_data[row_indices, last_values_best_idx], 75)
-        _best_rewards['last_values_min_max_reward'] = np.min(last_values_data[row_indices, last_values_best_idx])
-        _best_rewards['last_values_max_max_reward'] = np.max(last_values_data[row_indices, last_values_best_idx])
+        _best_rewards["last_values_mean_max_reward"] = np.mean(
+            last_values_data[row_indices, last_values_best_idx]
+        )
+        _best_rewards["last_values_std_max_reward"] = np.std(
+            last_values_data[row_indices, last_values_best_idx]
+        )
+        _best_rewards["last_values_median_max_reward"] = np.median(
+            last_values_data[row_indices, last_values_best_idx]
+        )
+        _best_rewards["last_values_25_percentile_max_reward"] = np.percentile(
+            last_values_data[row_indices, last_values_best_idx], 25
+        )
+        _best_rewards["last_values_75_percentile_max_reward"] = np.percentile(
+            last_values_data[row_indices, last_values_best_idx], 75
+        )
+        _best_rewards["last_values_min_max_reward"] = np.min(
+            last_values_data[row_indices, last_values_best_idx]
+        )
+        _best_rewards["last_values_max_max_reward"] = np.max(
+            last_values_data[row_indices, last_values_best_idx]
+        )
 
         # Round the results
         for key, value in _best_rewards.items():
@@ -600,68 +675,67 @@ def calculate_mean_best_reward_over_multiple_experiments(
 
     # Prepare the csv columns and data. These metrics have the same order as the 'best_rewards'
     metrics = [
-        'test_overall_mean_max_reward',
-        'test_overall_std_max_reward',
-        'test_overall_median_max_reward',
-        'test_overall_25_percentile_max_reward',
-        'test_overall_75_percentile_max_reward',
-        'test_overall_min_max_reward',
-        'test_overall_max_max_reward',
-        'test_last_values_mean_max_reward',
-        'test_last_values_std_max_reward',
-        'test_last_values_median_max_reward',
-        'test_last_values_25_percentile_max_reward',
-        'test_last_values_75_percentile_max_reward',
-        'test_last_values_min_max_reward',
-        'test_last_values_max_max_reward',
-        'train_overall_mean_max_reward',
-        'train_overall_std_max_reward',
-        'train_overall_median_max_reward',
-        'train_overall_25_percentile_max_reward',
-        'train_overall_75_percentile_max_reward',
-        'train_overall_min_max_reward',
-        'train_overall_max_max_reward',
-        'train_last_values_mean_max_reward',
-        'train_last_values_std_max_reward',
-        'train_last_values_median_max_reward',
-        'train_last_values_25_percentile_max_reward',
-        'train_last_values_75_percentile_max_reward',
-        'train_last_values_min_max_reward',
-        'train_last_values_max_max_reward',
-        'test_norm_overall_mean_max_reward',
-        'test_norm_overall_std_max_reward',
-        'test_norm_overall_median_max_reward',
-        'test_norm_overall_25_percentile_max_reward',
-        'test_norm_overall_75_percentile_max_reward',
-        'test_norm_overall_min_max_reward',
-        'test_norm_overall_max_max_reward',
-        'test_norm_last_values_mean_max_reward',
-        'test_norm_last_values_std_max_reward',
-        'test_norm_last_values_median_max_reward',
-        'test_norm_last_values_25_percentile_max_reward',
-        'test_norm_last_values_75_percentile_max_reward',
-        'test_norm_last_values_min_max_reward',
-        'test_norm_last_values_max_max_reward',
-        'train_norm_overall_mean_max_reward',
-        'train_norm_overall_std_max_reward',
-        'train_norm_overall_median_max_reward',
-        'train_norm_overall_25_percentile_max_reward',
-        'train_norm_overall_75_percentile_max_reward',
-        'train_norm_overall_min_max_reward',
-        'train_norm_overall_max_max_reward',
-        'train_norm_last_values_mean_max_reward',
-        'train_norm_last_values_std_max_reward',
-        'train_norm_last_values_median_max_reward',
-        'train_norm_last_values_25_percentile_max_reward',
-        'train_norm_last_values_75_percentile_max_reward',
-        'train_norm_last_values_min_max_reward',
-        'train_norm_last_values_max_max_reward',
+        "test_overall_mean_max_reward",
+        "test_overall_std_max_reward",
+        "test_overall_median_max_reward",
+        "test_overall_25_percentile_max_reward",
+        "test_overall_75_percentile_max_reward",
+        "test_overall_min_max_reward",
+        "test_overall_max_max_reward",
+        "test_last_values_mean_max_reward",
+        "test_last_values_std_max_reward",
+        "test_last_values_median_max_reward",
+        "test_last_values_25_percentile_max_reward",
+        "test_last_values_75_percentile_max_reward",
+        "test_last_values_min_max_reward",
+        "test_last_values_max_max_reward",
+        "train_overall_mean_max_reward",
+        "train_overall_std_max_reward",
+        "train_overall_median_max_reward",
+        "train_overall_25_percentile_max_reward",
+        "train_overall_75_percentile_max_reward",
+        "train_overall_min_max_reward",
+        "train_overall_max_max_reward",
+        "train_last_values_mean_max_reward",
+        "train_last_values_std_max_reward",
+        "train_last_values_median_max_reward",
+        "train_last_values_25_percentile_max_reward",
+        "train_last_values_75_percentile_max_reward",
+        "train_last_values_min_max_reward",
+        "train_last_values_max_max_reward",
+        "test_norm_overall_mean_max_reward",
+        "test_norm_overall_std_max_reward",
+        "test_norm_overall_median_max_reward",
+        "test_norm_overall_25_percentile_max_reward",
+        "test_norm_overall_75_percentile_max_reward",
+        "test_norm_overall_min_max_reward",
+        "test_norm_overall_max_max_reward",
+        "test_norm_last_values_mean_max_reward",
+        "test_norm_last_values_std_max_reward",
+        "test_norm_last_values_median_max_reward",
+        "test_norm_last_values_25_percentile_max_reward",
+        "test_norm_last_values_75_percentile_max_reward",
+        "test_norm_last_values_min_max_reward",
+        "test_norm_last_values_max_max_reward",
+        "train_norm_overall_mean_max_reward",
+        "train_norm_overall_std_max_reward",
+        "train_norm_overall_median_max_reward",
+        "train_norm_overall_25_percentile_max_reward",
+        "train_norm_overall_75_percentile_max_reward",
+        "train_norm_overall_min_max_reward",
+        "train_norm_overall_max_max_reward",
+        "train_norm_last_values_mean_max_reward",
+        "train_norm_last_values_std_max_reward",
+        "train_norm_last_values_median_max_reward",
+        "train_norm_last_values_25_percentile_max_reward",
+        "train_norm_last_values_75_percentile_max_reward",
+        "train_norm_last_values_min_max_reward",
+        "train_norm_last_values_max_max_reward",
     ]
     # Create an empty DataFrame with metrics as the index
     df = pd.DataFrame(index=metrics, columns=algo_names)
 
     for alg_idx in range(len(all_results)):
-
         mean_data = all_results[alg_idx][11]
         norm_mean_data = all_results[alg_idx][12]
         test_mean_data = all_results[alg_idx][13]
@@ -676,57 +750,53 @@ def calculate_mean_best_reward_over_multiple_experiments(
             truncate_data(test_mean_data, test_max_common_time),
             truncate_data(mean_data, max_common_time),
             truncate_data(norm_test_mean_data, test_max_common_time),
-            truncate_data(norm_mean_data, max_common_time)
+            truncate_data(norm_mean_data, max_common_time),
         ]
 
-        data_columns = [
-            'test',
-            'train',
-            'norm test',
-            'norm train'
-        ]
+        data_columns = ["test", "train", "norm test", "norm train"]
 
         test_all_values_best_idx = None
         test_last_values_best_idx = None
         train_all_values_best_idx = None
         train_last_values_best_idx = None
         algo_data_for_csv = np.zeros((len(metrics),), dtype=np.float32)
-        for data_idx, (data, data_column) in enumerate(zip(data_for_reward_calculation, data_columns)):
-
+        for data_idx, (data, data_column) in enumerate(
+            zip(data_for_reward_calculation, data_columns)
+        ):
             # Get indices from all experiments of the best reward over the last "n_last_values" and over all values
-            if data_column == 'test':
+            if data_column == "test":
                 test_all_values_best_idx, test_last_values_best_idx = get_max_indices(data)
-            elif data_column == 'train':
+            elif data_column == "train":
                 train_all_values_best_idx, train_last_values_best_idx = get_max_indices(data)
 
             # Get the best reward statistics
             best_rewards = None
-            if 'test' in data_column:
-                best_rewards = get_best_rewards(data, test_all_values_best_idx, test_last_values_best_idx)
-            elif 'train' in data_column:
-                best_rewards = get_best_rewards(data, train_all_values_best_idx, train_last_values_best_idx)
+            if "test" in data_column:
+                best_rewards = get_best_rewards(
+                    data, test_all_values_best_idx, test_last_values_best_idx
+                )
+            elif "train" in data_column:
+                best_rewards = get_best_rewards(
+                    data, train_all_values_best_idx, train_last_values_best_idx
+                )
             else:
-                raise ValueError(f'data_column: {data_column}')
+                raise ValueError(f"data_column: {data_column}")
 
             # Assign the statistics to the csv data
-            algo_data_for_csv[(data_idx * len(best_rewards)): ((data_idx + 1) * len(best_rewards))] = \
-                list(best_rewards.values())
+            algo_data_for_csv[
+                (data_idx * len(best_rewards)) : ((data_idx + 1) * len(best_rewards))
+            ] = list(best_rewards.values())
 
         # Assign the algo values to the dataframe
         df[algo_names[alg_idx]] = algo_data_for_csv.copy()
 
     # Save dataframe
-    file_path = os.path.join(path_to_save, f'best_rewards_env={env_name}.csv')
+    file_path = os.path.join(path_to_save, f"best_rewards_env={env_name}.csv")
     df.to_csv(file_path)
 
 
 def plot_multiple_experiment_results(
-        paths_to_results,
-        algo_names,
-        env_name,
-        path_to_save,
-        plot_train,
-        plot_legend_bool
+    paths_to_results, algo_names, env_name, path_to_save, plot_train, plot_legend_bool
 ):
     """
     path_to_results: list of str, all paths of the algorithms results for a specific environment.
@@ -738,18 +808,21 @@ def plot_multiple_experiment_results(
     plot_train: bool, whether to plot the training returns or not.
     """
 
-    assert len(paths_to_results) == len(algo_names), \
+    assert len(paths_to_results) == len(algo_names), (
         f"'len(paths_to_results)': {len(paths_to_results)}, \n'len(algo_names)': {len(algo_names)}"
+    )
 
     all_results = []
     for path_to_results_idx, path_to_results in enumerate(paths_to_results):
-
         # Check if the provided path is valid
-        assert os.path.exists(path_to_results), \
+        assert os.path.exists(path_to_results), (
             f"The provided 'path_to_results' does not exist! 'path_to_results': {path_to_results}"
+        )
 
         path_to_exps = [
-            os.path.join(path_to_results, elem) for elem in os.listdir(path_to_results) if elem.isdigit()
+            os.path.join(path_to_results, elem)
+            for elem in os.listdir(path_to_results)
+            if elem.isdigit()
         ]
         x_return_data_list = []
         return_mean_data_list = []
@@ -758,9 +831,8 @@ def plot_multiple_experiment_results(
         normalized_return_mean_data_list = []
         test_normalized_return_mean_data_list = []
         for path_to_exp in path_to_exps:
-
             # Get results
-            path_to_info_json = os.path.join(path_to_exp, 'info.json')
+            path_to_info_json = os.path.join(path_to_exp, "info.json")
             results_data = read_json(path_to_info_json)
 
             # Get "returns" and normalized "returns" data
@@ -774,7 +846,7 @@ def plot_multiple_experiment_results(
                 normalized_return_mean_data,
                 _,
                 test_normalized_return_mean_data,
-                _
+                _,
             ) = get_return_data(results_data)
 
             # Keep returns to compute their mean and std
@@ -785,37 +857,39 @@ def plot_multiple_experiment_results(
             normalized_return_mean_data_list.append(normalized_return_mean_data)
             test_normalized_return_mean_data_list.append(test_normalized_return_mean_data)
 
-        (
-            mean_data,
-            std_data,
-            common_timeline,
-            n_samples
-        ) = calculate_mean_and_std_of_multiple_exps(x_return_data_list, return_mean_data_list)
-        (
-            norm_mean_data,
-            norm_std_data,
-            _,
-            _
-        ) = calculate_mean_and_std_of_multiple_exps(x_return_data_list, normalized_return_mean_data_list)
-        (
-            test_mean_data,
-            test_std_data,
-            test_common_timeline,
-            _
-        ) = calculate_mean_and_std_of_multiple_exps(x_test_return_data_list, test_return_mean_data_list)
-        (
-            norm_test_mean_data,
-            norm_test_std_data,
-            _,
-            _
-        ) = calculate_mean_and_std_of_multiple_exps(x_test_return_data_list, test_normalized_return_mean_data_list)
-        all_results.append([
-            mean_data, std_data, norm_mean_data, norm_std_data, common_timeline,
-            test_mean_data, test_std_data, norm_test_mean_data, norm_test_std_data, test_common_timeline,
-            n_samples,
-            return_mean_data_list, normalized_return_mean_data_list,
-            test_return_mean_data_list, test_normalized_return_mean_data_list
-        ])
+        (mean_data, std_data, common_timeline, n_samples) = calculate_mean_and_std_of_multiple_exps(
+            x_return_data_list, return_mean_data_list
+        )
+        (norm_mean_data, norm_std_data, _, _) = calculate_mean_and_std_of_multiple_exps(
+            x_return_data_list, normalized_return_mean_data_list
+        )
+        (test_mean_data, test_std_data, test_common_timeline, _) = (
+            calculate_mean_and_std_of_multiple_exps(
+                x_test_return_data_list, test_return_mean_data_list
+            )
+        )
+        (norm_test_mean_data, norm_test_std_data, _, _) = calculate_mean_and_std_of_multiple_exps(
+            x_test_return_data_list, test_normalized_return_mean_data_list
+        )
+        all_results.append(
+            [
+                mean_data,
+                std_data,
+                norm_mean_data,
+                norm_std_data,
+                common_timeline,
+                test_mean_data,
+                test_std_data,
+                norm_test_mean_data,
+                norm_test_std_data,
+                test_common_timeline,
+                n_samples,
+                return_mean_data_list,
+                normalized_return_mean_data_list,
+                test_return_mean_data_list,
+                test_normalized_return_mean_data_list,
+            ]
+        )
 
     # Create plots
     plot_title = env_name
@@ -828,33 +902,28 @@ def plot_multiple_experiment_results(
         algo_names,
         env_name,
         plot_train=plot_train,
-        plot_legend_bool=plot_legend_bool
+        plot_legend_bool=plot_legend_bool,
     )
 
     # Create csv file with the mean best rewards
     calculate_mean_best_reward_over_multiple_experiments(
-        all_results,
-        path_to_save,
-        algo_names,
-        env_name
+        all_results, path_to_save, algo_names, env_name
     )
 
     ## Save 'all_results' to use them for extracting average plots per algorithm aver all tasks of each benchmark
     pickle_file_path = os.path.join(path_to_save, f"all_results_env={env_name}.pkl")
     # Open a pickle file for writing
-    with open(pickle_file_path, 'wb') as file:
+    with open(pickle_file_path, "wb") as file:
         # Serialize the dictionary and write it to the file
-        pickle.dump({"all_results_list": all_results, "algo_names": algo_names, "env_name": env_name}, file)
+        pickle.dump(
+            {"all_results_list": all_results, "algo_names": algo_names, "env_name": env_name}, file
+        )
 
-    print("\nMultiple-experiment plots created successfully! "
-          f"\nSaved at: {path_to_save}")
+    print(f"\nMultiple-experiment plots created successfully! \nSaved at: {path_to_save}")
 
 
 def plot_average_per_algo_for_all_tasks_of_a_benchmark(
-        paths_to_pickle_results,
-        plot_title,
-        path_to_save,
-        plot_legend_bool
+    paths_to_pickle_results, plot_title, path_to_save, plot_legend_bool
 ):
     """
     paths_to_pickle_results: are pickle files, each of which has 3 elements:
@@ -885,10 +954,10 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     all_common_timelines_dict = {}
     for path_to_pickle_task_results in paths_to_pickle_results:
         # Read the pickle file
-        with open(path_to_pickle_task_results, 'rb') as file:
+        with open(path_to_pickle_task_results, "rb") as file:
             pickle_data = pickle.load(file)
-            all_algo_results = pickle_data['all_results_list']
-            algo_names = pickle_data['algo_names']
+            all_algo_results = pickle_data["all_results_list"]
+            algo_names = pickle_data["algo_names"]
 
         temp_max = -np.inf
         temp_min = np.inf
@@ -902,7 +971,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             if temp_min > algo_min:
                 temp_min = algo_min
 
-        assert temp_min != np.inf, f'temp_min: {temp_min}'
+        assert temp_min != np.inf, f"temp_min: {temp_min}"
         assert temp_max != -np.inf
 
         ## Re-iterate over algo results and normalize the values
@@ -917,7 +986,9 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             # Store to dict
             all_results_dict[algo_name].append(norm_algo_mean_results.copy())
             # Store common_timeline to dict
-            all_common_timelines_dict[algo_name].append(all_algo_results[0][9])  # test common timeline
+            all_common_timelines_dict[algo_name].append(
+                all_algo_results[0][9]
+            )  # test common timeline
 
     # Calculate the minimum common timeline for each algo
     for alg_name, alg_common_timelines in all_common_timelines_dict.items():
@@ -932,8 +1003,8 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     label_fontsize = 16
 
     # Set global parameters for font sizes
-    mpl.rcParams['xtick.labelsize'] = 14  # X-axis tick label font size
-    mpl.rcParams['ytick.labelsize'] = 14  # Y-axis tick label font size
+    mpl.rcParams["xtick.labelsize"] = 14  # X-axis tick label font size
+    mpl.rcParams["ytick.labelsize"] = 14  # Y-axis tick label font size
 
     # Create new figures, one for returns and another one for per-set returns.
     plt.figure()
@@ -947,12 +1018,11 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     extra_plot_legends = []  # To track labels not in PREDEFINED_MAP_ALGO_COLORS
 
     for alg_name, alg_results in all_results_dict.items():
-
         # Define the label to plot in legend
         plot_legend = alg_name
 
         # Retrieve color based on 'plot_legend', or generate a random color if label is not in color_map
-        color = PREDEFINED_MAP_ALGO_COLORS.get(plot_legend, f'#{random.randint(0, 0xFFFFFF):06x}')
+        color = PREDEFINED_MAP_ALGO_COLORS.get(plot_legend, f"#{random.randint(0, 0xFFFFFF):06x}")
 
         # Keep the used plot_legend
         if plot_legend in PREDEFINED_MAP_ALGO_COLORS:
@@ -961,18 +1031,20 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             extra_plot_legends.append(plot_legend)
 
         # Keep the results according to the minimum common timeline
-        min_common_time = min(min([len(x) for x in alg_results]), len(all_common_timelines_dict[alg_name]))
+        min_common_time = min(
+            min([len(x) for x in alg_results]), len(all_common_timelines_dict[alg_name])
+        )
         alg_results = [alg_result[:min_common_time] for alg_result in alg_results]
 
         # Calculate mean
         mean_alg_results = np.mean(alg_results, axis=0)
 
         # Plot the test data
-        line, = plt.plot(
+        (line,) = plt.plot(
             all_common_timelines_dict[alg_name][:min_common_time],
             mean_alg_results,
             label=plot_legend,
-            color=color
+            color=color,
         )
 
         # Append to either main or extra lines list
@@ -986,10 +1058,16 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
         std_alg_results = np.std(alg_results, axis=0)
         # Calculate the upper and lower bounds of the standard deviation
         n_samples = len(alg_results)
-        std_upper = mean_alg_results + 1.15*std_alg_results / np.sqrt(n_samples)  # 75%
-        std_lower = mean_alg_results - 1.15*std_alg_results / np.sqrt(n_samples)  # 75%
+        std_upper = mean_alg_results + 1.15 * std_alg_results / np.sqrt(n_samples)  # 75%
+        std_lower = mean_alg_results - 1.15 * std_alg_results / np.sqrt(n_samples)  # 75%
         # Add a shaded area for the standard deviation
-        plt.fill_between(all_common_timelines_dict[alg_name][:min_common_time], std_lower, std_upper, alpha=0.2, color=color)
+        plt.fill_between(
+            all_common_timelines_dict[alg_name][:min_common_time],
+            std_lower,
+            std_upper,
+            alpha=0.2,
+            color=color,
+        )
 
     ## Custom legend creation
     legend_order = list(PREDEFINED_MAP_ALGO_COLORS.keys())
@@ -1014,15 +1092,15 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     if os.path.exists(path_to_save) is False:
         os.makedirs(path_to_save)
     path_to_save_plot = os.path.join(path_to_save, f"benchmark={plot_title}")
-    plt.savefig(path_to_save_plot, bbox_inches='tight')
+    plt.savefig(path_to_save_plot, bbox_inches="tight")
     plt.close()
 
     # Resetting the following parameters to their default values
-    mpl.rcParams['xtick.labelsize'] = mpl.rcParamsDefault['xtick.labelsize']
-    mpl.rcParams['ytick.labelsize'] = mpl.rcParamsDefault['ytick.labelsize']
+    mpl.rcParams["xtick.labelsize"] = mpl.rcParamsDefault["xtick.labelsize"]
+    mpl.rcParams["ytick.labelsize"] = mpl.rcParamsDefault["ytick.labelsize"]
 
-    print("\nAverage plots created successfully! "
-          f"\nSaved at: {path_to_save_plot}")
+    print(f"\nAverage plots created successfully! \nSaved at: {path_to_save_plot}")
+
 
 def plot_mode(mode: str, config_path: str, config_data: dict):
     """
@@ -1032,30 +1110,35 @@ def plot_mode(mode: str, config_path: str, config_data: dict):
     config_data: dict, the loaded config data from the YAML file.
     """
     try:
-        if mode == 'single':
+        if mode == "single":
             print(f"Running in 'single' mode with config: {config_path}")
             plot_single_experiment_results(**config_data)
 
-        elif mode == 'multiple':
+        elif mode == "multiple":
             print(f"Running in 'multiple' mode with config: {config_path}")
             plot_multiple_experiment_results(**config_data)
 
-        elif mode == 'average':
+        elif mode == "average":
             print(f"Running in 'average' mode with config: {config_path}")
             plot_average_per_algo_for_all_tasks_of_a_benchmark(**config_data)
         else:
-            print(f"Error: Unknown mode '{mode}'. Choose from 'single', 'multiple', or 'average'.",
-                  file=sys.stderr)
+            print(
+                f"Error: Unknown mode '{mode}'. Choose from 'single', 'multiple', or 'average'.",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
     except TypeError as e:
-        print(f"Error: Mismatch between config file keys and function arguments for mode '{mode}'.",
-              file=sys.stderr)
+        print(
+            f"Error: Mismatch between config file keys and function arguments for mode '{mode}'.",
+            file=sys.stderr,
+        )
         print(f"Details: {e}", file=sys.stderr)
         sys.exit(1)
     except Exception as e:
         print(f"An unexpected error occurred: {e}", file=sys.stderr)
         sys.exit(1)
+
 
 def main():
     """
@@ -1070,19 +1153,19 @@ def main():
     parser = argparse.ArgumentParser(description="Run plotting functions for MARL experiments.")
     parser.add_argument(
         "mode",
-        choices=['single', 'multiple', 'average'],
+        choices=["single", "multiple", "average"],
         help=(
             "The plotting mode to run: \n"
             "'single': Plot results for a single experiment run.\n"
             "'multiple': Plot aggregated results for multiple runs of multiple algorithms.\n"
             "'average': Plot average results across multiple tasks for a benchmark.\n"
-        )
+        ),
     )
     parser.add_argument(
         "--config",
         type=str,
         default=None,
-        help="Path to the YAML config file containing arguments for the chosen mode."
+        help="Path to the YAML config file containing arguments for the chosen mode.",
     )
 
     args = parser.parse_args()
@@ -1092,11 +1175,13 @@ def main():
         config_path = os.path.join("config", "plots", default_config_name)
         print(f"No --config specified. Using default: {config_path}")
 
-    config_path = os.path.expanduser(config_path)  # make the ~/file.yaml to /home/user/file.yaml as the full path is needed
+    config_path = os.path.expanduser(
+        config_path
+    )  # make the ~/file.yaml to /home/user/file.yaml as the full path is needed
 
     # Read config file
     try:
-        with open(config_path, 'r') as f:
+        with open(config_path, "r") as f:
             config_data = yaml.safe_load(f)
     except FileNotFoundError:
         print(f"Error: Config file not found at {config_path}", file=sys.stderr)
@@ -1107,14 +1192,16 @@ def main():
         sys.exit(1)
 
     for key, value in config_data.items():
-        if isinstance(value, str) and value.startswith('~/'):
+        if isinstance(value, str) and value.startswith("~/"):
             config_data[key] = os.path.expanduser(value)
         elif isinstance(value, list):
             config_data[key] = [
-                os.path.expanduser(v) if isinstance(v, str) and v.startswith('~/') else v for v in value
+                os.path.expanduser(v) if isinstance(v, str) and v.startswith("~/") else v
+                for v in value
             ]
 
     plot_mode(args.mode, config_path, config_data)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

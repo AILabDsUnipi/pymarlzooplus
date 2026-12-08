@@ -1,3 +1,9 @@
+"""Bundled multi-agent particle-world mpe package.
+
+Package initialization exposes the environment's public objects or registers its supported
+variants.
+"""
+
 from gymnasium import register
 import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
 

@@ -1,3 +1,11 @@
+"""Collect one environment episode into the shared EpisodeBatch interface.
+
+The runner writes observations before action selection and transition outcomes
+after environment stepping. A final observation/action slot supports learner
+bootstrapping. ``t_env`` advances only during training collection, while
+evaluation returns and statistics are accumulated separately.
+"""
+
 import datetime
 from functools import partial
 import numpy as np
@@ -8,8 +16,10 @@ from pymarlzooplus.utils.env_utils import check_env_installation
 
 
 class EpisodeRunner:
+    """Collect one episode from a single environment using the PyMARL runner API."""
 
     def __init__(self, args, logger):
+        """Create the environment and initialize collection counters and statistics."""
 
         # Check if the requirements for the selected environment are installed
         check_env_installation(args.env, env_REGISTRY, logger)
@@ -18,7 +28,7 @@ class EpisodeRunner:
         self.new_batch = None
         self.mac = None
         self.explorer = None
-        if args.explorer == 'maven':  # MAVEN uses a noise vector which augments the observation
+        if args.explorer == "maven":  # MAVEN uses a noise vector which augments the observation
             self.noise = None
 
         self.args = args
@@ -27,7 +37,10 @@ class EpisodeRunner:
         assert self.batch_size == 1
 
         # Initialize environment
-        assert not (self.args.env == 'pettingzoo' and self.args.env_args['centralized_image_encoding'] is True), (
+        assert not (
+            self.args.env == "pettingzoo"
+            and self.args.env_args["centralized_image_encoding"] is True
+        ), (
             "In 'episode_runner', the argument 'centralized_image_encoding' of pettingzoo should be False "
             "since there is only one environment, and thus the encoding can be considered as centralized."
         )
@@ -36,7 +49,7 @@ class EpisodeRunner:
         print_info = self.env.get_print_info()
         if print_info != "None" and print_info is not None:
             # Simulate the message format of the logger defined in _logging.py
-            current_time = datetime.datetime.now().strftime('%H:%M:%S')
+            current_time = datetime.datetime.now().strftime("%H:%M:%S")
             self.logger.console_logger.info(f"\n[INFO {current_time}] episode_runner {print_info}")
 
         self.episode_limit = self.env.episode_limit
@@ -52,6 +65,12 @@ class EpisodeRunner:
         self.log_train_stats_t = -1000000
 
     def setup(self, scheme, groups, preprocess, mac, explorer):
+        """Bind the batch schema, controller, and optional explorer after environment discovery.
+
+        The batch factory allocates episode_limit + 1 time positions. Network and
+        learner construction happens in ``run_sequential``; setup reuses those same
+        objects for collection rather than constructing independent policies.
+        """
         self.new_batch = partial(
             EpisodeBatch,
             scheme,
@@ -59,26 +78,42 @@ class EpisodeRunner:
             self.batch_size,
             self.episode_limit + 1,
             preprocess=preprocess,
-            device=self.args.device
+            device=self.args.device,
         )
         self.mac = mac
         self.explorer = explorer
 
     def get_env_info(self):
+        """Return environment dimensions and episode limits used to construct the batch scheme."""
         return self.env.get_env_info()
 
     def save_replay(self):
+        """Request an environment replay from the underlying environment."""
         self.env.save_replay()
 
     def close_env(self):
+        """Close the underlying environment resources."""
         self.env.close()
 
     def reset(self):
+        """Allocate an empty batch, reset the environment, and reset the episode timestep."""
         self.batch = self.new_batch()
         self.env.reset()
         self.t = 0
 
     def run(self, test_mode=False):
+        """Collect complete episodes and return their batch and episode returns.
+
+        Args:
+            test_mode: Use evaluation action selection and statistics without
+                increasing the training environment-step counter.
+
+        Returns:
+            ``(batch, episode_returns)`` with initial and final observations stored.
+
+        The stored terminated flag distinguishes genuine terminal transitions from
+        time-limit endings so value learners can retain the intended bootstrap term.
+        """
         self.reset()
 
         terminated = False
@@ -88,36 +123,29 @@ class EpisodeRunner:
         self.mac.init_hidden(batch_size=self.batch_size)
 
         while not terminated:
-
             pre_transition_data = {
                 "state": [self.env.get_state()],
                 "avail_actions": [self.env.get_avail_actions()],
-                "obs": [self.env.get_obs()]
+                "obs": [self.env.get_obs()],
             }
 
             self.batch.update(pre_transition_data, ts=self.t)
 
             # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
-            if self.args.explorer == 'maven' and self.t == 0:
-                self.noise = self.explorer.sample(self.batch['state'][:, 0])
+            if self.args.explorer == "maven" and self.t == 0:
+                self.noise = self.explorer.sample(self.batch["state"][:, 0])
                 self.batch.update({"noise": self.noise}, ts=0)
 
             # Pass the entire batch of experiences up till now to the agents
             # Receive the actions for each agent at this timestep in a batch of size 1
             actions, extra_returns = self.mac.select_actions(
-                self.batch,
-                t_ep=self.t,
-                t_env=self.t_env,
-                test_mode=test_mode
+                self.batch, t_ep=self.t, t_env=self.t_env, test_mode=test_mode
             )
 
             ## In the case of EOI, choose actions based on the explorer.
-            if self.args.explorer == 'eoi':
+            if self.args.explorer == "eoi":
                 actions = self.explorer.select_actions(
-                    actions,
-                    self.t,
-                    test_mode,
-                    pre_transition_data
+                    actions, self.t, test_mode, pre_transition_data
                 )
 
             # Step
@@ -132,12 +160,16 @@ class EpisodeRunner:
             print_info = self.env.get_print_info()
             if print_info != "None" and print_info is not None:
                 # Simulate the message format of the logger defined in _logging.py
-                current_time = datetime.datetime.now().strftime('%H:%M:%S')
-                self.logger.console_logger.info(f"\n[INFO {current_time}] episode_runner {print_info}")
+                current_time = datetime.datetime.now().strftime("%H:%M:%S")
+                self.logger.console_logger.info(
+                    f"\n[INFO {current_time}] episode_runner {print_info}"
+                )
 
             # Keep track of episode return
             episode_return += reward
 
+            # Keep the environment stop condition separate from the learner terminal
+            # flag: reaching only the time limit should not erase a bootstrap target.
             post_transition_data = {
                 "actions": actions,
                 "reward": [(reward,)],
@@ -148,23 +180,29 @@ class EpisodeRunner:
 
             self.t += 1
 
+        # The action that ended the episode still needs a successor observation
+        # for replay alignment. This extra slot is not another reward transition.
         last_data = {
             "state": [self.env.get_state()],
             "avail_actions": [self.env.get_avail_actions()],
-            "obs": [self.env.get_obs()]
+            "obs": [self.env.get_obs()],
         }
         if test_mode and self.args.render:
             print(f"Episode return: {episode_return}")
         self.batch.update(last_data, ts=self.t)
 
         # Select actions in the last stored state
-        actions, extra_returns = self.mac.select_actions(self.batch, t_ep=self.t, t_env=self.t_env, test_mode=test_mode)
+        actions, extra_returns = self.mac.select_actions(
+            self.batch, t_ep=self.t, t_env=self.t_env, test_mode=test_mode
+        )
         self.batch.update({"actions": actions}, ts=self.t)
 
         cur_stats = self.test_stats if test_mode else self.train_stats
         cur_returns = self.test_returns if test_mode else self.train_returns
         log_prefix = "test_" if test_mode else ""
-        cur_stats.update({k: cur_stats.get(k, 0) + env_info.get(k, 0) for k in set(cur_stats) | set(env_info)})
+        cur_stats.update(
+            {k: cur_stats.get(k, 0) + env_info.get(k, 0) for k in set(cur_stats) | set(env_info)}
+        )
         cur_stats["n_episodes"] = 1 + cur_stats.get("n_episodes", 0)
         cur_stats["ep_length"] = self.t + cur_stats.get("ep_length", 0)
 
@@ -184,6 +222,7 @@ class EpisodeRunner:
         return self.batch, [episode_return]
 
     def _log(self, returns, stats, prefix):
+        """Log accumulated return/statistic means and clear the corresponding aggregation buffers."""
         self.logger.log_stat(prefix + "return_mean", np.mean(returns), self.t_env)
         self.logger.log_stat(prefix + "return_std", np.std(returns), self.t_env)
         returns.clear()

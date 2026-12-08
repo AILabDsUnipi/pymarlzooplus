@@ -1,3 +1,5 @@
+"""Integration coverage for cooperative, non-cooperative, and turn-based environment APIs."""
+
 import time
 import unittest
 import traceback
@@ -12,17 +14,24 @@ from tests.config import (
     rware_env_keys,
     mpe_env_keys,
     capturetarget_env_keys,
-    boxpushing_env_keys, pettingzoo_classic_keys, pettingzoo_fully_coop_partial_obs_env_keys,
-    pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys, pettingzoo_non_fully_coop_env_atari_keys,
+    boxpushing_env_keys,
+    pettingzoo_classic_keys,
+    pettingzoo_fully_coop_partial_obs_env_keys,
+    pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys,
+    pettingzoo_non_fully_coop_env_atari_keys,
 )
 
 
 class TestEnvironmentsAPI(unittest.TestCase):
-    
+    """Exercise observation, state, action, and termination contracts across supported
+    environments.
+    """
+
     # noinspection PyUnresolvedReferences
     # noinspection PyDictCreation
     @classmethod
     def setUpClass(cls):
+        """Build cooperative and non-cooperative environment configurations for API checks."""
         # Set up parameters
         cls.env_api_fully_coop_params_dict = {}
         cls.env_api_non_fully_coop_params_dict = {}
@@ -42,8 +51,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "image_encoder_batch_size": 2,
                     "trainable_cnn": False,
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
             cls.env_api_fully_coop_params_dict[f"{pettingzoo_fully_coop_env_key}_raw_images"] = {
                 "env": "pettingzoo",
@@ -56,12 +65,14 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "image_encoder_batch_size": 2,
                     "trainable_cnn": True,
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
 
         for pettingzoo_fully_coop_partial_obs_env_key in pettingzoo_fully_coop_partial_obs_env_keys:
-            cls.env_api_fully_coop_params_dict[f"{pettingzoo_fully_coop_partial_obs_env_key}_partial_observation"] = {
+            cls.env_api_fully_coop_params_dict[
+                f"{pettingzoo_fully_coop_partial_obs_env_key}_partial_observation"
+            ] = {
                 "env": "pettingzoo",
                 "env_args": {
                     "key": pettingzoo_fully_coop_partial_obs_env_key,
@@ -73,8 +84,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "trainable_cnn": False,
                     "partial_observation": True,
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
             cls.env_api_fully_coop_params_dict[
                 f"{pettingzoo_fully_coop_partial_obs_env_key}_raw_images_partial_observation"
@@ -90,8 +101,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "trainable_cnn": True,
                     "partial_observation": True,
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
 
         for overcooked_env_key in overcooked_env_keys:
@@ -101,8 +112,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "key": overcooked_env_key,
                     "time_limit": 10,
                     "reward_type": "sparse",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
             cls.env_api_fully_coop_params_dict[f"{overcooked_env_key}_shaped"] = {
                 "env": "overcooked",
@@ -110,18 +121,14 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "key": overcooked_env_key,
                     "time_limit": 10,
                     "reward_type": "shaped",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
 
         for pressureplate_env_key in pressureplate_env_keys:
             cls.env_api_fully_coop_params_dict[pressureplate_env_key] = {
-              "env": "pressureplate",
-              "env_args": {
-                  "key": pressureplate_env_key,
-                  "time_limit": 10,
-                  "seed": 2024
-              }
+                "env": "pressureplate",
+                "env_args": {"key": pressureplate_env_key, "time_limit": 10, "seed": 2024},
             }
 
         for lbf_env_key in lbf_env_keys:
@@ -131,37 +138,25 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "key": lbf_env_key,
                     "time_limit": 10,
                     "seed": 2024,
-                }
+                },
             }
 
         for rware_env_key in rware_env_keys:
             cls.env_api_fully_coop_params_dict[rware_env_key] = {
-              "env": "gymma",
-              "env_args": {
-                  "key": rware_env_key,
-                  "time_limit": 10,
-                  "seed": 2024
-              }
+                "env": "gymma",
+                "env_args": {"key": rware_env_key, "time_limit": 10, "seed": 2024},
             }
 
         for mpe_env_key in mpe_env_keys:
             cls.env_api_fully_coop_params_dict[mpe_env_key] = {
                 "env": "gymma",
-                "env_args": {
-                    "key": mpe_env_key,
-                    "time_limit": 10,
-                    "seed": 2024
-                }
+                "env_args": {"key": mpe_env_key, "time_limit": 10, "seed": 2024},
             }
 
         for capturetarget_env_key in capturetarget_env_keys:
             cls.env_api_fully_coop_params_dict[capturetarget_env_key] = {
                 "env": "capturetarget",
-                "env_args": {
-                    "key": capturetarget_env_key,
-                    "time_limit": 10,
-                    "seed": 2024
-                }
+                "env_args": {"key": capturetarget_env_key, "time_limit": 10, "seed": 2024},
             }
             cls.env_api_fully_coop_params_dict[f"{capturetarget_env_key}_obs_one_hot"] = {
                 "env": "capturetarget",
@@ -169,8 +164,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "key": capturetarget_env_key,
                     "time_limit": 10,
                     "seed": 2024,
-                    "obs_one_hot": True
-                }
+                    "obs_one_hot": True,
+                },
             }
             cls.env_api_fully_coop_params_dict[f"{capturetarget_env_key}_wo_tgt_avoid_agent"] = {
                 "env": "capturetarget",
@@ -178,18 +173,14 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "key": capturetarget_env_key,
                     "time_limit": 10,
                     "seed": 2024,
-                    "tgt_avoid_agent": False
-                }
+                    "tgt_avoid_agent": False,
+                },
             }
 
         for boxpushing_env_key in boxpushing_env_keys:
             cls.env_api_fully_coop_params_dict[boxpushing_env_key] = {
                 "env": "boxpushing",
-                "env_args": {
-                    "key": boxpushing_env_key,
-                    "time_limit": 10,
-                    "seed": 2024
-                }
+                "env_args": {"key": boxpushing_env_key, "time_limit": 10, "seed": 2024},
             }
 
         ###########################################################
@@ -207,10 +198,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "image_encoder_batch_size": 2,
                     "trainable_cnn": False,
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
-            cls.env_api_non_fully_coop_params_dict[f"{pettingzoo_non_fully_coop_env_atari_key}_raw_images"] = {
+            cls.env_api_non_fully_coop_params_dict[
+                f"{pettingzoo_non_fully_coop_env_atari_key}_raw_images"
+            ] = {
                 "env": "pettingzoo",
                 "env_args": {
                     "key": pettingzoo_non_fully_coop_env_atari_key,
@@ -221,22 +214,24 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "image_encoder_batch_size": 2,
                     "trainable_cnn": True,
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
 
-        for pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_key in (
-                pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys
-        ):
-            cls.env_api_non_fully_coop_params_dict[pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_key] = {
+        for (
+            pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_key
+        ) in pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys:
+            cls.env_api_non_fully_coop_params_dict[
+                pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_key
+            ] = {
                 "env": "pettingzoo",
                 "env_args": {
                     "key": pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_key,
                     "time_limit": 12,
                     "render_mode": "human",
                     "kwargs": "",
-                    "seed": 2024
-                }
+                    "seed": 2024,
+                },
             }
 
         ###########################################################
@@ -249,10 +244,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     "key": pettingzoo_classic_key,
                     "render_mode": "human",
                     "kwargs": "",
-                }
+                },
             }
 
     def test_env_api_fully_coop(self):
+        """Verify env api fully coop."""
         completed = []
         failed = {}
 
@@ -264,7 +260,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
             )
             with self.subTest(environment=name):
                 try:
-
                     # Initialize environment
                     env = env_REGISTRY[params["env"]](**params["env_args"])
 
@@ -312,8 +307,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         assert len(extra_info) == 0
 
                         info = env.get_info()
-                        assert 'TimeLimit.truncated' in list(info.keys())
-                        assert isinstance(info['TimeLimit.truncated'], bool)
+                        assert "TimeLimit.truncated" in list(info.keys())
+                        assert isinstance(info["TimeLimit.truncated"], bool)
 
                         obs = env.get_obs()
                         state = env.get_state()
@@ -353,6 +348,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
             self.fail(msg)
 
     def test_env_api_non_fully_coop(self):
+        """Verify env api non fully coop."""
         completed = []
         failed = {}
 
@@ -364,7 +360,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
             )
             with self.subTest(environment=name):
                 try:
-
                     # Initialize environment
                     env = env_REGISTRY[params["env"]](**params["env_args"])
 
@@ -387,26 +382,37 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     _obs, _state = env.reset()
 
                     def check_obs_state(obs, state):
+                        """Assert that non-cooperative observations and state match the
+                        environment's advertised shapes.
+                        """
                         # Check the type of obs, its shape and
                         # (in case of common observation space) if all agents have the same observation space
                         assert isinstance(obs, dict)
                         assert len(obs) == n_agns
                         obs_shape = list(obs.values())[0].shape
-                        for (agent_id, agent_obs), agent_prefix_id in zip(obs.items(), agent_prefix):
+                        for (agent_id, agent_obs), agent_prefix_id in zip(
+                            obs.items(), agent_prefix
+                        ):
                             assert agent_id == agent_prefix_id
                             assert isinstance(agent_obs, np.ndarray)
                             if common_observation_space is True:
                                 assert agent_obs.shape == obs_shape
                                 if is_image is True:
                                     assert (
-                                            (len(agent_obs.shape) == 3 and agent_obs.shape[0] == 3) or  # raw images
-                                            len(agent_obs.shape) == 1  # encoded images
+                                        (
+                                            len(agent_obs.shape) == 3 and agent_obs.shape[0] == 3
+                                        )  # raw images
+                                        or len(agent_obs.shape) == 1  # encoded images
                                     )
                                 else:
-                                    assert len(agent_obs.shape) == 1, "agent_obs.shape: {}".format(agent_obs.shape)
+                                    assert len(agent_obs.shape) == 1, "agent_obs.shape: {}".format(
+                                        agent_obs.shape
+                                    )
                             else:
                                 assert is_image is False
-                                assert len(agent_obs.shape) == 1, "agent_obs.shape: {}".format(agent_obs.shape)
+                                assert len(agent_obs.shape) == 1, "agent_obs.shape: {}".format(
+                                    agent_obs.shape
+                                )
 
                         # Check the type of state and its shape
                         if common_observation_space is True:
@@ -435,7 +441,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     done = False
                     # Run an episode
                     while not done:
-
                         # Render the environment (optional)
                         env.render()
 
@@ -445,9 +450,9 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         assert isinstance(actions, list)
                         assert len(actions) == n_agns
                         for action in actions:
-                            assert (
-                                isinstance(action, int) or
-                                (isinstance(action, np.ndarray) and env.key in ["waterworld_v4", "multiwalker_v9"])
+                            assert isinstance(action, int) or (
+                                isinstance(action, np.ndarray)
+                                and env.key in ["waterworld_v4", "multiwalker_v9"]
                             )
 
                         # Apply an environment step
@@ -455,7 +460,9 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         # Check the rewards
                         assert isinstance(reward, dict)
                         assert len(reward) == n_agns
-                        for (_agent_id, _reward), _agent_prefix_id in zip(reward.items(), agent_prefix):
+                        for (_agent_id, _reward), _agent_prefix_id in zip(
+                            reward.items(), agent_prefix
+                        ):
                             assert _agent_id == _agent_prefix_id
                             assert isinstance(
                                 _reward, (np.int64, np.int32, int, np.float64, float)
@@ -468,21 +475,23 @@ class TestEnvironmentsAPI(unittest.TestCase):
                             assert isinstance(_done, bool)
                         # Check the infos
                         assert isinstance(info, dict)
-                        assert 'TimeLimit.truncated' in list(info.keys())
-                        assert isinstance(info['TimeLimit.truncated'], bool)
-                        assert 'infos' in list(info.keys())
-                        assert isinstance(info['infos'], dict)
-                        assert 'truncations' in list(info.keys())
-                        assert isinstance(info['truncations'], dict)
-                        for (_agent_id, _), _agent_prefix_id in zip(info['infos'].items(), agent_prefix):
+                        assert "TimeLimit.truncated" in list(info.keys())
+                        assert isinstance(info["TimeLimit.truncated"], bool)
+                        assert "infos" in list(info.keys())
+                        assert isinstance(info["infos"], dict)
+                        assert "truncations" in list(info.keys())
+                        assert isinstance(info["truncations"], dict)
+                        for (_agent_id, _), _agent_prefix_id in zip(
+                            info["infos"].items(), agent_prefix
+                        ):
                             assert _agent_id == _agent_prefix_id
                         for (_agent_id, _truncation), _agent_prefix_id in zip(
-                                info['truncations'].items(), agent_prefix
+                            info["truncations"].items(), agent_prefix
                         ):
                             assert _agent_id == _agent_prefix_id
                             assert isinstance(_truncation, bool)
-                        assert info['TimeLimit.truncated'] == any(
-                            [_truncation for _truncation in info['truncations'].values()]
+                        assert info["TimeLimit.truncated"] == any(
+                            [_truncation for _truncation in info["truncations"].values()]
                         )
 
                         done = all([agent_done for agent_done in done.values()])
@@ -511,6 +520,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
             self.fail(msg)
 
     def test_env_api_pz_classic(self):
+        """Verify env api pz classic."""
         completed = []
         failed = {}
 
@@ -522,7 +532,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
             )
             with self.subTest(environment=name):
                 try:
-
                     # Initialize environment
                     env = env_REGISTRY[params["env"]](**params["env_args"]).original_env
 
@@ -538,7 +547,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
                     # Run an episode
                     for agent in env.agent_iter():
-
                         # Render the environment (optional)
                         env.render()
 
@@ -547,13 +555,17 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         # Check obs
                         if name != "rps_v2":  # Except 'Rock Paper Scissors'
                             assert isinstance(observation, dict)
-                            assert ['observation', 'action_mask'] == list(observation.keys())
-                            assert isinstance(observation['observation'], np.ndarray)
-                            assert isinstance(observation['action_mask'], np.ndarray)
+                            assert ["observation", "action_mask"] == list(observation.keys())
+                            assert isinstance(observation["observation"], np.ndarray)
+                            assert isinstance(observation["action_mask"], np.ndarray)
                         else:
-                            assert isinstance(observation, np.ndarray), f"type(observation): {type(observation)}"
+                            assert isinstance(observation, np.ndarray), (
+                                f"type(observation): {type(observation)}"
+                            )
                         # Check reward
-                        assert isinstance(reward, (int, np.int64, float)), f"type(reward): {type(reward)}"
+                        assert isinstance(reward, (int, np.int64, float)), (
+                            f"type(reward): {type(reward)}"
+                        )
                         # Check termination
                         assert isinstance(termination, bool)
                         # Check truncation
@@ -561,9 +573,9 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         # Check info
                         assert isinstance(info, dict)
                         if name == "hanabi_v5":
-                            assert ['action_mask'] == list(info.keys())
-                            assert isinstance(info['action_mask'], np.ndarray)
-                            assert np.all(info['action_mask'] == observation['action_mask'])
+                            assert ["action_mask"] == list(info.keys())
+                            assert isinstance(info["action_mask"], np.ndarray)
+                            assert np.all(info["action_mask"] == observation["action_mask"])
                         else:
                             assert len(info) == 0
 
@@ -609,5 +621,5 @@ class TestEnvironmentsAPI(unittest.TestCase):
             self.fail(msg)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

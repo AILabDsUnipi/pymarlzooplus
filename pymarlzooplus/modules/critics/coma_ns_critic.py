@@ -1,3 +1,5 @@
+"""Independent COMA counterfactual critics with the focal agent's current action masked out."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -5,7 +7,14 @@ from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 
 class comaNonSharedCritic(nn.Module):
+    """Independent COMA counterfactual critics with the focal agent's current action masked out."""
+
     def __init__(self, scheme, args):
+        """Construct the layers and configuration for this network.
+
+        Independent COMA counterfactual critics with the focal agent's current action masked
+        out.
+        """
         super(comaNonSharedCritic, self).__init__()
 
         self.args = args
@@ -19,10 +28,14 @@ class comaNonSharedCritic(nn.Module):
         self.critics = [mlpCritic(input_shape, args, self.n_actions) for _ in range(self.n_agents)]
 
     def forward(self, batch, t=None):
+        """Return [batch, time, agents, actions] counterfactual action values.
+
+        Each agent's output enumerates its possible actions while conditioning on the other
+        agents' recorded actions.
+        """
         inputs = self._build_inputs(batch, t=t)
         qs = []
         for i in range(self.n_agents):
-
             if self.is_image is False:  # Vector observation
                 q = self.critics[i](inputs[:, :, i]).unsqueeze(2)
             else:  # Image observation
@@ -38,9 +51,14 @@ class comaNonSharedCritic(nn.Module):
         return th.cat(qs, dim=2)
 
     def _build_inputs(self, batch, t=None):
+        """Build centralized counterfactual inputs with each focal agent's own action removed.
+
+        Optional observations, previous joint actions, and identity features follow the
+        configured input scheme. Previous actions are zero at the episode start.
+        """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
-        ts = slice(None) if t is None else slice(t, t+1)
+        ts = slice(None) if t is None else slice(t, t + 1)
 
         # state
         if self.is_image is False:  # Vector observation
@@ -53,8 +71,10 @@ class comaNonSharedCritic(nn.Module):
             inputs.append(batch["obs"][:, ts])
 
         # actions (masked out by agent)
-        actions = batch["actions_onehot"][:, ts].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
-        agent_mask = (1 - th.eye(self.n_agents, device=batch.device))
+        actions = (
+            batch["actions_onehot"][:, ts].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+        )
+        agent_mask = 1 - th.eye(self.n_agents, device=batch.device)
         agent_mask = agent_mask.view(-1, 1).repeat(1, self.n_actions).view(self.n_agents, -1)
         inputs.append(actions * agent_mask.unsqueeze(0).unsqueeze(0))
 
@@ -62,15 +82,23 @@ class comaNonSharedCritic(nn.Module):
         if self.args.obs_last_action:
             if t == 0:
                 inputs.append(
-                    th.zeros_like(batch["actions_onehot"][:, 0:1]).view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                    th.zeros_like(batch["actions_onehot"][:, 0:1])
+                    .view(bs, max_t, 1, -1)
+                    .repeat(1, 1, self.n_agents, 1)
                 )
             elif isinstance(t, int):
                 inputs.append(
-                    batch["actions_onehot"][:, slice(t-1, t)].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                    batch["actions_onehot"][:, slice(t - 1, t)]
+                    .view(bs, max_t, 1, -1)
+                    .repeat(1, 1, self.n_agents, 1)
                 )
             else:
                 last_actions = th.cat(
-                    [th.zeros_like(batch["actions_onehot"][:, 0:1]), batch["actions_onehot"][:, :-1]], dim=1
+                    [
+                        th.zeros_like(batch["actions_onehot"][:, 0:1]),
+                        batch["actions_onehot"][:, :-1],
+                    ],
+                    dim=1,
                 )
                 last_actions = last_actions.view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
                 inputs.append(last_actions)
@@ -83,11 +111,14 @@ class comaNonSharedCritic(nn.Module):
                 [x.reshape(bs, max_t, self.n_agents, -1) for x in inputs[action_index:]], dim=-1
             )
             if len(inputs) == action_index + 2:
-                del inputs[action_index + 1]  # remove the last input since it is already concatenated
+                del inputs[
+                    action_index + 1
+                ]  # remove the last input since it is already concatenated
 
         return inputs
 
     def _get_input_shape(self, scheme):
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
         # state
         input_shape = scheme["state"]["vshape"]
         if isinstance(input_shape, int):  # vector input
@@ -109,7 +140,9 @@ class comaNonSharedCritic(nn.Module):
             # observations
             if self.args.obs_individual_obs:
                 input_shape[1] = scheme["obs"]["vshape"]
-                assert input_shape[0][1:] == input_shape[1], f"Image input shape mismatch: {input_shape}"
+                assert input_shape[0][1:] == input_shape[1], (
+                    f"Image input shape mismatch: {input_shape}"
+                )
             # actions
             input_shape[2] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             # last actions
@@ -120,18 +153,22 @@ class comaNonSharedCritic(nn.Module):
         return input_shape
 
     def parameters(self):
+        """Return parameters from every independent critic for joint optimizer construction."""
         params = list(self.critics[0].parameters())
         for i in range(1, self.n_agents):
             params += list(self.critics[i].parameters())
         return params
 
     def state_dict(self):
+        """Return one state dictionary per independent critic, preserving agent order."""
         return [a.state_dict() for a in self.critics]
 
     def load_state_dict(self, state_dict):
+        """Restore each independent critic from the corresponding state dictionary."""
         for i, a in enumerate(self.critics):
             a.load_state_dict(state_dict[i])
 
     def cuda(self):
+        """Move each independently stored network to the requested CUDA device."""
         for c in self.critics:
             c.cuda()

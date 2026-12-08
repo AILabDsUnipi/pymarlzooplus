@@ -1,6 +1,8 @@
 # code adapted from https://github.com/wendelinboehmer/dcg
 # and https://github.com/lich14/CDS/blob/main/CDS_GRF/modules/agents/rnn_agent.py
 
+"""EMC GRU agent evaluating complete per-agent sequences as well as single-step sequences."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -9,7 +11,13 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class emcRnnAgent(nn.Module):
+    """EMC GRU agent evaluating complete per-agent sequences as well as single-step sequences."""
+
     def __init__(self, input_shape, args):
+        """Construct the layers and configuration for this network.
+
+        EMC GRU agent evaluating complete per-agent sequences as well as single-step sequences.
+        """
         super(emcRnnAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
@@ -32,17 +40,23 @@ class emcRnnAgent(nn.Module):
                 input_size=args.hidden_dim,
                 num_layers=1,
                 hidden_size=args.hidden_dim,
-                batch_first=True
+                batch_first=True,
             )
         else:
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
         self.fc2 = nn.Linear(args.hidden_dim, args.n_actions)
 
     def init_hidden(self):
+        """Return zero recurrent state on the same device and dtype as the network parameters."""
         # make hidden states on same device as model
         return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
 
     def forward(self, inputs, hidden_state):
+        """Unroll the GRU over [batch * agents, time, features] inputs.
+
+        Return [batch * agents, time, actions] values and the final GRU hidden state; the
+        controller restores episode and agent dimensions.
+        """
 
         if self.is_image is True:
             inputs[0] = self.cnn(inputs[0])
@@ -65,4 +79,3 @@ class emcRnnAgent(nn.Module):
         q = q.reshape(bs, epi_len, self.args.n_actions)
 
         return q, h
-

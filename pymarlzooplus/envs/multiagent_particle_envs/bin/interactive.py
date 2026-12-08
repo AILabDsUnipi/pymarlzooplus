@@ -1,14 +1,18 @@
 #!/usr/bin/env python
+"""Interactive particle-world demonstration driven by keyboard policies."""
+
 import argparse
 
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.policy import InteractivePolicy
 import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     # parse arguments
     parser = argparse.ArgumentParser(description=None)
-    parser.add_argument('-s', '--scenario', default='simple.py', help='Path of the scenario Python script.')
+    parser.add_argument(
+        "-s", "--scenario", default="simple.py", help="Path of the scenario Python script."
+    )
     args = parser.parse_args()
 
     # load scenario from script
@@ -16,7 +20,14 @@ if __name__ == '__main__':
     # create world
     world = scenario.make_world()
     # create multiagent environment
-    env = MultiAgentEnv(world, scenario.reset_world, scenario.reward, scenario.observation, info_callback=None, shared_viewer=False)
+    env = MultiAgentEnv(
+        world,
+        scenario.reset_world,
+        scenario.reward,
+        scenario.observation,
+        info_callback=None,
+        shared_viewer=False,
+    )
     # render call to create the viewer window (necessary only for interactive policies)
     env.render()
     # create interactive policies for each agent

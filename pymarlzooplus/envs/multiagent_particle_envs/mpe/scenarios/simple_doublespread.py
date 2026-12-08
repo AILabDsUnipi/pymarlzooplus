@@ -1,15 +1,30 @@
+"""Cooperative balancing of simultaneous occupancy across landmarks.
+
+Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
+particle-world environment.
+"""
+
 import numpy as np
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
 
 
 class Scenario(BaseScenario):
+    """Cooperative balancing of simultaneous occupancy across landmarks."""
+
     def __init__(self):
+        """Initialize the state and configuration for this object.
+
+        Cooperative balancing of simultaneous occupancy across landmarks.
+        """
         self.landmark_colors = None
         self.colors = None
         self.cooperative = True
 
     def make_world(self, N):
+        """Construct this scenario's agents, landmarks, communication dimensions, and physical
+        settings, then reset it.
+        """
         world = World()
         # set any world properties first
         world.dim_c = 2
@@ -43,6 +58,9 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world):
+        """Initialize episode positions, velocities, communications, colors, and role-specific
+        goals for this scenario.
+        """
         # set random initial states
         for agent in world.agents:
             agent.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
@@ -54,22 +72,28 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def is_collision(agent1, agent2):
+        """Return whether the entities' center distance is smaller than the sum of their radii."""
         delta_pos = agent1.state.p_pos - agent2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
         dist_min = agent1.size + agent2.size
         return True if dist < dist_min else False
 
     def reward(self, agent, world):
+        """Return the shared minimum landmark-occupancy count."""
         return self.global_reward(world)
 
     def global_reward(self, world):
+        """Count agents overlapping each landmark and return the smallest occupancy count."""
         each = []
         for landmark in world.landmarks:
-            each.append(sum([1.0 if self.is_collision(agent, landmark) else 0.0 for agent in world.agents]))
+            each.append(
+                sum([1.0 if self.is_collision(agent, landmark) else 0.0 for agent in world.agents])
+            )
         return min(each)
 
     @staticmethod
     def observation(agent, world):
+        """Return own velocity/position and relative landmark and agent locations."""
         # get positions of all entities in this agent's reference frame
         entity_pos = []
         for entity in world.landmarks:  # world.entities:

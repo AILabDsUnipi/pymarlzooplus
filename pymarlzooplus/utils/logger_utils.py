@@ -1,3 +1,5 @@
+"""Experiment logging shared by runners, learners, Sacred, TensorBoard, and optional W&B."""
+
 from collections import defaultdict
 import logging, os, re
 
@@ -10,7 +12,10 @@ from sacred.utils import apply_backspaces_and_linefeeds
 
 
 class Logger:
+    """Experiment logger retaining scalar histories and forwarding them to enabled output backends."""
+
     def __init__(self, console_logger):
+        """Attach the console logger and initialize metric histories and backend flags."""
         self.console_logger = console_logger
 
         self.use_tb = False
@@ -26,13 +31,16 @@ class Logger:
         self.stats = defaultdict(lambda: [])
 
     def setup_tb(self, directory_name):
+        """Enable TensorBoard scalar output in the requested experiment directory."""
         # Import here so it doesn't have to be installed if you don't use it
         from tensorboard_logger import configure, log_value
+
         configure(directory_name)
         self.tb_logger = log_value
         self.use_tb = True
 
     def setup_sacred(self, sacred_run_dict):
+        """Attach Sacred's run object and information dictionary for scalar history persistence."""
         self._run_obj = sacred_run_dict
         self.sacred_info = sacred_run_dict.info
         self.use_sacred = True
@@ -58,9 +66,7 @@ class Logger:
         try:
             import wandb
         except Exception as e:
-            self.console_logger.warning(
-                f"wandb not available ({e}). Continuing without wandb."
-            )
+            self.console_logger.warning(f"wandb not available ({e}). Continuing without wandb.")
             self.use_wandb = False
             self.wandb = None
             return
@@ -126,6 +132,11 @@ class Logger:
             self._wandb_run = None
 
     def log_stat(self, key, value, t, to_sacred=True):
+        """Record a scalar at environment step t and forward it to enabled backends.
+
+        Sacred stores values and their matching key_T timestamps. W&B conversion/logging
+        failures are contained so optional telemetry cannot stop training.
+        """
         self.stats[key].append((t, value))
 
         if self.use_tb:
@@ -133,6 +144,8 @@ class Logger:
 
         if self.use_sacred and to_sacred:
             if key in self.sacred_info:
+                # Keep metric timestamps aligned with values; plotting reads these paired
+                # histories from Sacred's saved result files.
                 self.sacred_info["{}_T".format(key)].append(t)
                 self.sacred_info[key].append(value)
             else:
@@ -163,7 +176,11 @@ class Logger:
     def _get_rich_console(self):
         """Return the Rich Console from RichHandler if present, else None."""
 
-        candidates = [self.console_logger, getattr(self.console_logger, "parent", None), logging.getLogger()]
+        candidates = [
+            self.console_logger,
+            getattr(self.console_logger, "parent", None),
+            logging.getLogger(),
+        ]
         for lg in candidates:
             if not lg:
                 continue
@@ -211,6 +228,9 @@ class Logger:
 
 
 def get_logger(name="pymarlzooplus", level=logging.INFO):
+    """Create or retrieve the named console logger with the configured severity and display
+    handlers.
+    """
     logger = logging.getLogger(name)
     logger.setLevel(level)
     logger.handlers.clear()
@@ -223,12 +243,9 @@ def get_logger(name="pymarlzooplus", level=logging.INFO):
 
     return logger
 
+
 # Use this for Sacred's captured_out_filter (cleans prints + Rich ANSI if they’re captured)
 def captured_filter(text: str) -> str:
+    """Remove ANSI color/control sequences from text captured by Sacred."""
     text = apply_backspaces_and_linefeeds(text)
     return re.compile(r"\x1b\[[0-9;]*[mK]").sub("", text)
-
-
-
-
-

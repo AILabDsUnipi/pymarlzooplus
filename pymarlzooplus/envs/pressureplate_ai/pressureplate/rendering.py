@@ -1,5 +1,9 @@
-"""
-2D rendering of the pressure plate domain
+"""2D rendering of the pressure plate domain
+
+Rendering primitives for the bundled Pressure Plate environment.
+
+Simulation code owns world state; the viewer only converts that state to display geometry and
+optional RGB frames.
 """
 
 import math
@@ -61,14 +65,15 @@ def get_display(spec):
         return pyglet.canvas.Display(spec)
     else:
         raise error.Error(
-            "Invalid display specification: {}. (Must be a string like :0 or None.)".format(
-                spec
-            )
+            "Invalid display specification: {}. (Must be a string like :0 or None.)".format(spec)
         )
 
 
 class Viewer:
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+
     def __init__(self, world_size):
+        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
         display = get_display(None)
 
         # Let's have the display auto-scale to a 500x500 window
@@ -100,23 +105,29 @@ class Viewer:
 
         # self.img_apple = pyglet.resource.image("apple.png")
         self.img_agent = pyglet.resource.image("agent.png")
-        self.img_wall = pyglet.resource.image('brick-wall.png')
-        self.img_door = pyglet.resource.image('spiked-fence.png')
+        self.img_wall = pyglet.resource.image("brick-wall.png")
+        self.img_door = pyglet.resource.image("spiked-fence.png")
         # self.img_door_left = pyglet.resource.image('doorway_left.png')
         # self.img_door_right = pyglet.resource.image('doorway_right.png')
-        self.img_plate_off = pyglet.resource.image('plate_off.png')
-        self.img_plate_on = pyglet.resource.image('plate_on.png')
-        self.goal = pyglet.resource.image('chest.png')
-        self.goal_open = pyglet.resource.image('open-treasure-chest.png')
+        self.img_plate_off = pyglet.resource.image("plate_off.png")
+        self.img_plate_on = pyglet.resource.image("plate_on.png")
+        self.goal = pyglet.resource.image("chest.png")
+        self.goal_open = pyglet.resource.image("open-treasure-chest.png")
 
     def close(self):
+        """Close the viewer window and release its rendering resources."""
         self.window.close()
 
     def window_closed_by_user(self):
+        """Handle the window-close event and update the viewer's open state."""
         self.isopen = False
         exit()
 
     def render(self, env, return_rgb_array=False):
+        """Draw the current frame and process window events.
+
+        When return_rgb_array is true, read RGB pixels before swapping buffers.
+        """
         glClearColor(0.65, 0.65, 0.65, 0.65)
         self.window.clear()
         self.window.switch_to()
@@ -137,11 +148,14 @@ class Viewer:
             image_data = buffer.get_image_data()
             arr = np.frombuffer(image_data.get_data(), dtype=np.uint8)
             arr = arr.reshape(buffer.height, buffer.width, 4)
+            # OpenGL reads from the bottom row upward; NumPy image consumers expect
+            # the top row first. Drop alpha after restoring that orientation.
             arr = arr[::-1, :, 0:3]
         self.window.flip()
         return arr if return_rgb_array else self.isopen
 
     def _draw_grid(self):
+        """Draw the environment's cell boundaries using the configured world-to-pixel scale."""
         batch = pyglet.graphics.Batch()
         for r in range(self.rows + 1):
             batch.add(
@@ -178,6 +192,7 @@ class Viewer:
         batch.draw()
 
     def _draw_players(self, env):
+        """Draw each player at its current grid position."""
         players = []
         batch = pyglet.graphics.Batch()
 
@@ -196,6 +211,7 @@ class Viewer:
         batch.draw()
 
     def _draw_walls(self, env):
+        """Draw impassable wall cells from the environment layout."""
         walls = []
         batch = pyglet.graphics.Batch()
 
@@ -206,7 +222,7 @@ class Viewer:
                     self.img_wall,
                     self.grid_size * col,
                     self.height - self.grid_size * (row + 1),
-                    batch=batch
+                    batch=batch,
                 )
             )
 
@@ -215,6 +231,7 @@ class Viewer:
         batch.draw()
 
     def _draw_doors(self, env):
+        """Draw doors according to the current pressure-plate state."""
         doors = []
         batch = pyglet.graphics.Batch()
 
@@ -228,7 +245,7 @@ class Viewer:
                             self.img_door,
                             self.grid_size * col,
                             self.height - self.grid_size * (row + 1),
-                            batch=batch
+                            batch=batch,
                         )
                     )
 
@@ -237,6 +254,7 @@ class Viewer:
         batch.draw()
 
     def _draw_plates(self, env):
+        """Draw the pressure-plate cells in the current layout."""
         plates = []
         batch = pyglet.graphics.Batch()
 
@@ -249,7 +267,7 @@ class Viewer:
                         self.img_plate_on,
                         self.grid_size * col,
                         self.height - self.grid_size * (row + 1),
-                        batch=batch
+                        batch=batch,
                     )
                 )
             else:
@@ -258,7 +276,7 @@ class Viewer:
                         self.img_plate_off,
                         self.grid_size * col,
                         self.height - self.grid_size * (row + 1),
-                        batch=batch
+                        batch=batch,
                     )
                 )
 
@@ -267,6 +285,7 @@ class Viewer:
         batch.draw()
 
     def _draw_goal(self, env):
+        """Draw the task's goal cell."""
         goals = []
         batch = pyglet.graphics.Batch()
 
@@ -278,7 +297,7 @@ class Viewer:
                     self.goal_open,
                     self.grid_size * col,
                     self.height - self.grid_size * (row + 1),
-                    batch=batch
+                    batch=batch,
                 )
             )
         else:
@@ -287,7 +306,7 @@ class Viewer:
                     self.goal,
                     self.grid_size * col,
                     self.height - self.grid_size * (row + 1),
-                    batch=batch
+                    batch=batch,
                 )
             )
 
@@ -296,6 +315,7 @@ class Viewer:
         batch.draw()
 
     def _draw_badges(self, env):
+        """Draw identity badges for the agents in the current state."""
         # Agents
         for agent in env.agents:
             self._draw_badge(agent.y, agent.x, agent.id)
@@ -312,6 +332,7 @@ class Viewer:
                     self._draw_badge(door.y[j], door.x[j], door.id)
 
     def _draw_badge(self, row, col, id):
+        """Draw a text badge at the selected grid cell."""
         resolution = 6
         radius = self.grid_size / 5
 

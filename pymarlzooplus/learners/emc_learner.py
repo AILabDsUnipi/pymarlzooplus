@@ -1,3 +1,5 @@
+"""EMC value learning combining curiosity rewards, QPLEX mixing, and episodic-memory targets."""
+
 import copy
 
 import torch as th
@@ -14,9 +16,16 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 
 
 class emcLearner:
+    """EMC value learning combining curiosity rewards, QPLEX mixing, and episodic-memory targets."""
+
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):
+        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
+
+        Construct the required value networks, target copies, optimizers, and counters from the
+        merged arguments. The runner and learner share the live controller.
+        """
         self.args = args
         self.mac = mac
         self.logger = logger
@@ -30,14 +39,16 @@ class emcLearner:
         if args.mixer is not None:
             if args.mixer == "dmaq":
                 self.mixer = qplexMixer(args)
-            elif args.mixer == 'dmaq_qatten':
+            elif args.mixer == "dmaq_qatten":
                 self.mixer = qplexQattenMixer(args)
             else:
                 raise ValueError("Mixer {} not recognised.".format(args.mixer))
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
-        self.optimiser = RMSprop(params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps)
+        self.optimiser = RMSprop(
+            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
+        )
 
         # a little wasteful to deepcopy (e.g., duplicates action selector), but should work for any MAC
         self.target_mac = copy.deepcopy(mac)
@@ -51,24 +62,32 @@ class emcLearner:
             self.rew_ms = RunningMeanStd(shape=(1,), device=self._device)
 
     def sub_train(
-            self,
-            batch: EpisodeBatch,
-            t_env: int,
-            episode_num: int,
-            mac,
-            mixer,
-            optimiser,
-            params,
-            intrinsic_rewards,
-            ec_buffer,
-            per_weights=None
+        self,
+        batch: EpisodeBatch,
+        t_env: int,
+        episode_num: int,
+        mac,
+        mixer,
+        optimiser,
+        params,
+        intrinsic_rewards,
+        ec_buffer,
+        per_weights=None,
     ):
+        """Train the main EMC value model against Bellman and episodic-memory targets.
+
+        Intrinsic rewards come from the auxiliary curiosity learner; ec_buffer supplies
+        previously observed returns for projected states. Replay weights scale both supervised
+        losses, while returned priorities use the ordinary masked TD error.
+        """
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         mask = batch["filled"][:, :-1].float()
+        # A terminal transition still contributes a loss. Its termination flag masks
+        # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
         actions_onehot = batch["actions_onehot"][:, :-1]
@@ -82,7 +101,9 @@ class emcLearner:
         mac_out = mac.forward(batch, batch.max_seq_length, batch_inf=True)
 
         # Pick the Q-Values for the actions taken by each agent
-        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(3)  # Remove the last dim
+        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
+            3
+        )  # Remove the last dim
 
         x_mac_out = mac_out.clone().detach()
         x_mac_out[avail_actions == 0] = -9999999
@@ -93,7 +114,9 @@ class emcLearner:
 
         # Calculate the Q-Values necessary for the target
         self.target_mac.init_hidden(batch.batch_size)
-        target_mac_out = self.target_mac.forward(batch, batch.max_seq_length, batch_inf=True)[:, 1:, ...]
+        target_mac_out = self.target_mac.forward(batch, batch.max_seq_length, batch_inf=True)[
+            :, 1:, ...
+        ]
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, 1:] == 0] = -9999999
@@ -130,39 +153,53 @@ class emcLearner:
                     chosen_action_qvals, batch["state"][:, :-1], is_v=True
                 )
                 ans_adv, _, _ = mixer(
-                    chosen_action_qvals, batch["state"][:, :-1], actions=actions_onehot,
-                    max_q_i=max_action_qvals, is_v=False
+                    chosen_action_qvals,
+                    batch["state"][:, :-1],
+                    actions=actions_onehot,
+                    max_q_i=max_action_qvals,
+                    is_v=False,
                 )
                 chosen_action_qvals = ans_chosen + ans_adv
             else:
                 ans_chosen = mixer(chosen_action_qvals, batch["state"][:, :-1], is_v=True)
                 ans_adv = mixer(
-                    chosen_action_qvals, batch["state"][:, :-1],
+                    chosen_action_qvals,
+                    batch["state"][:, :-1],
                     actions=actions_onehot,
                     max_q_i=max_action_qvals,
-                    is_v=False
+                    is_v=False,
                 )
                 chosen_action_qvals = ans_chosen + ans_adv
 
             if self.args.double_q:
                 if self.args.mixer == "dmaq_qatten":
-                    target_chosen, _, _ = self.target_mixer(target_chosen_qvals, batch["state"][:, 1:], is_v=True)
+                    target_chosen, _, _ = self.target_mixer(
+                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                    )
                     target_adv, _, _ = self.target_mixer(
-                        target_chosen_qvals, batch["state"][:, 1:],
+                        target_chosen_qvals,
+                        batch["state"][:, 1:],
                         actions=cur_max_actions_onehot,
-                        max_q_i=target_max_qvals, is_v=False
+                        max_q_i=target_max_qvals,
+                        is_v=False,
                     )
                     target_max_qvals = target_chosen + target_adv
                 else:
-                    target_chosen = self.target_mixer(target_chosen_qvals, batch["state"][:, 1:], is_v=True)
+                    target_chosen = self.target_mixer(
+                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                    )
                     target_adv = self.target_mixer(
-                        target_chosen_qvals, batch["state"][:, 1:],
+                        target_chosen_qvals,
+                        batch["state"][:, 1:],
                         actions=cur_max_actions_onehot,
-                        max_q_i=target_max_qvals, is_v=False
+                        max_q_i=target_max_qvals,
+                        is_v=False,
                     )
                     target_max_qvals = target_chosen + target_adv
             else:
-                target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], is_v=True)
+                target_max_qvals = self.target_mixer(
+                    target_max_qvals, batch["state"][:, 1:], is_v=True
+                )
 
         # Build episodic-memory targets from previously observed returns.
         ec_buffer.update_counter += 1
@@ -182,13 +219,21 @@ class emcLearner:
             qec_input_new.append(qec_tmp)
         qec_input_new = th.stack(qec_input_new, dim=0)
         episodic_q_hit_pro = (
-                1.0 * ec_buffer.qec_found / self.args.batch_size / ec_buffer.update_counter / batch.max_seq_length
+            1.0
+            * ec_buffer.qec_found
+            / self.args.batch_size
+            / ec_buffer.update_counter
+            / batch.max_seq_length
         )
         # Calculate 1-step Q-learning targets.
-        targets = intrinsic_rewards + rewards + self.args.gamma * (1 - terminated) * target_max_qvals
+        targets = (
+            intrinsic_rewards + rewards + self.args.gamma * (1 - terminated) * target_max_qvals
+        )
 
         # Td-error
-        td_error = (chosen_action_qvals - targets.detach())
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
+        td_error = chosen_action_qvals - targets.detach()
 
         mask = mask.expand_as(td_error)
         emdqn_td_error = qec_input_new.detach() - chosen_action_qvals
@@ -199,12 +244,22 @@ class emcLearner:
 
         # Normal L2 loss, take mean over actual data
         if self.args.mixer == "dmaq_qatten":
-            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum() + q_attend_regs
-            emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
+            loss = (
+                weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum() + q_attend_regs
+            )
+            emdqn_loss = (
+                weight_episodes(emdqn_masked_td_error**2, per_weights).sum()
+                / mask.sum()
+                * self.args.emdqn_loss_weight
+            )
             loss += emdqn_loss
         else:
-            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
-            emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
+            loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
+            emdqn_loss = (
+                weight_episodes(emdqn_masked_td_error**2, per_weights).sum()
+                / mask.sum()
+                * self.args.emdqn_loss_weight
+            )
             loss += emdqn_loss
 
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
@@ -224,50 +279,70 @@ class emcLearner:
             self.logger.log_stat(
                 "e_m Q mean",
                 (qec_input_new * mask).sum().item() / (mask_elems * self.args.n_agents),
-                t_env
+                t_env,
             )
             self.logger.log_stat("em_ Q hit probability", episodic_q_hit_pro, t_env)
             self.logger.log_stat("emdqn_loss", emdqn_loss.item(), t_env)
             self.logger.log_stat("emdqn_curr_capacity", ec_buffer.ec_buffer.curr_capacity, t_env)
             self.logger.log_stat("emdqn_weight", self.args.emdqn_loss_weight, t_env)
-            self.logger.log_stat("td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env)
+            self.logger.log_stat(
+                "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
+            )
             self.logger.log_stat(
                 "q_taken_mean",
                 (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
-                t_env
+                t_env,
             )
             self.logger.log_stat(
                 "target_mean",
                 (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
-                t_env
+                t_env,
             )
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
+            # Priorities describe prediction error, so do not feed importance-weighted
+            # losses back into the replay sampling distribution.
             return episode_priorities(td_error, mask)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, ec_buffer, per_weights=None):
+        """Update the curiosity learner and train the main policy with intrinsic rewards and
+        episodic-memory supervision.
+
+        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        episode_num drives episode-based target synchronization where used.
+
+        Optional per_weights correct the sampled episode losses. With prioritized replay
+        enabled, return one detached TD-error priority per episode; priorities exclude padding
+        and are independent of importance weights.
+        """
 
         intrinsic_rewards = self.vdn_learner.train(
+            batch, t_env, episode_num, imac=self.mac, timac=self.target_mac, per_weights=per_weights
+        )
+        priorities = self.sub_train(
             batch,
             t_env,
             episode_num,
-            imac=self.mac,
-            timac=self.target_mac,
-            per_weights=per_weights
-        )
-        priorities = self.sub_train(
-            batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params,
-            intrinsic_rewards=intrinsic_rewards, ec_buffer=ec_buffer, per_weights=per_weights
+            self.mac,
+            self.mixer,
+            self.optimiser,
+            self.params,
+            intrinsic_rewards=intrinsic_rewards,
+            ec_buffer=ec_buffer,
+            per_weights=per_weights,
         )
 
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
+        if (
+            episode_num - self.last_target_update_episode
+        ) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets(ec_buffer)
             self.last_target_update_episode = episode_num
 
         return priorities
 
     def _update_targets(self, ec_buffer):
+        """Refresh target networks and rebuild the episodic-memory nearest-neighbor index."""
         ec_buffer.update_kdtree()
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
@@ -275,6 +350,7 @@ class emcLearner:
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self):
+        """Move this learner's networks and associated training components to CUDA."""
         to_cuda(self.mac, self.args.device)
         to_cuda(self.target_mac, self.args.device)
         self.vdn_learner.cuda()
@@ -283,18 +359,24 @@ class emcLearner:
             to_cuda(self.target_mixer, self.args.device)
 
     def save_models(self, path):
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
     def load_models(self, path):
+        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)
         if self.mixer is not None:
-            self.mixer.load_state_dict(th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage))
+            self.mixer.load_state_dict(
+                th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
+            )
             self.target_mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
-        self.optimiser.load_state_dict(th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage))
+        self.optimiser.load_state_dict(
+            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
+        )

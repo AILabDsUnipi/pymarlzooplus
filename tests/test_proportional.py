@@ -12,21 +12,25 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 packages = {}
-for name in ['pymarlzooplus', 'pymarlzooplus.components']:
+for name in ["pymarlzooplus", "pymarlzooplus.components"]:
     package = types.ModuleType(name)
-    package.__path__ = [str(ROOT.joinpath(*name.split('.')))]
+    package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
     packages[name] = package
 with mock.patch.dict(sys.modules, packages):
-    per_buffer = importlib.import_module('pymarlzooplus.components.buffers.per_buffer')
+    per_buffer = importlib.import_module("pymarlzooplus.components.buffers.per_buffer")
     Experience = per_buffer.Experience
     SumTree = per_buffer.SumTree
 
 
 class TestProportionalReplay(unittest.TestCase):
+    """Verify proportional replay distributions, importance weights, and sum-tree edge cases."""
+
     def setUp(self):
+        """Seed replay sampling so the statistical checks are reproducible."""
         random.seed(41)
 
     def test_sampling_preserves_priorities(self):
+        """Verify sampling preserves priorities."""
         for alpha in [0, 0.6, 1]:
             replay = Experience(7, alpha)
             for value in [0, 1, 3, 5, 20, 50, 100]:
@@ -39,6 +43,7 @@ class TestProportionalReplay(unittest.TestCase):
             self.assertEqual(before, replay.tree.tree)
 
     def test_alpha_zero_is_uniform_without_duplicates(self):
+        """Verify alpha zero is uniform without duplicates."""
         replay = Experience(7, alpha=0)
         for value in [0, 0, 1, 4, 20, 100, 1000]:
             replay.add(value)
@@ -52,6 +57,7 @@ class TestProportionalReplay(unittest.TestCase):
             self.assertLess(abs(count / 30000 - 1 / 7), 0.01)
 
     def test_distribution_and_normalized_importance_weights(self):
+        """Verify distribution and normalized importance weights."""
         replay = Experience(3, alpha=1)
         for value in [1, 2, 7]:
             replay.add(value)
@@ -69,15 +75,17 @@ class TestProportionalReplay(unittest.TestCase):
         self.assertEqual(replay.select(3, beta=0)[1], [1, 1, 1])
 
     def test_duplicate_updates_are_order_independent(self):
+        """Verify duplicate updates are order independent."""
         replay = Experience(3, alpha=0.6)
         for _ in range(3):
             replay.add()
         replay.priority_update([1, 1], [2, 8])
-        self.assertAlmostEqual(replay.tree.get_val(1), 8 ** 0.6)
+        self.assertAlmostEqual(replay.tree.get_val(1), 8**0.6)
         replay.priority_update([1, 1], [8, 2])
-        self.assertAlmostEqual(replay.tree.get_val(1), 8 ** 0.6)
+        self.assertAlmostEqual(replay.tree.get_val(1), 8**0.6)
 
     def test_zero_priorities_and_new_episode_priority(self):
+        """Verify zero priorities and new episode priority."""
         replay = Experience(3, alpha=0.6)
         replay.add(0)
         replay.add(20)
@@ -88,23 +96,25 @@ class TestProportionalReplay(unittest.TestCase):
         self.assertTrue(all(math.isfinite(w) for w in replay.select(3, beta=1)[1]))
 
     def test_rejects_invalid_priorities_without_partial_updates(self):
+        """Verify rejects invalid priorities without partial updates."""
         replay = Experience(3)
         for _ in range(3):
             replay.add()
         before = list(replay.tree.tree)
-        for priorities in [[1, -1], [1, float('nan')], [1, float('inf')], [1]]:
+        for priorities in [[1, -1], [1, float("nan")], [1, float("inf")], [1]]:
             with self.assertRaises((ValueError, TypeError)):
                 replay.priority_update([0, 1], priorities)
             self.assertEqual(replay.tree.tree, before)
         with self.assertRaises((TypeError, ValueError)):
             replay.priority_update([0], [[1, 2]])
-        for alpha in [-1, 2, float('nan')]:
+        for alpha in [-1, 2, float("nan")]:
             with self.assertRaises(ValueError):
                 Experience(3, alpha)
         with self.assertRaises(ValueError):
             replay.select(1, beta=2)
 
     def test_tree_boundaries_zero_leaves_and_wraparound(self):
+        """Verify tree boundaries zero leaves and wraparound."""
         for capacity in [1, 3, 8, 13]:
             tree = SumTree(capacity)
             for _ in range(capacity * 3 + 1):
@@ -123,5 +133,5 @@ class TestProportionalReplay(unittest.TestCase):
             tree.find(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

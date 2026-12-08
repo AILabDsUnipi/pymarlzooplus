@@ -1,3 +1,5 @@
+"""Shared local value network using observations and agent identities."""
+
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
@@ -6,7 +8,13 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class acCritic(nn.Module):
+    """Shared local value network using observations and agent identities."""
+
     def __init__(self, scheme, args):
+        """Construct the layers and configuration for this network.
+
+        Shared local value network using observations and agent identities.
+        """
         super(acCritic, self).__init__()
 
         self.args = args
@@ -33,6 +41,11 @@ class acCritic(nn.Module):
         self.fc3 = nn.Linear(args.hidden_dim, 1)
 
     def forward(self, batch, t=None):
+        """Return per-agent scalar value estimates for one timestep or the full episode batch.
+
+        A supplied t retains a singleton time dimension; t=None evaluates all stored timesteps,
+        including the final bootstrap slot.
+        """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
 
         if self.is_image is True:
@@ -61,14 +74,22 @@ class acCritic(nn.Module):
         return q
 
     def _build_inputs(self, batch, t=None):
+        """Assemble local observations for one timestep or the full episode.
+
+        Keep batch and time axes and return (inputs, batch_size, selected_timesteps). Image
+        features remain separate until the forward pass encodes them.
+        """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
-        ts = slice(None) if t is None else slice(t, t+1)
+        ts = slice(None) if t is None else slice(t, t + 1)
 
         # observations, agent ids
         inputs = [
             batch["obs"][:, ts],
-            th.eye(self.n_agents, device=batch.device).unsqueeze(0).unsqueeze(0).expand(bs, max_t, -1, -1)
+            th.eye(self.n_agents, device=batch.device)
+            .unsqueeze(0)
+            .unsqueeze(0)
+            .expand(bs, max_t, -1, -1),
         ]
 
         if self.is_image is False:
@@ -77,6 +98,7 @@ class acCritic(nn.Module):
         return inputs, bs, max_t
 
     def _get_input_shape(self, scheme):
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
         # observations
         input_shape = scheme["obs"]["vshape"]
         if isinstance(input_shape, int):  # Vector input

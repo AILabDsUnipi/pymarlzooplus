@@ -23,10 +23,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_units():
+    """Load the real components under test while stubbing unrelated package dependencies."""
     # Avoid importing optional environment dependencies through the package entry point.
     packages = {}
-    for suffix in ["", ".components", ".controllers", ".learners", ".modules", ".modules.agents", ".modules.explorers",
-                   ".modules.mixers", ".modules.critics", ".utils"]:
+    for suffix in [
+        "",
+        ".components",
+        ".controllers",
+        ".learners",
+        ".modules",
+        ".modules.agents",
+        ".modules.explorers",
+        ".modules.mixers",
+        ".modules.critics",
+        ".utils",
+    ]:
         name = "pymarlzooplus" + suffix
         package = types.ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
@@ -41,39 +52,67 @@ def load_units():
         per_buffers = importlib.import_module("pymarlzooplus.components.buffers.per_buffer")
         transforms = importlib.import_module("pymarlzooplus.components.data_processing.transforms")
         registry_path = ROOT / "pymarlzooplus/modules/explorers/__init__.py"
-        spec = importlib.util.spec_from_file_location("pymarlzooplus.modules.explorers", registry_path)
+        spec = importlib.util.spec_from_file_location(
+            "pymarlzooplus.modules.explorers", registry_path
+        )
         registry = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = registry
         spec.loader.exec_module(registry)
-    return explorer.icesExplorer, learner.icesLearner, buffers, per_buffers, registry.REGISTRY, controller.icesController, transforms.OneHot
+    return (
+        explorer.icesExplorer,
+        learner.icesLearner,
+        buffers,
+        per_buffers,
+        registry.REGISTRY,
+        controller.icesController,
+        transforms.OneHot,
+    )
 
 
 icesExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesController, OneHot = load_units()
 
 
 class Logger:
+    """Minimal test logger recording statistics without external logging backends."""
+
     def __init__(self):
+        """Initialize the in-memory statistics recorded by the test logger."""
         self.stats = []
         self.console_logger = SimpleNamespace(info=lambda message: None)
 
     def log_stat(self, name, value, t_env):
+        """Record a statistic for assertions without invoking external logging services."""
         self.stats.append((name, value, t_env))
 
 
 def config(**overrides):
+    """Build a minimal training configuration and apply the requested test overrides."""
     with (ROOT / "pymarlzooplus/config/default.yaml").open() as stream:
         values = yaml.safe_load(stream)
     with (ROOT / "pymarlzooplus/config/algs/ices.yaml").open() as stream:
         values.update(yaml.safe_load(stream))
-    values.update(n_agents=2, n_actions=3, state_shape=4, hidden_dim=8, world_latent_dim=2,
-                  world_action_embed_dim=2, mixing_embed_dim=8, hypernet_hidden_dim=8,
-                  batch_size=2, buffer_size=8, episode_limit=4, t_max=100,
-                  device="cpu", use_cuda=False)
+    values.update(
+        n_agents=2,
+        n_actions=3,
+        state_shape=4,
+        hidden_dim=8,
+        world_latent_dim=2,
+        world_action_embed_dim=2,
+        mixing_embed_dim=8,
+        hypernet_hidden_dim=8,
+        batch_size=2,
+        buffer_size=8,
+        episode_limit=4,
+        t_max=100,
+        device="cpu",
+        use_cuda=False,
+    )
     values.update(overrides)
     return SimpleNamespace(**values)
 
 
 def sample_data(args):
+    """Construct a small episode batch and replay buffer with valid observation/action fields."""
     scheme = {
         "state": {"vshape": args.state_shape},
         "obs": {"vshape": 3, "group": "agents"},
@@ -85,37 +124,55 @@ def sample_data(args):
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
     batch_size, length = 4, args.episode_limit + 1
-    batch = buffers.EpisodeBatch(scheme, groups, batch_size, length, preprocess=preprocess, device="cpu")
+    batch = buffers.EpisodeBatch(
+        scheme, groups, batch_size, length, preprocess=preprocess, device="cpu"
+    )
     terminated = torch.zeros(batch_size, length, 1, dtype=torch.uint8)
     terminated[:, -2] = 1
-    batch.update({
-        "state": torch.randn(batch_size, length, args.state_shape),
-        "obs": torch.randn(batch_size, length, args.n_agents, 3),
-        "actions": torch.randint(args.n_actions, (batch_size, length, args.n_agents, 1)),
-        "avail_actions": torch.ones(batch_size, length, args.n_agents, args.n_actions, dtype=torch.int),
-        "reward": torch.randn(batch_size, length, 1),
-        "terminated": terminated,
-    })
+    batch.update(
+        {
+            "state": torch.randn(batch_size, length, args.state_shape),
+            "obs": torch.randn(batch_size, length, args.n_agents, 3),
+            "actions": torch.randint(args.n_actions, (batch_size, length, args.n_agents, 1)),
+            "avail_actions": torch.ones(
+                batch_size, length, args.n_agents, args.n_actions, dtype=torch.int
+            ),
+            "reward": torch.randn(batch_size, length, 1),
+            "terminated": terminated,
+        }
+    )
     if args.prioritized_buffer:
         buffer = per_buffers.PrioritizedReplayBuffer(
-            scheme, groups, args.buffer_size, length,
-            args.prioritized_buffer_alpha, preprocess=preprocess, device="cpu",
+            scheme,
+            groups,
+            args.buffer_size,
+            length,
+            args.prioritized_buffer_alpha,
+            preprocess=preprocess,
+            device="cpu",
         )
     else:
-        buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, preprocess=preprocess, device="cpu")
+        buffer = buffers.ReplayBuffer(
+            scheme, groups, args, args.buffer_size, length, preprocess=preprocess, device="cpu"
+        )
     buffer.insert_episode_batch(batch)
     return buffer.scheme, groups, batch, buffer
 
 
 def snapshot(module):
+    """Clone network state tensors so later optimization cannot mutate the reference snapshot."""
     return {name: value.detach().clone() for name, value in module.state_dict().items()}
 
 
 def changed(before, module):
+    """Return whether any network state tensor differs from the saved snapshot."""
     return any(not torch.equal(before[name], value) for name, value in module.state_dict().items())
 
 
 def compile_block(name, parameters, body):
+    """Compile a selected production-code AST block into a callable with explicit test
+    dependencies.
+    """
     wrapper = ast.parse("def {}({}):\n    pass\n".format(name, parameters))
     wrapper.body[0].body = copy.deepcopy(body)
     namespace = {}
@@ -124,19 +181,39 @@ def compile_block(name, parameters, body):
 
 
 def run_blocks():
+    """Extract explorer setup and training dispatch from run.py for focused integration checks."""
     tree = ast.parse((ROOT / "pymarlzooplus/run.py").read_text())
-    run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_sequential")
-    learner_index = next(i for i, node in enumerate(run.body) if isinstance(node, ast.Assign)
-                         and any(isinstance(target, ast.Name) and target.id == "learner" for target in node.targets))
-    setup_body = run.body[learner_index:learner_index + 3]
+    run = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "run_sequential"
+    )
+    learner_index = next(
+        i
+        for i, node in enumerate(run.body)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "learner" for target in node.targets)
+    )
+    setup_body = run.body[learner_index : learner_index + 3]
     setup_body.append(ast.Return(value=ast.Name(id="learner", ctx=ast.Load())))
-    setup = compile_block("setup", "args, mac, buffer, logger, explorer, has_explorer, le_REGISTRY", setup_body)
-    dispatch = next(node for node in ast.walk(run) if isinstance(node, ast.Assign)
-                    and any(isinstance(target, ast.Name) and target.id == "train_kwargs" for target in node.targets))
+    setup = compile_block(
+        "setup", "args, mac, buffer, logger, explorer, has_explorer, le_REGISTRY", setup_body
+    )
+    dispatch = next(
+        node
+        for node in ast.walk(run)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "train_kwargs" for target in node.targets
+        )
+    )
     parent = next(node for node in ast.walk(run) if hasattr(node, "body") and dispatch in node.body)
     dispatch_index = parent.body.index(dispatch)
-    training = compile_block("training", "args, learner, explorer, episode_sample, runner, episode, buffer, ec_buffer, sample_indices, importance_weights=None",
-                             parent.body[dispatch_index:])
+    training = compile_block(
+        "training",
+        "args, learner, explorer, episode_sample, runner, episode, buffer, ec_buffer, sample_indices, importance_weights=None",
+        parent.body[dispatch_index:],
+    )
     return setup, training
 
 
@@ -144,18 +221,26 @@ SETUP, TRAINING = run_blocks()
 
 
 class TestICESExplorer(unittest.TestCase):
+    """Check ICES model training, replay integration, parameter isolation, and checkpoint
+    restoration.
+    """
+
     @classmethod
     def setUpClass(cls):
+        """Limit PyTorch to one CPU thread for these component tests."""
         torch.set_num_threads(1)
 
     def setUp(self):
+        """Clear Pyro parameters and seed its random generators before each test."""
         pyro.clear_param_store()
         pyro.set_rng_seed(12)
 
     def tearDown(self):
+        """Release per-test resources and reset mutable runtime state before the next test."""
         pyro.clear_param_store()
 
     def test_registry_and_configuration(self):
+        """Verify registry and configuration."""
         args = config()
         self.assertTrue(args.has_explorer)
         self.assertIs(EXPLORERS[args.explorer], icesExplorer)
@@ -165,16 +250,25 @@ class TestICESExplorer(unittest.TestCase):
         self.assertNotIn("statepredcvae", EXPLORERS)
 
     def test_shared_setup_preserves_internally_managed_explorers(self):
+        """Verify shared setup preserves internally managed explorers."""
         internal, external = object(), object()
         for enabled in [False, True]:
             learner = SimpleNamespace(explorer=internal)
             mac = SimpleNamespace()
-            actual = SETUP(SimpleNamespace(learner="dummy"), mac, SimpleNamespace(scheme={}),
-                           Logger(), external, enabled, {"dummy": lambda *args: learner})
+            actual = SETUP(
+                SimpleNamespace(learner="dummy"),
+                mac,
+                SimpleNamespace(scheme={}),
+                Logger(),
+                external,
+                enabled,
+                {"dummy": lambda *args: learner},
+            )
             self.assertIs(actual.explorer, external if enabled else internal)
             self.assertIs(mac.learner, actual)
 
     def test_real_world_updates_with_regular_and_prioritized_replay(self):
+        """Verify real world updates with regular and prioritized replay."""
         for prioritized in [False, True]:
             with self.subTest(prioritized=prioritized):
                 args = config(prioritized_buffer=prioritized)
@@ -183,7 +277,9 @@ class TestICESExplorer(unittest.TestCase):
                 before_global = snapshot(explorer.world_bl_global)
                 before_local = snapshot(explorer.world_bl_local)
                 before_generation = snapshot(explorer.world_model.generation_net)
-                priorities = [buffer.proportional.tree.get_val(i) for i in range(4)] if prioritized else None
+                priorities = (
+                    [buffer.proportional.tree.get_val(i) for i in range(4)] if prioritized else None
+                )
                 with mock.patch.object(buffer, "sample", wraps=buffer.sample) as sampling:
                     explorer.train(buffer, 20)
                 self.assertEqual(sampling.call_count, args.world_train_steps)
@@ -191,16 +287,29 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertTrue(changed(before_local, explorer.world_bl_local))
                 self.assertTrue(changed(before_generation, explorer.world_model.generation_net))
                 self.assertTrue(explorer.world_flag)
-                self.assertTrue(all(torch.isfinite(parameter).all() for parameter in explorer.world_model.parameters()))
+                self.assertTrue(
+                    all(
+                        torch.isfinite(parameter).all()
+                        for parameter in explorer.world_model.parameters()
+                    )
+                )
                 if prioritized:
-                    np.testing.assert_allclose(priorities, [buffer.proportional.tree.get_val(i) for i in range(4)])
+                    np.testing.assert_allclose(
+                        priorities, [buffer.proportional.tree.get_val(i) for i in range(4)]
+                    )
                 rewards = explorer.get_intrinsic_rewards(batch)
                 self.assertEqual(tuple(rewards.shape), (4, args.episode_limit, args.n_agents))
                 self.assertFalse(rewards.requires_grad)
                 self.assertTrue(torch.isfinite(rewards).all())
-                self.assertTrue(all(parameter.device.type == "cpu" for parameter in explorer.world_model.parameters()))
+                self.assertTrue(
+                    all(
+                        parameter.device.type == "cpu"
+                        for parameter in explorer.world_model.parameters()
+                    )
+                )
 
     def test_configurable_update_count(self):
+        """Verify configurable update count."""
         for steps in [0, 3]:
             with self.subTest(steps=steps):
                 args = config(world_train_steps=steps)
@@ -214,19 +323,24 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(changed(before, explorer.world_model), steps > 0)
 
     def test_policy_training_reads_shared_explorer_without_updating_it(self):
+        """Verify policy training reads shared explorer without updating it."""
         for use_rnn in [True, False]:
             with self.subTest(use_rnn=use_rnn):
                 args = config(use_rnn=use_rnn)
                 scheme, groups, batch, buffer = sample_data(args)
                 explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
                 mac = icesController(scheme, groups, args)
-                learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
+                learner = SETUP(
+                    args, mac, buffer, Logger(), explorer, True, {"ices_learner": icesLearner}
+                )
                 critic_inputs = mac._build_int_inputs(batch, 0)
-                hidden = torch.randn(batch.batch_size, args.n_agents, args.hidden_dim, requires_grad=True)
+                hidden = torch.randn(
+                    batch.batch_size, args.n_agents, args.hidden_dim, requires_grad=True
+                )
                 values, next_hidden = learner.int_critic(critic_inputs, hidden)
                 self.assertEqual(tuple(values.shape), (batch.batch_size, args.n_agents, 1))
                 self.assertEqual(tuple(next_hidden.shape), tuple(hidden.shape))
-                history_gradient, = torch.autograd.grad(values.sum(), hidden, allow_unused=True)
+                (history_gradient,) = torch.autograd.grad(values.sum(), hidden, allow_unused=True)
                 if use_rnn:
                     self.assertIsNotNone(history_gradient)
                     self.assertTrue(history_gradient.abs().sum() > 0)
@@ -236,7 +350,9 @@ class TestICESExplorer(unittest.TestCase):
                 policy_before = snapshot(mac.agent)
                 intrinsic_before = snapshot(mac.int_agent)
                 critic_before = snapshot(learner.int_critic)
-                with mock.patch.object(explorer, "get_intrinsic_rewards", wraps=explorer.get_intrinsic_rewards) as rewards:
+                with mock.patch.object(
+                    explorer, "get_intrinsic_rewards", wraps=explorer.get_intrinsic_rewards
+                ) as rewards:
                     result = learner.train(batch, 20, 1)
                 self.assertIsNone(result)
                 rewards.assert_called_once_with(batch)
@@ -250,10 +366,18 @@ class TestICESExplorer(unittest.TestCase):
                 for test_mode in [False, True]:
                     mac.init_hidden(batch.batch_size)
                     with torch.no_grad():
-                        actions, logs = mac.select_actions(batch, 0, 20, bs=slice(0, 2), test_mode=test_mode)
+                        actions, logs = mac.select_actions(
+                            batch, 0, 20, bs=slice(0, 2), test_mode=test_mode
+                        )
                     self.assertEqual(tuple(actions.shape), (2, args.n_agents))
-                    self.assertEqual(tuple(mac.hidden_states.shape), (batch.batch_size, args.n_agents, args.hidden_dim))
-                    self.assertEqual(tuple(mac.int_hidden_states.shape), (batch.batch_size, args.n_agents, args.hidden_dim))
+                    self.assertEqual(
+                        tuple(mac.hidden_states.shape),
+                        (batch.batch_size, args.n_agents, args.hidden_dim),
+                    )
+                    self.assertEqual(
+                        tuple(mac.int_hidden_states.shape),
+                        (batch.batch_size, args.n_agents, args.hidden_dim),
+                    )
                     available = batch["avail_actions"][:2, 0].gather(-1, actions.unsqueeze(-1))
                     self.assertTrue(available.all())
                     if test_mode:
@@ -263,15 +387,35 @@ class TestICESExplorer(unittest.TestCase):
                         self.assertAlmostEqual(logs["int_ratio"], args.intrinsic_action_prob_finish)
 
     def test_actual_per_training_dispatch(self):
+        """Verify actual per training dispatch."""
         args = config(prioritized_buffer=True)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
-        learner = SETUP(args, icesController(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
+        learner = SETUP(
+            args,
+            icesController(scheme, groups, args),
+            buffer,
+            Logger(),
+            explorer,
+            True,
+            {"ices_learner": icesLearner},
+        )
         indices, sample, importance_weights = buffer.sample(args.batch_size, beta=1)
         before = [buffer.proportional.tree.get_val(i) for i in range(4)]
         with mock.patch.object(buffer, "update_priority", wraps=buffer.update_priority) as update:
             with mock.patch.object(explorer, "train", wraps=explorer.train) as train_world:
-                TRAINING(args, learner, explorer, sample, SimpleNamespace(t_env=20), 1, buffer, None, indices, importance_weights)
+                TRAINING(
+                    args,
+                    learner,
+                    explorer,
+                    sample,
+                    SimpleNamespace(t_env=20),
+                    1,
+                    buffer,
+                    None,
+                    indices,
+                    importance_weights,
+                )
         update.assert_called_once()
         train_world.assert_called_once_with(buffer, 20)
         priority_indices, priorities = update.call_args.args
@@ -283,15 +427,31 @@ class TestICESExplorer(unittest.TestCase):
         np.testing.assert_allclose(before, [buffer.proportional.tree.get_val(i) for i in range(4)])
 
     def test_training_dispatch_uses_explorer_setting(self):
-        for name, explorer_name, expected_calls in [("custom_run", "ices", 1), ("ices", None, 0), ("ices", "eoi", 0)]:
+        """Verify training dispatch uses explorer setting."""
+        for name, explorer_name, expected_calls in [
+            ("custom_run", "ices", 1),
+            ("ices", None, 0),
+            ("ices", "eoi", 0),
+        ]:
             with self.subTest(name=name, explorer=explorer_name):
                 args = SimpleNamespace(name=name, explorer=explorer_name, prioritized_buffer=False)
                 learner, explorer, buffer = mock.Mock(), mock.Mock(), object()
-                TRAINING(args, learner, explorer, object(), SimpleNamespace(t_env=20), 1, buffer, None, None)
+                TRAINING(
+                    args,
+                    learner,
+                    explorer,
+                    object(),
+                    SimpleNamespace(t_env=20),
+                    1,
+                    buffer,
+                    None,
+                    None,
+                )
                 self.assertEqual(explorer.train.call_count, expected_calls)
                 learner.train.assert_called_once()
 
     def test_parameter_stores_are_isolated(self):
+        """Verify parameter stores are isolated."""
         outside = pyro.param("outside", torch.tensor(7.0))
         args = config()
         scheme, groups, batch, buffer = sample_data(args)
@@ -305,6 +465,7 @@ class TestICESExplorer(unittest.TestCase):
         self.assertIs(pyro.param("outside"), outside)
 
     def test_checkpoint_round_trip_and_resumed_updates(self):
+        """Verify checkpoint round trip and resumed updates."""
         args = config(world_train_steps=3)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())

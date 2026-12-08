@@ -1,3 +1,5 @@
+"""Interactive/random-action driver for the bundled foraging environment."""
+
 import argparse
 import logging
 import time
@@ -10,8 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def _game_loop(env, render):
-    """
-    """
+    """Run one foraging episode with sampled legal actions and optional rendering."""
     obs = env.reset()
     done = False
 
@@ -20,7 +21,6 @@ def _game_loop(env, render):
         time.sleep(0.5)
 
     while not done:
-
         actions = env.action_space.sample()
 
         nobs, nreward, ndone, _ = env.step(actions)
@@ -36,6 +36,7 @@ def _game_loop(env, render):
 
 
 def main(game_count=1, render=False):
+    """Construct a demonstration environment and run the requested number of games."""
     env = gym.make("Foraging-8x8-2p-2f-v2")
     obs = env.reset()
 
@@ -47,9 +48,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Play the level foraging game.")
 
     parser.add_argument("--render", action="store_true")
-    parser.add_argument(
-        "--times", type=int, default=1, help="How many times to run the game"
-    )
+    parser.add_argument("--times", type=int, default=1, help="How many times to run the game")
 
     args = parser.parse_args()
     main(args.times, args.render)

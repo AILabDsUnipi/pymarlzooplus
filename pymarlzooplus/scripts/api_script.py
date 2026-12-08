@@ -1,4 +1,6 @@
 # Import packages
+"""Example environment-API interactions and experiment invocation through PyMARLZoo+."""
+
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 
 ##################################### API for fully cooperative tasks. ###################################
@@ -22,19 +24,19 @@ from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 #   - Atari (only "Emtombed: Cooperative" and "Space Invaders")
 
 args = {
-  "env": "pettingzoo",
-  "env_args": {
-      "key": "pistonball_v6",
-      "time_limit": 900,  # Episode horizon.
-      "render_mode": "rgb_array",  # Options: "human", "rgb_array
-      "image_encoder": "ResNet18",  # Options: "ResNet18", "SlimSAM", "CLIP"
-      "image_encoder_use_cuda": True,  # Whether to load image-encoder in GPU or not.
-      "image_encoder_batch_size": 10,  # How many images to encode in a single pass.
-      "partial_observation": False,  # Only for "Emtombed: Cooperative" and "Space Invaders"
-      "trainable_cnn": False,  # Specifies whether to return image-observation or the encoded vector-observation
-      "kwargs": "",
-      "seed": 2024
-  }
+    "env": "pettingzoo",
+    "env_args": {
+        "key": "pistonball_v6",
+        "time_limit": 900,  # Episode horizon.
+        "render_mode": "rgb_array",  # Options: "human", "rgb_array
+        "image_encoder": "ResNet18",  # Options: "ResNet18", "SlimSAM", "CLIP"
+        "image_encoder_use_cuda": True,  # Whether to load image-encoder in GPU or not.
+        "image_encoder_batch_size": 10,  # How many images to encode in a single pass.
+        "partial_observation": False,  # Only for "Emtombed: Cooperative" and "Space Invaders"
+        "trainable_cnn": False,  # Specifies whether to return image-observation or the encoded vector-observation
+        "kwargs": "",
+        "seed": 2024,
+    },
 }
 
 # # Example of arguments for Overcooked
@@ -178,18 +180,18 @@ env.close()
 # # - MPE, and SISL
 
 args = {
-  "env": "pettingzoo",
-  "env_args": {
-      "key": "basketball_pong_v3",
-      "time_limit": 900,
-      "render_mode": "rgb_array",
-      "image_encoder": "ResNet18",
-      "image_encoder_use_cuda": False,
-      "image_encoder_batch_size": 10,
-      "trainable_cnn": False,
-      "kwargs": "",
-      "seed": 2024
-  }
+    "env": "pettingzoo",
+    "env_args": {
+        "key": "basketball_pong_v3",
+        "time_limit": 900,
+        "render_mode": "rgb_array",
+        "image_encoder": "ResNet18",
+        "image_encoder_use_cuda": False,
+        "image_encoder_batch_size": 10,
+        "trainable_cnn": False,
+        "kwargs": "",
+        "seed": 2024,
+    },
 }
 
 # Initialize environment

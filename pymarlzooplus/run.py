@@ -1,3 +1,12 @@
+"""Connect environment collection, replay, controllers, and learners.
+
+``run_sequential`` is the composition point for the PyMARL interfaces. The
+runner supplies environment dimensions; a scheme defines ``EpisodeBatch``
+storage; registries select the controller, learner, and optional explorer.
+Collection produces complete episodes, and learning consumes sampled batches.
+Algorithm-specific integrations are kept explicit at this boundary.
+"""
+
 import datetime
 import os
 import pprint
@@ -29,6 +38,17 @@ from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
 
 
 def run(_run, _config, _log):
+    """Prepare logging and device settings, run the experiment, and finalize outputs.
+
+    Args:
+        _run: Sacred run with a FileStorageObserver for persistent results.
+        _config: Experiment settings, adjusted by ``args_sanity_check``.
+        _log: Console logger supplied by Sacred.
+
+    Training or evaluation is delegated to ``run_sequential``. Afterwards this
+    function generates result plots, finishes the optional W&B run, and attempts
+    to join outstanding non-main threads.
+    """
 
     # Find the file path where the results are stored in order to create the plots latter
     assert _run.observers, "No observers defined!"
@@ -66,9 +86,7 @@ def run(_run, _config, _log):
     unique_token = f"{_config['name']}_seed{_config['seed']}_{map_name}_{datetime.datetime.now()}"
     args.unique_token = unique_token
     if args.use_tensorboard:
-        tb_logs_direc = os.path.join(
-            dirname(dirname(abspath(__file__))), "results", "tb_logs"
-        )
+        tb_logs_direc = os.path.join(dirname(dirname(abspath(__file__))), "results", "tb_logs")
         tb_exp_direc = os.path.join(tb_logs_direc, "{}").format(unique_token)
         logger.setup_tb(tb_exp_direc)
 
@@ -86,7 +104,7 @@ def run(_run, _config, _log):
 
     # Plot results
     _log.info("Creating plots ...")
-    plot_single_experiment_results(results_dir, algo_name=_config['name'], env_name=map_name)
+    plot_single_experiment_results(results_dir, algo_name=_config["name"], env_name=map_name)
 
     # Clean up after finishing
     logger.finish_wandb()
@@ -106,6 +124,11 @@ def run(_run, _config, _log):
 
 
 def evaluate_sequential(args, runner):
+    """Collect evaluation episodes, optionally save a replay, and close the runner.
+
+    The runner is invoked with ``test_mode=True`` so its evaluation statistics and
+    action-selection settings are used. No learner update is performed here.
+    """
 
     for _ in range(args.test_nepisode):
         runner.run(test_mode=True)
@@ -117,6 +140,19 @@ def evaluate_sequential(args, runner):
 
 
 def run_sequential(args, logger):
+    """Assemble the PyMARL components and drive collection and optimization.
+
+    Args:
+        args: Configuration namespace, augmented in place with environment sizes.
+        logger: Shared logger used by runners, learners, and explorers.
+
+    The buffer scheme includes one extra timestep for the final observation.
+    Controllers are shared between the runner and learner: collection updates
+    their recurrent state, while learners initialize their own replay unrolls.
+    PER-enabled learners receive one importance weight per sampled episode and
+    return replacement priorities. EMC additionally receives episodic memory.
+    Checkpoint-only evaluation exits before the training loop.
+    """
 
     validate_replay_config(args, le_REGISTRY[args.learner])
 
@@ -124,6 +160,8 @@ def run_sequential(args, logger):
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
 
     # Set up schemes and groups here
+    # Environment metadata determines storage and network dimensions before
+    # any controller or learner is constructed.
     env_info = runner.get_env_info()
     args.n_agents = env_info["n_agents"]
     args.n_actions = env_info["n_actions"]
@@ -132,6 +170,9 @@ def run_sequential(args, logger):
     args.episode_limit = env_info["episode_limit"]
 
     # Default/Base scheme
+    # Transition fields use [episode, time, ...]; grouped fields additionally
+    # carry an agent axis. EpisodeBatch creates the reserved filled mask and
+    # the configured preprocessing derives actions_onehot from actions.
     scheme = {
         "state": {"vshape": env_info["state_shape"]},
         "obs": {"vshape": env_info["obs_shape"], "group": "agents"},
@@ -145,13 +186,16 @@ def run_sequential(args, logger):
         "terminated": {"vshape": (1,), "dtype": th.uint8},
     }
     # In the case of MAVEN, we need to add the noise vector dimension to the scheme
-    if args.has_explorer is True and args.explorer == 'maven':
+    if args.has_explorer is True and args.explorer == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
-    
+
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
 
     # Add extra filed in buffer
+    # These fields connect on-policy collection to later updates. Old log
+    # probabilities and values are stored at collection time; recurrent states
+    # allow HAPPO to initialize sampled training chunks.
     if "log_probs" in args.extra_in_buffer:
         scheme["log_probs"] = {"vshape": (1,), "group": "agents"}
     if "values" in args.extra_in_buffer:
@@ -160,12 +204,16 @@ def run_sequential(args, logger):
         if args.use_rnn is True:
             scheme["hidden_states"] = {"vshape": (args.hidden_dim,), "group": "agents"}
         else:
-            args.extra_in_buffer = [item for item in args.extra_in_buffer if item != 'hidden_states']
+            args.extra_in_buffer = [
+                item for item in args.extra_in_buffer if item != "hidden_states"
+            ]
     if "hidden_states_critic" in args.extra_in_buffer:
         if args.use_rnn_critic is True:
             scheme["hidden_states_critic"] = {"vshape": (args.hidden_dim,), "group": "agents"}
         else:
-            args.extra_in_buffer = [item for item in args.extra_in_buffer if item != 'hidden_states_critic']
+            args.extra_in_buffer = [
+                item for item in args.extra_in_buffer if item != "hidden_states_critic"
+            ]
 
     # Define buffer
     if args.prioritized_buffer is True:
@@ -177,7 +225,7 @@ def run_sequential(args, logger):
             args.prioritized_buffer_alpha,
             preprocess=preprocess,
             device="cpu" if args.buffer_cpu_only else args.device,
-            burn_in_period=getattr(args, "replay_burn_in_episodes", None)
+            burn_in_period=getattr(args, "replay_burn_in_episodes", None),
         )
     else:
         buffer = ReplayBuffer(
@@ -200,7 +248,9 @@ def run_sequential(args, logger):
     has_explorer = args.has_explorer
     explorer = None
     if has_explorer is True:
-        explorer = explorer_REGISTRY[args.explorer](scheme, groups, args, env_info["episode_limit"], logger)
+        explorer = explorer_REGISTRY[args.explorer](
+            scheme, groups, args, env_info["episode_limit"], logger
+        )
 
     # Give runner the scheme
     runner.setup(scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer)
@@ -209,13 +259,14 @@ def run_sequential(args, logger):
     learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
     if has_explorer is True:
         learner.explorer = explorer
+    # The runner and learner share this controller instance. Some controllers
+    # need the learner-owned critic when collecting values and recurrent state.
     mac.learner = learner
 
     if args.use_cuda:
         learner.cuda()
 
     if args.checkpoint_path != "":
-
         timesteps = []
 
         if not os.path.isdir(args.checkpoint_path):
@@ -266,13 +317,17 @@ def run_sequential(args, logger):
     logger.console_logger.info("Beginning training for {} timesteps".format(args.t_max))
 
     while runner.t_env <= args.t_max:
-
         # Run for a whole episode at a time
         episode_batch, episode_return = runner.run(test_mode=False)
 
         # In the case of MAVEN, train the explorer.
-        if args.explorer == 'maven':
-            explorer.train(episode_batch['state'][:, 0], episode_batch['noise'][:, 0], episode_return, runner.t_env)
+        if args.explorer == "maven":
+            explorer.train(
+                episode_batch["state"][:, 0],
+                episode_batch["noise"][:, 0],
+                episode_return,
+                runner.t_env,
+            )
 
         # In the case of EMC, add the collected episode to episodic memory.
         if args.name == "emc":
@@ -292,10 +347,12 @@ def run_sequential(args, logger):
                     episode_sample = buffer.sample(args.batch_size)
 
                 # In the case of EOI, train the explorer.
-                if args.explorer == 'eoi':
+                if args.explorer == "eoi":
                     explorer.train(episode_sample)
 
                 # Truncate batch to only filled timesteps
+                # Retain the final filled observation used for bootstrapping, but discard
+                # unused padding after the longest episode in this sampled batch.
                 max_ep_t = episode_sample.max_t_filled()
                 episode_sample = episode_sample[:, :max_ep_t]
 
@@ -309,6 +366,8 @@ def run_sequential(args, logger):
                     train_kwargs["ec_buffer"] = ec_buffer
                 if args.prioritized_buffer:
                     train_kwargs["per_weights"] = importance_weights
+                # The normal learner API is retained. Optional keyword arguments supply
+                # algorithm-specific memory or episode-level importance weights.
                 priorities = learner.train(episode_sample, runner.t_env, episode, **train_kwargs)
                 if args.prioritized_buffer:
                     buffer.update_priority(sample_indices, priorities)
@@ -320,10 +379,7 @@ def run_sequential(args, logger):
         # Execute test runs once in a while
         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
         if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
-
-            logger.console_logger.info(
-                "t_env: {} / {}".format(runner.t_env, args.t_max)
-            )
+            logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
             logger.console_logger.info(
                 "Estimated time left: {}. Time passed: {}".format(
                     time_left(last_time, last_test_T, runner.t_env, args.t_max),
@@ -342,9 +398,7 @@ def run_sequential(args, logger):
             or runner.t_env > args.t_max  # Last episode
         ):
             model_save_time = runner.t_env
-            save_path = os.path.join(
-                args.results_path, "models", str(runner.t_env)
-            )
+            save_path = os.path.join(args.results_path, "models", str(runner.t_env))
             os.makedirs(save_path, exist_ok=True)
             logger.console_logger.info("Saving models to {}".format(save_path))
 
@@ -365,6 +419,12 @@ def run_sequential(args, logger):
 
 
 def args_sanity_check(config, _log):
+    """Adjust unavailable devices and collection-dependent settings in place.
+
+    Returns the same configuration mapping after enforcing compatible CUDA
+    choices, disabling centralized image encoding for a single environment, and
+    rounding the evaluation episode count to a multiple of the collection batch.
+    """
 
     # Set CUDA flags
     if config["use_cuda"] and not th.cuda.is_available():
@@ -379,13 +439,14 @@ def args_sanity_check(config, _log):
         )
     if config["use_cuda_cnn_modules"] is False and config["use_cuda"] is True:
         config["use_cuda_cnn_modules"] = True
-        _log.warning(
-            "'use_cuda_cnn_modules' was turned to True since 'use_cuda' is also True!"
-        )
+        _log.warning("'use_cuda_cnn_modules' was turned to True since 'use_cuda' is also True!")
 
     # Set 'centralized_image_encoding' arg
     if "centralized_image_encoding" in list(config["env_args"].keys()):
-        if config["env_args"]["centralized_image_encoding"] is True and config["batch_size_run"] == 1:
+        if (
+            config["env_args"]["centralized_image_encoding"] is True
+            and config["batch_size_run"] == 1
+        ):
             config["env_args"]["centralized_image_encoding"] = False
             _log.warning(
                 "'centralized_image_encoding' was turned to False since only 1 env process is running!"
@@ -394,8 +455,8 @@ def args_sanity_check(config, _log):
     if config["test_nepisode"] < config["batch_size_run"]:
         config["test_nepisode"] = config["batch_size_run"]
     else:
-        config["test_nepisode"] = (
-            config["test_nepisode"] // config["batch_size_run"]
-        ) * config["batch_size_run"]
+        config["test_nepisode"] = (config["test_nepisode"] // config["batch_size_run"]) * config[
+            "batch_size_run"
+        ]
 
     return config

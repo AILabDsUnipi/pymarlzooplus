@@ -1,10 +1,17 @@
+"""Procedural kitchen generation using connected floor carving, feature placement, and parameter
+schedules.
+"""
+
 import copy
 import random
 
 import numpy as np
 
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.actions import Action, Direction
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import OvercookedGridworld, Recipe
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
+    OvercookedGridworld,
+    Recipe,
+)
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import rnd_int_uniform, rnd_uniform
 
 EMPTY = " "
@@ -28,6 +35,7 @@ TYPE_TO_CODE = {v: k for k, v in CODE_TO_TYPE.items()}
 
 
 def mdp_fn_random_choice(mdp_fn_choices):
+    """Choose one MDP factory from a nonempty list."""
     assert type(mdp_fn_choices) is list and len(mdp_fn_choices) > 0
     return random.choice(mdp_fn_choices)
 
@@ -50,6 +58,7 @@ DEFAULT_MDP_GEN_PARAMS = {
 
 
 def DEFAILT_PARAMS_SCHEDULE_FN(outside_information):
+    """Return the default kitchen-generation parameters, independent of outside_information."""
     mdp_default_gen_params = {
         "inner_shape": (5, 4),
         "prop_empty": 0.95,
@@ -63,17 +72,18 @@ def DEFAILT_PARAMS_SCHEDULE_FN(outside_information):
 
 
 class MDPParamsGenerator(object):
+    """Callable parameter scheduler for fixed or externally conditioned procedural MDP generation."""
+
     def __init__(self, params_schedule_fn):
         """
         params_schedule_fn (callable): the function to produce a set of mdp_params for a specific layout
         """
-        assert callable(
-            params_schedule_fn
-        ), "params scheduling function must be a callable"
+        assert callable(params_schedule_fn), "params scheduling function must be a callable"
         self.params_schedule_fn = params_schedule_fn
 
     @staticmethod
     def from_fixed_param(mdp_params_always):
+        """Create a parameter generator that always returns the same supplied parameter dictionary."""
         # s naive schedule function that always return the same set of parameter
         naive_schedule_fn = lambda _ignored: mdp_params_always
         return MDPParamsGenerator(naive_schedule_fn)
@@ -97,6 +107,10 @@ DEFAULT_FEATURE_TYPES = (
 
 
 class LayoutGenerator(object):
+    """Procedural kitchen builder managing floor connectivity, terrain features, and starting
+    positions.
+    """
+
     # NOTE: This class hasn't been tested extensively.
 
     def __init__(self, mdp_params_generator, outer_shape=(5, 4)):
@@ -108,9 +122,7 @@ class LayoutGenerator(object):
         self.outer_shape = outer_shape
 
     @staticmethod
-    def mdp_gen_fn_from_dict(
-        mdp_params, outer_shape=None, mdp_params_schedule_fn=None
-    ):
+    def mdp_gen_fn_from_dict(mdp_params, outer_shape=None, mdp_params_schedule_fn=None):
         """
         mdp_params: one set of fixed mdp parameter used by the enviroment
         outer_shape: outer shape of the environment
@@ -125,18 +137,14 @@ class LayoutGenerator(object):
             # there is no schedule, we are using the same set of mdp_params all the time
             if mdp_params_schedule_fn is None:
                 assert mdp_params is not None
-                mdp_pg = MDPParamsGenerator.from_fixed_param(
-                    mdp_params_always=mdp_params
-                )
+                mdp_pg = MDPParamsGenerator.from_fixed_param(mdp_params_always=mdp_params)
             else:
                 assert mdp_params is None, (
                     "please remove the mdp_params from the variable, "
                     "because mdp_params_schedule_fn exist and we will "
                     "always use the schedule_fn if it exist"
                 )
-                mdp_pg = MDPParamsGenerator(
-                    params_schedule_fn=mdp_params_schedule_fn
-                )
+                mdp_pg = MDPParamsGenerator(params_schedule_fn=mdp_params_schedule_fn)
             lg = LayoutGenerator(mdp_pg, outer_shape)
             mdp_fn = lg.generate_padded_mdp
         return mdp_fn
@@ -145,15 +153,10 @@ class LayoutGenerator(object):
         """
         Return a PADDED MDP with mdp params specified in self.mdp_params
         """
-        mdp_gen_params = self.mdp_params_generator.generate(
-            outside_information
-        )
+        mdp_gen_params = self.mdp_params_generator.generate(outside_information)
 
         outer_shape = self.outer_shape
-        if (
-            "layout_name" in mdp_gen_params.keys()
-            and mdp_gen_params["layout_name"] is not None
-        ):
+        if "layout_name" in mdp_gen_params.keys() and mdp_gen_params["layout_name"] is not None:
             mdp = OvercookedGridworld.from_layout_name(**mdp_gen_params)
             mdp_generator_fn = lambda: self.padded_mdp(mdp)
         else:
@@ -166,21 +169,16 @@ class LayoutGenerator(object):
             # with generate_all_orders key start_all_orders will be generated inside make_new_layout method
             if not mdp_gen_params.get("generate_all_orders"):
                 required_keys.append("start_all_orders")
-            missing_keys = [
-                k for k in required_keys if k not in mdp_gen_params.keys()
-            ]
+            missing_keys = [k for k in required_keys if k not in mdp_gen_params.keys()]
             if len(missing_keys) != 0:
                 print("missing keys dict", mdp_gen_params)
-            assert (
-                len(missing_keys) == 0
-            ), "These keys were missing from the mdp_params: {}".format(
+            assert len(missing_keys) == 0, "These keys were missing from the mdp_params: {}".format(
                 missing_keys
             )
             inner_shape = mdp_gen_params["inner_shape"]
-            assert (
-                inner_shape[0] <= outer_shape[0]
-                and inner_shape[1] <= outer_shape[1]
-            ), "inner_shape cannot fit into the outershap"
+            assert inner_shape[0] <= outer_shape[0] and inner_shape[1] <= outer_shape[1], (
+                "inner_shape cannot fit into the outershap"
+            )
             layout_generator = LayoutGenerator(
                 self.mdp_params_generator, outer_shape=self.outer_shape
             )
@@ -188,26 +186,19 @@ class LayoutGenerator(object):
             if "feature_types" not in mdp_gen_params:
                 mdp_gen_params["feature_types"] = DEFAULT_FEATURE_TYPES
 
-            mdp_generator_fn = lambda: layout_generator.make_new_layout(
-                mdp_gen_params
-            )
+            mdp_generator_fn = lambda: layout_generator.make_new_layout(mdp_gen_params)
         return mdp_generator_fn()
 
     @staticmethod
     def create_base_params(mdp_gen_params):
-        assert mdp_gen_params.get("start_all_orders") or mdp_gen_params.get(
-            "generate_all_orders"
-        )
-        mdp_gen_params = LayoutGenerator.add_generated_mdp_params_orders(
-            mdp_gen_params
-        )
-        recipe_params = {
-            "start_all_orders": mdp_gen_params["start_all_orders"]
-        }
+        """Resolve generated orders and extract the recipe parameters needed to construct a
+        gridworld.
+        """
+        assert mdp_gen_params.get("start_all_orders") or mdp_gen_params.get("generate_all_orders")
+        mdp_gen_params = LayoutGenerator.add_generated_mdp_params_orders(mdp_gen_params)
+        recipe_params = {"start_all_orders": mdp_gen_params["start_all_orders"]}
         if mdp_gen_params.get("start_bonus_orders"):
-            recipe_params["start_bonus_orders"] = mdp_gen_params[
-                "start_bonus_orders"
-            ]
+            recipe_params["start_bonus_orders"] = mdp_gen_params["start_bonus_orders"]
         if "recipe_values" in mdp_gen_params:
             recipe_params["recipe_values"] = mdp_gen_params["recipe_values"]
         if "recipe_times" in mdp_gen_params:
@@ -222,9 +213,7 @@ class LayoutGenerator(object):
         """
         mdp_params = copy.deepcopy(mdp_params)
         if mdp_params.get("generate_all_orders"):
-            all_orders_kwargs = copy.deepcopy(
-                mdp_params["generate_all_orders"]
-            )
+            all_orders_kwargs = copy.deepcopy(mdp_params["generate_all_orders"])
 
             if all_orders_kwargs.get("recipes"):
                 all_orders_kwargs["recipes"] = [
@@ -238,19 +227,13 @@ class LayoutGenerator(object):
             all_recipes = Recipe.ALL_RECIPES
 
         if mdp_params.get("generate_bonus_orders"):
-            bonus_orders_kwargs = copy.deepcopy(
-                mdp_params["generate_bonus_orders"]
-            )
+            bonus_orders_kwargs = copy.deepcopy(mdp_params["generate_bonus_orders"])
 
             if not bonus_orders_kwargs.get("recipes"):
                 bonus_orders_kwargs["recipes"] = all_recipes
 
-            bonus_recipes = Recipe.generate_random_recipes(
-                **bonus_orders_kwargs
-            )
-            mdp_params["start_bonus_orders"] = [
-                r.to_dict() for r in bonus_recipes
-            ]
+            bonus_recipes = Recipe.generate_random_recipes(**bonus_orders_kwargs)
+            mdp_params["start_bonus_orders"] = [r.to_dict() for r in bonus_recipes]
         return mdp_params
 
     def padded_mdp(self, mdp, display=False):
@@ -259,12 +242,11 @@ class LayoutGenerator(object):
         padded_grid = self.embed_grid(grid)
 
         start_positions = self.get_random_starting_positions(padded_grid)
-        mdp_grid = self.padded_grid_to_layout_grid(
-            padded_grid, start_positions, display=display
-        )
+        mdp_grid = self.padded_grid_to_layout_grid(padded_grid, start_positions, display=display)
         return OvercookedGridworld.from_grid(mdp_grid)
 
     def make_new_layout(self, mdp_gen_params):
+        """Create a kitchen using the configured disjoint-set floor-carving procedure."""
         return self.make_disjoint_sets_layout(
             inner_shape=mdp_gen_params["inner_shape"],
             prop_empty=mdp_gen_params["prop_empty"],
@@ -283,21 +265,21 @@ class LayoutGenerator(object):
         feature_types=DEFAULT_FEATURE_TYPES,
         display=True,
     ):
+        """Carve connected floor, add features, pad the layout, and choose two player starts before
+        constructing the MDP.
+        """
         grid = Grid(inner_shape)
         self.dig_space_with_disjoint_sets(grid, prop_empty)
         self.add_features(grid, prop_features, feature_types)
 
         padded_grid = self.embed_grid(grid)
         start_positions = self.get_random_starting_positions(padded_grid)
-        mdp_grid = self.padded_grid_to_layout_grid(
-            padded_grid, start_positions, display=display
-        )
+        mdp_grid = self.padded_grid_to_layout_grid(padded_grid, start_positions, display=display)
         return OvercookedGridworld.from_grid(mdp_grid, base_param)
 
     @staticmethod
-    def padded_grid_to_layout_grid(
-            padded_grid, start_positions, display=False
-    ):
+    def padded_grid_to_layout_grid(padded_grid, start_positions, display=False):
+        """Convert terrain codes to layout characters and insert numbered player start markers."""
         if display:
             print("Generated layout")
             print(padded_grid)
@@ -331,10 +313,14 @@ class LayoutGenerator(object):
 
     @staticmethod
     def dig_space_with_disjoint_sets(grid, prop_empty):
+        """Open random interior cells until the desired floor fraction forms one connected
+        component.
+
+        Union neighboring open cells after each dig so connectivity and density are checked
+        together.
+        """
         dsets = DisjointSets([])
-        while not (
-            grid.proportion_empty() > prop_empty and dsets.num_sets == 1
-        ):
+        while not (grid.proportion_empty() > prop_empty and dsets.num_sets == 1):
             valid_dig_location = False
             while not valid_dig_location:
                 loc = grid.get_random_interior_location()
@@ -348,12 +334,16 @@ class LayoutGenerator(object):
                     dsets.union(neighbour, loc)
 
     def make_fringe_expansion_layout(self, shape, prop_empty=0.1):
+        """Run the alternative connected-fringe floor-carving and feature-placement procedure."""
         grid = Grid(shape)
         self.dig_space_with_fringe_expansion(grid, prop_empty)
         self.add_features(grid)
 
     @staticmethod
     def dig_space_with_fringe_expansion(grid, prop_empty=0.1):
+        """Expand a randomized frontier of neighboring cells until the requested empty-floor
+        fraction is reached.
+        """
         starting_location = grid.get_random_interior_location()
         fringe = Fringe(grid)
         fringe.add(starting_location)
@@ -367,9 +357,7 @@ class LayoutGenerator(object):
                     fringe.add(location)
 
     @staticmethod
-    def add_features(
-            grid, prop_features=0, feature_types=DEFAULT_FEATURE_TYPES
-    ):
+    def add_features(grid, prop_features=0, feature_types=DEFAULT_FEATURE_TYPES):
         """
         Places one round of basic features and then adds random features
         until prop_features of valid locations are filled"""
@@ -392,6 +380,7 @@ class LayoutGenerator(object):
 
     @staticmethod
     def get_random_starting_positions(grid, divider_x=None):
+        """Sample two distinct empty interior cells for the players."""
         pos0 = grid.get_random_empty_location()
         pos1 = grid.get_random_empty_location()
         # NOTE: Assuming more than 1 empty location, hacky code
@@ -401,7 +390,14 @@ class LayoutGenerator(object):
 
 
 class Grid(object):
+    """Integer terrain grid used during procedural layout construction.
+
+    Its internal matrix uses [x, y] ordering; conversion to an MDP layout transposes this into
+    row-major text.
+    """
+
     def __init__(self, shape):
+        """Allocate a two-dimensional grid initially filled with counter cells."""
         assert len(shape) == 2, "Grid must be 2 dimensional"
         grid = (np.ones(shape) * TYPE_TO_CODE[COUNTER]).astype(int)
         self.mtx = grid
@@ -411,6 +407,9 @@ class Grid(object):
 
     @staticmethod
     def from_mdp(mdp):
+        """Convert an existing gridworld's terrain characters into the generator's coordinate
+        layout and integer codes.
+        """
         terrain_matrix = np.array(mdp.terrain_mtx)
         mdp_grid = Grid((terrain_matrix.shape[1], terrain_matrix.shape[0]))
         for y in range(terrain_matrix.shape[0]):
@@ -420,27 +419,32 @@ class Grid(object):
         return mdp_grid
 
     def terrain_at_loc(self, location):
+        """Return the integer terrain code at Cartesian location (x, y)."""
         x, y = location
         return self.mtx[x][y]
 
     def dig(self, location):
+        """Turn a valid non-boundary location into empty floor."""
         assert self.is_valid_dig_location(location)
         self.change_location(location, EMPTY)
 
     def add_feature(self, location, feature_string):
+        """Place a terrain feature on a valid counter location adjacent to floor."""
         assert self.is_valid_feature_location(location)
         self.change_location(location, feature_string)
 
     def change_location(self, location, feature_string):
+        """Replace the terrain code at a location using the supplied feature character."""
         x, y = location
+        # The generator stores x before y. convert_to_string reverses that layout
+        # for the row-major terrain matrix consumed by the MDP.
         self.mtx[x][y] = TYPE_TO_CODE[feature_string]
 
     def proportion_empty(self):
+        """Return empty-cell count divided by the number of eligible interior cells."""
         flattened_grid = self.mtx.flatten()
         num_eligible = len(flattened_grid) - 2 * sum(self.shape) + 4
-        num_empty = sum(
-            [1 for x in flattened_grid if x == TYPE_TO_CODE[EMPTY]]
-        )
+        num_empty = sum([1 for x in flattened_grid if x == TYPE_TO_CODE[EMPTY]])
         return float(num_empty) / num_eligible
 
     def get_near_locations(self, location):
@@ -453,10 +457,12 @@ class Grid(object):
         return near_locations
 
     def is_in_bounds(self, location):
+        """Return whether a Cartesian location lies inside the grid."""
         x, y = location
         return x >= 0 and y >= 0 and x < self.shape[0] and y < self.shape[1]
 
     def is_valid_dig_location(self, location):
+        """Return whether a cell is nonempty and strictly inside the outer boundary."""
         x, y = location
 
         # If already empty
@@ -464,16 +470,12 @@ class Grid(object):
             return False
 
         # If one of the edges of the map, or outside the map
-        if (
-            x <= 0
-            or y <= 0
-            or x >= self.shape[0] - 1
-            or y >= self.shape[1] - 1
-        ):
+        if x <= 0 or y <= 0 or x >= self.shape[0] - 1 or y >= self.shape[1] - 1:
             return False
         return True
 
     def valid_feature_locations(self):
+        """Enumerate cells eligible for an interactable terrain feature."""
         valid_locations = []
         for x in range(self.shape[0]):
             for y in range(self.shape[1]):
@@ -483,6 +485,7 @@ class Grid(object):
         return np.array(valid_locations)
 
     def is_valid_feature_location(self, location):
+        """Check whether a counter location is in bounds and adjacent to empty floor."""
         x, y = location
 
         # If is empty or has a feature on it
@@ -506,15 +509,18 @@ class Grid(object):
             return False
 
     def location_is_empty(self, location):
+        """Return whether a cell currently contains empty floor."""
         x, y = location
         return self.mtx[x][y] == TYPE_TO_CODE[EMPTY]
 
     def get_random_interior_location(self):
+        """Sample a cell excluding the outer boundary."""
         rand_x = np.random.randint(low=1, high=self.shape[0] - 1)
         rand_y = np.random.randint(low=1, high=self.shape[1] - 1)
         return rand_x, rand_y
 
     def get_random_empty_location(self):
+        """Repeatedly sample interior cells until an empty floor cell is found."""
         is_empty = False
         while not is_empty:
             loc = self.get_random_interior_location()
@@ -522,6 +528,7 @@ class Grid(object):
         return loc
 
     def convert_to_string(self):
+        """Return row-major terrain characters suitable for OvercookedGridworld construction."""
         rows = []
         for y in range(self.shape[1]):
             column = []
@@ -529,12 +536,13 @@ class Grid(object):
                 column.append(CODE_TO_TYPE[self.mtx[x][y]])
             rows.append(column)
         string_grid = np.array(rows)
-        assert np.array_equal(
-            string_grid.T.shape, self.shape
-        ), "{} vs {}".format(string_grid.shape, self.shape)
+        assert np.array_equal(string_grid.T.shape, self.shape), "{} vs {}".format(
+            string_grid.shape, self.shape
+        )
         return string_grid
 
     def __repr__(self):
+        """Render the terrain characters as a readable grid."""
         s = ""
         for y in range(self.shape[1]):
             for x in range(self.shape[0]):
@@ -545,29 +553,31 @@ class Grid(object):
 
 
 class Fringe(object):
+    """Randomized set of frontier locations used for connected floor expansion."""
+
     def __init__(self, grid):
+        """Create an empty frontier and attach its grid."""
         self.fringe_list = []
         self.distribution = []
         self.grid = grid
 
     def add(self, item):
+        """Insert a location once and refresh the sampling probabilities."""
         if item not in self.fringe_list:
             self.fringe_list.append(item)
             self.update_probs()
 
     def pop(self):
+        """Sample and remove a frontier location, then refresh probabilities."""
         assert len(self.fringe_list) > 0
-        choice_idx = np.random.choice(
-            len(self.fringe_list), p=self.distribution
-        )
+        choice_idx = np.random.choice(len(self.fringe_list), p=self.distribution)
         removed_pos = self.fringe_list.pop(choice_idx)
         self.update_probs()
         return removed_pos
 
     def update_probs(self):
-        self.distribution = np.ones(len(self.fringe_list)) / len(
-            self.fringe_list
-        )
+        """Assign uniform sampling probability across the current frontier list."""
+        self.distribution = np.ones(len(self.fringe_list)) / len(self.fringe_list)
 
 
 class DisjointSets(object):
@@ -579,26 +589,32 @@ class DisjointSets(object):
     """
 
     def __init__(self, elements):
+        """Initialize each supplied element as a separate connectivity component."""
         self.num_elements = len(elements)
         self.num_sets = len(elements)
         self.parents = {element: element for element in elements}
 
     def is_connected(self):
+        """Return whether all stored elements belong to one component."""
         return self.num_sets == 1
 
     def get_num_elements(self):
+        """Return the number of elements currently represented."""
         return self.num_elements
 
     def contains(self, element):
+        """Return whether an element has been registered in the component structure."""
         return element in self.parents
 
     def add_singleton(self, element):
+        """Insert a new element as its own component and update counts."""
         assert not self.contains(element)
         self.num_elements += 1
         self.num_sets += 1
         self.parents[element] = element
 
     def find(self, element):
+        """Find an element's representative and compress the parent path."""
         parent = self.parents[element]
         if element == parent:
             return parent
@@ -608,6 +624,7 @@ class DisjointSets(object):
         return result
 
     def union(self, e1, e2):
+        """Merge two distinct components and decrement the component count."""
         p1, p2 = map(self.find, (e1, e2))
         if p1 != p2:
             self.num_sets -= 1

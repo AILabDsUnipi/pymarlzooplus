@@ -1,1 +1,1 @@
-"""Action selection policies and exploration schedules."""
+"""Exploration schedules and action selectors used by multi-agent controllers."""

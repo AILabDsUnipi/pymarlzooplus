@@ -1,3 +1,12 @@
+"""Collect synchronized episode batches from environment subprocesses.
+
+The parent owns the controller and EpisodeBatch; workers own environments and
+communicate over pipes. Episodes may terminate at different times, so active
+environment indices map compact action arrays back to fixed batch slots.
+Controller extras preserve on-policy log probabilities, values, and recurrent
+states for learners that require them.
+"""
+
 import time
 from functools import partial
 import datetime
@@ -14,8 +23,10 @@ from pymarlzooplus.utils.env_utils import check_env_installation
 # Based (very) heavily on SubprocVecEnv from OpenAI Baselines
 # https://github.com/openai/baselines/blob/master/baselines/common/vec_env/subproc_vec_env.py
 class ParallelRunner:
+    """Collect one episode per subprocess into fixed episode-batch slots."""
 
     def __init__(self, args, logger):
+        """Create environment workers, communication pipes, and optional shared image encoding."""
 
         # Check if the requirements for the selected environment are installed
         check_env_installation(args.env, env_REGISTRY, logger)
@@ -28,7 +39,7 @@ class ParallelRunner:
         self.env_steps_this_run = None
         self.mac = None
         self.explorer = None
-        if args.explorer == 'maven':  # MAVEN uses a noise vector which augments the observation
+        if args.explorer == "maven":  # MAVEN uses a noise vector which augments the observation
             self.noise = None
 
         self.args = args
@@ -38,22 +49,25 @@ class ParallelRunner:
         # Enable multithreading access to GPU
         # Check if the start method is set to spawn, if not set it to spawn
         if th.multiprocessing.get_start_method(allow_none=True) is None:
-            th.multiprocessing.set_start_method('spawn')
+            th.multiprocessing.set_start_method("spawn")
 
         # In case of pettingzoo and centralized image encoding, initialize image encoder here
         image_encoder = None
-        if self.args.env == 'pettingzoo' and self.args.env_args['centralized_image_encoding'] is True:
+        if (
+            self.args.env == "pettingzoo"
+            and self.args.env_args["centralized_image_encoding"] is True
+        ):
             image_encoder_args = [
                 "parallel_runner",
-                self.args.env_args['centralized_image_encoding'],
-                self.args.env_args['trainable_cnn'],
-                self.args.env_args['image_encoder'],
-                self.args.env_args['image_encoder_batch_size'],
-                self.args.env_args['image_encoder_use_cuda']
+                self.args.env_args["centralized_image_encoding"],
+                self.args.env_args["trainable_cnn"],
+                self.args.env_args["image_encoder"],
+                self.args.env_args["image_encoder_batch_size"],
+                self.args.env_args["image_encoder_use_cuda"],
             ]
             image_encoder = ImageEncoder(*image_encoder_args)
             image_encoder.share_memory()  # Make model parameters shareable across processes
-            self.args.env_args['given_observation_space'] = image_encoder.observation_space
+            self.args.env_args["given_observation_space"] = image_encoder.observation_space
             self.logger.console_logger.info(image_encoder.print_info)
 
         # Make subprocesses for the envs
@@ -61,17 +75,16 @@ class ParallelRunner:
         env_fn = env_REGISTRY[self.args.env]
         env_args = [self.args.env_args.copy() for _ in range(self.batch_size)]
         for i in range(self.batch_size):
+            # Give each worker a distinct deterministic seed while retaining the
+            # experiment seed as the starting point for the worker set.
             env_args[i]["seed"] += i
 
         self.ps = [
             Process(
                 target=env_worker,
-                args=(
-                    worker_conn,
-                    CloudpickleWrapper(partial(env_fn, **env_arg)),
-                    image_encoder
-                )
-            ) for env_arg, worker_conn in zip(env_args, self.worker_conns)
+                args=(worker_conn, CloudpickleWrapper(partial(env_fn, **env_arg)), image_encoder),
+            )
+            for env_arg, worker_conn in zip(env_args, self.worker_conns)
         ]
 
         for p in self.ps:
@@ -97,6 +110,12 @@ class ParallelRunner:
         self.log_train_stats_t = -100000
 
     def setup(self, scheme, groups, preprocess, mac, explorer):
+        """Bind the batch schema, controller, and optional explorer after environment discovery.
+
+        The batch factory allocates episode_limit + 1 time positions. Network and
+        learner construction happens in ``run_sequential``; setup reuses those same
+        objects for collection rather than constructing independent policies.
+        """
         self.new_batch = partial(
             EpisodeBatch,
             scheme,
@@ -104,7 +123,7 @@ class ParallelRunner:
             self.batch_size,
             self.episode_limit + 1,
             preprocess=preprocess,
-            device=self.args.device
+            device=self.args.device,
         )
         self.mac = mac
         self.explorer = explorer
@@ -113,16 +132,22 @@ class ParallelRunner:
         self.preprocess = preprocess
 
     def get_env_info(self):
+        """Return environment dimensions and episode limits used to construct the batch scheme."""
         return self.env_info
 
     def save_replay(self):
+        """Ask the first environment worker to save its replay."""
         self.parent_conns[0].send(("save_replay", None))
 
     def close_env(self):
+        """Send a close request to every environment worker."""
         for parent_conn in self.parent_conns:
             parent_conn.send(("close", None))
 
     def reset(self):
+        """Reset workers and controller state, then store and return the initial pre-transition
+        data.
+        """
         self.batch = self.new_batch()
 
         # Reset the envs
@@ -132,11 +157,7 @@ class ParallelRunner:
         # Reset hidden states
         self.mac.init_hidden(batch_size=self.batch_size)
 
-        pre_transition_data = {
-            "state": [],
-            "avail_actions": [],
-            "obs": []
-        }
+        pre_transition_data = {"state": [], "avail_actions": [], "obs": []}
 
         # Get the obs, state and avail_actions back
         for parent_conn in self.parent_conns:
@@ -145,26 +166,43 @@ class ParallelRunner:
             pre_transition_data["avail_actions"].append(data["avail_actions"])
             pre_transition_data["obs"].append(data["obs"])
 
-        if "hidden_states" in self.args.extra_in_buffer or "hidden_states_critic" in self.args.extra_in_buffer:
+        if (
+            "hidden_states" in self.args.extra_in_buffer
+            or "hidden_states_critic" in self.args.extra_in_buffer
+        ):
             hidden_states_dict = self.mac.get_hidden_states()
             if "hidden_states" in self.args.extra_in_buffer:
                 pre_transition_data["hidden_states"] = hidden_states_dict["hidden_states"]
             if "hidden_states_critic" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states_critic"] = hidden_states_dict["hidden_states_critic"]
+                pre_transition_data["hidden_states_critic"] = hidden_states_dict[
+                    "hidden_states_critic"
+                ]
 
         self.batch.update(pre_transition_data, ts=0)
 
         # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
-        if self.args.explorer == 'maven':
-            self.noise = self.explorer.sample(self.batch['state'][:, 0])
+        if self.args.explorer == "maven":
+            self.noise = self.explorer.sample(self.batch["state"][:, 0])
             self.batch.update({"noise": self.noise}, ts=0)
-        
+
         self.t = 0
         self.env_steps_this_run = 0
 
         return pre_transition_data
 
     def run(self, test_mode=False):
+        """Collect complete episodes and return their batch and episode returns.
+
+        Args:
+            test_mode: Use evaluation action selection and statistics without
+                increasing the training environment-step counter.
+
+        Returns:
+            ``(batch, episode_returns)`` with initial and final observations stored.
+
+        The stored terminated flag distinguishes genuine terminal transitions from
+        time-limit endings so value learners can retain the intended bootstrap term.
+        """
         pre_transition_data = self.reset()
 
         episode_returns = [0 for _ in range(self.batch_size)]
@@ -174,7 +212,6 @@ class ParallelRunner:
         final_env_infos = []  # may store extra stats like battle won. this is filled in ORDER OF TERMINATION
 
         while True:
-
             # Pass the entire batch of experiences up till now to the agents
             # Receive the actions for each agent at this timestep in a batch for each unterminated env
             actions, extra_returns = self.mac.select_actions(
@@ -182,24 +219,21 @@ class ParallelRunner:
                 t_ep=self.t,
                 t_env=self.t_env,
                 bs=envs_not_terminated,
-                test_mode=test_mode
+                test_mode=test_mode,
             )
 
             # In the case of EOI, choose actions based on the explorer.
-            if self.args.explorer == 'eoi':
+            if self.args.explorer == "eoi":
                 actions = self.explorer.select_actions(
-                    actions,
-                    self.t,
-                    test_mode,
-                    pre_transition_data
+                    actions, self.t, test_mode, pre_transition_data
                 )
 
             cpu_actions = actions.to("cpu").numpy()
 
             # Update the actions taken
-            actions_chosen = {
-                "actions": actions.unsqueeze(1)
-            }
+            # Store behavior-policy statistics with the action that produced them;
+            # PPO-style learners compare these against recomputed policy statistics.
+            actions_chosen = {"actions": actions.unsqueeze(1)}
             if "log_probs" in self.args.extra_in_buffer:
                 actions_chosen["log_probs"] = extra_returns["log_probs"].unsqueeze(1)
             if "values" in self.args.extra_in_buffer:
@@ -208,10 +242,14 @@ class ParallelRunner:
             self.batch.update(actions_chosen, bs=envs_not_terminated, ts=self.t, mark_filled=False)
 
             # Send actions to each env
+            # The action array contains active environments only, whereas pipe and
+            # batch indices remain fixed for the full collection batch.
             action_idx = 0
             for idx, parent_conn in enumerate(self.parent_conns):
                 if idx in envs_not_terminated:  # We produced actions for this env
-                    if not terminated[idx]:  # Only send the actions to the env if it hasn't terminated
+                    if not terminated[
+                        idx
+                    ]:  # Only send the actions to the env if it hasn't terminated
                         parent_conn.send(("step", cpu_actions[action_idx]))
                     action_idx += 1  # actions is not a list over every env
                     # Rendering
@@ -225,26 +263,19 @@ class ParallelRunner:
                 break
 
             # Post-step data we will insert for the current timestep
-            post_transition_data = {
-                "reward": [],
-                "terminated": []
-            }
+            post_transition_data = {"reward": [], "terminated": []}
             # Data for the next step we will insert in order to select an action
-            pre_transition_data = {
-                "state": [],
-                "avail_actions": [],
-                "obs": []
-            }
+            pre_transition_data = {"state": [], "avail_actions": [], "obs": []}
+            # The next stored state carries the recurrent state after the current
+            # policy step, allowing sampled training chunks to resume that history.
             if "hidden_states" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states"] = \
-                    extra_returns["hidden_states"][
-                        ~th.tensor(terminated).to(extra_returns["hidden_states"].device)
-                                                  ]
+                pre_transition_data["hidden_states"] = extra_returns["hidden_states"][
+                    ~th.tensor(terminated).to(extra_returns["hidden_states"].device)
+                ]
             if "hidden_states_critic" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states_critic"] = \
-                    extra_returns["hidden_states_critic"][
-                        ~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)
-                                                         ]
+                pre_transition_data["hidden_states_critic"] = extra_returns["hidden_states_critic"][
+                    ~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)
+                ]
 
             # Receive data back for each unterminated env
             for idx, parent_conn in enumerate(self.parent_conns):
@@ -261,6 +292,8 @@ class ParallelRunner:
                     env_terminated = False
                     if data["terminated"]:
                         final_env_infos.append(data["info"])
+                    # Time-limit endings stop collection but remain nonterminal for the
+                    # learner bootstrap mask.
                     if data["terminated"] and not data["info"].get("episode_limit", False):
                         env_terminated = True
                     terminated[idx] = data["terminated"]
@@ -280,17 +313,16 @@ class ParallelRunner:
 
             # Add post-transition data into the batch
             self.batch.update(
-                post_transition_data,
-                bs=envs_not_terminated,
-                ts=self.t,
-                mark_filled=False
+                post_transition_data, bs=envs_not_terminated, ts=self.t, mark_filled=False
             )
 
             # Move onto the next timestep
             self.t += 1
 
             # Add the pre-transition data
-            self.batch.update(pre_transition_data, bs=envs_not_terminated, ts=self.t, mark_filled=True)
+            self.batch.update(
+                pre_transition_data, bs=envs_not_terminated, ts=self.t, mark_filled=True
+            )
 
         if not test_mode:
             self.t_env += self.env_steps_this_run
@@ -308,10 +340,12 @@ class ParallelRunner:
         cur_returns = self.test_returns if test_mode else self.train_returns
         log_prefix = "test_" if test_mode else ""
         infos = [cur_stats] + final_env_infos
-        cur_stats.update({k: sum(d.get(k, 0) for d in infos) for k in set.union(*[set(d) for d in infos])})
+        cur_stats.update(
+            {k: sum(d.get(k, 0) for d in infos) for k in set.union(*[set(d) for d in infos])}
+        )
         cur_stats["n_episodes"] = self.batch_size + cur_stats.get("n_episodes", 0)
         cur_stats["ep_length"] = sum(episode_lengths) + cur_stats.get("ep_length", 0)
-        
+
         cur_returns.extend(episode_returns)
 
         n_test_runs = max(1, self.args.test_nepisode // self.batch_size) * self.batch_size
@@ -322,21 +356,32 @@ class ParallelRunner:
             if hasattr(self.mac.action_selector, "epsilon"):
                 self.logger.log_stat("epsilon", self.mac.action_selector.epsilon, self.t_env)
             self.log_train_stats_t = self.t_env
- 
+
         return self.batch, episode_returns
-    
+
     def _log(self, returns, stats, prefix):
+        """Log accumulated return/statistic means and clear the corresponding aggregation buffers."""
         self.logger.log_stat(prefix + "return_mean", np.mean(returns), self.t_env)
         self.logger.log_stat(prefix + "return_std", np.std(returns), self.t_env)
         returns.clear()
 
         for k, v in stats.items():
             if k != "n_episodes":
-                self.logger.log_stat(prefix + k + "_mean", v/stats["n_episodes"], self.t_env)
+                self.logger.log_stat(prefix + k + "_mean", v / stats["n_episodes"], self.t_env)
         stats.clear()
 
 
 def env_worker(remote, env_fn, image_encoder):
+    """Serve environment lifecycle and stepping requests on one pipe.
+
+    Args:
+        remote: Worker endpoint receiving command/data pairs from ParallelRunner.
+        env_fn: Cloudpickle-wrapped environment factory.
+        image_encoder: Optional encoder used to convert worker observations.
+
+    Step responses contain both current transition outcomes and next-state
+    inputs. Closing shuts down the environment and pipe before leaving the loop.
+    """
     # Make environment
     env = env_fn.x()
 
@@ -353,17 +398,21 @@ def env_worker(remote, env_fn, image_encoder):
             if image_encoder is not None:
                 # 'obs' is tuple with a single element - a dictionary of observations, so we keep only this
                 obs = image_encoder.observation(obs[0])
-                state = np.concatenate(obs, axis=0).astype(np.float32)  # Concatenate the encoded observations (vectors)
-            remote.send({
-                # Data for the next timestep needed to pick an action
-                "state": state,
-                "avail_actions": avail_actions,
-                "obs": obs,
-                # Rest of the data for the current timestep
-                "reward": reward,
-                "terminated": terminated,
-                "info": env_info
-            })
+                state = np.concatenate(obs, axis=0).astype(
+                    np.float32
+                )  # Concatenate the encoded observations (vectors)
+            remote.send(
+                {
+                    # Data for the next timestep needed to pick an action
+                    "state": state,
+                    "avail_actions": avail_actions,
+                    "obs": obs,
+                    # Rest of the data for the current timestep
+                    "reward": reward,
+                    "terminated": terminated,
+                    "info": env_info,
+                }
+            )
         elif cmd == "reset":
             env.reset()
             avail_actions = env.get_avail_actions()
@@ -375,11 +424,7 @@ def env_worker(remote, env_fn, image_encoder):
                 obs = image_encoder.observation(obs)
                 # Concatenate the encoded observations (vectors)
                 state = np.concatenate(obs, axis=0).astype(np.float32)
-            remote.send({
-                "state": state,
-                "avail_actions": avail_actions,
-                "obs": obs
-            })
+            remote.send({"state": state, "avail_actions": avail_actions, "obs": obs})
         elif cmd == "close":
             env.close()
             remote.close()
@@ -398,7 +443,7 @@ def env_worker(remote, env_fn, image_encoder):
                 remote.send("None")
             else:
                 # Simulate the message format of the logger defined in _logging.py
-                current_time = datetime.datetime.now().strftime('%H:%M:%S')
+                current_time = datetime.datetime.now().strftime("%H:%M:%S")
                 print_info = f"\n[INFO {current_time}] parallel_runner " + print_info
                 remote.send(print_info)
         else:
@@ -409,14 +454,19 @@ class CloudpickleWrapper:
     """
     Uses cloudpickle to serialize contents (otherwise multiprocessing tries to use pickle)
     """
+
     def __init__(self, x):
+        """Retain the environment factory to be transferred to a spawned worker."""
         self.x = x
 
     def __getstate__(self):
+        """Serialize the wrapped factory with cloudpickle for multiprocessing transport."""
         import cloudpickle
+
         return cloudpickle.dumps(self.x)
 
     def __setstate__(self, ob):
+        """Restore the serialized factory when the wrapper is unpickled in a worker."""
         import pickle
-        self.x = pickle.loads(ob)
 
+        self.x = pickle.loads(ob)

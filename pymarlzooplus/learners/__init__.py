@@ -1,3 +1,9 @@
+"""Learner registry resolving algorithm configurations to training implementations.
+
+run.py constructs the learner with its controller, batch scheme, logger, and merged arguments.
+Learner capability flags determine whether prioritized replay is valid.
+"""
+
 from .q_learner import qLearner
 from .coma_learner import comaLearner
 from .emc_learner import emcLearner
@@ -8,7 +14,7 @@ from .ppo_learner import ppoLearner
 from .happo_learner import happoLearner
 from .qplex_learner import qplexLearner
 from .mat_learner import matLearner
-from .maser_learner import  maserLearner
+from .maser_learner import maserLearner
 from .maven_learner import mavenLearner
 from .commformer_learner import commformerLearner
 from .magic_learner import magicLearner
@@ -31,4 +37,3 @@ REGISTRY = {
     "magic_learner": magicLearner,
     "ices_learner": icesLearner,
 }
-

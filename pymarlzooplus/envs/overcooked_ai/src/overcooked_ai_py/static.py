@@ -1,3 +1,5 @@
+"""Package-relative locations of Overcooked layouts, sprites, fonts, and cached planning data."""
+
 import os
 
 _current_dir = os.path.dirname(os.path.abspath(__file__))
