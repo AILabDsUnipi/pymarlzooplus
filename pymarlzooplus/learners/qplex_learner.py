@@ -5,8 +5,8 @@ import copy
 import torch.nn.functional as F
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.dmaq_general_mixer import DMAQer
-from pymarlzooplus.modules.mixers.dmaq_qatten_mixer import DMAQ_QattenMixer
+from pymarlzooplus.modules.mixers.qplex_mixer import DMAQer
+from pymarlzooplus.modules.mixers.qplex_qatten_mixer import DMAQ_QattenMixer
 from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 from torch.optim import RMSprop
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
