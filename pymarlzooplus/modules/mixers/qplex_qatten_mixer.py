@@ -3,8 +3,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 import pickle as pkl
+from .qplex_mixer import DMAQ_SI_Weight
 
 
+# Attention weights for the Qatten mixing variant.
 class Qatten_Weight(nn.Module):
     def __init__(self, args):
         super(Qatten_Weight, self).__init__()
@@ -104,3 +106,102 @@ class Qatten_Weight(nn.Module):
         head_entropies = [(-((probs + 1e-8).log() * probs).squeeze().sum(1).mean()) for probs in head_attend_weights]
 
         return head_attend, v, attend_mag_regs, head_entropies
+
+
+# Alternative advantage weights when advantage attention is disabled.
+class DMAQ_Simple_Weight(nn.Module):
+    def __init__(self, args):
+        super(DMAQ_Simple_Weight, self).__init__()
+
+        self.args = args
+        self.n_agents = args.n_agents
+        self.n_actions = args.n_actions
+        self.state_dim = int(np.prod(args.state_shape))
+        self.action_dim = args.n_agents * self.n_actions
+        self.state_action_dim = self.state_dim + self.action_dim
+
+        adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
+        if getattr(args, "adv_hypernet_layers", 1) == 1:
+            self.key = nn.Linear(self.state_action_dim, self.n_agents)  # key
+            self.action = nn.Linear(self.state_action_dim, self.n_agents)  # action
+        elif getattr(args, "adv_hypernet_layers", 1) == 2:
+            self.key = nn.Sequential(nn.Linear(self.state_action_dim, adv_hypernet_embed),
+                                     nn.ReLU(),
+                                     nn.Linear(adv_hypernet_embed, self.n_agents))  # key
+            self.action = nn.Sequential(nn.Linear(self.state_action_dim, adv_hypernet_embed),
+                                        nn.ReLU(),
+                                        nn.Linear(adv_hypernet_embed, self.n_agents))  # action
+
+    def forward(self, states, actions):
+        states = states.reshape(-1, self.state_dim)
+        actions = actions.reshape(-1, self.action_dim)
+        data = th.cat([states, actions], dim=1)
+
+        x_key = th.abs(self.key(data)) + 1e-10
+        x_agents = F.sigmoid(self.action(data))
+        weights = x_key * x_agents
+        return weights
+
+
+class DMAQ_QattenMixer(nn.Module):
+    def __init__(self, args):
+        super(DMAQ_QattenMixer, self).__init__()
+
+        self.args = args
+        self.n_agents = args.n_agents
+        self.n_actions = args.n_actions
+        self.state_dim = int(np.prod(args.state_shape))
+        self.action_dim = args.n_agents * self.n_actions
+        self.state_action_dim = self.state_dim + self.action_dim + 1
+
+        self.attention_weight = Qatten_Weight(args)
+        self.si_weight = DMAQ_SI_Weight(args) if self.args.use_advantage_attention else DMAQ_Simple_Weight(args)
+
+    def calc_v(self, agent_qs):
+        agent_qs = agent_qs.view(-1, self.n_agents)
+        v_tot = th.sum(agent_qs, dim=-1)
+        return v_tot
+
+    def calc_adv(self, agent_qs, states, actions, max_q_i):
+        states = states.reshape(-1, self.state_dim)
+        actions = actions.reshape(-1, self.action_dim)
+        agent_qs = agent_qs.view(-1, self.n_agents)
+        max_q_i = max_q_i.view(-1, self.n_agents)
+
+        adv_q = (agent_qs - max_q_i).view(-1, self.n_agents).detach()
+
+        adv_w_final = self.si_weight(states, actions)
+        adv_w_final = adv_w_final.view(-1, self.n_agents)
+
+        if self.args.subtract_one_from_advantage_weights:
+            adv_tot = th.sum(adv_q * (adv_w_final - 1.), dim=1)
+        else:
+            adv_tot = th.sum(adv_q * adv_w_final, dim=1)
+        return adv_tot
+
+    def calc(self, agent_qs, states, actions=None, max_q_i=None, is_v=False):
+        if is_v:
+            v_tot = self.calc_v(agent_qs)
+            return v_tot
+        else:
+            adv_tot = self.calc_adv(agent_qs, states, actions, max_q_i)
+            return adv_tot
+
+    def forward(self, agent_qs, states, actions=None, max_q_i=None, is_v=False):
+        bs = agent_qs.size(0)
+
+        w_final, v, attend_mag_regs, head_entropies = self.attention_weight(agent_qs, states, actions)
+        w_final = w_final.view(-1, self.n_agents) + 1e-10
+        v = v.view(-1, 1).repeat(1, self.n_agents)
+        v /= self.n_agents
+
+        agent_qs = agent_qs.view(-1, self.n_agents)
+        agent_qs = w_final * agent_qs + v
+        if not is_v:
+            max_q_i = max_q_i.view(-1, self.n_agents)
+            max_q_i = w_final * max_q_i + v
+
+        y = self.calc(agent_qs, states, actions=actions, max_q_i=max_q_i, is_v=is_v)
+        v_tot = y.view(bs, -1, 1)
+
+        return v_tot, attend_mag_regs, head_entropies
