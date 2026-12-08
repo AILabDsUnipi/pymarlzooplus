@@ -14,6 +14,7 @@ mask_before_softmax: True
 runner: "parallel"
 
 buffer_size: 16
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
 batch_size_run: 16
 batch_size: 16
 

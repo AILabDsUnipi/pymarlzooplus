@@ -162,36 +162,6 @@ You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
 - In case of running experiment **as a package**, you can specify the algorithm arguments in the dictionary ```"algo_args"```.
 
-## Prioritized experience replay
-
-PER is optional and disabled by default. Enable `prioritized_buffer: True` for the
-off-policy algorithms QMIX, VDN, IQL, UPDeT, QPLEX, CDS, EMC, MASER, MAVEN, MADDPG,
-and ICES (including available non-shared variants). The registered QTRAN learner
-also supports it. On-policy algorithms such as COMA, A2C/PPO, HAPPO, MAT-DEC, EOI,
-CommFormer, and MAGIC reject PER at startup.
-
-The shared settings are:
-
-```yaml
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6
-prioritized_buffer_beta: 0.4
-prioritized_buffer_beta_finish: 1.0
-```
-
-The buffer prioritizes whole episodes. Alpha controls how strongly priorities
-affect sampling; beta controls importance-sampling correction and increases
-linearly to `prioritized_buffer_beta_finish` over `t_max` environment steps.
-Positive-alpha sampling uses replacement, so an episode can appear more than
-once in a batch. With alpha zero, sampling is uniform without replacement.
-
-Learners return one unweighted priority per episode, excluding padding. Most use
-mean absolute TD error; ICES retains its sum of absolute TD errors divided by the
-square root of the number of valid steps. A positive priority floor keeps
-zero-error episodes eligible for replay. EMC updates priorities with or without
-episodic memory. ICES world-model training samples from replay without changing
-priorities; policy training supplies the priority updates.
-
 ## LBF
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/lbf.gif" alt="lbf gif" align="center" width="40%"/>
