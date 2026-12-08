@@ -84,18 +84,13 @@ class matController(basicController):
 
         return values, actions, action_log_probs
 
-    def get_values(self, obs, available_actions=None):
-        """Return critic estimates flattened to [batch * agents, 1] for the supplied observations."""
+    def get_values(self, ep_batch, t=None):
+        """Evaluate the centralized critic from an episode batch, optionally at one timestep.
 
-        obs = obs.reshape(-1, self.n_agents, self.input_shape)
-        if available_actions is not None:
-            available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)
-
-        values = self.agent.get_values(obs, available_actions)
-
-        values = values.view(-1, 1)
-
-        return values
+        The critic needs batch state and action fields, not just local observations.
+        Return values flattened to [batch * selected timesteps * agents, 1].
+        """
+        return self.agent.get_values(ep_batch, t).reshape(-1, 1)
 
     def evaluate_actions(self, ep_batch, t):
         """Evaluate the stored actions under the current policy for a learner update.

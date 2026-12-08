@@ -233,7 +233,7 @@ class mavenLearner:
     def load_models(self, path):
         """Restore the learner's saved model and optimizer states from the checkpoint directory."""
         self.mac.load_models(path)
-        self.target_mac.load_state_dict(
+        self.target_mac.agent.load_state_dict(
             th.load("{}/target_agent.th".format(path), map_location=lambda storage, loc: storage)
         )
         if self.mixer is not None:

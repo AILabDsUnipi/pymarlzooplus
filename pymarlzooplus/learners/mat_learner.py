@@ -3,11 +3,11 @@
 import numpy as np
 import torch as th
 import torch.nn as nn
-import math
+from pathlib import Path
 
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 
 
 class matLearner:
@@ -36,9 +36,9 @@ class matLearner:
         self.lr = float(args.lr)
         self.optim_eps = float(args.optim_eps)
         self.weight_decay = float(args.weight_decay)
-        self.actor_critic_params = list(
-            self.mac.parameters()
-        )  # It contains both actor and critic parameters
+        # CommFormer reserves graph scores for its separate edge optimizer.
+        model_parameters = getattr(self.mac.agent, "model_parameters", self.mac.parameters)
+        self.actor_critic_params = list(model_parameters())
         self.optimizer = th.optim.Adam(
             params=self.actor_critic_params,
             lr=self.lr,
@@ -158,7 +158,7 @@ class matLearner:
         if self.use_max_grad_norm:
             grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
         else:
-            grad_norm = self.get_gard_norm(self.actor_critic_params)
+            grad_norm = self.get_grad_norm(self.actor_critic_params)
 
         self.optimizer.step()
 
@@ -177,6 +177,9 @@ class matLearner:
         episode_num drives episode-based target synchronization where used.
         """
 
+        if not transition_mask(batch).any():
+            return
+
         # Calculate GAE returns
         returns = self.compute_returns(batch)
 
@@ -189,20 +192,11 @@ class matLearner:
         # Prepare the networks for training
         self.prep_training()
 
+        prepared_data = self.prepare_data(batch, returns, advantages)
         for _ in range(self.epochs):
-            batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
-            mini_batch_size = batch_size // self.num_mini_batch
-            rand = th.randperm(batch_size).numpy()
-
-            sampler = [
-                rand[i * mini_batch_size : (i + 1) * mini_batch_size]
-                for i in range(self.num_mini_batch)
-            ]
-            prepared_data = self.prepare_data(batch, returns, advantages)
-
-            for indices in sampler:
+            for indices in self.minibatch_indices(len(prepared_data["obs"])):
                 mini_batch = self.create_mini_batch(
-                    prepared_data, indices, mini_batch_size, 1, batch["device"]
+                    prepared_data, indices, len(indices), 1, batch["device"]
                 )
                 train_stats = self.ppo_update(mini_batch, train_stats)
 
@@ -210,6 +204,7 @@ class matLearner:
             ts_logged = len(train_stats["value_loss"])
             for key in train_stats.keys():
                 self.logger.log_stat(key, sum(train_stats[key]) / ts_logged, t_env)
+            self.log_stats_t = t_env
 
         # Prepare the networks for rollouts
         self.prep_rollout()
@@ -223,20 +218,16 @@ class matLearner:
         self.mac.agent.eval()
 
     @staticmethod
-    def get_gard_norm(it):
+    def get_grad_norm(it):
         """Compute the Euclidean norm of available parameter gradients."""
-        sum_grad = 0
-        for x in it:
-            if x.grad is None:
-                continue
-            sum_grad += x.grad.norm() ** 2
-        return math.sqrt(sum_grad)
+        norms = [parameter.grad.detach().norm() for parameter in it if parameter.grad is not None]
+        return th.stack(norms).norm() if norms else th.tensor(0.0)
 
     @staticmethod
     def huber_loss(e, d):
         """Return elementwise Huber loss using the configured quadratic-to-linear threshold."""
         a = (abs(e) <= d).float()
-        b = (e > d).float()
+        b = (abs(e) > d).float()
         return a * e**2 / 2 + b * d * (abs(e) - d / 2)
 
     @staticmethod
@@ -252,7 +243,8 @@ class matLearner:
         gae = 0
 
         rewards = batch["reward"][:, :-1, :, None].repeat(1, 1, self.num_agents, 1)
-        mask = batch["filled"][:, :-1, :, None].float().repeat(1, 1, self.num_agents, 1)
+        mask = transition_mask(batch).unsqueeze(-1)
+        continuation = 1 - batch["terminated"][:, :-1].float().unsqueeze(-1)
         values = batch["values"]
 
         for step in reversed(range(rewards.shape[1])):
@@ -263,9 +255,15 @@ class matLearner:
                 next_value = values[:, step + 1]
                 current_value = values[:, step]
 
-            delta = rewards[:, step] + self.gamma * next_value * mask[:, step] - current_value
-            gae = delta + self.gamma * self.gae_lambda * mask[:, step] * gae
-            returns[:, step] = gae + current_value
+            # True terminals do not bootstrap. Time-limit truncations do, but neither
+            # padding nor the bootstrap-only observation contributes another TD residual.
+            delta = (
+                rewards[:, step] + self.gamma * next_value * continuation[:, step] - current_value
+            )
+            gae = (delta + self.gamma * self.gae_lambda * continuation[:, step] * gae) * mask[
+                :, step
+            ]
+            returns[:, step] = (gae + current_value) * mask[:, step]
 
         return returns
 
@@ -273,11 +271,7 @@ class matLearner:
         """Compute return-minus-value advantages and normalize them using valid transition
         statistics.
         """
-        terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        mask = transition_mask(batch)
         mask = mask[..., None].repeat(1, 1, self.num_agents, 1)
         values = batch["values"]
 
@@ -322,8 +316,7 @@ class matLearner:
         terminated = terminated.transpose(1, 0).reshape(-1, 1, *terminated.shape[2:])
         filled = batch["filled"][:, :max_ts].float()
         filled = filled.transpose(1, 0).reshape(-1, 1, *filled.shape[2:])
-        mask = batch["filled"][:, :max_ts].float()
-        mask[:, 1:] = mask[:, 1:] * (1 - batch["terminated"][:, :max_ts].float()[:, :-1])
+        mask = transition_mask(batch)
         mask = mask.transpose(1, 0).reshape(-1, 1, *mask.shape[2:])
         log_probs = batch["log_probs"][:, :max_ts]
         log_probs = log_probs.transpose(1, 0).reshape(-1, 1, *log_probs.shape[2:])
@@ -347,7 +340,18 @@ class matLearner:
             "returns": returns,
             "advantages": advantages,
         }
-        return prepared_data
+        # Sampling only valid transitions also prevents padded returns from changing
+        # value-normalization statistics or contributing an entropy bonus.
+        valid = mask.reshape(-1).bool()
+        return {key: value[valid] for key, value in prepared_data.items()}
+
+    def minibatch_indices(self, batch_size):
+        """Partition a shuffled valid batch without dropping leftovers or creating empty batches."""
+        if self.num_mini_batch < 1:
+            raise ValueError("ppo_num_minibatches must be positive")
+        if batch_size == 0:
+            return []
+        return np.array_split(th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size))
 
     @staticmethod
     def create_mini_batch(prepared_data, indices, mini_batch_size, max_seq_length, device):
@@ -378,3 +382,22 @@ class matLearner:
     def cuda(self):
         """Move this learner's networks and associated training components to CUDA."""
         self.mac.agent.cuda()
+
+    def save_models(self, path):
+        """Save the attached actor/critic, optimizer, and optional value-normalization state."""
+        self.mac.save_models(path)
+        th.save(self.optimizer.state_dict(), str(Path(path) / "opt.th"))
+        if self.value_normalizer is not None:
+            th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
+
+    def load_models(self, path):
+        """Restore actor/critic and optimizer state, including available normalization moments."""
+        self.mac.load_models(path)
+        self.optimizer.load_state_dict(
+            th.load(str(Path(path) / "opt.th"), map_location=self.device)
+        )
+        normalizer_path = Path(path) / "value_normalizer.th"
+        if self.value_normalizer is not None and normalizer_path.exists():
+            self.value_normalizer.load_state_dict(
+                th.load(str(normalizer_path), map_location=self.device)
+            )

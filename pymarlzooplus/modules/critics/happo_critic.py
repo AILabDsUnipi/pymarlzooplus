@@ -158,7 +158,10 @@ class happoCritic(nn.Module):
                 masks = masks.squeeze(2)
 
                 assert len(x.shape) == 4 and x.shape[1] == x.shape[2] == 1, f"x: {x}"
-                x = x.squeeze(1).squeeze(1)
+
+            # Training chunks also carry singleton time/agent axes. Flatten those axes
+            # before either GRU path, including a one-step chunk with explicit masks.
+            x = x.reshape(-1, x.size(-1))
 
             if x.size(0) == hidden_states.size(0):  # Used in inference
                 x, h = self.rnn(
@@ -168,8 +171,6 @@ class happoCritic(nn.Module):
                 x = x.squeeze(0)
                 h = h.transpose(0, 1)
             else:  # Used in training
-                x = x.squeeze(1).squeeze(1)
-
                 # x is a (T, N, -1) tensor that has been flattened to (T * N, -1)
                 N = hidden_states.size(0)
                 T = int(x.size(0) / N)
@@ -217,7 +218,7 @@ class happoCritic(nn.Module):
 
             x = self.after_rnn_norm(x)
 
-        values = self.v_out(x.squeeze())
+        values = self.v_out(x.reshape(-1, x.size(-1)))
 
         if self.use_rnn_critic is True:
             return [values, h]

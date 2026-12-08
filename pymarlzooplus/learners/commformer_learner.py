@@ -2,8 +2,9 @@
 
 import torch as th
 import torch.nn as nn
+from pathlib import Path
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.learners.mat_learner import matLearner
 
 
@@ -20,7 +21,7 @@ class commformerLearner(matLearner):
         super().__init__(mac, scheme, logger, args)
 
         self.edge_lr = float(getattr(args, "edge_lr", 1e-4))
-        self.edge_params = self.edge_params = list(self.critic.edge_parameters())
+        self.edge_params = list(self.critic.edge_parameters())
         self.edge_optimizer = th.optim.Adam(self.edge_params, lr=self.edge_lr)
 
         # Hyperparameters
@@ -62,35 +63,25 @@ class commformerLearner(matLearner):
 
         loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
 
-        if self.use_bilevel:
-            if (index + 1) % 5 == 0 and (
-                (self.post_stable and steps <= int(self.post_ratio * total_step))
-                or not self.post_stable
-            ):
-                self.edge_optimizer.zero_grad()
-            else:
-                self.optimizer.zero_grad()
-        else:
-            self.optimizer.zero_grad()
-            if (index + 1) % 5 == 0:
-                self.edge_optimizer.zero_grad()
+        update_edges = (
+            self.use_bilevel
+            and (index + 1) % 5 == 0
+            and (not self.post_stable or steps <= int(self.post_ratio * total_step))
+        )
+        # Backpropagation reaches both groups. Clear both so an inactive group's
+        # old gradients cannot affect later gradient clipping or optimization.
+        self.optimizer.zero_grad()
+        self.edge_optimizer.zero_grad()
         loss.backward()
 
+        active_params = self.edge_params if update_edges else self.actor_critic_params
         if self.use_max_grad_norm:
-            grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
+            grad_norm = nn.utils.clip_grad_norm_(active_params, self.grad_norm_clip)
         else:
-            grad_norm = self.get_grad_norm(self.actor_critic_params)
+            grad_norm = self.get_grad_norm(active_params)
 
-        if self.use_bilevel:
-            if (index + 1) % 5 == 0 and (
-                (self.post_stable and steps <= int(self.post_ratio * total_step))
-                or not self.post_stable
-            ):
-                self.edge_optimizer.step()
-            else:
-                self.optimizer.step()
-        else:
-            self.optimizer.step()
+        optimizer = self.edge_optimizer if update_edges else self.optimizer
+        optimizer.step()
 
         train_stats["value_loss"].append(value_loss.item())
         train_stats["grad_norm"].append(grad_norm.item())
@@ -107,6 +98,8 @@ class commformerLearner(matLearner):
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
         """
+        if not transition_mask(batch).any():
+            return
         returns = self.compute_returns(batch)
         advantages = self.compute_advantages(batch, returns)
 
@@ -114,18 +107,11 @@ class commformerLearner(matLearner):
         self.prep_training()
 
         step_idx = 0
+        prepared_data = self.prepare_data(batch, returns, advantages)
         for _ in range(self.epochs):
-            batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
-            mini_batch_size = batch_size // self.num_mini_batch
-            rand = th.randperm(batch_size).numpy()
-            sampler = [
-                rand[i * mini_batch_size : (i + 1) * mini_batch_size]
-                for i in range(self.num_mini_batch)
-            ]
-            prepared_data = self.prepare_data(batch, returns, advantages)
-            for indices in sampler:
+            for indices in self.minibatch_indices(len(prepared_data["obs"])):
                 mini_batch = self.create_mini_batch(
-                    prepared_data, indices, mini_batch_size, 1, batch["device"]
+                    prepared_data, indices, len(indices), 1, batch["device"]
                 )
                 train_stats = self.ppo_update(
                     mini_batch, train_stats, steps=t_env, index=step_idx, total_step=self.args.t_max
@@ -136,5 +122,18 @@ class commformerLearner(matLearner):
             ts_logged = len(train_stats["value_loss"])
             for key in train_stats.keys():
                 self.logger.log_stat(key, sum(train_stats[key]) / ts_logged, t_env)
+            self.log_stats_t = t_env
 
         self.prep_rollout()
+
+    def save_models(self, path):
+        """Save the shared policy/value checkpoint and communication-edge optimizer moments."""
+        super().save_models(path)
+        th.save(self.edge_optimizer.state_dict(), str(Path(path) / "edge_opt.th"))
+
+    def load_models(self, path):
+        """Restore the policy/value checkpoint and the separately optimized communication graph."""
+        super().load_models(path)
+        self.edge_optimizer.load_state_dict(
+            th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
+        )

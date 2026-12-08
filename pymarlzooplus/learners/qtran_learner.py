@@ -286,6 +286,7 @@ class qtranLearner:
             self.mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
+            self.target_mixer.load_state_dict(self.mixer.state_dict())
         self.optimiser.load_state_dict(
             th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
         )

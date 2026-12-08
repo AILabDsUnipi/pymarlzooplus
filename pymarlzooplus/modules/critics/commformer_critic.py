@@ -46,7 +46,7 @@ class commformerCritic(nn.Module):
         """Return the learned edges tensor as the communication-graph optimizer parameter list."""
         return [self.edges]
 
-    def forward(self, batch, t=None, steps=None, total_step=None):
+    def forward(self, batch, t=None, steps=None, total_step=None, deterministic=False):
         """Return (values, observation representations, relations, relation embeddings).
 
         Training progress controls graph warmup and stabilization; the actor consumes the same
@@ -55,7 +55,7 @@ class commformerCritic(nn.Module):
         inputs, bs, max_t = self._build_inputs(batch, t)
         inputs = inputs.reshape(-1, self.n_agents, self.input_shape)
 
-        relations = self.edge_return(steps=steps, total_step=total_step)
+        relations = self.edge_return(exact=deterministic, steps=steps, total_step=total_step)
         relations = relations.unsqueeze(0)
         relations_embed = self.edges_embed(relations.long()).repeat(inputs.size(0), 1, 1, 1)
 

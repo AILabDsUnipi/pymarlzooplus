@@ -2,7 +2,7 @@
 """Discrete MADDPG actor and centralized critic updates using target networks."""
 
 import copy
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
 
 import torch as th
@@ -70,12 +70,11 @@ class maddpgLearner:
         terminated = batch["terminated"][:, :-1].float()
         rewards = rewards.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
         terminated = terminated.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
-        mask = 1 - terminated
-        if self.args.prioritized_buffer:
-            # Include terminal transitions, excluding padding and post-terminal steps.
-            valid = batch["filled"][:, :-1].float().clone()
-            valid[:, 1:] *= 1 - batch["terminated"][:, :-2].float()
-            mask = valid.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
+        # Terminal transitions still supervise the critic; only bootstrapping stops there.
+        # Both replay modes exclude padding and the final bootstrap-only observation.
+        valid = transition_mask(batch)
+        mask = valid.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
+        mask_elems = mask.sum().clamp_min(1)
         batch_size = batch.batch_size
 
         if self.args.standardise_rewards:
@@ -128,7 +127,10 @@ class maddpgLearner:
         # from this regression loss. Target synchronization happens separately.
         td_error = q_taken.view(-1, 1) - targets.detach()
         masked_td_error = td_error * mask.reshape(-1, 1)
-        loss = weight_episodes((masked_td_error**2).reshape(batch_size, -1, 1), per_weights).mean()
+        loss = (
+            weight_episodes((masked_td_error**2).reshape(batch_size, -1, 1), per_weights).sum()
+            / mask_elems
+        )
 
         self.critic_optimiser.zero_grad()
         loss.backward()
@@ -163,7 +165,7 @@ class maddpgLearner:
 
         pis = th.cat(pis, dim=1)
         pis[pis == -1e10] = 0
-        pis = pis.reshape(-1, 1)
+        logit_penalty = (pis**2 * mask).reshape(batch_size, -1, 1)
         if self.is_image is False:  # Vector observation
             q = self.critic(inputs[:, :-1], new_actions)
         else:  # Image observation
@@ -172,10 +174,13 @@ class maddpgLearner:
         mask = mask.reshape(-1, 1)
 
         # Compute the actor loss
-        pg_loss = -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).mean()
+        pg_loss = (
+            -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).sum() / mask_elems
+        )
         pg_loss += (
             self.args.actor_logit_l2_coef
-            * weight_episodes((pis**2).reshape(batch_size, -1, 1), per_weights).mean()
+            * weight_episodes(logit_penalty, per_weights).sum()
+            / (mask_elems * self.n_actions)
         )
 
         # Optimise agents
@@ -198,12 +203,14 @@ class maddpgLearner:
             self.logger.log_stat("critic_loss", loss.item(), t_env)
             self.logger.log_stat("critic_grad_norm", critic_grad_norm.item(), t_env)
             self.logger.log_stat("agent_grad_norm", agent_grad_norm.item(), t_env)
-            mask_elems = mask.sum().item()
+            mask_elems = mask_elems.item()
             self.logger.log_stat(
                 "td_error_abs", masked_td_error.abs().sum().item() / mask_elems, t_env
             )
-            self.logger.log_stat("q_taken_mean", q_taken.sum().item() / mask_elems, t_env)
-            self.logger.log_stat("target_mean", targets.sum().item() / mask_elems, t_env)
+            self.logger.log_stat(
+                "q_taken_mean", (q_taken.reshape(-1, 1) * mask).sum().item() / mask_elems, t_env
+            )
+            self.logger.log_stat("target_mean", (targets * mask).sum().item() / mask_elems, t_env)
             self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
             self.log_stats_t = t_env
 
@@ -307,6 +314,13 @@ class maddpgLearner:
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)
+        self.critic.load_state_dict(
+            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
+        )
+        self.target_critic.load_state_dict(self.critic.state_dict())
+        self.critic_optimiser.load_state_dict(
+            th.load("{}/critic_opt.th".format(path), map_location=lambda storage, loc: storage)
+        )
         self.agent_optimiser.load_state_dict(
             th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
         )

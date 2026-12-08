@@ -6,7 +6,7 @@ import numpy as np
 import torch as th
 from torch.optim import Adam
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.components.data_processing.normalization import PopArt
 
@@ -219,8 +219,8 @@ class happoAgentLearner:
     def compute_returns(self, batch):
         """Compute GAE returns from stored rewards and denormalized behavior values.
 
-        This implementation uses the filled mask in the return recursion and reserves the final
-        stored value for bootstrapping.
+        True terminals stop bootstrapping. Time-limit truncations retain their final value,
+        while bootstrap-only observations and padding contribute no additional TD residual.
         """
 
         bs = batch.batch_size
@@ -229,10 +229,8 @@ class happoAgentLearner:
         gae = 0
 
         rewards = batch["reward"][:, :-1]
-        # We use only the 'filled' and not the 'terminated' since the first will still
-        # be True at the last step (and then will be False), while the 'terminated' will
-        # be False at the last step onwards.
-        mask = batch["filled"][:, :-1].float()
+        mask = transition_mask(batch)
+        continuation = 1 - batch["terminated"][:, :-1].float()
         values = batch["values"][:, :, self.agent_id]
 
         for step in reversed(range(rewards.shape[1])):
@@ -240,11 +238,15 @@ class happoAgentLearner:
                 rewards[:, step]
                 + self.gamma
                 * self.value_normalizer.denormalize(values[:, step + 1])
-                * mask[:, step]
+                * continuation[:, step]
                 - self.value_normalizer.denormalize(values[:, step])
             )
-            gae = delta + self.gamma * self.gae_lambda * mask[:, step] * gae
-            returns[:, step] = gae + self.value_normalizer.denormalize(values[:, step])
+            gae = (delta + self.gamma * self.gae_lambda * continuation[:, step] * gae) * mask[
+                :, step
+            ]
+            returns[:, step] = (gae + self.value_normalizer.denormalize(values[:, step])) * mask[
+                :, step
+            ]
 
         return returns
 
@@ -252,11 +254,7 @@ class happoAgentLearner:
         """Subtract denormalized behavior values from returns and normalize advantages over valid
         transitions.
         """
-        terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        mask = transition_mask(batch)
         values = batch["values"]
         advantages = returns - self.value_normalizer.denormalize(values[:, :-1, self.agent_id])
         advantages_copy = advantages.clone().detach().cpu().numpy()
@@ -279,9 +277,7 @@ class happoAgentLearner:
             agent_id = self.agent_id
 
             # Get the mask
-            terminated = batch["terminated"][:, :-1].float()
-            mask = batch["filled"][:, :-1].float()
-            mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+            mask = transition_mask(batch)
 
             hidden_states = None
             if self.mac.agent.use_rnn is True:
@@ -338,6 +334,9 @@ class happoAgentLearner:
         factor.
         """
 
+        if not transition_mask(batch).any():
+            return
+
         # Calculate GAE returns
         returns = self.compute_returns(batch)
 
@@ -349,23 +348,9 @@ class happoAgentLearner:
         critic_train_stats = None
 
         for _ in range(self.args.ppo_epochs):
-            batch_size = batch["batch_size"] * (batch["max_seq_length"] - 1)
-            data_chunks = batch_size // self.data_chunk_length
-            if self.mac.agent.use_rnn is True:
-                mini_batch_size = data_chunks // self.num_mini_batch
-                rand = th.randperm(data_chunks).numpy()
-            else:
-                mini_batch_size = batch_size // self.num_mini_batch
-                rand = th.randperm(batch_size).numpy()
-
-            sampler = [
-                rand[i * mini_batch_size : (i + 1) * mini_batch_size]
-                for i in range(self.num_mini_batch)
-            ]
-
-            for indices in sampler:
+            for indices in self.minibatch_indices(batch):
                 mini_batch = self.create_mini_batch(
-                    batch, returns, advantages, factor, indices, mini_batch_size
+                    batch, returns, advantages, factor, indices, len(indices)
                 )
 
                 # Train Actor
@@ -383,6 +368,7 @@ class happoAgentLearner:
             ts_logged = len(actor_train_stats["pg_loss"])
             for key in actor_train_stats.keys():
                 self.logger.log_stat(key, sum(actor_train_stats[key]) / ts_logged, t_env)
+            self.log_stats_t = t_env
 
     def train_actor(self, batch, running_log):
         """Apply the clipped, factor-corrected policy objective and entropy regularization to one
@@ -416,7 +402,7 @@ class happoAgentLearner:
             -(th.sum(factor.detach() * th.min(surr1, surr2), dim=-1, keepdim=True) * mask).sum()
             / mask.sum()
         )
-        entropy = entropy.mean()
+        entropy = (entropy * mask).sum() / mask.sum()
         pg_loss -= self.args.entropy_coef * entropy
 
         # Optimise Actor
@@ -460,8 +446,12 @@ class happoAgentLearner:
         value_pred_clipped = old_values + (values - old_values).clamp(
             -self.args.ppo_clip_epsilon, self.args.ppo_clip_epsilon
         )
-        error_clipped = self.value_normalizer(returns) - value_pred_clipped
-        error_original = self.value_normalizer(returns) - values
+        # Update moments once from real transitions; padded recurrent tail slots
+        # must neither change the target scale nor contribute a value loss.
+        self.value_normalizer(returns[mask.bool()].reshape(-1, 1))
+        normalized_returns = self.value_normalizer(returns, train=False)
+        error_clipped = normalized_returns - value_pred_clipped
+        error_original = normalized_returns - values
 
         # Compute loss
         if self.use_huber_loss is True:
@@ -475,7 +465,7 @@ class happoAgentLearner:
         value_loss = th.max(value_loss_original, value_loss_clipped)
 
         # Take mean over batch
-        value_loss = value_loss.mean() * self.value_loss_coef
+        value_loss = (value_loss * mask).sum() / mask.sum() * self.value_loss_coef
 
         # Optimise Critic
         self.critic_optimiser.zero_grad()
@@ -485,155 +475,102 @@ class happoAgentLearner:
 
         running_log["critic_loss"].append(value_loss.item())
         running_log["critic_grad_norm"].append(grad_norm.item())
-        running_log["q_taken_mean"].append(values.mean().item())
-        running_log["returns_mean"].append(returns.mean().item())
+        running_log["q_taken_mean"].append(((values * mask).sum() / mask.sum()).item())
+        running_log["returns_mean"].append(((returns * mask).sum() / mask.sum()).item())
+        running_log["td_error_abs"].append(
+            ((error_original.abs() * mask).sum() / mask.sum()).item()
+        )
 
         return running_log
 
     def huber_loss(self, e):
         """Return elementwise Huber loss using the configured quadratic-to-linear threshold."""
         a = (abs(e) <= self.huber_delta).float()
-        b = (e > self.huber_delta).float()
+        b = (abs(e) > self.huber_delta).float()
         return a * e**2 / 2 + b * self.huber_delta * (abs(e) - self.huber_delta / 2)
 
     def mse_loss(self, e):
         """Return half the elementwise squared error."""
         return e**2 / 2
 
-    def create_mini_batch(self, batch, returns, advantages, factor, indices, mini_batch_size):
-        """Select this agent's transitions or recurrent chunks and align all training fields.
-
-        Recurrent chunks retain actor and critic states at their starting indices. Other fields
-        are flattened in time-major order and include the behavior log probabilities, values,
-        return targets, advantages, and sequential correction factor.
-        """
-
-        max_ts = batch["max_seq_length"] - 1
-
-        obs = batch["obs"][:, :max_ts, self.agent_id].unsqueeze(2)
-        obs = obs.transpose(1, 0).reshape(-1, 1, *obs.shape[2:])
-        state = batch["state"][:, :max_ts]
-        state = state.transpose(1, 0).reshape(-1, 1, *state.shape[2:])
-        actions = batch["actions"][:, :max_ts, self.agent_id].unsqueeze(2)
-        actions = actions.transpose(1, 0).reshape(-1, 1, *actions.shape[2:])
-        actions_onehot = batch["actions_onehot"][:, :max_ts, self.agent_id].unsqueeze(2)
-        actions_onehot = actions_onehot.transpose(1, 0).reshape(-1, 1, *actions_onehot.shape[2:])
-        avail_actions = batch["avail_actions"][:, :max_ts, self.agent_id].unsqueeze(2)
-        avail_actions = avail_actions.transpose(1, 0).reshape(-1, 1, *avail_actions.shape[2:])
-        reward = batch["reward"][:, :max_ts]
-        reward = reward.transpose(1, 0).reshape(-1, 1, *reward.shape[2:])
-        terminated = batch["terminated"][:, :max_ts].float()
-        terminated = terminated.transpose(1, 0).reshape(-1, 1, *terminated.shape[2:])
-        filled = batch["filled"][:, :max_ts].float()
-        filled = filled.transpose(1, 0).reshape(-1, 1, *filled.shape[2:])
-        mask = batch["filled"][:, :max_ts].float()
-        mask[:, 1:] = mask[:, 1:] * (1 - batch["terminated"][:, :max_ts].float()[:, :-1])
-        mask = mask.transpose(1, 0).reshape(-1, 1, *mask.shape[2:])
-        log_probs = batch["log_probs"][:, :max_ts, self.agent_id].unsqueeze(2)
-        log_probs = log_probs.transpose(1, 0).reshape(-1, 1, *log_probs.shape[2:])
-        values = batch["values"][:, :max_ts, self.agent_id].unsqueeze(2)
-        values = values.transpose(1, 0).reshape(-1, 1, *values.shape[2:])
-        returns = returns.transpose(1, 0).reshape(-1, 1, *returns.shape[2:])
-        advantages = advantages.transpose(1, 0).reshape(-1, 1, *advantages.shape[2:])
-        factor = factor.transpose(1, 0).reshape(-1, 1, *factor.shape[2:])
-
-        mini_batch = {
-            "obs": [],
-            "state": [],
-            "actions": [],
-            "actions_onehot": [],
-            "avail_actions": [],
-            "reward": [],
-            "terminated": [],
-            "filled": [],
-            "mask": [],
-            "log_probs": [],
-            "values": [],
-            "returns": [],
-            "advantages": [],
-            "factor": [],
-            "max_seq_length": 1,
-        }
-        if self.mac.agent.use_rnn is True:
-            mini_batch["batch_size"] = mini_batch_size * self.data_chunk_length
-            hidden_states = batch["hidden_states"][:, :, self.agent_id].unsqueeze(2)
-            hidden_states = hidden_states.transpose(1, 0).reshape(-1, 1, *hidden_states.shape[2:])
-            hidden_states_critic = batch["hidden_states_critic"][:, :, self.agent_id].unsqueeze(2)
-            hidden_states_critic = hidden_states_critic.transpose(1, 0).reshape(
-                -1, 1, *hidden_states_critic.shape[2:]
-            )
-            mini_batch.update({"hidden_states": [], "hidden_states_critic": []})
-            for index in indices:
-                ind = index * self.data_chunk_length
-                mini_batch["obs"].append(obs[ind : ind + self.data_chunk_length])
-                mini_batch["state"].append(state[ind : ind + self.data_chunk_length])
-                mini_batch["actions"].append(actions[ind : ind + self.data_chunk_length])
-                mini_batch["actions_onehot"].append(
-                    actions_onehot[ind : ind + self.data_chunk_length]
-                )
-                mini_batch["avail_actions"].append(
-                    avail_actions[ind : ind + self.data_chunk_length]
-                )
-                mini_batch["reward"].append(reward[ind : ind + self.data_chunk_length])
-                mini_batch["terminated"].append(terminated[ind : ind + self.data_chunk_length])
-                mini_batch["filled"].append(filled[ind : ind + self.data_chunk_length])
-                mini_batch["mask"].append(mask[ind : ind + self.data_chunk_length])
-                mini_batch["log_probs"].append(log_probs[ind : ind + self.data_chunk_length])
-                mini_batch["values"].append(values[ind : ind + self.data_chunk_length])
-                mini_batch["returns"].append(returns[ind : ind + self.data_chunk_length])
-                mini_batch["advantages"].append(advantages[ind : ind + self.data_chunk_length])
-                mini_batch["factor"].append(factor[ind : ind + self.data_chunk_length])
-                mini_batch["hidden_states"].append(hidden_states[ind])
-                mini_batch["hidden_states_critic"].append(hidden_states_critic[ind])
-
-            def _flatten(x):
-                """Flatten stacked chunks in time-major order while preserving trailing field
-                dimensions.
-                """
-                return x.transpose(0, 1).reshape(
-                    self.data_chunk_length * mini_batch_size, *x.shape[2:]
-                )
-
-            mini_batch["obs"] = _flatten(th.stack(mini_batch["obs"]))
-            mini_batch["state"] = _flatten(th.stack(mini_batch["state"]))
-            mini_batch["actions"] = _flatten(th.stack(mini_batch["actions"]))
-            mini_batch["actions_onehot"] = _flatten(th.stack(mini_batch["actions_onehot"]))
-            mini_batch["avail_actions"] = _flatten(th.stack(mini_batch["avail_actions"]))
-            mini_batch["reward"] = _flatten(th.stack(mini_batch["reward"]))
-            mini_batch["terminated"] = _flatten(th.stack(mini_batch["terminated"]))
-            mini_batch["filled"] = _flatten(th.stack(mini_batch["filled"]))
-            mini_batch["mask"] = _flatten(th.stack(mini_batch["mask"]))
-            mini_batch["log_probs"] = _flatten(th.stack(mini_batch["log_probs"]))
-            mini_batch["values"] = _flatten(th.stack(mini_batch["values"]))
-            mini_batch["returns"] = _flatten(th.stack(mini_batch["returns"]))
-            mini_batch["advantages"] = _flatten(th.stack(mini_batch["advantages"]))
-            mini_batch["factor"] = _flatten(th.stack(mini_batch["factor"]))
-            mini_batch["hidden_states"] = th.stack(mini_batch["hidden_states"])
-            mini_batch["hidden_states"] = mini_batch["hidden_states"].reshape(
-                mini_batch_size, *mini_batch["hidden_states"].shape[2:]
-            )
-            mini_batch["hidden_states_critic"] = th.stack(mini_batch["hidden_states_critic"])
-            mini_batch["hidden_states_critic"] = mini_batch["hidden_states_critic"].reshape(
-                mini_batch_size, *mini_batch["hidden_states_critic"].shape[2:]
-            )
-
+    def minibatch_indices(self, batch):
+        """Shuffle valid transitions or within-episode chunks without dropping short tails."""
+        if self.num_mini_batch < 1 or self.data_chunk_length < 1:
+            raise ValueError("Minibatch count and recurrent chunk length must be positive")
+        mask = transition_mask(batch).squeeze(-1)
+        if self.mac.agent.use_rnn:
+            chunks_per_episode = (
+                mask.shape[1] + self.data_chunk_length - 1
+            ) // self.data_chunk_length
+            valid = [
+                episode * chunks_per_episode + chunk
+                for episode in range(mask.shape[0])
+                for chunk in range(chunks_per_episode)
+                if mask[
+                    episode, chunk * self.data_chunk_length : (chunk + 1) * self.data_chunk_length
+                ].any()
+            ]
         else:
-            mini_batch["batch_size"] = mini_batch_size
-            mini_batch["obs"] = obs[indices]
-            mini_batch["state"] = state[indices]
-            mini_batch["actions"] = actions[indices]
-            mini_batch["actions_onehot"] = actions_onehot[indices]
-            mini_batch["avail_actions"] = avail_actions[indices]
-            mini_batch["reward"] = reward[indices]
-            mini_batch["terminated"] = terminated[indices]
-            mini_batch["filled"] = filled[indices]
-            mini_batch["mask"] = mask[indices]
-            mini_batch["log_probs"] = log_probs[indices]
-            mini_batch["values"] = values[indices]
-            mini_batch["returns"] = returns[indices]
-            mini_batch["advantages"] = advantages[indices]
-            mini_batch["factor"] = factor[indices]
+            valid = mask.reshape(-1).nonzero(as_tuple=True)[0].cpu().numpy()
+        if len(valid) == 0:
+            return []
+        shuffled = np.asarray(valid)[th.randperm(len(valid)).numpy()]
+        return np.array_split(shuffled, min(self.num_mini_batch, len(valid)))
 
+    def create_mini_batch(self, batch, returns, advantages, factor, indices, mini_batch_size):
+        """Select agent transitions or contiguous chunks and their exact initial recurrent states.
+
+        Chunk identifiers use episode-major order. Selected chunks are then stacked in time-major
+        order for the GRU. A short final chunk is zero-padded and masked, never joined to another
+        episode or silently dropped.
+        """
+        max_ts = batch["max_seq_length"] - 1
+        agent_slice = slice(self.agent_id, self.agent_id + 1)
+        fields = {
+            key: batch[key][:, :max_ts, agent_slice]
+            for key in ("obs", "actions", "actions_onehot", "avail_actions", "log_probs", "values")
+        }
+        fields.update(
+            {key: batch[key][:, :max_ts] for key in ("state", "reward", "terminated", "filled")}
+        )
+        fields.update(
+            mask=transition_mask(batch), returns=returns, advantages=advantages, factor=factor
+        )
+        mini_batch = {"max_seq_length": 1, "device": batch["device"]}
+
+        if not self.mac.agent.use_rnn:
+            mini_batch.update(
+                {
+                    key: value.reshape(-1, 1, *value.shape[2:])[indices]
+                    for key, value in fields.items()
+                }
+            )
+            mini_batch["batch_size"] = len(indices)
+            return mini_batch
+
+        chunk_length = self.data_chunk_length
+        chunks_per_episode = (max_ts + chunk_length - 1) // chunk_length
+        starts = [
+            (int(index) // chunks_per_episode, (int(index) % chunks_per_episode) * chunk_length)
+            for index in indices
+        ]
+        for key, value in fields.items():
+            chunks = []
+            for episode, start in starts:
+                chunk = value[episode, start : min(start + chunk_length, max_ts)]
+                if len(chunk) < chunk_length:
+                    padding = value.new_zeros((chunk_length - len(chunk), *value.shape[2:]))
+                    chunk = th.cat((chunk, padding), dim=0)
+                chunks.append(chunk)
+            # The recurrent layer expects [time, chunk, features] flattened on its first two axes.
+            mini_batch[key] = th.stack(chunks, dim=1).reshape(
+                chunk_length * len(indices), 1, *value.shape[2:]
+            )
+        for key in ("hidden_states", "hidden_states_critic"):
+            mini_batch[key] = th.stack(
+                [batch[key][episode, start, self.agent_id] for episode, start in starts]
+            ).unsqueeze(1)
+        mini_batch["batch_size"] = chunk_length * len(indices)
         return mini_batch
 
     def cuda(self):
@@ -654,6 +591,10 @@ class happoAgentLearner:
         th.save(
             self.critic_optimiser.state_dict(),
             "{}/agent_{}/critic_opt.th".format(path, str(self.agent_id)),
+        )
+        th.save(
+            self.value_normalizer.state_dict(),
+            "{}/agent_{}/value_normalizer.th".format(path, self.agent_id),
         )
 
     def load_models(self, path):
@@ -677,3 +618,9 @@ class happoAgentLearner:
                 map_location=lambda storage, loc: storage,
             )
         )
+        normalizer_path = "{}/agent_{}/value_normalizer.th".format(path, self.agent_id)
+        # Preserve compatibility with older checkpoints that did not store target statistics.
+        if os.path.exists(normalizer_path):
+            self.value_normalizer.load_state_dict(
+                th.load(normalizer_path, map_location=self.device)
+            )
