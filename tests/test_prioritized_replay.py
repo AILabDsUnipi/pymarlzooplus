@@ -41,12 +41,12 @@ def load_units():
         buffers = importlib.import_module('pymarlzooplus.components.buffers.regular_buffer')
         per_buffers = importlib.import_module('pymarlzooplus.components.buffers.per_buffer')
         onehot = importlib.import_module('pymarlzooplus.components.data_processing.transforms').OneHot
-        explorer = importlib.import_module('pymarlzooplus.modules.explorers.ices_explorer').ICESExplorer
+        explorer = importlib.import_module('pymarlzooplus.modules.explorers.ices_explorer').icesExplorer
         memory = importlib.import_module('pymarlzooplus.components.buffers.emc_buffer').EpisodicMemoryBuffer
     return registries, buffers, per_buffers, onehot, explorer, memory
 
 
-REGISTRIES, buffers, per_buffers, OneHot, ICESExplorer, EpisodicMemoryBuffer = load_units()
+REGISTRIES, buffers, per_buffers, OneHot, icesExplorer, EpisodicMemoryBuffer = load_units()
 OFF_POLICY = ['qmix', 'vdn', 'iql', 'updet', 'maser', 'qplex', 'cds', 'emc', 'maven', 'maddpg', 'ices',
               'qmix_ns', 'vdn_ns', 'iql_ns', 'maddpg_ns']
 
@@ -127,7 +127,7 @@ def make_learner(args, scheme, groups):
     mac.learner = learner
     explorer = None
     if args.name == 'ices':
-        explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+        explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
         learner.explorer = explorer
     return mac, learner, explorer
 

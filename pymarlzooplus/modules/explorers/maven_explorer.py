@@ -27,7 +27,7 @@ class Policy(nn.Module):
 
 
 # Max entropy Z agent
-class EZExplorer:
+class mavenExplorer:
     def __init__(self, scheme, groups, args, episode_limit, logger):
         self.args = args
         self.lr = args.lr
