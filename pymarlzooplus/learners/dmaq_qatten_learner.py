@@ -219,7 +219,7 @@ class DMAQ_qattenLearner:
                 )
 
                 mean_p = th.softmax(mac_out[:, :-1], dim=-1).mean(dim=2)
-                q_pi = th.softmax(self.args.beta1 * mac_out[:, :-1], dim=-1)
+                q_pi = th.softmax(self.args.cds_identity_coef * mac_out[:, :-1], dim=-1)
 
                 pi_diverge = th.cat(
                     [
@@ -229,12 +229,12 @@ class DMAQ_qattenLearner:
                     dim=-1
                 ).permute(0, 2, 1).unsqueeze(-1)
 
-                intrinsic_rewards = self.args.beta1 * log_q_o - log_p_o
+                intrinsic_rewards = self.args.cds_identity_coef * log_q_o - log_p_o
                 intrinsic_rewards = intrinsic_rewards.reshape(-1, obs_intrinsic.shape[1], intrinsic_rewards.shape[-1])
                 intrinsic_rewards = intrinsic_rewards.reshape(
                     -1, obs.shape[2], obs_intrinsic.shape[1], intrinsic_rewards.shape[-1]
                 )
-                intrinsic_rewards = intrinsic_rewards + self.args.beta2 * pi_diverge
+                intrinsic_rewards = intrinsic_rewards + self.args.cds_policy_diversity_coef * pi_diverge
 
             # update predict network
             add_id = add_id.reshape([-1, add_id.shape[-1]])
@@ -308,7 +308,7 @@ class DMAQ_qattenLearner:
         # Calculate 1-step Q-Learning targets
         if self.algo_name == "cds":
             targets = (
-                    rewards + self.args.beta * intrinsic_rewards.mean(dim=1) +
+                    rewards + self.args.cds_intrinsic_reward_coef * intrinsic_rewards.mean(dim=1) +
                     self.args.gamma * (1 - terminated) * target_max_qvals
             )
         else:
@@ -328,7 +328,7 @@ class DMAQ_qattenLearner:
             loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
         if self.algo_name == "cds":
             norm_loss = weight_episodes(local_qs.abs(), per_weights).mean()
-            loss += self.args.lambda_ * norm_loss
+            loss += self.args.cds_local_q_l1_coef * norm_loss
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
         hit_prob = masked_hit_prob.sum() / mask.sum()
 
@@ -367,7 +367,7 @@ class DMAQ_qattenLearner:
         priorities = self.sub_train(
             batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params, per_weights
         )
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
+        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
 

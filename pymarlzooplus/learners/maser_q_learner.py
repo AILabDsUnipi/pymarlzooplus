@@ -28,12 +28,12 @@ class MASERQLearner:
 
         # MASER Hyperparameters
         self.last_target_update_episode = 0
-        self.lam = args.lam
-        self.alpha = args.alpha
-        self.ind = args.ind
-        self.mix = args.mix
-        self.expl = args.expl
-        self.dis = args.dis
+        self.lam = args.maser_intrinsic_reward_coef
+        self.alpha = args.maser_subgoal_individual_q_weight
+        self.ind = args.maser_individual_td_loss_coef
+        self.mix = args.maser_auxiliary_loss_coef
+        self.expl = args.maser_exploration_loss_coef
+        self.dis = args.maser_distance_loss_coef
         self.distance_embed_dim = args.distance_embed_dim
 
         assert args.mixer is not None
@@ -227,7 +227,7 @@ class MASERQLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)  # max_norm
         self.optimiser.step()
 
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
+        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
 

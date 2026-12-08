@@ -1,48 +1,58 @@
-# --- EOI with MAA2C specific parameters ---
+# EOI algorithm configuration.
 
-action_selector: "soft_policies"
-mask_before_softmax: True
+# --- Algorithm and components ---
+name: "eoi"                      # Algorithm identifier used for dispatch, logging, and result directories
+runner: "parallel"               # Episode collection backend (single environment or parallel environments)
+agent_output_type: "pi_logits"   # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "actor_critic_learner"  # Training implementation registered in learners/REGISTRY
+critic_type: "cv_critic"         # Critic network registered in modules/critics/REGISTRY
 
-runner: "parallel"
+# --- Episode collection and replay ---
+batch_size_run: 10  # Number of environments collecting episodes concurrently
+buffer_size: 10     # Replay capacity in episodes
+batch_size: 10      # Number of episodes sampled for each learner update
 
-buffer_size: 10
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
-batch_size_run: 10
-batch_size: 10
+# --- Prioritized replay ---
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
 
-# update the target network every {} episodes
-target_update_interval_or_tau: 200
+# --- Action selection and exploration ---
+action_selector: "soft_policies"  # Rule for converting policy outputs into environment actions
 
-obs_agent_id: True
-obs_last_action: True
-obs_individual_obs: False
+# --- Observations ---
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs
+obs_last_action: True      # Append the previous action as a one-hot input
+obs_individual_obs: False  # Append each agent's local observation to critic inputs
+mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities
 
-agent_output_type: "pi_logits"
-learner: "actor_critic_learner"
-entropy_coef: 0.01
-use_rnn: True
-standardise_returns: False
-standardise_rewards: True
-q_nstep: 5
-add_value_last_step: True # Bootstrap the final step of an n-step return
-critic_type: "cv_critic"
-hidden_dim: 128
+# --- Policy and critic networks ---
+hidden_dim: 128  # Hidden width of policy and critic networks using this setting
+use_rnn: True    # Use recurrent policy state rather than a feed-forward hidden layer
 
-# explorer
-has_explorer: True
-explorer: "eoi"
+# --- Returns, normalization, and target networks ---
+q_nstep: 5                          # Number of reward steps in bootstrapped return targets
+add_value_last_step: True           # Bootstrap from the last available value when an n-step target reaches the batch end
+standardise_returns: False          # Normalize return/value targets using running mean and variance
+standardise_rewards: True           # Normalize sampled rewards using running mean and variance
+target_update_interval_or_tau: 200  # >1: hard-copy interval in critic updates; <=1: soft-update coefficient
 
-# IVF
-explore_ratio : 0.2
-episode_ratio : 0.4
-ivf_gamma: 0.92
-ivf_tau: 0.995
-ivf_lr: 0.0001
-ivf_alpha_intrinsic_r: 10
+# --- Policy and value losses ---
+entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration
 
-# EOI
-eoi_lr: 0.0001
-eoi_batch_size: 256
-eoi_b2_reg: 0.1
+# --- Explorer component ---
+has_explorer: True  # Enable the registered auxiliary exploration component
+explorer: "eoi"     # Exploration component registered in modules/explorers/REGISTRY
 
-name: "eoi"
+# --- EOI exploration ---
+eoi_exploration_episode_prob: 0.4  # Probability of enabling intrinsic-value exploration for an episode
+eoi_action_override_prob: 0.2      # Per-step probability of overriding one agent action in an exploration episode
+
+# --- EOI intrinsic value function ---
+ivf_gamma: 0.92                # Discount factor for the intrinsic value function
+ivf_target_update_coef: 0.995  # Target update coefficient c; current update is c * (old_target + online)
+ivf_lr: 0.0001                 # Adam learning rate for the intrinsic value function
+ivf_intrinsic_reward_coef: 10  # Multiplier on identity-classifier rewards used in intrinsic value targets
+
+# --- EOI identity classifier ---
+eoi_lr: 0.0001         # Adam learning rate for the agent-identity classifier
+eoi_batch_size: 256    # Number of agent transitions per identity/intrinsic-value update
+eoi_entropy_coef: 0.1  # Entropy penalty coefficient for the agent-identity classifier

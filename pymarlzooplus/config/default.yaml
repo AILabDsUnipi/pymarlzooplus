@@ -34,7 +34,7 @@ batch_size: 32 # Number of episodes to train on
 buffer_size: 32 # Size of the replay buffer
 lr: 0.0005 # Learning rate for agents
 grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
-num_circle: 1 # Number of training iterations after each episode
+training_updates_per_collection: 1 # Learner update attempts after collecting episodes
 prioritized_buffer: False
 
 # --- Agent parameters ---

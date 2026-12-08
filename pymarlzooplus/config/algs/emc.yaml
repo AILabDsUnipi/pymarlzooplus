@@ -1,77 +1,82 @@
-# --- EMC with Qatten specific parameters ---
+# EMC algorithm configuration.
 
-# use epsilon greedy action selector
-action_selector: "epsilon_greedy"
-action_selector_strategy: "basic_selector_strategy"
-epsilon_start: 1.0
-epsilon_finish: 0.05
-epsilon_anneal_time: 50000
-evaluation_epsilon: 0.00
+# --- Algorithm and components ---
+name: "emc"                                 # Algorithm identifier used for dispatch, logging, and result directories
+runner: "episode"                           # Episode collection backend (single environment or parallel environments)
+mac: "emc_mac"                              # Multi-agent controller registered in controllers/REGISTRY
+agent: "rnn_emc"                            # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "q"                      # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "emc_qplex_curiosity_vdn_learner"  # Training implementation registered in learners/REGISTRY
 
-runner: "episode"
+# --- Episode collection and replay ---
+buffer_size: 5000                   # Replay capacity in episodes
+replay_burn_in_episodes: 100        # Minimum stored episodes before replay sampling can start
+training_updates_per_collection: 2  # Learner update attempts after each collection of episodes
 
-# update the target network every {} episodes
-target_update_interval: 200
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
-# use the Q_Learner to train
-agent_output_type: "q"
-learner: "emc_qplex_curiosity_vdn_learner"
-optim_alpha: 0.99 # RMSProp alpha
-optim_eps: 0.00001 # RMSProp epsilon
-use_rnn: True
-hidden_dim: 64 # Hidden width of the policy/critic networks
-double_q: True
-mixer: "dmaq_qatten"
-mixing_embed_dim: 32
-hypernet_embed: 64
-adv_hypernet_layers: 1
-adv_hypernet_embed: 64
-standardise_rewards: True
+# --- Action selection and exploration ---
+action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Initial probability of selecting a random available action
+epsilon_finish: 0.05                                 # Final probability of selecting a random available action
+epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
+evaluation_epsilon: 0.00                             # Random-action probability during evaluation (0 is greedy)
 
-num_kernel: 4
-is_minus_one: True
-is_adv_attention: True
-is_stop_gradient: True
+# --- Policy and critic networks ---
+hidden_dim: 64  # Hidden width of policy and critic networks using this setting
+use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
 
-# Qatten coefficient
-n_head: 4
-attend_reg_coef: 0.001
-state_bias: True
-mask_dead: False
-weighted_head: False
-nonlinear: False
-num_circle: 2
+# --- Optimization ---
+optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
+optim_eps: 0.00001  # RMSProp numerical-stability epsilon
 
-# Curiosity
-curiosity_scale: 0.001
-curiosity_decay: True
-curiosity_decay_rate: 0.9
-curiosity_decay_cycle: 100000
-curiosity_decay_stop: 0.0
+# --- Returns, normalization, and target networks ---
+double_q: True                        # Select target actions with the online network and evaluate them with the target network
+standardise_rewards: True             # Normalize sampled rewards using running mean and variance
+target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
-# Buffer
-buffer_size: 5000
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
-burn_in_period: 100
+# --- Value mixing ---
+mixer: "dmaq_qatten"                       # Network combining per-agent action values into a joint value
+mixing_embed_dim: 32                       # Hidden embedding width of the value mixer
+hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
+adv_hypernet_layers: 1                     # Number of layers in advantage-weight hypernetworks
+advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks
+advantage_attention_heads: 4               # Number of state-action weighting heads for advantage mixing
+subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages
+use_advantage_attention: True              # Use state-action attention rather than simple advantage weights
+use_mixer_state_weights: False             # Learn state-dependent weights for Qatten attention heads
 
-mac: "emc_mac"
-agent: "rnn_emc"
-use_individual_Q: False
-individual_q_loss_weight: 0.01
+# --- Mixer attention ---
+mixer_attention_heads: 4                   # Number of attention heads in the Qatten value mixer
+attention_logit_reg_coef: 0.001            # Penalty coefficient for squared attention logits
+use_mixer_state_bias: True                 # Add a learned state-dependent scalar bias to the mixed value
+mask_inactive_agents_in_attention: False   # Mask agents taking action 0 (assumed inactive) in mixer attention
+include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys
 
-use_emdqn: True
-emdqn_loss_weight: 0.1
+# --- EMC curiosity ---
+curiosity_scale: 0.001           # Multiplier applied to the curiosity intrinsic reward
+curiosity_decay: True            # Enable periodic multiplicative updates of the curiosity scale
+curiosity_decay_rate: 0.9        # Multiplier applied at each curiosity-scale update
+curiosity_decay_cycle: 100000    # Environment steps between curiosity-scale updates
+curiosity_decay_stop: 0.0        # Stopping threshold for updates of the curiosity scale
+use_qtotal_td: False             # Compute curiosity from joint TD error instead of prediction mismatch
+soft_update_tau: 0.005           # Online-network weight in the curiosity predictor target update
+use_individual_q_outputs: False  # Request extra individual-Q outputs; keep False with the bundled EMC agent
 
-emdqn_buffer_size: 1000000
-emdqn_latent_dim: 4
+# --- EMC episodic memory ---
+use_emdqn: True             # Enable episodic-memory value targets and their auxiliary loss
+emdqn_loss_weight: 0.1      # Weight of the episodic-memory value-regression loss
+emdqn_buffer_size: 1000000  # Maximum number of states retained in episodic memory
+emdqn_latent_dim: 4         # Random-projection width used for episodic-memory lookup
 
-soft_update_tau: 0.005
-vdn_soft_update: True
-predict_vdn_target: True
-predict2_vdn_target: True
-use_qtotal_td: False
-
-name: "emc"
+# --- Legacy options (currently unused) ---
+legacy_stop_advantage_gradient: True  # Unused legacy flag; advantage gradients are detached unconditionally
+vdn_soft_update: True                 # Unused legacy switch; curiosity target soft updates are unconditional
+predict_vdn_target: True              # Unused legacy curiosity-target switch
+predict2_vdn_target: True             # Unused legacy second curiosity-target switch
+individual_q_loss_weight: 0.01        # Unused legacy individual-Q loss coefficient

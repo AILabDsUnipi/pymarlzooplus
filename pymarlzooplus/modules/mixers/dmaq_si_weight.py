@@ -15,13 +15,13 @@ class DMAQ_SI_Weight(nn.Module):
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim
 
-        self.num_kernel = args.num_kernel
+        self.num_kernel = args.advantage_attention_heads
 
         self.key_extractors = nn.ModuleList()
         self.agents_extractors = nn.ModuleList()
         self.action_extractors = nn.ModuleList()
 
-        adv_hypernet_embed = self.args.adv_hypernet_embed
+        adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
         for i in range(self.num_kernel):  # multi-head attention
             if getattr(args, "adv_hypernet_layers", 1) == 1:
                 self.key_extractors.append(nn.Linear(self.state_dim, 1))  # key

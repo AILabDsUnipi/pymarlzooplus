@@ -11,8 +11,8 @@ class icesMAC(BasicMAC):
         super(icesMAC, self).__init__(scheme, groups, args)
 
         self.t_max = args.t_max
-        self.int_ratio = args.int_ratio
-        self.int_finish = args.int_finish
+        self.int_ratio = args.intrinsic_action_prob_start
+        self.int_finish = args.intrinsic_action_prob_finish
 
     def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False):
         # Only select actions for the selected batch elements in bs

@@ -23,7 +23,7 @@ class RNNAgentMaven(nn.Module):
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
         self.rnn = nn.GRUCell(args.hidden_dim, args.hidden_dim)
-        self.hyper_noise_fc1 = nn.Linear(args.noise_dim + args.n_agents, args.hidden_dim * args.n_actions)
+        self.hyper_noise_fc1 = nn.Linear(args.num_latent_skills + args.n_agents, args.hidden_dim * args.n_actions)
 
     def init_hidden(self):
         # make hidden states on the same device as the model

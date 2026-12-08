@@ -20,7 +20,7 @@ class DMAQ_QattenMixer(nn.Module):
         self.state_action_dim = self.state_dim + self.action_dim + 1
 
         self.attention_weight = Qatten_Weight(args)
-        self.si_weight = DMAQ_SI_Weight(args) if self.args.is_adv_attention else DMAQ_Simple_Weight(args)
+        self.si_weight = DMAQ_SI_Weight(args) if self.args.use_advantage_attention else DMAQ_Simple_Weight(args)
 
     def calc_v(self, agent_qs):
         agent_qs = agent_qs.view(-1, self.n_agents)
@@ -38,7 +38,7 @@ class DMAQ_QattenMixer(nn.Module):
         adv_w_final = self.si_weight(states, actions)
         adv_w_final = adv_w_final.view(-1, self.n_agents)
 
-        if self.args.is_minus_one:
+        if self.args.subtract_one_from_advantage_weights:
             adv_tot = th.sum(adv_q * (adv_w_final - 1.), dim=1)
         else:
             adv_tot = th.sum(adv_q * adv_w_final, dim=1)

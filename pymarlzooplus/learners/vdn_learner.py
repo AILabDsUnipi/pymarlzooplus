@@ -193,7 +193,7 @@ class vdn_Learner:
         intrinsic_rewards = self.subtrain(batch, t_env, episode_num, self.mac, imac=imac, timac=timac, per_weights=per_weights)
 
         self._smooth_update_predict_targets()
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
+        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
 

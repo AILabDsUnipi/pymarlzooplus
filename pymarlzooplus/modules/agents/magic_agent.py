@@ -129,11 +129,11 @@ class MagicAgent(nn.Module):
             average=True,
         )
 
-        gat_encoder_out_dim = args.gat_encoder_out_size
+        gat_encoder_out_dim = args.graph_encoder_output_dim
         self.gat_encoder = MagicGraphAttention(
             self.hidden_dim,
             gat_encoder_out_dim,
-            num_heads=args.ge_num_heads,
+            num_heads=args.graph_encoder_num_heads,
             self_loop_type=1,
             average=True,
         )

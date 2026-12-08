@@ -14,7 +14,7 @@ class UPDeTMAC(BasicMAC):
         agent_inputs = self._build_inputs(ep_batch, t)
         agent_outs, self.hidden_states = self.agent(
             agent_inputs,
-            self.hidden_states.reshape(-1, 1, self.args.emb)
+            self.hidden_states.reshape(-1, 1, self.args.transformer_embed_dim)
         )
         return agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
 

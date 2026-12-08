@@ -1,59 +1,57 @@
-# --- MAGIC with Parallel Runner (16 Threads) ---
+# MAGIC algorithm configuration.
 
-# Action selector: multinomial
-action_selector: "multinomial"
-action_selector_strategy: "basic_selector_strategy"
-test_greedy: True # Use greedy actions during evaluation
-mask_before_softmax: True
+# --- Algorithm and components ---
+name: "magic"                   # Algorithm identifier used for dispatch, logging, and result directories
+runner: "parallel"              # Episode collection backend (single environment or parallel environments)
+mac: "magic_mac"                # Multi-agent controller registered in controllers/REGISTRY
+agent: "magic_agent"            # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "pi_logits"  # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "magic_learner"        # Training implementation registered in learners/REGISTRY
+critic_type: "magic_critic"     # Critic network registered in modules/critics/REGISTRY
 
-# Epsilon schedule parameters (required by MultinomialActionSelector)
-epsilon_start: 1.0
-epsilon_finish: 0.05
-epsilon_anneal_time: 50000
-evaluation_epsilon: 0.0
+# --- Episode collection and replay ---
+batch_size_run: 16  # Number of environments collecting episodes concurrently
+buffer_size: 16     # Replay capacity in episodes
+batch_size: 16      # Number of episodes sampled for each learner update
 
-# Parallel runner configuration
-runner: "parallel"
-batch_size_run: 16
+# --- Prioritized replay ---
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
 
-# Replay buffer sizes
-buffer_size: 16
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER.
-batch_size: 16
+# --- Action selection and exploration ---
+action_selector: "multinomial"                       # Rule for converting policy outputs into environment actions
+action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Unused for MAGIC action probabilities; retained for the selector interface
+epsilon_finish: 0.05                                 # Unused for MAGIC action probabilities; retained for the selector interface
+epsilon_anneal_time: 50000                           # Unused for MAGIC action probabilities; retained for the selector interface
+evaluation_epsilon: 0.0                              # Unused for MAGIC action probabilities; retained for the selector interface
+test_greedy: True                                    # Use the highest-probability action during evaluation
 
-# Learning rate and model dimension
-lr: 0.0003
-hidden_dim: 128
+# --- Observations ---
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs
+obs_last_action: True      # Append the previous action as a one-hot input
+obs_individual_obs: False  # Append each agent's local observation to critic inputs
+mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities
 
-# Observation preprocessing flags
-obs_agent_id: True
-obs_last_action: True
-obs_individual_obs: False
+# --- Policy and critic networks ---
+hidden_dim: 128  # Hidden width of policy and critic networks using this setting
+use_rnn: True    # Unused legacy switch; MAGIC always uses an LSTM policy
 
-# MAGIC model components
-agent_output_type: "pi_logits"
-mac: "magic_mac"
-agent: "magic_agent"
-learner: "magic_learner"
-critic_type: "magic_critic"
+# --- Optimization ---
+lr: 0.0003           # Learning rate for the main policy/learner optimizer
+optim_alpha: 0.97    # RMSProp moving-average coefficient for squared gradients
+optim_eps: 0.000001  # RMSProp numerical-stability epsilon
 
-# Reward/return normalization flags
-standardise_returns: False
-standardise_rewards: True
-use_rnn: True
+# --- Returns, normalization, and target networks ---
+standardise_returns: False  # Normalize return/value targets using running mean and variance
+standardise_rewards: True   # Normalize sampled rewards using running mean and variance
 
-# Algorithm identification name
-name: "magic"
+# --- Policy and value losses ---
+entropy_coef: 0.0      # Entropy bonus coefficient encouraging policy exploration
+value_loss_coef: 0.01  # Coefficient multiplying the value-function regression loss
 
-# MAGIC-specific GAT & communication hyperparameters
-gat_hidden_dim: 32
-gat_num_heads: 4
-gat_num_heads_out: 1
-gat_encoder_out_size: 64
-ge_num_heads: 4
-value_loss_coef: 0.01
-entropy_coef: 0.0
-
-# RMSProp optimizer hyperparameters
-optim_alpha: 0.97 # RMSProp alpha
-optim_eps: 0.000001 # RMSProp epsilon
+# --- MAGIC graph communication ---
+gat_hidden_dim: 32            # Per-head width of the first graph-attention message processor
+gat_num_heads: 4              # Attention heads in the first message processor (concatenated)
+gat_num_heads_out: 1          # Attention heads in the output message processor (averaged)
+graph_encoder_output_dim: 64  # Graph-encoder output width used by the communication schedulers
+graph_encoder_num_heads: 4    # Attention heads in the communication graph encoder

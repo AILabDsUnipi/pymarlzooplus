@@ -350,12 +350,12 @@ class CommFormerAgent(nn.Module):
         assert self.is_image is False, "CommFormer does not support image obs for the time being!"
 
         self.action_dim = args.n_actions
-        self.n_embd = args.n_embd
-        self.n_head = args.n_head
-        self.n_block = args.n_block
+        self.n_embd = args.transformer_embed_dim
+        self.n_head = args.transformer_num_heads
+        self.n_block = args.transformer_num_blocks
 
         self.share_actor = args.share_actor
-        self.dec_agent = args.dec_agent
+        self.dec_agent = args.use_decentralized_actor
         self.decoder = Decoder(
             input_shape,
             self.action_dim,
@@ -367,7 +367,7 @@ class CommFormerAgent(nn.Module):
             share_actor=self.share_actor
         )
 
-        self.sparsity = args.sparsity
+        self.sparsity = args.communication_edge_fraction
         self.topk = max(int(self.n_agent * self.sparsity), 1)
 
         self.critic = None

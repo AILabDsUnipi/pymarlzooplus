@@ -34,14 +34,14 @@ class MATLearner:
         self.prep_rollout()
 
         # Hyperparameters
-        self.eps_clip = args.eps_clip
-        self.epochs = args.epochs
-        self.num_mini_batch = args.num_mini_batch
+        self.eps_clip = args.ppo_clip_epsilon
+        self.epochs = args.ppo_epochs
+        self.num_mini_batch = args.ppo_num_minibatches
         self.value_loss_coef = args.value_loss_coef
         self.entropy_coef = args.entropy_coef
         self.grad_norm_clip = args.grad_norm_clip
         self.huber_delta = args.huber_delta
-        self.use_max_grad_norm = args.use_max_grad_norm
+        self.use_max_grad_norm = args.use_grad_norm_clip
         self.use_clipped_value_loss = args.use_clipped_value_loss
         self.use_huber_loss = args.use_huber_loss
         self.use_popart = args.use_popart

@@ -1,66 +1,73 @@
-# --- QMIX specific parameters ---
+# ICES algorithm configuration.
 
-# use epsilon greedy action selector
-action_selector: "epsilon_greedy"
-action_selector_strategy: "basic_selector_strategy"
-epsilon_start: 1.0
-epsilon_finish: 0.0
-epsilon_anneal_time: 100000
+# --- Algorithm and components ---
+name: "ices"             # Algorithm identifier used for dispatch, logging, and result directories
+runner: "parallel"       # Episode collection backend (single environment or parallel environments)
+mac: "ices_mac"          # Multi-agent controller registered in controllers/REGISTRY
+agent: "rnn"             # Policy network registered in modules/agents/REGISTRY
+agent_output_type: "q"   # Network outputs: action values (q) or policy logits (pi_logits)
+learner: "ices_learner"  # Training implementation registered in learners/REGISTRY
 
-runner: "parallel"
-batch_size_run: 8
-buffer_size: 5000 
-batch_size: 128
+# --- Episode collection and replay ---
+batch_size_run: 8  # Number of environments collecting episodes concurrently
+buffer_size: 5000  # Replay capacity in episodes
+batch_size: 128    # Number of episodes sampled for each learner update
 
-obs_agent_id: True
-obs_last_action: True
-obs_individual_obs: False  # Don't change that, it is not used.
+# --- Prioritized replay ---
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
+prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
+prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
-# update the target network every {} episodes
-target_update_interval: 200
+# --- Action selection and exploration ---
+action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
+epsilon_start: 1.0                                   # Initial probability of selecting a random available action
+epsilon_finish: 0.0                                  # Final probability of selecting a random available action
+epsilon_anneal_time: 100000                          # Environment steps over which epsilon decreases linearly
 
-# use the Q_Learner to train
-mac: "ices_mac"
-agent: "rnn"
-use_rnn: True  # Use recurrent policies and intrinsic critic
-agent_output_type: "q"
+# --- Observations ---
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs
+obs_last_action: True      # Append the previous action as a one-hot input
+obs_individual_obs: False  # Unused by this value-based learner; retained for critic-based configurations
 
-learner: "ices_learner"
-mixer: "qmix"
-mixing_embed_dim: 32
-hypernet_embed: 64
-lr: 0.001
-td_lambda: 0.6
-q_lambda: False
+# --- Policy and critic networks ---
+hidden_dim: 64  # Shared hidden width for policies, intrinsic critic, world models, and baselines
+use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
 
-# Priority experience replay
-prioritized_buffer: False
-prioritized_buffer_alpha: 0.6 # Priority exponent (0 gives uniform replay)
-prioritized_buffer_beta: 0.4 # Initial importance-sampling correction
-prioritized_buffer_beta_finish: 1.0 # Annealed linearly over t_max environment steps
+# --- Optimization ---
+lr: 0.001           # Learning rate for the main policy/learner optimizer
+optim_eps: 0.00001  # Adam numerical-stability epsilon for world-model baselines
+weight_decay: 0     # L2 weight decay used by the Adam optimizers
 
-# explorer
-has_explorer: True
-explorer: "ices"
+# --- Returns, normalization, and target networks ---
+td_lambda: 0.6                        # Trace-decay coefficient for multi-step TD targets
+q_lambda: False                       # Use Q(lambda) targets instead of TD(lambda) targets
+target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
-embedding_dim: 4
-hidden_dim: 64
-z_dim: 16
-pred_s_len: 1
-world_train_steps: 2  # World-model updates per policy update, alternating global and local models
-world_bl_lr: 0.0001
-optim_eps: 0.00001 # Adam epsilon for the world-model baselines
-world_lr: 0.0001
-world_clip_param: 0.1
-world_gamma: 0.01
-weight_decay: 0
-int_lr: 0.01
-int_c_lr: 0.01
-int_ratio: 0.1
-int_finish: 0.1
-int_ent_coef: 0.1
-step_penalty: -0.02
+# --- Value mixing ---
+mixer: "qmix"            # Network combining per-agent action values into a joint value
+mixing_embed_dim: 32     # Hidden embedding width of the value mixer
+hypernet_hidden_dim: 64  # Hidden width of mixer weight-generating hypernetworks
 
-name: "ices"
+# --- Explorer component ---
+has_explorer: True  # Enable the registered auxiliary exploration component
+explorer: "ices"    # Exploration component registered in modules/explorers/REGISTRY
 
+# --- ICES world models ---
+world_action_embed_dim: 4    # Action-embedding width in the world models and their baselines
+world_latent_dim: 16         # Latent-variable width of the conditional variational world models
+world_prediction_horizon: 1  # Maximum future-state offset; train prediction offsets 1 through this value
+world_train_steps: 2         # World-model updates per policy update, alternating global and local models
+world_baseline_lr: 0.0001    # Adam learning rate for deterministic world-model baselines
+world_lr: 0.0001             # Initial ClippedAdam learning rate for variational world models
+world_grad_clip: 0.1         # Gradient clipping threshold for variational world-model optimizers
+world_lr_decay_factor: 0.01  # Total decay factor used to derive per-step world-model learning-rate decay
 
+# --- ICES intrinsic policy ---
+intrinsic_actor_lr: 0.01           # Adam learning rate for the intrinsic exploration policy
+intrinsic_critic_lr: 0.01          # Adam learning rate for the intrinsic value critic
+intrinsic_action_prob_start: 0.1   # Initial intrinsic-policy action probability before epsilon-random exploration
+intrinsic_action_prob_finish: 0.1  # Lower bound on the intrinsic-policy action probability during training
+intrinsic_entropy_coef: 0.1        # Entropy bonus coefficient for the intrinsic exploration policy
+extrinsic_step_penalty: -0.02      # Constant added to each environment reward before extrinsic TD targets

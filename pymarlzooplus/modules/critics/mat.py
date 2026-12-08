@@ -15,7 +15,7 @@ class MATCritic(nn.Module):
 
         self.input_shape = self._get_input_shape(scheme)
 
-        self.encoder = Encoder(self.input_shape, args.n_block, args.n_embd, args.n_head, self.n_agents)
+        self.encoder = Encoder(self.input_shape, args.transformer_num_blocks, args.transformer_embed_dim, args.transformer_num_heads, self.n_agents)
 
     def forward(self,  batch, t=None):
         inputs, bs, max_t = self._build_inputs(batch, t=t)

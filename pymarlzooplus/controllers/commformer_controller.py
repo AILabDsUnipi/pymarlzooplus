@@ -15,7 +15,7 @@ class CommFormerMAC(BasicMAC):
         self.n_agents = args.n_agents
         self.input_shape = self.agent.input_shape
         self.n_actions = args.n_actions
-        self.n_embd = args.n_embd
+        self.n_embd = args.transformer_embed_dim
 
     def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False):
         extra_returns = {}

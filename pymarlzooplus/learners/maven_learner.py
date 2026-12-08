@@ -30,7 +30,7 @@ class MavenLearner:
 
         discrim_input = np.prod(self.args.state_shape) + self.args.n_agents * self.args.n_actions
         self.rnn_agg = RNNAggregator(discrim_input, args)
-        self.discrim = Discrim(args.rnn_agg_size, self.args.noise_dim, args)
+        self.discrim = Discrim(args.trajectory_encoder_hidden_dim, self.args.num_latent_skills, args)
         self.params += list(self.discrim.parameters())
         self.params += list(self.rnn_agg.parameters())
         
@@ -95,7 +95,7 @@ class MavenLearner:
         q_softmax_agents = q_softmax_actions.reshape(q_softmax_actions.shape[0], q_softmax_actions.shape[1], -1)
         states = batch["state"][:, :-1]
         state_and_softactions = th.cat([q_softmax_agents, states], dim=2)
-        h_to_use = th.zeros(size=(batch.batch_size, self.args.rnn_agg_size)).to(states.device)
+        h_to_use = th.zeros(size=(batch.batch_size, self.args.trajectory_encoder_hidden_dim)).to(states.device)
         hs = th.ones_like(h_to_use)
         for t in range(batch.max_seq_length - 1):
             hs = self.rnn_agg(state_and_softactions[:, t], hs)
@@ -123,7 +123,7 @@ class MavenLearner:
         mask_expanded = mask.expand_as(td_error)
         masked_td_error = td_error * mask_expanded
         loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask_expanded.sum()
-        loss = loss + self.args.mi_loss * averaged_discrim_loss
+        loss = loss + self.args.mutual_information_loss_coef * averaged_discrim_loss
 
         # Optimise
         self.optimiser.zero_grad()
@@ -131,7 +131,7 @@ class MavenLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
         self.optimiser.step()
 
-        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
+        if (episode_num - self.last_target_update_episode) / self.args.target_update_interval_episodes >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
 
@@ -203,11 +203,11 @@ class Discrim(th.nn.Module):
 
         self.args = args
 
-        layers = [th.nn.Linear(input_size, self.args.discrim_size), th.nn.ReLU()]
-        for _ in range(self.args.discrim_layers - 1):
-            layers.append(th.nn.Linear(self.args.discrim_size, self.args.discrim_size))
+        layers = [th.nn.Linear(input_size, self.args.discriminator_hidden_dim), th.nn.ReLU()]
+        for _ in range(self.args.discriminator_num_layers - 1):
+            layers.append(th.nn.Linear(self.args.discriminator_hidden_dim, self.args.discriminator_hidden_dim))
             layers.append(th.nn.ReLU())
-        layers.append(th.nn.Linear(self.args.discrim_size, output_size))
+        layers.append(th.nn.Linear(self.args.discriminator_hidden_dim, output_size))
 
         self.model = th.nn.Sequential(*layers)
 
@@ -222,7 +222,7 @@ class RNNAggregator(th.nn.Module):
 
         self.args = args
         self.input_size = input_size
-        output_size = args.rnn_agg_size
+        output_size = args.trajectory_encoder_hidden_dim
 
         self.rnn = th.nn.GRUCell(input_size, output_size)
 

@@ -66,13 +66,13 @@ def config(name, **overrides):
     values.update(n_agents=2, n_actions=3, state_shape=6, unit_dim=3, hidden_dim=8,
                   batch_size=3, buffer_size=16, episode_limit=4, t_max=100,
                   device='cpu', device_cnn_modules='cpu', use_cuda=False, use_cuda_cnn_modules=False,
-                  mixing_embed_dim=8, hypernet_embed=8, predict_net_dim=8, z_dim=2, embedding_dim=2,
-                  emdqn_buffer_size=64, burn_in_period=0, prioritized_buffer=True)
+                  mixing_embed_dim=8, hypernet_hidden_dim=8, observation_predictor_hidden_dim=8, world_latent_dim=2, world_action_embed_dim=2,
+                  emdqn_buffer_size=64, replay_burn_in_episodes=0, prioritized_buffer=True)
     values.setdefault('use_emdqn', False)
     if name == 'qtran':
         values.update(name='qtran', learner='qtran_learner', mixer='qtran_base', network_size='small',
                       qtran_arch='qtran_paper', rnn_hidden_dim=8, optim_alpha=0.99, optim_eps=0.00001,
-                      opt_loss=1.0, nopt_min_loss=1.0, target_update_interval=200)
+                      opt_loss=1.0, nopt_min_loss=1.0, target_update_interval_episodes=200)
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -87,7 +87,7 @@ def make_data(args, count=6):
         'terminated': {'vshape': (1,), 'dtype': torch.uint8},
     }
     if args.name == 'maven':
-        scheme['noise'] = {'vshape': (args.noise_dim,)}
+        scheme['noise'] = {'vshape': (args.num_latent_skills,)}
     groups = {'agents': args.n_agents}
     preprocess = {'actions': ('actions_onehot', [OneHot(out_dim=args.n_actions)])}
     length = args.episode_limit + 1
@@ -105,14 +105,14 @@ def make_data(args, count=6):
         'terminated': terminated,
     }
     if args.name == 'maven':
-        data['noise'] = torch.nn.functional.one_hot(torch.arange(count) % args.noise_dim, args.noise_dim).float()
+        data['noise'] = torch.nn.functional.one_hot(torch.arange(count) % args.num_latent_skills, args.num_latent_skills).float()
         data['noise'] = data['noise'].unsqueeze(1).expand(-1, length, -1)
     batch.update(data)
     batch['filled'][0, 3:] = 0
     if args.prioritized_buffer:
         buffer = buffers.PrioritizedReplayBuffer(scheme, groups, args.buffer_size, length,
                                                  args.prioritized_buffer_alpha, preprocess=preprocess,
-                                                 burn_in_period=args.burn_in_period)
+                                                 burn_in_period=args.replay_burn_in_episodes)
     else:
         buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, preprocess=preprocess)
     buffer.insert_episode_batch(batch)
@@ -192,7 +192,7 @@ class TestReplayUtilities(unittest.TestCase):
         self.assertEqual(sample.batch_size, 8)
 
     def test_per_honors_burn_in(self):
-        args = config('qmix', burn_in_period=7)
+        args = config('qmix', replay_burn_in_episodes=7)
         _, _, batch, buffer = make_data(args)
         self.assertFalse(buffer.can_sample(3))
         buffer.insert_episode_batch(batch[:1])

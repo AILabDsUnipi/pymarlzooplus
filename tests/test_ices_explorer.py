@@ -64,8 +64,8 @@ def config(**overrides):
         values = yaml.safe_load(stream)
     with (ROOT / "pymarlzooplus/config/algs/ices.yaml").open() as stream:
         values.update(yaml.safe_load(stream))
-    values.update(n_agents=2, n_actions=3, state_shape=4, hidden_dim=8, z_dim=2,
-                  embedding_dim=2, mixing_embed_dim=8, hypernet_embed=8,
+    values.update(n_agents=2, n_actions=3, state_shape=4, hidden_dim=8, world_latent_dim=2,
+                  world_action_embed_dim=2, mixing_embed_dim=8, hypernet_hidden_dim=8,
                   batch_size=2, buffer_size=8, episode_limit=4, t_max=100,
                   device="cpu", use_cuda=False, use_emdqn=False)
     values.update(overrides)
@@ -257,7 +257,7 @@ class TestICESExplorer(unittest.TestCase):
                         self.assertEqual(logs, {})
                     else:
                         self.assertTrue(all(math.isfinite(value) for value in logs.values()))
-                        self.assertAlmostEqual(logs["int_ratio"], args.int_finish)
+                        self.assertAlmostEqual(logs["int_ratio"], args.intrinsic_action_prob_finish)
 
     def test_actual_per_training_dispatch(self):
         args = config(prioritized_buffer=True)

@@ -16,25 +16,25 @@ class Qatten_Weight(nn.Module):
         self.unit_dim = args.unit_dim
         self.n_actions = args.n_actions
         self.sa_dim = self.state_dim + self.n_agents * self.n_actions
-        self.n_head = args.n_head  # attention head num
+        self.n_head = args.mixer_attention_heads  # attention head num
 
         self.embed_dim = args.mixing_embed_dim
-        self.attend_reg_coef = args.attend_reg_coef
+        self.attend_reg_coef = args.attention_logit_reg_coef
 
         self.key_extractors = nn.ModuleList()
         self.selector_extractors = nn.ModuleList()
 
-        hypernet_embed = self.args.hypernet_embed
+        hypernet_embed = self.args.hypernet_hidden_dim
         for i in range(self.n_head):  # multi-head attention
             selector_nn = nn.Sequential(nn.Linear(self.state_dim, hypernet_embed),
                                         nn.ReLU(),
                                         nn.Linear(hypernet_embed, self.embed_dim, bias=False))
             self.selector_extractors.append(selector_nn)  # query
-            if self.args.nonlinear:  # add qs
+            if self.args.include_q_values_in_attention_keys:  # add qs
                 self.key_extractors.append(nn.Linear(self.unit_dim + 1, self.embed_dim, bias=False))  # key
             else:
                 self.key_extractors.append(nn.Linear(self.unit_dim, self.embed_dim, bias=False))  # key
-        if self.args.weighted_head:
+        if self.args.use_mixer_state_weights:
             self.hyper_w_head = nn.Sequential(nn.Linear(self.state_dim, hypernet_embed),
                                               nn.ReLU(),
                                               nn.Linear(hypernet_embed, self.n_head))
@@ -52,7 +52,7 @@ class Qatten_Weight(nn.Module):
 
         agent_qs = agent_qs.view(-1, 1, self.n_agents)  # agent_qs: (batch_size, 1, agent_num)
 
-        if self.args.nonlinear:
+        if self.args.include_q_values_in_attention_keys:
             unit_states = th.cat((unit_states, agent_qs.permute(2, 0, 1)), dim=2)
         # states: (batch_size, state_dim)
         all_head_selectors = [sel_ext(states) for sel_ext in self.selector_extractors]
@@ -74,7 +74,7 @@ class Qatten_Weight(nn.Module):
             # attend_logits: (batch_size, 1, agent_num)
             # scale dot-products by size of key (from Attention is All You Need)
             scaled_attend_logits = attend_logits / np.sqrt(self.embed_dim)
-            if self.args.mask_dead:
+            if self.args.mask_inactive_agents_in_attention:
                 # actions: (episode_batch, episode_length - 1, agent_num, 1)
                 actions = actions.reshape(-1, 1, self.n_agents)
                 # actions: (batch_size, 1, agent_num)
@@ -89,14 +89,14 @@ class Qatten_Weight(nn.Module):
 
         v = self.V(states).view(-1, 1)  # v: (bs, 1)
         # head_qs: [head_num, bs, 1]
-        if self.args.weighted_head:
+        if self.args.use_mixer_state_weights:
             w_head = th.abs(self.hyper_w_head(states))  # w_head: (bs, head_num)
             w_head = w_head.view(-1, self.n_head, 1).repeat(1, 1, self.n_agents)  # w_head: (bs, head_num, self.n_agents)
             head_attend *= w_head
 
         head_attend = th.sum(head_attend, dim=1)
 
-        if not self.args.state_bias:
+        if not self.args.use_mixer_state_bias:
             v *= 0.
 
         # regularize magnitude of attention logits

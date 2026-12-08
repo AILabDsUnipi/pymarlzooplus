@@ -15,7 +15,7 @@ class DMAQ_Simple_Weight(nn.Module):
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim
 
-        adv_hypernet_embed = self.args.adv_hypernet_embed
+        adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
         if getattr(args, "adv_hypernet_layers", 1) == 1:
             self.key = nn.Linear(self.state_action_dim, self.n_agents)  # key
             self.action = nn.Linear(self.state_action_dim, self.n_agents)  # action

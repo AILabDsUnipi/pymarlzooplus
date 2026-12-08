@@ -16,8 +16,8 @@ class CommFormerLearner(MATLearner):
 
         # Hyperparameters
         self.use_bilevel = getattr(args, "use_bilevel", True)
-        self.post_stable = args.post_stable
-        self.post_ratio = args.post_ratio
+        self.post_stable = args.freeze_communication_graph
+        self.post_ratio = args.communication_graph_freeze_fraction
 
     def ppo_update(self, sample, train_stats, steps=0, index=0, total_step=0):
         if train_stats is None:
