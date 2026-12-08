@@ -8,9 +8,9 @@ import numpy as np
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class QMixer(nn.Module):
+class qmixMixer(nn.Module):
     def __init__(self, args):
-        super(QMixer, self).__init__()
+        super(qmixMixer, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents

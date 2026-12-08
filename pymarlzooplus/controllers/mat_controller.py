@@ -1,7 +1,7 @@
-from .basic_controller import BasicMAC
+from .basic_controller import basicController
 
 
-class MATMAC(BasicMAC):
+class matController(basicController):
     """
     MAT-Dec Policy class. Wraps actor and critic networks to compute actions and value function predictions.
     """

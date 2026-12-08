@@ -5,7 +5,55 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class SelfAttention(nn.Module):
+class updetAgent(nn.Module):
+    # Adapted from the original UPDeT (SMAC) for gymma environments (LBF, RWARE, MPE).
+    #
+    # What was removed vs. the original and why:
+    #   - Policy decoupling (separate heads for ally/enemy/self actions): pymarlzoo+ envs have
+    #     homogeneous agents with a shared, fixed action space and no opponent agents, so
+    #     per-entity action heads are meaningless.
+    #   - ally_num / enemy_num inputs: entity counts are not needed, the number of tokens
+    #     is derived automatically as obs_dim // token_dim.
+    #   - Aggregation (mean-pool) forward: the paper shows Aggregation Transformer < GRU,
+    #     so we use the self-token output only.
+    #   - PRESERVE and ABANDON (paper §4.2): these modes carry entity token representations
+    #     across timesteps. Dropped because pymarlzoo+ envs use a flat obs vector with no explicit
+    #     entity structure that benefits from per-entity recurrence — the single recurrent
+    #     hidden-state token (index -1) is sufficient.
+    #
+    # What we keep:
+    #   - Self-token output: after attention, token[0] (the agent's own token) aggregates
+    #     context from all other tokens and is passed through a linear layer to produce Q-values.
+    def __init__(self, input_shape, args):
+        super(updetAgent, self).__init__()
+        self.args = args
+
+        # Use CNN to encode image observations
+        self.is_image = False
+        if isinstance(input_shape, tuple):  # image input
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            input_shape = self.cnn.features_dim + input_shape[1]
+            self.is_image = True
+
+        assert self.is_image is False, "UPDeT does not support image obs for the time being!"
+
+        self.transformer = updetTransformer(input_shape, args.transformer_embed_dim, args.transformer_num_heads, args.transformer_num_blocks, args.transformer_embed_dim)
+        self.q_linear = nn.Linear(args.transformer_embed_dim, args.n_actions)
+
+    def init_hidden(self):
+        return self.transformer.token_embedding.weight.new(1, self.args.transformer_embed_dim).zero_()
+
+    def forward(self, inputs, hidden_state):
+        outputs, _ = self.transformer.forward(inputs, hidden_state)
+
+        # Self token (index 0) is enriched via attention over all entity tokens.
+        q = self.q_linear(outputs[:, 0, :])   # (batch, n_actions)
+        h = outputs[:, -1:, :]                 # (batch, 1, emb) — recurrent hidden state
+
+        return q, h
+
+
+class updetSelfAttention(nn.Module):
     def __init__(self, emb, heads=8):
         super().__init__()
         self.emb = emb
@@ -38,10 +86,10 @@ class SelfAttention(nn.Module):
         return self.unifyheads(out)
 
 
-class TransformerBlock(nn.Module):
+class updetTransformerBlock(nn.Module):
     def __init__(self, emb, heads, ff_hidden_mult=4, dropout=0.0):
         super().__init__()
-        self.attention = SelfAttention(emb, heads=heads)
+        self.attention = updetSelfAttention(emb, heads=heads)
         self.norm1 = nn.LayerNorm(emb)
         self.norm2 = nn.LayerNorm(emb)
         self.ff = nn.Sequential(
@@ -61,12 +109,12 @@ class TransformerBlock(nn.Module):
         return x
 
 
-class Transformer(nn.Module):
+class updetTransformer(nn.Module):
     def __init__(self, input_dim, emb, heads, depth, output_dim):
         super().__init__()
         self.num_tokens = output_dim
         self.token_embedding = nn.Linear(input_dim, emb)
-        tblocks = [TransformerBlock(emb=emb, heads=heads) for _ in range(depth)]
+        tblocks = [updetTransformerBlock(emb=emb, heads=heads) for _ in range(depth)]
         self.tblocks = nn.Sequential(*tblocks)
         self.toprobs = nn.Linear(emb, output_dim)
 
@@ -77,51 +125,3 @@ class Transformer(nn.Module):
         x = self.tblocks(tokens)
         x = self.toprobs(x.view(b * t, e)).view(b, t, self.num_tokens)
         return x, tokens
-
-
-class UPDeTAgent(nn.Module):
-    # Adapted from the original UPDeT (SMAC) for gymma environments (LBF, RWARE, MPE).
-    #
-    # What was removed vs. the original and why:
-    #   - Policy decoupling (separate heads for ally/enemy/self actions): pymarlzoo+ envs have
-    #     homogeneous agents with a shared, fixed action space and no opponent agents, so
-    #     per-entity action heads are meaningless.
-    #   - ally_num / enemy_num inputs: entity counts are not needed, the number of tokens
-    #     is derived automatically as obs_dim // token_dim.
-    #   - Aggregation (mean-pool) forward: the paper shows Aggregation Transformer < GRU,
-    #     so we use the self-token output only.
-    #   - PRESERVE and ABANDON (paper §4.2): these modes carry entity token representations
-    #     across timesteps. Dropped because pymarlzoo+ envs use a flat obs vector with no explicit
-    #     entity structure that benefits from per-entity recurrence — the single recurrent
-    #     hidden-state token (index -1) is sufficient.
-    #
-    # What we keep:
-    #   - Self-token output: after attention, token[0] (the agent's own token) aggregates
-    #     context from all other tokens and is passed through a linear layer to produce Q-values.
-    def __init__(self, input_shape, args):
-        super(UPDeTAgent, self).__init__()
-        self.args = args
-
-        # Use CNN to encode image observations
-        self.is_image = False
-        if isinstance(input_shape, tuple):  # image input
-            self.cnn = TrainableImageEncoder(input_shape, args)
-            input_shape = self.cnn.features_dim + input_shape[1]
-            self.is_image = True
-
-        assert self.is_image is False, "UPDeT does not support image obs for the time being!"
-
-        self.transformer = Transformer(input_shape, args.transformer_embed_dim, args.transformer_num_heads, args.transformer_num_blocks, args.transformer_embed_dim)
-        self.q_linear = nn.Linear(args.transformer_embed_dim, args.n_actions)
-
-    def init_hidden(self):
-        return self.transformer.token_embedding.weight.new(1, self.args.transformer_embed_dim).zero_()
-
-    def forward(self, inputs, hidden_state):
-        outputs, _ = self.transformer.forward(inputs, hidden_state)
-
-        # Self token (index 0) is enriched via attention over all entity tokens.
-        q = self.q_linear(outputs[:, 0, :])   # (batch, n_actions)
-        h = outputs[:, -1:, :]                 # (batch, 1, emb) — recurrent hidden state
-
-        return q, h

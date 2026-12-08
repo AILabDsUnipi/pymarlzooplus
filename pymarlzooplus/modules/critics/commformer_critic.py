@@ -1,71 +1,10 @@
 import torch
 import torch.nn as nn
 
-from pymarlzooplus.modules.agents.commformer_agent import GraphTransformerLayer
+from pymarlzooplus.modules.agents.commformer_agent import commformerGraphTransformerLayer
 
 
-class Encoder(nn.Module):
-
-    def __init__(self, obs_dim, n_block, n_embd, n_head, n_agent, self_loop_add=True):
-        super().__init__()
-
-        self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim),
-            self.init_(nn.Linear(obs_dim, n_embd), activate=True),
-            nn.GELU()
-        )
-        self.ln = nn.LayerNorm(n_embd)
-
-        self.blocks = nn.ModuleList(
-            [GraphTransformerLayer(n_embd, n_embd, n_head, n_agent, self_loop_add) for _ in range(n_block)]
-        )
-
-        self.head = nn.Sequential(
-            self.init_(nn.Linear(n_embd, n_embd), activate=True),
-            nn.GELU(),
-            nn.LayerNorm(n_embd),
-            self.init_(nn.Linear(n_embd, 1))
-        )
-
-    def forward(self, obs, relation_embed, attn_mask, dec_agent):
-        obs_embeddings = self.obs_encoder(obs)
-        x = self.ln(obs_embeddings)
-        x = x.permute(1, 0, 2).contiguous()
-        relation = relation_embed.permute(1, 2, 0, 3).contiguous() if relation_embed is not None else relation_embed
-        attn_mask = attn_mask.permute(1, 2, 0).contiguous()
-        for layer in self.blocks:
-            x = layer(x, relation, attn_mask=attn_mask, dec_agent=dec_agent)
-        rep = x.permute(1, 0, 2).contiguous()
-        v = self.head(rep)
-        return v, rep
-
-    @staticmethod
-    def init(module, weight_init, bias_init, gain=1):
-        weight_init(module.weight.data, gain=gain)
-        if module.bias is not None:
-            bias_init(module.bias.data)
-        return module
-
-    def init_(self, m, gain=0.01, activate=False):
-        if activate:
-            gain = nn.init.calculate_gain('relu')
-        return self.init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), gain=gain)
-
-
-def gumbel_softmax_topk(logits, topk=1, tau=1, hard=False, dim=-1):
-    gumbels = -torch.empty_like(logits).exponential_().log()
-    gumbels = (logits + gumbels) / tau
-    y_soft = gumbels.softmax(dim)
-    if hard:
-        index = y_soft.topk(k=topk, dim=dim)[1]
-        y_hard = torch.zeros_like(logits).scatter_(dim, index, 1.0)
-        ret = y_hard - y_soft.detach() + y_soft
-    else:
-        ret = y_soft
-    return ret
-
-
-class CommFormerCritic(nn.Module):
+class commformerCritic(nn.Module):
     def __init__(self, scheme, args):
         super().__init__()
         self.args = args
@@ -80,7 +19,7 @@ class CommFormerCritic(nn.Module):
         self.post_stable = args.freeze_communication_graph
         self.post_ratio = args.communication_graph_freeze_fraction
         self.dec_agent = args.use_decentralized_actor
-        self.encoder = Encoder(self.input_shape, self.n_block, self.n_embd, self.n_head, self.n_agents)
+        self.encoder = commformerEncoder(self.input_shape, self.n_block, self.n_embd, self.n_head, self.n_agents)
         self.edges = nn.Parameter(torch.ones(self.n_agents, self.n_agents), requires_grad=True)
         self.edges_embed = nn.Embedding(2, self.n_embd)
 
@@ -140,3 +79,64 @@ class CommFormerCritic(nn.Module):
     @staticmethod
     def _get_input_shape(scheme):
         return scheme["obs"]["vshape"]
+
+
+class commformerEncoder(nn.Module):
+
+    def __init__(self, obs_dim, n_block, n_embd, n_head, n_agent, self_loop_add=True):
+        super().__init__()
+
+        self.obs_encoder = nn.Sequential(
+            nn.LayerNorm(obs_dim),
+            self.init_(nn.Linear(obs_dim, n_embd), activate=True),
+            nn.GELU()
+        )
+        self.ln = nn.LayerNorm(n_embd)
+
+        self.blocks = nn.ModuleList(
+            [commformerGraphTransformerLayer(n_embd, n_embd, n_head, n_agent, self_loop_add) for _ in range(n_block)]
+        )
+
+        self.head = nn.Sequential(
+            self.init_(nn.Linear(n_embd, n_embd), activate=True),
+            nn.GELU(),
+            nn.LayerNorm(n_embd),
+            self.init_(nn.Linear(n_embd, 1))
+        )
+
+    def forward(self, obs, relation_embed, attn_mask, dec_agent):
+        obs_embeddings = self.obs_encoder(obs)
+        x = self.ln(obs_embeddings)
+        x = x.permute(1, 0, 2).contiguous()
+        relation = relation_embed.permute(1, 2, 0, 3).contiguous() if relation_embed is not None else relation_embed
+        attn_mask = attn_mask.permute(1, 2, 0).contiguous()
+        for layer in self.blocks:
+            x = layer(x, relation, attn_mask=attn_mask, dec_agent=dec_agent)
+        rep = x.permute(1, 0, 2).contiguous()
+        v = self.head(rep)
+        return v, rep
+
+    @staticmethod
+    def init(module, weight_init, bias_init, gain=1):
+        weight_init(module.weight.data, gain=gain)
+        if module.bias is not None:
+            bias_init(module.bias.data)
+        return module
+
+    def init_(self, m, gain=0.01, activate=False):
+        if activate:
+            gain = nn.init.calculate_gain('relu')
+        return self.init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), gain=gain)
+
+
+def gumbel_softmax_topk(logits, topk=1, tau=1, hard=False, dim=-1):
+    gumbels = -torch.empty_like(logits).exponential_().log()
+    gumbels = (logits + gumbels) / tau
+    y_soft = gumbels.softmax(dim)
+    if hard:
+        index = y_soft.topk(k=topk, dim=dim)[1]
+        y_hard = torch.zeros_like(logits).scatter_(dim, index, 1.0)
+        ret = y_hard - y_soft.detach() + y_soft
+    else:
+        ret = y_soft
+    return ret

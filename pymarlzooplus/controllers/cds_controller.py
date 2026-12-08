@@ -1,9 +1,9 @@
-from .basic_controller import BasicMAC
+from .basic_controller import basicController
 import torch as th
 
 
 # This multi-agent controller shares parameters between agents
-class cdsMAC(BasicMAC):
+class cdsController(basicController):
     def __init__(self, scheme, groups, args):
         super().__init__(scheme, groups, args)
 

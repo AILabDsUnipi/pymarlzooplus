@@ -8,8 +8,8 @@ import torch.nn.functional as func
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.modules.mixers.vdn_mixer import VDNMixer
-from pymarlzooplus.modules.mixers.qmix_mixer import QMixer
+from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
+from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
@@ -27,7 +27,7 @@ class vdnLearner:
 
         self.last_target_update_episode = 0
 
-        self.mixer = VDNMixer()
+        self.mixer = vdnMixer()
         self.target_mixer = copy.deepcopy(self.mixer)
         self.predict_mac = mac_REGISTRY[args.mac](scheme, groups, args)
 

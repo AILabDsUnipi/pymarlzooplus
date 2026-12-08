@@ -5,9 +5,9 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class MLP(nn.Module):
+class mlpCritic(nn.Module):
     def __init__(self, input_shape, args, output_dim):
-        super(MLP, self).__init__()
+        super(mlpCritic, self).__init__()
 
         self.n_agents = args.n_agents
         self.obs_individual_obs = args.obs_individual_obs

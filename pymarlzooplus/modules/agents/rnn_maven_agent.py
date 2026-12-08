@@ -7,9 +7,9 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class RNNAgentMaven(nn.Module):
+class mavenRnnAgent(nn.Module):
     def __init__(self, input_shape, args):
-        super(RNNAgentMaven, self).__init__()
+        super(mavenRnnAgent, self).__init__()
         self.args = args
 
         # Use CNN to encode image observations

@@ -1,9 +1,9 @@
 import torch as th
 
-from .basic_controller import BasicMAC
+from .basic_controller import basicController
 
 
-class MagicMAC(BasicMAC):
+class magicController(basicController):
     """Multi-agent controller for MAGIC-style communication policies."""
 
     def __init__(self, scheme, groups, args):

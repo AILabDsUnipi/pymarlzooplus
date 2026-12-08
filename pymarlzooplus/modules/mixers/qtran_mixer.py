@@ -4,9 +4,9 @@ import torch.nn.functional as F
 import numpy as np
 
 
-class QTranBase(nn.Module):
+class qtranMixer(nn.Module):
     def __init__(self, args):
-        super(QTranBase, self).__init__()
+        super(qtranMixer, self).__init__()
 
         self.args = args
 

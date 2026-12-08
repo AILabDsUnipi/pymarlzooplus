@@ -5,9 +5,9 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class COMACritic(nn.Module):
+class comaCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(COMACritic, self).__init__()
+        super(comaCritic, self).__init__()
 
         self.args = args
         self.n_actions = args.n_actions

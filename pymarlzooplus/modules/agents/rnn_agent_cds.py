@@ -8,9 +8,9 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class RNNAgentCDS(nn.Module):
+class cdsRnnAgent(nn.Module):
     def __init__(self, input_shape, args):
-        super(RNNAgentCDS, self).__init__()
+        super(cdsRnnAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
         self.use_rnn = args.use_rnn

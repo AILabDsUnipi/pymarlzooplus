@@ -5,7 +5,7 @@ from pymarlzooplus.components.action_selection.selectors import REGISTRY as acti
 
 
 # This multi-agent controller does not share parameters between agents
-class NonSharedMAC:
+class nonSharedController:
     def __init__(self, scheme, groups, args):
         self.n_agents = args.n_agents
         self.args = args

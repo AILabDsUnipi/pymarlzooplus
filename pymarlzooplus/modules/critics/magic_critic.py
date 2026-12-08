@@ -2,11 +2,11 @@ import torch as th
 import torch.nn as nn
 
 
-class MagicCritic(nn.Module):
+class magicCritic(nn.Module):
     """MAGIC value head over local recurrent state and communicated state."""
 
     def __init__(self, scheme, args):
-        super(MagicCritic, self).__init__()
+        super(magicCritic, self).__init__()
 
         self.args = args
         self.n_agents = args.n_agents

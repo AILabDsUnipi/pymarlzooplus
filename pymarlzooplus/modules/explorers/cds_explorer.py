@@ -8,18 +8,6 @@ from torch.nn import functional as F
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 
 
-LOG_SIG_MAX = 2
-LOG_SIG_MIN = -20
-epsilon = 1e-6
-
-
-def weights_init_(m):
-    """Initialize Policy weights"""
-    if isinstance(m, nn.Linear):
-        th.nn.init.xavier_uniform_(m.weight, gain=1)
-        th.nn.init.constant_(m.bias, 0)
-
-
 class cdsExplorer:
     def __init__(self, args, scheme):
         self.args = args
@@ -32,10 +20,10 @@ class cdsExplorer:
 
         input_shape_with_id = args.hidden_dim + self.obs_shape + args.n_actions + args.n_agents
 
-        self.eval_predict_without_id = PredictNetwork(input_shape_without_id, hidden_dim, num_outputs)
+        self.eval_predict_without_id = cdsObservationPredictor(input_shape_without_id, hidden_dim, num_outputs)
         self.target_predict_without_id = copy.deepcopy(self.eval_predict_without_id)
 
-        self.eval_predict_with_id = PredictNetworkWithID(input_shape_with_id, hidden_dim, num_outputs, args.n_agents)
+        self.eval_predict_with_id = cdsAgentIdObservationPredictor(input_shape_with_id, hidden_dim, num_outputs, args.n_agents)
         self.target_predict_with_id = copy.deepcopy(self.eval_predict_with_id)
 
     def cuda(self):
@@ -71,10 +59,24 @@ class cdsExplorer:
             self.eval_predict_without_id.state_dict())
 
 
-class PredictNetwork(nn.Module):
+LOG_SIG_MAX = 2
+LOG_SIG_MIN = -20
+epsilon = 1e-6
+
+
+def weights_init_(m):
+    """Initialize Policy weights"""
+    if isinstance(m, nn.Linear):
+        th.nn.init.xavier_uniform_(m.weight, gain=1)
+        th.nn.init.constant_(m.bias, 0)
+
+
+
+
+class cdsObservationPredictor(nn.Module):
 
     def __init__(self, num_inputs, hidden_dim, num_outputs, lr=1e-3):
-        super(PredictNetwork, self).__init__()
+        super(cdsObservationPredictor, self).__init__()
 
         self.linear1 = nn.Linear(num_inputs, hidden_dim)
         self.linear2 = nn.Linear(hidden_dim, hidden_dim)
@@ -110,10 +112,10 @@ class PredictNetwork(nn.Module):
         self.optimizer.step()
 
 
-class PredictNetworkWithID(nn.Module):
+class cdsAgentIdObservationPredictor(nn.Module):
 
     def __init__(self, num_inputs, hidden_dim, num_outputs, n_agents, lr=1e-3):
-        super(PredictNetworkWithID, self).__init__()
+        super(cdsAgentIdObservationPredictor, self).__init__()
 
         self.linear1 = nn.Linear(num_inputs, hidden_dim)
         self.linear2 = nn.Linear(hidden_dim + n_agents, hidden_dim)

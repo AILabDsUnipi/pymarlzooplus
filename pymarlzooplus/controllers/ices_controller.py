@@ -2,13 +2,13 @@ import torch as th
 import numpy as np
 
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
-from .basic_controller import BasicMAC
+from .basic_controller import basicController
 
 
 # This multi-agent controller shares parameters between agents
-class icesMAC(BasicMAC):
+class icesController(basicController):
     def __init__(self, scheme, groups, args):
-        super(icesMAC, self).__init__(scheme, groups, args)
+        super(icesController, self).__init__(scheme, groups, args)
 
         self.t_max = args.t_max
         self.int_ratio = args.intrinsic_action_prob_start

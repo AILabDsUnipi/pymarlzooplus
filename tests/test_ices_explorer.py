@@ -33,7 +33,7 @@ def load_units():
         packages[name] = package
     with mock.patch.dict(sys.modules, packages):
         agent = importlib.import_module("pymarlzooplus.modules.agents.rnn_agent")
-        packages["pymarlzooplus.modules.agents"].REGISTRY = {"rnn": agent.RNNAgent}
+        packages["pymarlzooplus.modules.agents"].REGISTRY = {"rnn": agent.rnnAgent}
         controller = importlib.import_module("pymarlzooplus.controllers.ices_controller")
         explorer = importlib.import_module("pymarlzooplus.modules.explorers.ices_explorer")
         learner = importlib.import_module("pymarlzooplus.learners.ices_learner")
@@ -45,10 +45,10 @@ def load_units():
         registry = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = registry
         spec.loader.exec_module(registry)
-    return explorer.icesExplorer, learner.icesLearner, buffers, per_buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
+    return explorer.icesExplorer, learner.icesLearner, buffers, per_buffers, registry.REGISTRY, controller.icesController, transforms.OneHot
 
 
-icesExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesMAC, OneHot = load_units()
+icesExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesController, OneHot = load_units()
 
 
 class Logger:
@@ -219,7 +219,7 @@ class TestICESExplorer(unittest.TestCase):
                 args = config(use_rnn=use_rnn)
                 scheme, groups, batch, buffer = sample_data(args)
                 explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
-                mac = icesMAC(scheme, groups, args)
+                mac = icesController(scheme, groups, args)
                 learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
                 critic_inputs = mac._build_int_inputs(batch, 0)
                 hidden = torch.randn(batch.batch_size, args.n_agents, args.hidden_dim, requires_grad=True)
@@ -266,7 +266,7 @@ class TestICESExplorer(unittest.TestCase):
         args = config(prioritized_buffer=True)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
-        learner = SETUP(args, icesMAC(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
+        learner = SETUP(args, icesController(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
         indices, sample, importance_weights = buffer.sample(args.batch_size, beta=1)
         before = [buffer.proportional.tree.get_val(i) for i in range(4)]
         with mock.patch.object(buffer, "update_priority", wraps=buffer.update_priority) as update:

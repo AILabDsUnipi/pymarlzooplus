@@ -1,29 +1,29 @@
-from .basic_controller import BasicMAC
-from .non_shared_controller import NonSharedMAC
-from .maddpg_controller import MADDPGMAC
-from .mat_controller import MATMAC
-from .happo_controller import happoMAC
-from .emc_controller import emcMAC
-from .cds_controller import cdsMAC
-from .maven_controller import Maven
-from .commformer_controller import CommFormerMAC
-from .magic_controller import MagicMAC
-from .updet_controller import UPDeTMAC
-from .ices_controller import icesMAC
+from .basic_controller import basicController
+from .non_shared_controller import nonSharedController
+from .maddpg_controller import maddpgController
+from .mat_controller import matController
+from .happo_controller import happoController
+from .emc_controller import emcController
+from .cds_controller import cdsController
+from .maven_controller import mavenController
+from .commformer_controller import commformerController
+from .magic_controller import magicController
+from .updet_controller import updetController
+from .ices_controller import icesController
 
 REGISTRY = {
-        "basic_mac": BasicMAC,
-        "non_shared_mac": NonSharedMAC,
-        "maddpg_mac": MADDPGMAC,
-        "mat_mac": MATMAC,
-        "happo_mac": happoMAC,
-        "emc_mac": emcMAC,
-        "cds_mac": cdsMAC,
-        "maven_mac": Maven,
-        "commformer_mac": CommFormerMAC,
-        "magic_mac": MagicMAC,
-        "updet_mac": UPDeTMAC,
-        "ices_mac": icesMAC
+        "basic_mac": basicController,
+        "non_shared_mac": nonSharedController,
+        "maddpg_mac": maddpgController,
+        "mat_mac": matController,
+        "happo_mac": happoController,
+        "emc_mac": emcController,
+        "cds_mac": cdsController,
+        "maven_mac": mavenController,
+        "commformer_mac": commformerController,
+        "magic_mac": magicController,
+        "updet_mac": updetController,
+        "ices_mac": icesController
 }
 
 

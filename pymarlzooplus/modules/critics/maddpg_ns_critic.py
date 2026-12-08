@@ -2,19 +2,19 @@
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.modules.critics.mlp_critic import MLP
+from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 
-class MADDPGCriticNS(nn.Module):
+class maddpgNonSharedCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(MADDPGCriticNS, self).__init__()
+        super(maddpgNonSharedCritic, self).__init__()
         self.args = args
         self.n_actions = args.n_actions
         self.n_agents = args.n_agents
         self.is_image = False  # Image input
         self.input_shape = self._get_input_shape(scheme)
         self.output_type = "q"
-        self.critics = [MLP(self.input_shape, self.args, 1) for _ in range(self.n_agents)]
+        self.critics = [mlpCritic(self.input_shape, self.args, 1) for _ in range(self.n_agents)]
 
         assert self.args.obs_agent_id is False, "MADDPG-NS does not support 'obs_agent_id'"
 

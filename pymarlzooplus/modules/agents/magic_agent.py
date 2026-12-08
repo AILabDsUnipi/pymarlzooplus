@@ -5,88 +5,11 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class MagicGraphAttention(nn.Module):
-    """Graph-attention layer used by the MAGIC communication block."""
-
-    def __init__(
-            self,
-            in_features,
-            out_features,
-            num_heads=1,
-            self_loop_type=2,
-            average=False,
-            dropout=0.0,
-            negative_slope=0.2
-    ):
-        super(MagicGraphAttention, self).__init__()
-        self.in_features = in_features
-        self.out_features = out_features
-        self.num_heads = num_heads
-        self.self_loop_type = self_loop_type
-        self.average = average
-        self.dropout = dropout
-
-        self.W = nn.Parameter(th.zeros(in_features, num_heads * out_features))
-        self.a_i = nn.Parameter(th.zeros(num_heads, out_features, 1))
-        self.a_j = nn.Parameter(th.zeros(num_heads, out_features, 1))
-        bias_dim = out_features if average else num_heads * out_features
-        self.bias = nn.Parameter(th.zeros(bias_dim))
-        self.leakyrelu = nn.LeakyReLU(negative_slope)
-        self.reset_parameters()
-
-    def reset_parameters(self):
-        gain = nn.init.calculate_gain("relu")
-        nn.init.xavier_normal_(self.W.data, gain=gain)
-        nn.init.xavier_normal_(self.a_i.data, gain=gain)
-        nn.init.xavier_normal_(self.a_j.data, gain=gain)
-        nn.init.zeros_(self.bias.data)
-
-    def forward(self, inputs, adj):
-        h = th.mm(inputs, self.W).view(-1, self.num_heads, self.out_features)
-        n_agents = h.size(0)
-        device = inputs.device
-        dtype = inputs.dtype
-
-        eye = th.eye(n_agents, device=device, dtype=dtype)
-        ones = th.ones(n_agents, n_agents, device=device, dtype=dtype)
-        adj = adj.to(device=device, dtype=dtype)
-        if self.self_loop_type == 0:
-            adj = adj * (ones - eye)
-        elif self.self_loop_type == 1:
-            adj = eye + adj * (ones - eye)
-
-        coeffs = []
-        for head in range(self.num_heads):
-            coeff_i = th.mm(h[:, head, :], self.a_i[head])
-            coeff_j = th.mm(h[:, head, :], self.a_j[head])
-            coeffs.append((coeff_i.expand(n_agents, n_agents) +
-                           coeff_j.transpose(0, 1).expand(n_agents, n_agents)).unsqueeze(-1))
-        e = self.leakyrelu(th.cat(coeffs, dim=-1))
-
-        adj = adj.unsqueeze(-1).expand(n_agents, n_agents, self.num_heads)
-        attention = F.softmax(e * adj, dim=1) * adj
-        denom = attention.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        attention = attention / denom
-        attention = attention * adj
-        attention = F.dropout(attention, self.dropout, training=self.training)
-
-        outputs = []
-        for head in range(self.num_heads):
-            outputs.append(th.matmul(attention[:, :, head], h[:, head, :]))
-        if self.average:
-            output = th.mean(th.stack(outputs, dim=-1), dim=-1)
-        else:
-            output = th.cat(outputs, dim=-1)
-
-        output = output + self.bias
-        return output
-
-
-class MagicAgent(nn.Module):
+class magicAgent(nn.Module):
     """MAGIC communication module adapted to PyMARLZoo+'s MAC/Learner API."""
 
     def __init__(self, input_shape, args):
-        super(MagicAgent, self).__init__()
+        super(magicAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
         self.n_agents = args.n_agents
@@ -113,14 +36,14 @@ class MagicAgent(nn.Module):
         self.obs_encoder = nn.Linear(input_shape, self.hidden_dim)
         self.lstm_cell = nn.LSTMCell(self.hidden_dim, self.hidden_dim)
 
-        self.sub_processor1 = MagicGraphAttention(
+        self.sub_processor1 = magicGraphAttention(
             self.hidden_dim,
             gat_hidden_dim,
             num_heads=gat_num_heads,
             self_loop_type=2,
             average=False,
         )
-        self.sub_processor2 = MagicGraphAttention(
+        self.sub_processor2 = magicGraphAttention(
             gat_hidden_dim * gat_num_heads,
             self.hidden_dim,
             num_heads=gat_num_heads_out,
@@ -129,7 +52,7 @@ class MagicAgent(nn.Module):
         )
 
         gat_encoder_out_dim = args.graph_encoder_output_dim
-        self.gat_encoder = MagicGraphAttention(
+        self.gat_encoder = magicGraphAttention(
             self.hidden_dim,
             gat_encoder_out_dim,
             num_heads=args.graph_encoder_num_heads,
@@ -239,3 +162,80 @@ class MagicAgent(nn.Module):
         adj = agent_mask.new_ones(n_agents, n_agents)
         agent_mask = agent_mask.expand(n_agents, n_agents)
         return adj * agent_mask * agent_mask.transpose(0, 1)
+
+
+class magicGraphAttention(nn.Module):
+    """Graph-attention layer used by the MAGIC communication block."""
+
+    def __init__(
+            self,
+            in_features,
+            out_features,
+            num_heads=1,
+            self_loop_type=2,
+            average=False,
+            dropout=0.0,
+            negative_slope=0.2
+    ):
+        super(magicGraphAttention, self).__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.num_heads = num_heads
+        self.self_loop_type = self_loop_type
+        self.average = average
+        self.dropout = dropout
+
+        self.W = nn.Parameter(th.zeros(in_features, num_heads * out_features))
+        self.a_i = nn.Parameter(th.zeros(num_heads, out_features, 1))
+        self.a_j = nn.Parameter(th.zeros(num_heads, out_features, 1))
+        bias_dim = out_features if average else num_heads * out_features
+        self.bias = nn.Parameter(th.zeros(bias_dim))
+        self.leakyrelu = nn.LeakyReLU(negative_slope)
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        gain = nn.init.calculate_gain("relu")
+        nn.init.xavier_normal_(self.W.data, gain=gain)
+        nn.init.xavier_normal_(self.a_i.data, gain=gain)
+        nn.init.xavier_normal_(self.a_j.data, gain=gain)
+        nn.init.zeros_(self.bias.data)
+
+    def forward(self, inputs, adj):
+        h = th.mm(inputs, self.W).view(-1, self.num_heads, self.out_features)
+        n_agents = h.size(0)
+        device = inputs.device
+        dtype = inputs.dtype
+
+        eye = th.eye(n_agents, device=device, dtype=dtype)
+        ones = th.ones(n_agents, n_agents, device=device, dtype=dtype)
+        adj = adj.to(device=device, dtype=dtype)
+        if self.self_loop_type == 0:
+            adj = adj * (ones - eye)
+        elif self.self_loop_type == 1:
+            adj = eye + adj * (ones - eye)
+
+        coeffs = []
+        for head in range(self.num_heads):
+            coeff_i = th.mm(h[:, head, :], self.a_i[head])
+            coeff_j = th.mm(h[:, head, :], self.a_j[head])
+            coeffs.append((coeff_i.expand(n_agents, n_agents) +
+                           coeff_j.transpose(0, 1).expand(n_agents, n_agents)).unsqueeze(-1))
+        e = self.leakyrelu(th.cat(coeffs, dim=-1))
+
+        adj = adj.unsqueeze(-1).expand(n_agents, n_agents, self.num_heads)
+        attention = F.softmax(e * adj, dim=1) * adj
+        denom = attention.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        attention = attention / denom
+        attention = attention * adj
+        attention = F.dropout(attention, self.dropout, training=self.training)
+
+        outputs = []
+        for head in range(self.num_heads):
+            outputs.append(th.matmul(attention[:, :, head], h[:, head, :]))
+        if self.average:
+            output = th.mean(th.stack(outputs, dim=-1), dim=-1)
+        else:
+            output = th.cat(outputs, dim=-1)
+
+        output = output + self.bias
+        return output

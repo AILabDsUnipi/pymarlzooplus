@@ -8,7 +8,128 @@ from torch.distributions import Categorical
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class RelationMultiheadAttention(nn.Module):
+class commformerAgent(nn.Module):
+    def __init__(self, input_shape, args):
+
+        super().__init__()
+
+        self.args = args
+        self.n_agent = args.n_agents
+        self.input_shape = input_shape
+
+        # Use CNN to encode image observations
+        self.is_image = False
+        if isinstance(input_shape, tuple):  # image input
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            input_shape = self.cnn.features_dim + input_shape[1]
+            self.is_image = True
+
+        assert self.is_image is False, "CommFormer does not support image obs for the time being!"
+
+        self.action_dim = args.n_actions
+        self.n_embd = args.transformer_embed_dim
+        self.n_head = args.transformer_num_heads
+        self.n_block = args.transformer_num_blocks
+
+        self.share_actor = args.share_actor
+        self.dec_agent = args.use_decentralized_actor
+        self.decoder = commformerDecoder(
+            input_shape,
+            self.action_dim,
+            self.n_block,
+            self.n_embd,
+            self.n_head,
+            self.n_agent,
+            dec_agent=self.dec_agent,
+            share_actor=self.share_actor
+        )
+
+        self.critic = None
+        self.device = None
+
+    def model_parameters(self):
+        return list(self.parameters())
+
+    def discrete_autoregreesive_act(
+            self,
+            obs_rep,
+            obs,
+            relations_embed,
+            relations,
+            batch_size,
+            available_actions=None,
+            deterministic=False
+    ):
+        shifted_action = torch.zeros((batch_size, self.n_agent, self.action_dim + 1), device=obs_rep.device)
+        shifted_action[:, 0, 0] = 1
+        output_action = torch.zeros((batch_size, self.n_agent, 1), dtype=torch.long, device=obs_rep.device)
+        output_action_log = torch.zeros_like(output_action, dtype=torch.float32)
+        for i in range(self.n_agent):
+            logit = self.decoder(shifted_action, obs_rep, obs, relations_embed, attn_mask=relations)[:, i, :]
+            if available_actions is not None:
+                logit[available_actions[:, i, :] == 0] = -1e10
+            distri = Categorical(logits=logit)
+            action = distri.probs.argmax(dim=-1) if deterministic else distri.sample()
+            action_log = distri.log_prob(action)
+            output_action[:, i, :] = action.unsqueeze(-1)
+            output_action_log[:, i, :] = action_log.unsqueeze(-1)
+            if i + 1 < self.n_agent:
+                shifted_action[:, i + 1, 1:] = F.one_hot(action, num_classes=self.action_dim)
+        return output_action, output_action_log
+
+    def discrete_parallel_act(
+            self,
+            obs_rep,
+            obs,
+            action,
+            relation_embed,
+            relations,
+            batch_size,
+            available_actions=None
+    ):
+        one_hot_action = F.one_hot(action.squeeze(-1), num_classes=self.action_dim)
+        shifted_action = torch.zeros((batch_size, self.n_agent, self.action_dim + 1), device=obs_rep.device)
+        shifted_action[:, 0, 0] = 1
+        shifted_action[:, 1:, 1:] = one_hot_action[:, :-1, :]
+        logit = self.decoder(shifted_action, obs_rep, obs, relation_embed, attn_mask=relations)
+        if available_actions is not None:
+            logit[available_actions == 0] = -1e10
+        distri = Categorical(logits=logit)
+        action_log = distri.log_prob(action.squeeze(-1)).unsqueeze(-1)
+        entropy = distri.entropy().unsqueeze(-1)
+        return action_log, entropy
+
+    def forward(self, obs_rep, obs, action, available_actions, relations, relations_embed):
+        action_log, entropy = self.discrete_parallel_act(
+            obs_rep, obs, action, relations_embed, relations, obs.size(0), available_actions
+        )
+        return action_log, entropy
+
+    def get_actions(self, ep_batch, t, obs, available_actions=None, deterministic=False):
+        batch_size = np.shape(obs)[0]
+        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t)
+
+        output_action, output_action_log = self.discrete_autoregreesive_act(
+            obs_rep, obs, relations_embed, relations, batch_size, available_actions, deterministic
+        )
+
+        return output_action, output_action_log, v_loc
+
+    def get_values(self, obs):
+        v_tot = self.critic(obs)
+        return v_tot
+
+    def evaluate_actions(self, ep_batch, t, agent_inputs, actions, available_actions, steps=0, total_step=0):
+        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t, steps=steps, total_step=total_step)
+
+        action_log, entropy = self.forward(
+            obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
+        )
+
+        return action_log, v_loc, entropy
+
+
+class commformerRelationAttention(nn.Module):
 
     def __init__(
             self,
@@ -134,7 +255,7 @@ class RelationMultiheadAttention(nn.Module):
         return F.linear(input, weight, bias)
 
 
-class GraphTransformerLayer(nn.Module):
+class commformerGraphTransformerLayer(nn.Module):
     def __init__(
             self,
             embed_dim,
@@ -149,7 +270,7 @@ class GraphTransformerLayer(nn.Module):
 
         super().__init__()
 
-        self.self_attn = RelationMultiheadAttention(
+        self.self_attn = commformerRelationAttention(
             embed_dim, num_heads, n_agent, dropout, weights_dropout, masked, self_loop_add
         )
         self.fc1 = nn.Linear(embed_dim, ff_embed_dim)
@@ -187,7 +308,7 @@ class GraphTransformerLayer(nn.Module):
         return x
 
 
-class DecodeBlock(nn.Module):
+class commformerDecoderBlock(nn.Module):
     def __init__(self, n_embd, n_head, n_agent, self_loop_add):
 
         super().__init__()
@@ -195,8 +316,8 @@ class DecodeBlock(nn.Module):
         self.ln1 = nn.LayerNorm(n_embd)
         self.ln2 = nn.LayerNorm(n_embd)
         self.ln3 = nn.LayerNorm(n_embd)
-        self.attn1 = RelationMultiheadAttention(n_embd, n_head, n_agent, masked=True, self_loop_add=self_loop_add)
-        self.attn2 = RelationMultiheadAttention(n_embd, n_head, n_agent, masked=True, self_loop_add=self_loop_add)
+        self.attn1 = commformerRelationAttention(n_embd, n_head, n_agent, masked=True, self_loop_add=self_loop_add)
+        self.attn2 = commformerRelationAttention(n_embd, n_head, n_agent, masked=True, self_loop_add=self_loop_add)
         self.mlp = nn.Sequential(nn.Linear(n_embd, n_embd), nn.GELU(), nn.Linear(n_embd, n_embd))
 
     def forward(self, x, rep_enc, relation_embed, attn_mask, dec_agent):
@@ -220,7 +341,7 @@ class DecodeBlock(nn.Module):
         return x
 
 
-class Decoder(nn.Module):
+class commformerDecoder(nn.Module):
     def __init__(
             self,
             obs_dim,
@@ -255,7 +376,7 @@ class Decoder(nn.Module):
 
         self.ln = nn.LayerNorm(n_embd)
 
-        self.blocks = nn.Sequential(*[DecodeBlock(n_embd, n_head, n_agent, self_loop_add) for _ in range(n_block)])
+        self.blocks = nn.Sequential(*[commformerDecoderBlock(n_embd, n_head, n_agent, self_loop_add) for _ in range(n_block)])
 
         if self.dec_agent:
             if self.share_actor:
@@ -329,124 +450,3 @@ def gumbel_softmax_topk(logits, topk=1, tau=1, hard=False, dim=-1):
     else:
         ret = y_soft
     return ret
-
-
-class CommFormerAgent(nn.Module):
-    def __init__(self, input_shape, args):
-
-        super().__init__()
-
-        self.args = args
-        self.n_agent = args.n_agents
-        self.input_shape = input_shape
-
-        # Use CNN to encode image observations
-        self.is_image = False
-        if isinstance(input_shape, tuple):  # image input
-            self.cnn = TrainableImageEncoder(input_shape, args)
-            input_shape = self.cnn.features_dim + input_shape[1]
-            self.is_image = True
-
-        assert self.is_image is False, "CommFormer does not support image obs for the time being!"
-
-        self.action_dim = args.n_actions
-        self.n_embd = args.transformer_embed_dim
-        self.n_head = args.transformer_num_heads
-        self.n_block = args.transformer_num_blocks
-
-        self.share_actor = args.share_actor
-        self.dec_agent = args.use_decentralized_actor
-        self.decoder = Decoder(
-            input_shape,
-            self.action_dim,
-            self.n_block,
-            self.n_embd,
-            self.n_head,
-            self.n_agent,
-            dec_agent=self.dec_agent,
-            share_actor=self.share_actor
-        )
-
-        self.critic = None
-        self.device = None
-
-    def model_parameters(self):
-        return list(self.parameters())
-
-    def discrete_autoregreesive_act(
-            self,
-            obs_rep,
-            obs,
-            relations_embed,
-            relations,
-            batch_size,
-            available_actions=None,
-            deterministic=False
-    ):
-        shifted_action = torch.zeros((batch_size, self.n_agent, self.action_dim + 1), device=obs_rep.device)
-        shifted_action[:, 0, 0] = 1
-        output_action = torch.zeros((batch_size, self.n_agent, 1), dtype=torch.long, device=obs_rep.device)
-        output_action_log = torch.zeros_like(output_action, dtype=torch.float32)
-        for i in range(self.n_agent):
-            logit = self.decoder(shifted_action, obs_rep, obs, relations_embed, attn_mask=relations)[:, i, :]
-            if available_actions is not None:
-                logit[available_actions[:, i, :] == 0] = -1e10
-            distri = Categorical(logits=logit)
-            action = distri.probs.argmax(dim=-1) if deterministic else distri.sample()
-            action_log = distri.log_prob(action)
-            output_action[:, i, :] = action.unsqueeze(-1)
-            output_action_log[:, i, :] = action_log.unsqueeze(-1)
-            if i + 1 < self.n_agent:
-                shifted_action[:, i + 1, 1:] = F.one_hot(action, num_classes=self.action_dim)
-        return output_action, output_action_log
-
-    def discrete_parallel_act(
-            self,
-            obs_rep,
-            obs,
-            action,
-            relation_embed,
-            relations,
-            batch_size,
-            available_actions=None
-    ):
-        one_hot_action = F.one_hot(action.squeeze(-1), num_classes=self.action_dim)
-        shifted_action = torch.zeros((batch_size, self.n_agent, self.action_dim + 1), device=obs_rep.device)
-        shifted_action[:, 0, 0] = 1
-        shifted_action[:, 1:, 1:] = one_hot_action[:, :-1, :]
-        logit = self.decoder(shifted_action, obs_rep, obs, relation_embed, attn_mask=relations)
-        if available_actions is not None:
-            logit[available_actions == 0] = -1e10
-        distri = Categorical(logits=logit)
-        action_log = distri.log_prob(action.squeeze(-1)).unsqueeze(-1)
-        entropy = distri.entropy().unsqueeze(-1)
-        return action_log, entropy
-
-    def forward(self, obs_rep, obs, action, available_actions, relations, relations_embed):
-        action_log, entropy = self.discrete_parallel_act(
-            obs_rep, obs, action, relations_embed, relations, obs.size(0), available_actions
-        )
-        return action_log, entropy
-
-    def get_actions(self, ep_batch, t, obs, available_actions=None, deterministic=False):
-        batch_size = np.shape(obs)[0]
-        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t)
-
-        output_action, output_action_log = self.discrete_autoregreesive_act(
-            obs_rep, obs, relations_embed, relations, batch_size, available_actions, deterministic
-        )
-
-        return output_action, output_action_log, v_loc
-
-    def get_values(self, obs):
-        v_tot = self.critic(obs)
-        return v_tot
-
-    def evaluate_actions(self, ep_batch, t, agent_inputs, actions, available_actions, steps=0, total_step=0):
-        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t, steps=steps, total_step=total_step)
-
-        action_log, entropy = self.forward(
-            obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
-        )
-
-        return action_log, v_loc, entropy

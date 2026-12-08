@@ -9,9 +9,9 @@ from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init
 
 
-class RNNAgentHAPPO(nn.Module):
+class happoRnnAgent(nn.Module):
     def __init__(self, input_shape, args):
-        super(RNNAgentHAPPO, self).__init__()
+        super(happoRnnAgent, self).__init__()
         self.args = args
         self.algo_name = args.name
         self.use_rnn = args.use_rnn

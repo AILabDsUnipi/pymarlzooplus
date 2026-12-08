@@ -7,8 +7,8 @@ import numpy as np
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.modules.mixers.qmix_mixer import QMixer
-from pymarlzooplus.modules.critics.ices_critic import ICESCritic
+from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
+from pymarlzooplus.modules.critics.ices_critic import icesCritic
 
 
 class icesLearner:
@@ -27,13 +27,13 @@ class icesLearner:
         self.step_penalty = args.extrinsic_step_penalty
 
         # Mixer
-        self.mixer = QMixer(args)
+        self.mixer = qmixMixer(args)
         self.target_mixer = copy.deepcopy(self.mixer)
         self.params += list(self.mixer.parameters())
         self.int_params = list(mac.int_parameters())
 
         # Critic
-        self.int_critic = ICESCritic(
+        self.int_critic = icesCritic(
             mac._get_input_shape(scheme) + int(np.prod(self.args.state_shape)), args
         )
 

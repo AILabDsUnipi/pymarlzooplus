@@ -5,9 +5,9 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
-class ACCritic(nn.Module):
+class acCritic(nn.Module):
     def __init__(self, scheme, args):
-        super(ACCritic, self).__init__()
+        super(acCritic, self).__init__()
 
         self.args = args
         self.n_actions = args.n_actions

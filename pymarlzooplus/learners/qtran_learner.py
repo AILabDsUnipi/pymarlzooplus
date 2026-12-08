@@ -1,7 +1,7 @@
 import copy
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.qtran_mixer import QTranBase
+from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
 import torch as th
 from torch.optim import RMSprop, Adam
 
@@ -20,7 +20,7 @@ class qtranLearner:
 
         self.mixer = None
         if args.mixer == "qtran_base":
-            self.mixer = QTranBase(args)
+            self.mixer = qtranMixer(args)
         elif args.mixer == "qtran_alt":
             raise Exception("Not implemented here!")
 
