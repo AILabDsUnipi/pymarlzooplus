@@ -67,7 +67,7 @@ def config(**overrides):
     values.update(n_agents=2, n_actions=3, state_shape=4, hidden_dim=8, world_latent_dim=2,
                   world_action_embed_dim=2, mixing_embed_dim=8, hypernet_hidden_dim=8,
                   batch_size=2, buffer_size=8, episode_limit=4, t_max=100,
-                  device="cpu", use_cuda=False, use_emdqn=False)
+                  device="cpu", use_cuda=False)
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -282,7 +282,7 @@ class TestICESExplorer(unittest.TestCase):
     def test_training_dispatch_uses_explorer_setting(self):
         for name, explorer_name, expected_calls in [("custom_run", "ices", 1), ("ices", None, 0), ("ices", "eoi", 0)]:
             with self.subTest(name=name, explorer=explorer_name):
-                args = SimpleNamespace(name=name, explorer=explorer_name, prioritized_buffer=False, use_emdqn=False)
+                args = SimpleNamespace(name=name, explorer=explorer_name, prioritized_buffer=False)
                 learner, explorer, buffer = mock.Mock(), mock.Mock(), object()
                 TRAINING(args, learner, explorer, object(), SimpleNamespace(t_env=20), 1, buffer, None, None)
                 self.assertEqual(explorer.train.call_count, expected_calls)

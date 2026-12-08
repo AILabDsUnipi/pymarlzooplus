@@ -185,9 +185,8 @@ def run_sequential(args, logger):
             preprocess=preprocess,
             device="cpu" if args.buffer_cpu_only else args.device,
         )
-    # Define episode buffer
-    args.use_emdqn = getattr(args, "use_emdqn", False)
-    if args.use_emdqn is True:
+    # In the case of EMC, episodic memory stores returns for the auxiliary value loss.
+    if args.name == "emc":
         ec_buffer = EpisodicMemoryBuffer(args, scheme)
 
     # Setup multi-agent controller here
@@ -271,8 +270,8 @@ def run_sequential(args, logger):
         if args.explorer == 'maven':
             explorer.train(episode_batch['state'][:, 0], episode_batch['noise'][:, 0], episode_return, runner.t_env)
 
-        # Update Episodic Memory
-        if args.use_emdqn is True:
+        # In the case of EMC, add the collected episode to episodic memory.
+        if args.name == "emc":
             ec_buffer.update_ec(episode_batch)
 
         # Update replay buffer
@@ -301,7 +300,8 @@ def run_sequential(args, logger):
 
                 # Learner training
                 train_kwargs = {}
-                if args.use_emdqn:
+                # In the case of EMC, pass its episodic memory to the learner.
+                if args.name == "emc":
                     train_kwargs["ec_buffer"] = ec_buffer
                 if args.prioritized_buffer:
                     train_kwargs["per_weights"] = importance_weights

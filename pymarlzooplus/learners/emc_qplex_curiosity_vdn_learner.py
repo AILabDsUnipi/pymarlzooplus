@@ -60,7 +60,7 @@ class EMC_qplex_curiosity_vdn_Learner:
             optimiser,
             params,
             intrinsic_rewards,
-            ec_buffer=None,
+            ec_buffer,
             per_weights=None
     ):
 
@@ -164,36 +164,35 @@ class EMC_qplex_curiosity_vdn_Learner:
             else:
                 target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], is_v=True)
 
-        # Calculate 1-step Q-Learning targets
-        if self.args.use_emdqn:
-            ec_buffer.update_counter += 1
-            qec_input = chosen_action_qvals.clone().detach()
-            qec_input_new = []
-            for i in range(self.args.batch_size):
-                qec_tmp = qec_input[i, :]
-                for j in range(1, batch.max_seq_length):
-                    if not mask[i, j - 1]:
-                        continue
-                    z = np.dot(ec_buffer.random_projection, batch["state"][i][j].cpu())
-                    q = ec_buffer.peek(z, None, modify=False)
-                    if q is not None:
-                        qec_tmp[j - 1] = self.args.gamma * q + rewards[i][j - 1]
-                        ec_buffer.qecwatch.append(q)
-                        ec_buffer.qec_found += 1
-                qec_input_new.append(qec_tmp)
-            qec_input_new = th.stack(qec_input_new, dim=0)
-            episodic_q_hit_pro = (
-                    1.0 * ec_buffer.qec_found / self.args.batch_size / ec_buffer.update_counter / batch.max_seq_length
-            )
+        # Build episodic-memory targets from previously observed returns.
+        ec_buffer.update_counter += 1
+        qec_input = chosen_action_qvals.clone().detach()
+        qec_input_new = []
+        for i in range(self.args.batch_size):
+            qec_tmp = qec_input[i, :]
+            for j in range(1, batch.max_seq_length):
+                if not mask[i, j - 1]:
+                    continue
+                z = np.dot(ec_buffer.random_projection, batch["state"][i][j].cpu())
+                q = ec_buffer.peek(z, None, modify=False)
+                if q is not None:
+                    qec_tmp[j - 1] = self.args.gamma * q + rewards[i][j - 1]
+                    ec_buffer.qecwatch.append(q)
+                    ec_buffer.qec_found += 1
+            qec_input_new.append(qec_tmp)
+        qec_input_new = th.stack(qec_input_new, dim=0)
+        episodic_q_hit_pro = (
+                1.0 * ec_buffer.qec_found / self.args.batch_size / ec_buffer.update_counter / batch.max_seq_length
+        )
+        # Calculate 1-step Q-learning targets.
         targets = intrinsic_rewards + rewards + self.args.gamma * (1 - terminated) * target_max_qvals
 
         # Td-error
         td_error = (chosen_action_qvals - targets.detach())
 
         mask = mask.expand_as(td_error)
-        if self.args.use_emdqn:
-            emdqn_td_error = qec_input_new.detach() - chosen_action_qvals
-            emdqn_masked_td_error = emdqn_td_error * mask
+        emdqn_td_error = qec_input_new.detach() - chosen_action_qvals
+        emdqn_masked_td_error = emdqn_td_error * mask
 
         # 0-out the targets that came from padded data
         masked_td_error = td_error * mask
@@ -201,14 +200,12 @@ class EMC_qplex_curiosity_vdn_Learner:
         # Normal L2 loss, take mean over actual data
         if self.args.mixer == "dmaq_qatten":
             loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum() + q_attend_regs
-            if self.args.use_emdqn:
-                emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
-                loss += emdqn_loss
+            emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
+            loss += emdqn_loss
         else:
             loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
-            if self.args.use_emdqn:
-                emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
-                loss += emdqn_loss
+            emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
+            loss += emdqn_loss
 
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
         hit_prob = masked_hit_prob.sum() / mask.sum()
@@ -224,16 +221,15 @@ class EMC_qplex_curiosity_vdn_Learner:
             self.logger.log_stat("hit_prob", hit_prob.item(), t_env)
             self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
             mask_elems = mask.sum().item()
-            if self.args.use_emdqn:
-                self.logger.log_stat(
-                    "e_m Q mean",
-                    (qec_input_new * mask).sum().item() / (mask_elems * self.args.n_agents),
-                    t_env
-                )
-                self.logger.log_stat("em_ Q hit probability", episodic_q_hit_pro, t_env)
-                self.logger.log_stat("emdqn_loss", emdqn_loss.item(), t_env)
-                self.logger.log_stat("emdqn_curr_capacity", ec_buffer.ec_buffer.curr_capacity, t_env)
-                self.logger.log_stat("emdqn_weight", self.args.emdqn_loss_weight, t_env)
+            self.logger.log_stat(
+                "e_m Q mean",
+                (qec_input_new * mask).sum().item() / (mask_elems * self.args.n_agents),
+                t_env
+            )
+            self.logger.log_stat("em_ Q hit probability", episodic_q_hit_pro, t_env)
+            self.logger.log_stat("emdqn_loss", emdqn_loss.item(), t_env)
+            self.logger.log_stat("emdqn_curr_capacity", ec_buffer.ec_buffer.curr_capacity, t_env)
+            self.logger.log_stat("emdqn_weight", self.args.emdqn_loss_weight, t_env)
             self.logger.log_stat("td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env)
             self.logger.log_stat(
                 "q_taken_mean",
@@ -250,7 +246,7 @@ class EMC_qplex_curiosity_vdn_Learner:
         if self.args.prioritized_buffer:
             return episode_priorities(td_error, mask)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, ec_buffer=None, per_weights=None):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, ec_buffer, per_weights=None):
 
         intrinsic_rewards = self.vdn_learner.train(
             batch,
@@ -272,8 +268,7 @@ class EMC_qplex_curiosity_vdn_Learner:
         return priorities
 
     def _update_targets(self, ec_buffer):
-        if self.args.use_emdqn:
-            ec_buffer.update_kdtree()
+        ec_buffer.update_kdtree()
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
