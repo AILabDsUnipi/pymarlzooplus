@@ -367,9 +367,6 @@ class CommFormerAgent(nn.Module):
             share_actor=self.share_actor
         )
 
-        self.sparsity = args.communication_edge_fraction
-        self.topk = max(int(self.n_agent * self.sparsity), 1)
-
         self.critic = None
         self.device = None
 

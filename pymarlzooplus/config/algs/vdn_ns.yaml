@@ -28,7 +28,6 @@ evaluation_epsilon: 0.0                              # Random-action probability
 # --- Observations ---
 obs_agent_id: False        # Append a one-hot agent identifier to network inputs
 obs_last_action: False     # Append the previous action as a one-hot input
-obs_individual_obs: False  # Unused by this value-based learner; retained for critic-based configurations
 
 # --- Policy and critic networks ---
 hidden_dim: 64  # Hidden width of policy and critic networks using this setting
