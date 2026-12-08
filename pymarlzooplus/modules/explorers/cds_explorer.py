@@ -20,7 +20,7 @@ def weights_init_(m):
         th.nn.init.constant_(m.bias, 0)
 
 
-class CDSExplorer:
+class cdsExplorer:
     def __init__(self, args, scheme):
         self.args = args
         self._device = "cuda" if args.use_cuda and th.cuda.is_available() else "cpu"

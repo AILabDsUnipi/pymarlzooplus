@@ -45,10 +45,10 @@ def load_units():
         registry = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = registry
         spec.loader.exec_module(registry)
-    return explorer.ICESExplorer, learner.icesLearner, buffers, per_buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
+    return explorer.icesExplorer, learner.icesLearner, buffers, per_buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
 
 
-ICESExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesMAC, OneHot = load_units()
+icesExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesMAC, OneHot = load_units()
 
 
 class Logger:
@@ -158,7 +158,7 @@ class TestICESExplorer(unittest.TestCase):
     def test_registry_and_configuration(self):
         args = config()
         self.assertTrue(args.has_explorer)
-        self.assertIs(EXPLORERS[args.explorer], ICESExplorer)
+        self.assertIs(EXPLORERS[args.explorer], icesExplorer)
         self.assertIn("eoi", EXPLORERS)
         self.assertIn("maven", EXPLORERS)
         self.assertNotIn("statepredbl", EXPLORERS)
@@ -179,7 +179,7 @@ class TestICESExplorer(unittest.TestCase):
             with self.subTest(prioritized=prioritized):
                 args = config(prioritized_buffer=prioritized)
                 scheme, groups, batch, buffer = sample_data(args)
-                explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
                 before_global = snapshot(explorer.world_bl_global)
                 before_local = snapshot(explorer.world_bl_local)
                 before_generation = snapshot(explorer.world_model.generation_net)
@@ -205,7 +205,7 @@ class TestICESExplorer(unittest.TestCase):
             with self.subTest(steps=steps):
                 args = config(world_train_steps=steps)
                 scheme, groups, batch, buffer = sample_data(args)
-                explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
                 before = snapshot(explorer.world_model)
                 with mock.patch.object(buffer, "sample", wraps=buffer.sample) as sampling:
                     explorer.train(buffer, 20)
@@ -218,7 +218,7 @@ class TestICESExplorer(unittest.TestCase):
             with self.subTest(use_rnn=use_rnn):
                 args = config(use_rnn=use_rnn)
                 scheme, groups, batch, buffer = sample_data(args)
-                explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
                 mac = icesMAC(scheme, groups, args)
                 learner = SETUP(args, mac, buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
                 critic_inputs = mac._build_int_inputs(batch, 0)
@@ -265,7 +265,7 @@ class TestICESExplorer(unittest.TestCase):
     def test_actual_per_training_dispatch(self):
         args = config(prioritized_buffer=True)
         scheme, groups, batch, buffer = sample_data(args)
-        explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+        explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
         learner = SETUP(args, icesMAC(scheme, groups, args), buffer, Logger(), explorer, True, {"ices_learner": icesLearner})
         indices, sample, importance_weights = buffer.sample(args.batch_size, beta=1)
         before = [buffer.proportional.tree.get_val(i) for i in range(4)]
@@ -295,8 +295,8 @@ class TestICESExplorer(unittest.TestCase):
         outside = pyro.param("outside", torch.tensor(7.0))
         args = config()
         scheme, groups, batch, buffer = sample_data(args)
-        first = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
-        second = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+        first = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+        second = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
         second_before = snapshot(second.world_model)
         first.train(buffer, 20)
         first.get_intrinsic_rewards(batch)
@@ -307,12 +307,12 @@ class TestICESExplorer(unittest.TestCase):
     def test_checkpoint_round_trip_and_resumed_updates(self):
         args = config(world_train_steps=3)
         scheme, groups, batch, buffer = sample_data(args)
-        explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+        explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
         explorer.train(buffer, 20)
         expected = snapshot(explorer.world_model)
         with tempfile.TemporaryDirectory() as directory:
             explorer.save_models(directory)
-            restored = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+            restored = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
             restored.load_models(directory)
         self.assertEqual(restored.world_flag, explorer.world_flag)
         self.assertEqual(restored.world_log_stats_t, explorer.world_log_stats_t)

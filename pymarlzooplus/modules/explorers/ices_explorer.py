@@ -294,7 +294,7 @@ class StatePredCVAE(nn.Module):
         )
 
 
-class ICESExplorer:
+class icesExplorer:
     def __init__(self, scheme, groups, args, episode_limit, logger):
         self.args = args
         self.logger = logger

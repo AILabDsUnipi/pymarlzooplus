@@ -164,7 +164,7 @@ class EOIBatchTrainer(object):
             )
 
 
-class Explorer(object):
+class eoiExplorer(object):
 
     def __init__(self, scheme, groups, args, episode_limit, logger):
 
