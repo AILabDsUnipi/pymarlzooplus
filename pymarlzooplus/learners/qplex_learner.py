@@ -9,7 +9,7 @@ from pymarlzooplus.modules.mixers.dmaq_general import DMAQer
 from pymarlzooplus.modules.mixers.dmaq_qatten import DMAQ_QattenMixer
 from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 from torch.optim import RMSprop
-from pymarlzooplus.modules.explorers.CDS import CDSExplorer
+from pymarlzooplus.modules.explorers.cds_explorer import CDSExplorer
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 import torch as th
 

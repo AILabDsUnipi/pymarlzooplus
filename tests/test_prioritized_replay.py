@@ -41,7 +41,7 @@ def load_units():
         buffers = importlib.import_module('pymarlzooplus.components.buffers.regular_buffer')
         per_buffers = importlib.import_module('pymarlzooplus.components.buffers.per_buffer')
         onehot = importlib.import_module('pymarlzooplus.components.data_processing.transforms').OneHot
-        explorer = importlib.import_module('pymarlzooplus.modules.explorers.ICES').ICESExplorer
+        explorer = importlib.import_module('pymarlzooplus.modules.explorers.ices_explorer').ICESExplorer
         memory = importlib.import_module('pymarlzooplus.components.buffers.emc_buffer').EpisodicMemoryBuffer
     return registries, buffers, per_buffers, onehot, explorer, memory
 
