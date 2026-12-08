@@ -1,7 +1,7 @@
 import torch as th
 
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
-from pymarlzooplus.components.action_selectors import REGISTRY as action_REGISTRY
+from pymarlzooplus.components.action_selection.selectors import REGISTRY as action_REGISTRY
 
 
 # This multi-agent controller does not share parameters between agents

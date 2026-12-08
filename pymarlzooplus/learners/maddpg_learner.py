@@ -1,13 +1,13 @@
 # code heavily adapted from https://github.com/oxwhirl/facmac/
 import copy
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
-from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
 
 import torch as th
 from torch.optim import Adam
 from pymarlzooplus.controllers.maddpg_controller import gumbel_softmax
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.components.standarize_stream import RunningMeanStd
+from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
 class MADDPGLearner:

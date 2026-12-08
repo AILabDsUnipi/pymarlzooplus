@@ -5,7 +5,7 @@ import torch as th
 import torch.optim as optim
 from torch import nn as nn
 from torch.nn import functional as F
-from pymarlzooplus.components.replay_utils import weight_episodes
+from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 
 
 LOG_SIG_MAX = 2

@@ -1,7 +1,7 @@
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.learners.mat_learner import MATLearner
 
 

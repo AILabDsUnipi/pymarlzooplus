@@ -5,8 +5,8 @@ import torch.nn.functional as F
 from torch.optim import Adam
 import numpy as np
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
-from pymarlzooplus.components.replay_utils import weight_episodes
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.qmix import QMixer
 from pymarlzooplus.modules.critics.ices_critic import ICESCritic
 

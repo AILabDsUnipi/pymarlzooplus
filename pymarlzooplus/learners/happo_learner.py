@@ -4,9 +4,9 @@ import numpy as np
 import torch as th
 from torch.optim import Adam
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.components.standarize_stream import PopArt
+from pymarlzooplus.components.data_processing.normalization import PopArt
 
 
 class HAPPOLearner:

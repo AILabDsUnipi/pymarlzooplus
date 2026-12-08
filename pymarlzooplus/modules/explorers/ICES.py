@@ -7,7 +7,7 @@ import pyro
 import pyro.distributions as dist
 from pyro.infer import SVI, Trace_ELBO
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 class StatePredBL(nn.Module):

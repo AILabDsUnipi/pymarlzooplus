@@ -4,13 +4,13 @@ import torch as th
 from torch.optim import RMSprop
 import numpy as np
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
-from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.dmaq_general import DMAQer
 from pymarlzooplus.modules.mixers.dmaq_qatten import DMAQ_QattenMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
 from .vdn_learner import vdn_Learner
-from pymarlzooplus.components.standarize_stream import RunningMeanStd
+from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
 class EMC_qplex_curiosity_vdn_Learner:

@@ -16,10 +16,14 @@ from pymarlzooplus.runners import REGISTRY as r_REGISTRY
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
 
-from pymarlzooplus.components.episode_buffer import ReplayBuffer, PrioritizedReplayBuffer
-from pymarlzooplus.components.replay_utils import replay_beta, validate_replay_config
-from pymarlzooplus.components.transforms import OneHot
-from pymarlzooplus.components.episodic_memory_buffer import EpisodicMemoryBuffer
+from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
+from pymarlzooplus.components.buffers.per_buffer import (
+    PrioritizedReplayBuffer,
+    replay_beta,
+    validate_replay_config,
+)
+from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
+from pymarlzooplus.components.data_processing.transforms import OneHot
 
 from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
 

@@ -6,13 +6,13 @@ from torch.optim import RMSprop
 from torch.optim import Adam
 import torch.nn.functional as func
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
-from pymarlzooplus.components.replay_utils import weight_episodes
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.vdn import VDNMixer
 from pymarlzooplus.modules.mixers.qmix import QMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
-from pymarlzooplus.components.standarize_stream import RunningMeanStd
+from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
 class vdn_Learner:

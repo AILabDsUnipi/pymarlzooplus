@@ -1,8 +1,8 @@
 import torch as th
 from torch.optim import RMSprop
 
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
-from pymarlzooplus.components.standarize_stream import RunningMeanStd
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 
 
