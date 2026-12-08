@@ -11,7 +11,7 @@ from sacred.observers import FileStorageObserver
 import numpy as np
 import torch as th
 
-from pymarlzooplus.utils.logging_setup import get_logger, captured_filter
+from pymarlzooplus.utils.logger_utils import get_logger, captured_filter
 from pymarlzooplus.run import run
 
 SETTINGS['CAPTURE_MODE'] = "fd"  # set to "no" if you want to see stdout/stderr in the console

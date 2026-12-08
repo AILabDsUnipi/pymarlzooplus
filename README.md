@@ -775,7 +775,7 @@ wandb:
 
 Notes:
 - The integration is optional and robust: if `wandb` isn't installed, the code will continue without failing.
-- All wandb setup logic (config parsing, run-name generation, `wandb.init`) lives in `Logger.setup_wandb()` (`pymarlzooplus/utils/logging_setup.py`).
+- All wandb setup logic (config parsing, run-name generation, `wandb.init`) lives in `Logger.setup_wandb()` (`pymarlzooplus/utils/logger_utils.py`).
 - Scalar metrics already logged through the project's `Logger` are automatically forwarded to W&B when enabled.
 
 

@@ -5,8 +5,8 @@ import time
 import threading
 import torch as th
 from types import SimpleNamespace as SN
-from pymarlzooplus.utils.logging_setup import Logger
-from pymarlzooplus.utils.timehelper import time_left, time_str
+from pymarlzooplus.utils.logger_utils import Logger
+from pymarlzooplus.utils.time_utils import time_left, time_str
 from os.path import dirname, abspath
 
 from sacred.observers import FileStorageObserver  # This is for finding the results' path

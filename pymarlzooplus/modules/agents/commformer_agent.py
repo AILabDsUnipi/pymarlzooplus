@@ -5,7 +5,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
-from pymarlzooplus.utils.trainable_image_encoder import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 
 class RelationMultiheadAttention(nn.Module):
