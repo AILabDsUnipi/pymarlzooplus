@@ -1,6 +1,6 @@
 import torch as th
 from torch.distributions import Categorical
-from .epsilon_schedules import DecayThenFlatSchedule
+from .schedules import DecayThenFlatSchedule
 import torch.nn.functional as F
 
 

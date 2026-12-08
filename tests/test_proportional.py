@@ -1,4 +1,4 @@
-"""PER sampling checks that run without PyTorch or environment packages."""
+"""CPU checks for PER sampling and priority trees without environment packages."""
 
 import importlib
 import math
@@ -17,8 +17,9 @@ for name in ['pymarlzooplus', 'pymarlzooplus.components']:
     package.__path__ = [str(ROOT.joinpath(*name.split('.')))]
     packages[name] = package
 with mock.patch.dict(sys.modules, packages):
-    Experience = importlib.import_module('pymarlzooplus.components.proportional').Experience
-    SumTree = importlib.import_module('pymarlzooplus.components.sum_tree').SumTree
+    per_buffer = importlib.import_module('pymarlzooplus.components.buffers.per_buffer')
+    Experience = per_buffer.Experience
+    SumTree = per_buffer.SumTree
 
 
 class TestProportionalReplay(unittest.TestCase):

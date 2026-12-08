@@ -37,17 +37,18 @@ def load_units():
         controller = importlib.import_module("pymarlzooplus.controllers.ices_controller")
         explorer = importlib.import_module("pymarlzooplus.modules.explorers.ICES")
         learner = importlib.import_module("pymarlzooplus.learners.ices_learner")
-        buffers = importlib.import_module("pymarlzooplus.components.episode_buffer")
-        transforms = importlib.import_module("pymarlzooplus.components.transforms")
+        buffers = importlib.import_module("pymarlzooplus.components.buffers.regular_buffer")
+        per_buffers = importlib.import_module("pymarlzooplus.components.buffers.per_buffer")
+        transforms = importlib.import_module("pymarlzooplus.components.data_processing.transforms")
         registry_path = ROOT / "pymarlzooplus/modules/explorers/__init__.py"
         spec = importlib.util.spec_from_file_location("pymarlzooplus.modules.explorers", registry_path)
         registry = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = registry
         spec.loader.exec_module(registry)
-    return explorer.ICESExplorer, learner.ICESLearner, buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
+    return explorer.ICESExplorer, learner.ICESLearner, buffers, per_buffers, registry.REGISTRY, controller.icesMAC, transforms.OneHot
 
 
-ICESExplorer, ICESLearner, buffers, EXPLORERS, icesMAC, OneHot = load_units()
+ICESExplorer, ICESLearner, buffers, per_buffers, EXPLORERS, icesMAC, OneHot = load_units()
 
 
 class Logger:
@@ -96,8 +97,10 @@ def sample_data(args):
         "terminated": terminated,
     })
     if args.prioritized_buffer:
-        buffer = buffers.PrioritizedReplayBuffer(scheme, groups, args.buffer_size, length,
-                                                 args.prioritized_buffer_alpha, preprocess=preprocess, device="cpu")
+        buffer = per_buffers.PrioritizedReplayBuffer(
+            scheme, groups, args.buffer_size, length,
+            args.prioritized_buffer_alpha, preprocess=preprocess, device="cpu",
+        )
     else:
         buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, preprocess=preprocess, device="cpu")
     buffer.insert_episode_batch(batch)

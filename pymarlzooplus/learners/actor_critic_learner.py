@@ -1,10 +1,10 @@
 # code heavily adapted from https://github.com/AnujMahajanOxf/MAVEN
 import copy
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 import torch as th
 from torch.optim import Adam
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.components.standarize_stream import RunningMeanStd
+from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
 class ActorCriticLearner:

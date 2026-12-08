@@ -1,5 +1,5 @@
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
-from pymarlzooplus.components.action_selectors import REGISTRY as action_REGISTRY
+from pymarlzooplus.components.action_selection.selectors import REGISTRY as action_REGISTRY
 import torch as th
 
 

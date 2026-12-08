@@ -120,4 +120,3 @@ class PopArt(nn.Module):
         out = input_vector * th.sqrt(var)[(None,) * self.norm_axes] + mean[(None,) * self.norm_axes]
 
         return out
-

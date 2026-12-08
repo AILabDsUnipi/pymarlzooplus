@@ -38,15 +38,15 @@ def load_units():
             sys.modules[name] = module
             spec.loader.exec_module(module)
             registries[suffix] = module.REGISTRY
-        buffers = importlib.import_module('pymarlzooplus.components.episode_buffer')
-        utilities = importlib.import_module('pymarlzooplus.components.replay_utils')
-        onehot = importlib.import_module('pymarlzooplus.components.transforms').OneHot
+        buffers = importlib.import_module('pymarlzooplus.components.buffers.regular_buffer')
+        per_buffers = importlib.import_module('pymarlzooplus.components.buffers.per_buffer')
+        onehot = importlib.import_module('pymarlzooplus.components.data_processing.transforms').OneHot
         explorer = importlib.import_module('pymarlzooplus.modules.explorers.ICES').ICESExplorer
-        memory = importlib.import_module('pymarlzooplus.components.episodic_memory_buffer').EpisodicMemoryBuffer
-    return registries, buffers, utilities, onehot, explorer, memory
+        memory = importlib.import_module('pymarlzooplus.components.buffers.emc_buffer').EpisodicMemoryBuffer
+    return registries, buffers, per_buffers, onehot, explorer, memory
 
 
-REGISTRIES, buffers, utilities, OneHot, ICESExplorer, EpisodicMemoryBuffer = load_units()
+REGISTRIES, buffers, per_buffers, OneHot, ICESExplorer, EpisodicMemoryBuffer = load_units()
 OFF_POLICY = ['qmix', 'vdn', 'iql', 'updet', 'maser', 'qplex', 'cds', 'emc', 'maven', 'maddpg', 'ices',
               'qmix_ns', 'vdn_ns', 'iql_ns', 'maddpg_ns']
 
@@ -110,9 +110,11 @@ def make_data(args, count=6):
     batch.update(data)
     batch['filled'][0, 3:] = 0
     if args.prioritized_buffer:
-        buffer = buffers.PrioritizedReplayBuffer(scheme, groups, args.buffer_size, length,
-                                                 args.prioritized_buffer_alpha, preprocess=preprocess,
-                                                 burn_in_period=args.replay_burn_in_episodes)
+        buffer = per_buffers.PrioritizedReplayBuffer(
+            scheme, groups, args.buffer_size, length,
+            args.prioritized_buffer_alpha, preprocess=preprocess,
+            burn_in_period=args.replay_burn_in_episodes,
+        )
     else:
         buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, preprocess=preprocess)
     buffer.insert_episode_batch(batch)
@@ -172,21 +174,21 @@ class TestReplayUtilities(unittest.TestCase):
     def test_masked_priorities_ignore_padding_agents_and_loss_weights(self):
         error = torch.tensor([[[1., -3.], [100., 100.]], [[-2., 4.], [2., 8.]]], requires_grad=True)
         mask = torch.tensor([[[1.], [0.]], [[1.], [1.]]])
-        priorities = utilities.episode_priorities(error, mask)
+        priorities = per_buffers.episode_priorities(error, mask)
         np.testing.assert_array_equal(priorities, [2., 4.])
-        loss = utilities.weight_episodes(error.square() * mask, [0.25, 1.]).sum()
+        loss = per_buffers.weight_episodes(error.square() * mask, [0.25, 1.]).sum()
         loss.backward()
         torch.testing.assert_close(error.grad[0, 0], torch.tensor([0.5, -1.5]))
         torch.testing.assert_close(error.grad[0, 1], torch.zeros(2))
         torch.testing.assert_close(error.grad[1], 2 * error.detach()[1])
-        self.assertIs(utilities.weight_episodes(error), error)
-        np.testing.assert_array_equal(utilities.episode_priorities(error, torch.zeros_like(mask)), [0., 0.])
+        self.assertIs(per_buffers.weight_episodes(error), error)
+        np.testing.assert_array_equal(per_buffers.episode_priorities(error, torch.zeros_like(mask)), [0., 0.])
 
     def test_beta_annealing(self):
         args = config('qmix')
-        self.assertAlmostEqual(utilities.replay_beta(args, 0), 0.4)
-        self.assertAlmostEqual(utilities.replay_beta(args, 50), 0.7)
-        self.assertAlmostEqual(utilities.replay_beta(args, 1000), 1.)
+        self.assertAlmostEqual(per_buffers.replay_beta(args, 0), 0.4)
+        self.assertAlmostEqual(per_buffers.replay_beta(args, 50), 0.7)
+        self.assertAlmostEqual(per_buffers.replay_beta(args, 1000), 1.)
 
     def test_every_configuration_checks_learner_capability(self):
         accepted, rejected = [], []
@@ -195,14 +197,14 @@ class TestReplayUtilities(unittest.TestCase):
             args = config(name)
             cls = REGISTRIES['learners'][args.learner]
             if name in OFF_POLICY:
-                utilities.validate_replay_config(args, cls)
+                per_buffers.validate_replay_config(args, cls)
                 accepted.append(name)
             else:
                 with self.assertRaisesRegex(ValueError, 'On-policy'):
-                    utilities.validate_replay_config(args, cls)
+                    per_buffers.validate_replay_config(args, cls)
                 rejected.append(name)
             args.prioritized_buffer = False
-            utilities.validate_replay_config(args, cls)
+            per_buffers.validate_replay_config(args, cls)
         self.assertEqual(set(accepted), set(OFF_POLICY))
         self.assertTrue({'magic', 'commformer', 'mappo', 'ippo', 'happo', 'mat_dec', 'coma', 'eoi'}.issubset(rejected))
 
@@ -212,7 +214,7 @@ class TestReplayUtilities(unittest.TestCase):
         batch['reward'][:] = torch.arange(6).reshape(6, 1, 1)
         # A fresh buffer lets the reward mark insertion order unambiguously.
         input_scheme = {name: info for name, info in scheme.items() if name != 'filled'}
-        buffer = buffers.PrioritizedReplayBuffer(input_scheme, groups, 8, batch.max_seq_length, 0.6)
+        buffer = per_buffers.PrioritizedReplayBuffer(input_scheme, groups, 8, batch.max_seq_length, 0.6)
         buffer.insert_episode_batch(batch)
         newer = copy.deepcopy(batch[:5])
         newer['reward'][:] = torch.arange(6, 11).reshape(5, 1, 1)

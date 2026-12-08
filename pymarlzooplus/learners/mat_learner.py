@@ -3,9 +3,9 @@ import torch as th
 import torch.nn as nn
 import math
 
-from pymarlzooplus.components.standarize_stream import PopArt
+from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 class MATLearner:
