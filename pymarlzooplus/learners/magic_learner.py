@@ -6,7 +6,7 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 
 
-class MagicLearner:
+class magicLearner:
     """Original-style MAGIC actor-critic loss adapted to EpisodeBatch data."""
 
     def __init__(self, mac, scheme, logger, args):
@@ -51,7 +51,7 @@ class MagicLearner:
         # No experiences to train on in this minibatch
         if mask.sum() == 0:
             self.logger.log_stat("Mask_Sum_Zero", 1, t_env)
-            self.logger.console_logger.error("MagicLearner: mask.sum() == 0 at t_env {}".format(t_env))
+            self.logger.console_logger.error("magicLearner: mask.sum() == 0 at t_env {}".format(t_env))
             return
 
         self.mac.init_hidden(batch.batch_size)

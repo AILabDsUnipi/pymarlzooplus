@@ -7,7 +7,7 @@ from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
-class COMALearner:
+class comaLearner:
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.n_agents = args.n_agents

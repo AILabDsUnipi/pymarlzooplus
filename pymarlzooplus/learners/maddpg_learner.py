@@ -10,7 +10,7 @@ from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
-class MADDPGLearner:
+class maddpgLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):

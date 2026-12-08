@@ -13,7 +13,7 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 import torch as th
 
 
-class DMAQ_qattenLearner:
+class qplexLearner:
     supports_per = True
 
 

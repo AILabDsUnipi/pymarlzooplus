@@ -11,7 +11,7 @@ from pymarlzooplus.modules.mixers.qmix import QMixer
 from pymarlzooplus.modules.critics.ices_critic import ICESCritic
 
 
-class ICESLearner:
+class icesLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):

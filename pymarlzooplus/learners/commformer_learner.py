@@ -2,10 +2,10 @@ import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.learners.mat_learner import MATLearner
+from pymarlzooplus.learners.mat_learner import matLearner
 
 
-class CommFormerLearner(MATLearner):
+class commformerLearner(matLearner):
     def __init__(self, mac, scheme, logger, args):
 
         super().__init__(mac, scheme, logger, args)

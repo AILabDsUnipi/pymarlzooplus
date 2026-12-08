@@ -8,7 +8,7 @@ from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
-class MATLearner:
+class matLearner:
 
     def __init__(self, mac, scheme, logger, args):
         

@@ -8,7 +8,7 @@ from torch.optim import Adam
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 
 
-class QLearner:
+class qLearner:
     supports_per = True
 
     def __init__(self, mac, scheme, logger, args):

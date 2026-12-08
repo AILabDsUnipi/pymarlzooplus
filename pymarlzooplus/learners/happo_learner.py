@@ -9,7 +9,7 @@ from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.components.data_processing.normalization import PopArt
 
 
-class HAPPOLearner:
+class happoLearner:
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.current_episode = 0
@@ -17,7 +17,7 @@ class HAPPOLearner:
         self.device = "cuda" if args.use_cuda else "cpu"
 
         # We don't use environments with heterogeneous agents, so just copying the same mac is ok
-        self.learners = [HAPPO(copy.deepcopy(mac), agent_id, scheme, logger, args) for agent_id in range(self.n_agents)]
+        self.learners = [happoAgentLearner(copy.deepcopy(mac), agent_id, scheme, logger, args) for agent_id in range(self.n_agents)]
 
     def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False):
         actions = []
@@ -122,7 +122,7 @@ class HAPPOLearner:
         [learner.load_models(path) for learner in self.learners]
 
 
-class HAPPO:
+class happoAgentLearner:
     def __init__(self, mac, agent_id, scheme, logger, args):
         self.args = args
         self.agent_id = agent_id
