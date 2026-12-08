@@ -6,11 +6,14 @@ from torch.optim import Adam
 import numpy as np
 
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import weight_episodes
 from pymarlzooplus.modules.mixers.qmix import QMixer
 from pymarlzooplus.modules.critics.ices_critic import ICESCritic
 
 
 class ICESLearner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.mac = mac
@@ -63,6 +66,7 @@ class ICESLearner:
         batch: EpisodeBatch,
         t_env: int,
         episode_num: int,
+        per_weights=None,
     ):
         assert self.explorer is not None, "ICES requires an explorer."
 
@@ -145,7 +149,7 @@ class ICESLearner:
         td_mask = mask.expand_as(td_error2)
         masked_td_error = td_error2 * td_mask
 
-        loss = masked_td_error.sum() / td_mask.sum()
+        loss = weight_episodes(masked_td_error, per_weights).sum() / td_mask.sum()
 
         # Optimise
         self.optimiser.zero_grad()
@@ -195,8 +199,8 @@ class ICESLearner:
         int_loss = (
             -1.0
             * (
-                (masked_adv * int_mac_out_pi).sum()
-                + self.args.int_ent_coef * mask_entropy.sum()
+                weight_episodes(masked_adv * int_mac_out_pi, per_weights).sum()
+                + self.args.int_ent_coef * weight_episodes(mask_entropy, per_weights).sum()
             )
             / mask.sum()
         )
@@ -210,7 +214,7 @@ class ICESLearner:
         )
         self.int_optimiser.step()
         int_error = (int_v - int_rewards) * mask
-        loss_int_c = (int_error**2).sum() / mask.sum()
+        loss_int_c = weight_episodes(int_error**2, per_weights).sum() / mask.sum()
         self.int_c_optimiser.zero_grad()
         loss_int_c.backward()
         int_c_grad_norm = th.nn.utils.clip_grad_norm_(

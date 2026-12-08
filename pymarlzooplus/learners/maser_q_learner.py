@@ -8,10 +8,13 @@ import torch.nn.functional as F
 import torch.nn as nn
 
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.vdn import VDNMixer
 from pymarlzooplus.modules.mixers.qmix import QMixer
 
 class MASERQLearner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.mac = mac
@@ -56,10 +59,10 @@ class MASERQLearner:
             nn.Linear(self.distance_embed_dim, args.n_actions)
         ).to(device=self.device)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
         
         # Get the relevant quantities
-        rewards = batch["reward"][:, :-1]
+        rewards = batch["reward"][:, :-1].clone()
         actions = batch["actions"][:, :-1]
         observation = batch["obs"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
@@ -202,7 +205,7 @@ class MASERQLearner:
         masked_td_error = td_error * mask
 
         # Normal L2 loss, take mean over actual data
-        loss = (masked_td_error ** 2).sum() / mask.sum()
+        loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
 
         # MASER final loss
         y = F.softmax(target_individual_qvals, dim=-1)
@@ -214,8 +217,8 @@ class MASERQLearner:
         td_individual_error = (ind_qvals - individual_targets.detach())
         ind_mask = mask.expand_as(td_individual_error)
         masked_td_individual_error = td_individual_error * ind_mask
-        individual_loss = th.sum(masked_td_individual_error ** 2).sum() / th.mean(ind_mask, dim=-1).sum()
-        mix_explore_distance_loss = mix_explore_distance_losses.mean()
+        individual_loss = weight_episodes(masked_td_individual_error ** 2, per_weights).sum() / th.mean(ind_mask, dim=-1).sum()
+        mix_explore_distance_loss = weight_episodes(mix_explore_distance_losses, per_weights).mean()
         loss += 0.001*(self.ind*individual_loss + self.mix*mix_explore_distance_loss)
 
         # Backpropagation
@@ -238,7 +241,7 @@ class MASERQLearner:
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
-            return masked_td_error ** 2
+            return episode_priorities(td_error, mask)
 
     def _update_targets(self):
         self.target_mac.load_state(self.mac)

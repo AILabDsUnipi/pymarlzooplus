@@ -5,6 +5,7 @@ from torch.optim import RMSprop
 import numpy as np
 
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.dmaq_general import DMAQer
 from pymarlzooplus.modules.mixers.dmaq_qatten import DMAQ_QattenMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
@@ -13,6 +14,8 @@ from pymarlzooplus.components.standarize_stream import RunningMeanStd
 
 
 class EMC_qplex_curiosity_vdn_Learner:
+    supports_per = True
+
     def __init__(self, mac, scheme, logger, args):
         self.args = args
         self.mac = mac
@@ -57,7 +60,8 @@ class EMC_qplex_curiosity_vdn_Learner:
             optimiser,
             params,
             intrinsic_rewards,
-            ec_buffer=None
+            ec_buffer=None,
+            per_weights=None
     ):
 
         # Get the relevant quantities
@@ -196,14 +200,14 @@ class EMC_qplex_curiosity_vdn_Learner:
 
         # Normal L2 loss, take mean over actual data
         if self.args.mixer == "dmaq_qatten":
-            loss = (masked_td_error ** 2).sum() / mask.sum() + q_attend_regs
+            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum() + q_attend_regs
             if self.args.use_emdqn:
-                emdqn_loss = (emdqn_masked_td_error ** 2).sum() / mask.sum() * self.args.emdqn_loss_weight
+                emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
                 loss += emdqn_loss
         else:
-            loss = (masked_td_error ** 2).sum() / mask.sum()
+            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
             if self.args.use_emdqn:
-                emdqn_loss = (emdqn_masked_td_error ** 2).sum() / mask.sum() * self.args.emdqn_loss_weight
+                emdqn_loss = weight_episodes(emdqn_masked_td_error ** 2, per_weights).sum() / mask.sum() * self.args.emdqn_loss_weight
                 loss += emdqn_loss
 
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
@@ -244,50 +248,28 @@ class EMC_qplex_curiosity_vdn_Learner:
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
-            return masked_td_error ** 2
+            return episode_priorities(td_error, mask)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, ec_buffer=None):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, ec_buffer=None, per_weights=None):
 
         intrinsic_rewards = self.vdn_learner.train(
             batch,
             t_env,
             episode_num,
             imac=self.mac,
-            timac=self.target_mac
+            timac=self.target_mac,
+            per_weights=per_weights
         )
-        if self.args.prioritized_buffer:
-            masked_td_error, mask = self.sub_train(
-                batch,
-                t_env,
-                episode_num,
-                self.mac,
-                self.mixer,
-                self.optimiser,
-                self.params,
-                intrinsic_rewards=intrinsic_rewards,
-                ec_buffer=ec_buffer
-            )
-        else:
-            self.sub_train(
-                batch,
-                t_env,
-                episode_num,
-                self.mac,
-                self.mixer,
-                self.optimiser,
-                self.params,
-                intrinsic_rewards=intrinsic_rewards,
-                ec_buffer=ec_buffer
-            )
+        priorities = self.sub_train(
+            batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params,
+            intrinsic_rewards=intrinsic_rewards, ec_buffer=ec_buffer, per_weights=per_weights
+        )
 
         if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
             self._update_targets(ec_buffer)
             self.last_target_update_episode = episode_num
 
-        if self.args.prioritized_buffer:
-            res = th.sum(masked_td_error, dim=(1, 2)) / th.sum(mask, dim=(1, 2))
-            res = res.cpu().detach().numpy()
-            return res
+        return priorities
 
     def _update_targets(self, ec_buffer):
         if self.args.use_emdqn:

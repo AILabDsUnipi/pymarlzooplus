@@ -3,6 +3,7 @@
 import copy
 import torch.nn.functional as F
 from pymarlzooplus.components.episode_buffer import EpisodeBatch
+from pymarlzooplus.components.replay_utils import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.dmaq_general import DMAQer
 from pymarlzooplus.modules.mixers.dmaq_qatten import DMAQ_QattenMixer
 from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
@@ -13,6 +14,8 @@ import torch as th
 
 
 class DMAQ_qattenLearner:
+    supports_per = True
+
 
     def __init__(self, mac, scheme, logger, args):
         self.args = args
@@ -58,7 +61,8 @@ class DMAQ_qattenLearner:
             mac,
             mixer,
             optimiser,
-            params
+            params,
+            per_weights=None
     ):
 
         # Get the relevant quantities
@@ -234,14 +238,21 @@ class DMAQ_qattenLearner:
 
             # update predict network
             add_id = add_id.reshape([-1, add_id.shape[-1]])
+            prediction_weights = None
+            if per_weights is not None:
+                prediction_weights = th.as_tensor(per_weights, device=mask.device, dtype=mask.dtype)
+                prediction_weights = prediction_weights[:, None, None].expand(
+                    -1, self.args.n_agents, batch.max_seq_length - 1
+                ).reshape(-1)
             for index in BatchSampler(
                     SubsetRandomSampler(range(intrinsic_input_1.shape[0])), 256, False
             ):
+                sample_weights = None if prediction_weights is None else prediction_weights[index]
                 self.explorer.eval_predict_without_id.update(
-                    intrinsic_input_1[index], next_obs_intrinsic[index], mask_clone[index]
+                    intrinsic_input_1[index], next_obs_intrinsic[index], mask_clone[index], sample_weights
                 )
                 self.explorer.eval_predict_with_id.update(
-                    intrinsic_input_2[index], next_obs_intrinsic[index], add_id[index], mask_clone[index]
+                    intrinsic_input_2[index], next_obs_intrinsic[index], add_id[index], mask_clone[index], sample_weights
                 )
         # Mix
         if mixer is not None:
@@ -312,12 +323,11 @@ class DMAQ_qattenLearner:
 
         # Normal L2 loss, take mean over actual data
         if self.args.mixer == "dmaq_qatten":
-            loss = (masked_td_error ** 2).sum() / mask.sum() + q_attend_regs
+            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum() + q_attend_regs
         else:
-            loss = (masked_td_error ** 2).sum() / mask.sum()
+            loss = weight_episodes(masked_td_error ** 2, per_weights).sum() / mask.sum()
         if self.algo_name == "cds":
-            norm_loss = F.l1_loss(local_qs, target=th.zeros_like(
-                local_qs), reduction='mean')
+            norm_loss = weight_episodes(local_qs.abs(), per_weights).mean()
             loss += self.args.lambda_ * norm_loss
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
         hit_prob = masked_hit_prob.sum() / mask.sum()
@@ -351,13 +361,17 @@ class DMAQ_qattenLearner:
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
-            return masked_td_error ** 2
+            return episode_priorities(td_error, mask)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
-        self.sub_train(batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params)
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+        priorities = self.sub_train(
+            batch, t_env, episode_num, self.mac, self.mixer, self.optimiser, self.params, per_weights
+        )
         if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1.0:
             self._update_targets()
             self.last_target_update_episode = episode_num
+
+        return priorities
 
     def _update_targets(self):
         self.target_mac.load_state(self.mac)

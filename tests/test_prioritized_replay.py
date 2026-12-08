@@ -1,0 +1,288 @@
+"""CPU tests of real off-policy learners and the shared PER training path."""
+
+import copy
+import importlib
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+import pyro
+import torch
+import yaml
+
+from tests.test_ices_explorer import TRAINING
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_units():
+    packages = {}
+    for suffix in ['', '.components', '.controllers', '.learners', '.modules', '.modules.agents',
+                   '.modules.explorers', '.modules.mixers', '.modules.critics', '.utils']:
+        name = 'pymarlzooplus' + suffix
+        package = types.ModuleType(name)
+        package.__path__ = [str(ROOT.joinpath(*name.split('.')))]
+        packages[name] = package
+    registries = {}
+    with mock.patch.dict(sys.modules, packages):
+        for suffix in ['modules.agents', 'modules.critics', 'controllers', 'learners']:
+            name = 'pymarlzooplus.' + suffix
+            spec = importlib.util.spec_from_file_location(name, ROOT.joinpath(*name.split('.'), '__init__.py'))
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+            registries[suffix] = module.REGISTRY
+        buffers = importlib.import_module('pymarlzooplus.components.episode_buffer')
+        utilities = importlib.import_module('pymarlzooplus.components.replay_utils')
+        onehot = importlib.import_module('pymarlzooplus.components.transforms').OneHot
+        explorer = importlib.import_module('pymarlzooplus.modules.explorers.ICES').ICESExplorer
+        memory = importlib.import_module('pymarlzooplus.components.episodic_memory_buffer').EpisodicMemoryBuffer
+    return registries, buffers, utilities, onehot, explorer, memory
+
+
+REGISTRIES, buffers, utilities, OneHot, ICESExplorer, EpisodicMemoryBuffer = load_units()
+OFF_POLICY = ['qmix', 'vdn', 'iql', 'updet', 'maser', 'qplex', 'cds', 'emc', 'maven', 'maddpg', 'ices',
+              'qmix_ns', 'vdn_ns', 'iql_ns', 'maddpg_ns']
+
+
+class Logger:
+    def __init__(self):
+        self.console_logger = SimpleNamespace(info=lambda message: None)
+        self.stats = {}
+
+    def log_stat(self, name, value, t_env):
+        self.stats[name] = value
+
+
+def config(name, **overrides):
+    values = yaml.safe_load((ROOT / 'pymarlzooplus/config/default.yaml').read_text())
+    filename = 'qmix' if name == 'qtran' else name
+    values.update(yaml.safe_load((ROOT / ('pymarlzooplus/config/algs/' + filename + '.yaml')).read_text()))
+    values.update(n_agents=2, n_actions=3, state_shape=6, unit_dim=3, hidden_dim=8,
+                  batch_size=3, buffer_size=16, episode_limit=4, t_max=100,
+                  device='cpu', device_cnn_modules='cpu', use_cuda=False, use_cuda_cnn_modules=False,
+                  mixing_embed_dim=8, hypernet_embed=8, predict_net_dim=8, z_dim=2, embedding_dim=2,
+                  emdqn_buffer_size=64, burn_in_period=0, prioritized_buffer=True)
+    values.setdefault('use_emdqn', False)
+    if name == 'qtran':
+        values.update(name='qtran', learner='qtran_learner', mixer='qtran_base', network_size='small',
+                      qtran_arch='qtran_paper', rnn_hidden_dim=8,
+                      opt_loss=1.0, nopt_min_loss=1.0, target_update_interval=200)
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def make_data(args, count=6):
+    scheme = {
+        'state': {'vshape': args.state_shape},
+        'obs': {'vshape': 3, 'group': 'agents'},
+        'actions': {'vshape': (1,), 'group': 'agents', 'dtype': torch.long},
+        'avail_actions': {'vshape': (args.n_actions,), 'group': 'agents', 'dtype': torch.int},
+        'reward': {'vshape': (1,)},
+        'terminated': {'vshape': (1,), 'dtype': torch.uint8},
+    }
+    if args.name == 'maven':
+        scheme['noise'] = {'vshape': (args.noise_dim,)}
+    groups = {'agents': args.n_agents}
+    preprocess = {'actions': ('actions_onehot', [OneHot(out_dim=args.n_actions)])}
+    length = args.episode_limit + 1
+    batch = buffers.EpisodeBatch(scheme, groups, count, length, preprocess=preprocess)
+    terminated = torch.zeros(count, length, 1, dtype=torch.uint8)
+    terminated[:, -2] = 1
+    terminated[0] = 0
+    terminated[0, 1] = 1
+    data = {
+        'state': torch.randn(count, length, args.state_shape),
+        'obs': torch.randn(count, length, args.n_agents, 3),
+        'actions': torch.randint(args.n_actions, (count, length, args.n_agents, 1)),
+        'avail_actions': torch.ones(count, length, args.n_agents, args.n_actions, dtype=torch.int),
+        'reward': torch.randn(count, length, 1),
+        'terminated': terminated,
+    }
+    if args.name == 'maven':
+        data['noise'] = torch.nn.functional.one_hot(torch.arange(count) % args.noise_dim, args.noise_dim).float()
+        data['noise'] = data['noise'].unsqueeze(1).expand(-1, length, -1)
+    batch.update(data)
+    batch['filled'][0, 3:] = 0
+    if args.prioritized_buffer:
+        buffer = buffers.PrioritizedReplayBuffer(scheme, groups, args.buffer_size, length,
+                                                 args.prioritized_buffer_alpha, preprocess=preprocess,
+                                                 burn_in_period=args.burn_in_period)
+    else:
+        buffer = buffers.ReplayBuffer(scheme, groups, args, args.buffer_size, length, preprocess=preprocess)
+    buffer.insert_episode_batch(batch)
+    return buffer.scheme, groups, batch, buffer
+
+
+def make_learner(args, scheme, groups):
+    mac = REGISTRIES['controllers'][args.mac](scheme, groups, args)
+    learner = REGISTRIES['learners'][args.learner](mac, scheme, Logger(), args)
+    mac.learner = learner
+    explorer = None
+    if args.name == 'ices':
+        explorer = ICESExplorer(scheme, groups, args, args.episode_limit, Logger())
+        learner.explorer = explorer
+    return mac, learner, explorer
+
+
+class TestReplayUtilities(unittest.TestCase):
+    def test_masked_priorities_ignore_padding_agents_and_loss_weights(self):
+        error = torch.tensor([[[1., -3.], [100., 100.]], [[-2., 4.], [2., 8.]]], requires_grad=True)
+        mask = torch.tensor([[[1.], [0.]], [[1.], [1.]]])
+        priorities = utilities.episode_priorities(error, mask)
+        np.testing.assert_array_equal(priorities, [2., 4.])
+        loss = utilities.weight_episodes(error.square() * mask, [0.25, 1.]).sum()
+        loss.backward()
+        torch.testing.assert_close(error.grad[0, 0], torch.tensor([0.5, -1.5]))
+        torch.testing.assert_close(error.grad[0, 1], torch.zeros(2))
+        torch.testing.assert_close(error.grad[1], 2 * error.detach()[1])
+        self.assertIs(utilities.weight_episodes(error), error)
+        np.testing.assert_array_equal(utilities.episode_priorities(error, torch.zeros_like(mask)), [0., 0.])
+
+    def test_beta_annealing(self):
+        args = config('qmix')
+        self.assertAlmostEqual(utilities.replay_beta(args, 0), 0.4)
+        self.assertAlmostEqual(utilities.replay_beta(args, 50), 0.7)
+        self.assertAlmostEqual(utilities.replay_beta(args, 1000), 1.)
+
+    def test_every_configuration_checks_learner_capability(self):
+        accepted, rejected = [], []
+        for path in (ROOT / 'pymarlzooplus/config/algs').glob('*.yaml'):
+            name = path.stem
+            args = config(name)
+            cls = REGISTRIES['learners'][args.learner]
+            if name in OFF_POLICY:
+                utilities.validate_replay_config(args, cls)
+                accepted.append(name)
+            else:
+                with self.assertRaisesRegex(ValueError, 'On-policy'):
+                    utilities.validate_replay_config(args, cls)
+                rejected.append(name)
+            args.prioritized_buffer = False
+            utilities.validate_replay_config(args, cls)
+        self.assertEqual(set(accepted), set(OFF_POLICY))
+        self.assertTrue({'magic', 'commformer', 'mappo', 'ippo', 'happo', 'mat_dec', 'coma', 'eoi'}.issubset(rejected))
+
+    def test_buffer_wraparound_keeps_data_and_priority_cursor_aligned(self):
+        args = config('qmix', buffer_size=8)
+        scheme, groups, batch, buffer = make_data(args)
+        batch['reward'][:] = torch.arange(6).reshape(6, 1, 1)
+        # A fresh buffer lets the reward mark insertion order unambiguously.
+        input_scheme = {name: info for name, info in scheme.items() if name != 'filled'}
+        buffer = buffers.PrioritizedReplayBuffer(input_scheme, groups, 8, batch.max_seq_length, 0.6)
+        buffer.insert_episode_batch(batch)
+        newer = copy.deepcopy(batch[:5])
+        newer['reward'][:] = torch.arange(6, 11).reshape(5, 1, 1)
+        buffer.insert_episode_batch(newer)
+        self.assertEqual(buffer.buffer_index, 3)
+        self.assertEqual(buffer.proportional.tree.cursor, 3)
+        self.assertEqual(buffer.proportional.tree.filled_size(), 8)
+        np.testing.assert_array_equal(buffer['reward'][:, 0, 0].numpy(), [8, 9, 10, 3, 4, 5, 6, 7])
+        indices, sample = buffer.sample(3, newest=True)
+        np.testing.assert_array_equal(sample['reward'][:, 0, 0].numpy(), [8, 9, 10])
+        buffer.update_priority(range(8), np.arange(1, 9))
+        indices, sample, weights = buffer.sample(8, beta=1)
+        expected = np.asarray([1 / (i + 1) ** 0.6 for i in indices])
+        np.testing.assert_allclose(weights, expected, rtol=1e-6)
+        self.assertEqual(sample.batch_size, 8)
+
+    def test_per_honors_burn_in(self):
+        args = config('qmix', burn_in_period=7)
+        _, _, batch, buffer = make_data(args)
+        self.assertFalse(buffer.can_sample(3))
+        buffer.insert_episode_batch(batch[:1])
+        self.assertTrue(buffer.can_sample(3))
+
+
+class TestOffPolicyLearners(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        torch.set_num_threads(1)
+
+    def tearDown(self):
+        pyro.clear_param_store()
+
+    def test_real_updates_with_per_and_regular_replay(self):
+        for name in OFF_POLICY + ['qtran']:
+            for prioritized in [False, True]:
+                with self.subTest(algorithm=name, prioritized=prioritized):
+                    pyro.clear_param_store()
+                    pyro.set_rng_seed(12)
+                    args = config(name, prioritized_buffer=prioritized)
+                    scheme, groups, batch, buffer = make_data(args)
+                    mac, learner, explorer = make_learner(args, scheme, groups)
+                    before = [p.detach().clone() for p in mac.parameters()]
+                    memory = None
+                    if args.use_emdqn:
+                        memory = EpisodicMemoryBuffer(args, scheme)
+                        for i in range(batch.batch_size):
+                            memory.update_ec(batch[i:i + 1])
+                        memory.update_kdtree()
+                    if prioritized:
+                        buffer.update_priority(range(6), np.arange(1, 7))
+                        indices, sample, weights = buffer.sample(args.batch_size, beta=0.7)
+                        stored = list(buffer.proportional.tree.tree)
+                        with mock.patch.object(buffer, 'update_priority', wraps=buffer.update_priority) as update:
+                            TRAINING(args, learner, explorer, sample, SimpleNamespace(t_env=20), 1,
+                                     buffer, memory, indices, weights)
+                        update.assert_called_once()
+                        received_indices, priorities = update.call_args.args
+                        self.assertEqual(priorities.shape, (args.batch_size,))
+                        self.assertTrue(np.isfinite(priorities).all())
+                        self.assertTrue((priorities >= 0).all())
+                        self.assertNotEqual(stored, buffer.proportional.tree.tree)
+                        for i in set(received_indices):
+                            priority = max(p for j, p in zip(received_indices, priorities) if j == i)
+                            expected = max(priority, buffer.proportional.epsilon) ** args.prioritized_buffer_alpha
+                            self.assertAlmostEqual(buffer.proportional.tree.get_val(i), expected, places=5)
+                    else:
+                        sample = buffer.sample(args.batch_size)
+                        TRAINING(args, learner, explorer, sample, SimpleNamespace(t_env=20), 1,
+                                 buffer, memory, None)
+                    self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, mac.parameters())))
+                    self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
+
+    def test_emc_without_episodic_memory_updates_priorities(self):
+        pyro.set_rng_seed(12)
+        args = config('emc', use_emdqn=False)
+        scheme, groups, batch, buffer = make_data(args)
+        mac, learner, _ = make_learner(args, scheme, groups)
+        sample = batch[:args.batch_size]
+        priorities = learner.train(sample, 20, 1, per_weights=np.ones(args.batch_size))
+        self.assertEqual(priorities.shape, (args.batch_size,))
+        buffer.update_priority(range(args.batch_size), priorities)
+
+    def test_zero_importance_weights_block_q_gradient_but_not_priorities(self):
+        pyro.set_rng_seed(12)
+        args = config('qmix')
+        scheme, groups, batch, _ = make_data(args)
+        _, learner, _ = make_learner(args, scheme, groups)
+        before = [p.detach().clone() for p in learner.params]
+        priorities = learner.train(batch[:args.batch_size], 20, 1, per_weights=np.zeros(args.batch_size))
+        self.assertTrue((priorities > 0).all())
+        for actual, expected in zip(learner.params, before):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    def test_unit_importance_weights_preserve_uniform_update(self):
+        for name in ['qmix', 'vdn', 'iql', 'updet', 'maser', 'maven', 'maddpg']:
+            results = []
+            for weights in [None, np.ones(3)]:
+                pyro.set_rng_seed(21)
+                args = config(name, prioritized_buffer=False)
+                scheme, groups, batch, _ = make_data(args)
+                mac, learner, _ = make_learner(args, scheme, groups)
+                result = learner.train(batch[:args.batch_size], 20, 1, per_weights=weights)
+                self.assertIsNone(result)
+                results.append([p.detach().clone() for p in mac.parameters()])
+            with self.subTest(algorithm=name):
+                for actual, expected in zip(*results):
+                    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+if __name__ == '__main__':
+    unittest.main()

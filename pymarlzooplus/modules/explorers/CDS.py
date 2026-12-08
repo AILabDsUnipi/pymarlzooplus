@@ -5,6 +5,7 @@ import torch as th
 import torch.optim as optim
 from torch import nn as nn
 from torch.nn import functional as F
+from pymarlzooplus.components.replay_utils import weight_episodes
 
 
 LOG_SIG_MAX = 2
@@ -97,11 +98,11 @@ class PredictNetwork(nn.Module):
         log_prob = th.sum(log_prob, -1, keepdim=True)
         return log_prob
 
-    def update(self, own_variable, other_variable, mask):
+    def update(self, own_variable, other_variable, mask, per_weights=None):
         predict_variable = self.forward(own_variable)
         loss = F.mse_loss(predict_variable, other_variable, reduction='none')
         loss = loss.sum(dim=-1, keepdim=True)
-        loss = (loss * mask).sum() / mask.sum()
+        loss = weight_episodes(loss * mask, per_weights).sum() / mask.sum().clamp_min(1)
 
         self.optimizer.zero_grad()
         loss.backward()
@@ -136,11 +137,11 @@ class PredictNetworkWithID(nn.Module):
         log_prob = th.sum(log_prob, -1, keepdim=True)
         return log_prob
 
-    def update(self, own_variable, other_variable, add_id, mask):
+    def update(self, own_variable, other_variable, add_id, mask, per_weights=None):
         predict_variable = self.forward(own_variable, add_id)
         loss = F.mse_loss(predict_variable, other_variable, reduction='none')
         loss = loss.sum(dim=-1, keepdim=True)
-        loss = (loss * mask).sum() / mask.sum()
+        loss = weight_episodes(loss * mask, per_weights).sum() / mask.sum().clamp_min(1)
 
         self.optimizer.zero_grad()
         loss.backward()

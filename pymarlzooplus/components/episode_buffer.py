@@ -301,7 +301,7 @@ class ReplayBuffer(EpisodeBatch):
 
 
 class PrioritizedReplayBuffer(EpisodeBatch):
-    def __init__(self, scheme, groups, buffer_size, max_seq_length, alpha, preprocess=None, device="cpu"):
+    def __init__(self, scheme, groups, buffer_size, max_seq_length, alpha, preprocess=None, device="cpu", burn_in_period=None):
         super(PrioritizedReplayBuffer, self).__init__(
             scheme,
             groups,
@@ -311,14 +311,12 @@ class PrioritizedReplayBuffer(EpisodeBatch):
             device=device
         )
         self.proportional = Experience(buffer_size, alpha=alpha)
+        self.burn_in_period = burn_in_period
         self.buffer_size = buffer_size  # same as self.batch_size but more explicit
         self.buffer_index = 0
         self.episodes_in_buffer = 0
 
     def insert_episode_batch(self, ep_batch):
-        for i in range(ep_batch.batch_size):
-            self.proportional.add(100)
-
         if self.buffer_index + ep_batch.batch_size <= self.buffer_size:
             self.update(
                 ep_batch.data.transition_data,
@@ -330,6 +328,9 @@ class PrioritizedReplayBuffer(EpisodeBatch):
                 ep_batch.data.episode_data,
                 slice(self.buffer_index, self.buffer_index + ep_batch.batch_size)
             )
+            # Add exactly once, including when a batch wraps around the buffer.
+            for _ in range(ep_batch.batch_size):
+                self.proportional.add()
             self.buffer_index = (self.buffer_index + ep_batch.batch_size)
             self.episodes_in_buffer = max(self.episodes_in_buffer, self.buffer_index)
             self.buffer_index = self.buffer_index % self.buffer_size
@@ -340,16 +341,20 @@ class PrioritizedReplayBuffer(EpisodeBatch):
             self.insert_episode_batch(ep_batch[buffer_left:, :])
 
     def can_sample(self, batch_size):
-        return self.episodes_in_buffer >= batch_size
+        return self.episodes_in_buffer >= max(batch_size, self.burn_in_period or 0)
 
-    def sample(self, batch_size, newest=False):
+    def sample(self, batch_size, newest=False, beta=None):
+        """Return (indices, batch), or (indices, batch, IS weights) with beta."""
         assert self.can_sample(batch_size)
-        if newest and self.episodes_in_buffer >= batch_size:
-            return self[self.episodes_in_buffer - batch_size: self.episodes_in_buffer]
-        elif self.episodes_in_buffer == batch_size:
-            return np.arange(batch_size), self[:batch_size]
+        if newest:
+            if beta is not None:
+                raise ValueError("Importance weights require a proportional sample")
+            ep_ids = (np.arange(self.buffer_index - batch_size, self.buffer_index) % self.buffer_size)
+            return ep_ids, self[ep_ids]
+        elif beta is not None:
+            ep_ids, weights = self.proportional.select(batch_size, beta=beta)
+            return ep_ids, self[ep_ids], np.asarray(weights, dtype=np.float32)
         else:
-            # Sampling by priority - Uniform sampling only atm
             ep_ids = self.proportional.select(batch_size)
             assert (ep_ids is not None)
             return ep_ids, self[ep_ids]

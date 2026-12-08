@@ -17,6 +17,7 @@ from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
 
 from pymarlzooplus.components.episode_buffer import ReplayBuffer, PrioritizedReplayBuffer
+from pymarlzooplus.components.replay_utils import replay_beta, validate_replay_config
 from pymarlzooplus.components.transforms import OneHot
 from pymarlzooplus.components.episodic_memory_buffer import EpisodicMemoryBuffer
 
@@ -113,6 +114,8 @@ def evaluate_sequential(args, runner):
 
 def run_sequential(args, logger):
 
+    validate_replay_config(args, le_REGISTRY[args.learner])
+
     # Init runner so we can get env info
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
 
@@ -169,7 +172,8 @@ def run_sequential(args, logger):
             env_info["episode_limit"] + 1,
             args.prioritized_buffer_alpha,
             preprocess=preprocess,
-            device="cpu" if args.buffer_cpu_only else args.device
+            device="cpu" if args.buffer_cpu_only else args.device,
+            burn_in_period=getattr(args, "burn_in_period", None)
         )
     else:
         buffer = ReplayBuffer(
@@ -278,7 +282,9 @@ def run_sequential(args, logger):
         for _ in range(args.num_circle):
             if buffer.can_sample(args.batch_size):
                 if args.prioritized_buffer is True:
-                    sample_indices, episode_sample = buffer.sample(args.batch_size)
+                    sample_indices, episode_sample, importance_weights = buffer.sample(
+                        args.batch_size, beta=replay_beta(args, runner.t_env)
+                    )
                 else:
                     episode_sample = buffer.sample(args.batch_size)
 
@@ -294,17 +300,14 @@ def run_sequential(args, logger):
                     episode_sample.to(args.device)
 
                 # Learner training
-                if args.prioritized_buffer is True:  # Prioritized Experience Replay Buffer
-                    if args.use_emdqn is True:  # Episodic Memory
-                        learner.train(episode_sample, runner.t_env, episode, ec_buffer=ec_buffer)
-                    else:
-                        td_error = learner.train(episode_sample, runner.t_env, episode)
-                        buffer.update_priority(sample_indices, td_error)
-                else:  # Regular Experience Replay Buffer
-                    if args.use_emdqn is True:  # Episodic Memory
-                        learner.train(episode_sample, runner.t_env, episode, ec_buffer=ec_buffer)
-                    else:
-                        learner.train(episode_sample, runner.t_env, episode)
+                train_kwargs = {}
+                if args.use_emdqn:
+                    train_kwargs["ec_buffer"] = ec_buffer
+                if args.prioritized_buffer:
+                    train_kwargs["per_weights"] = importance_weights
+                priorities = learner.train(episode_sample, runner.t_env, episode, **train_kwargs)
+                if args.prioritized_buffer:
+                    buffer.update_priority(sample_indices, priorities)
 
                 # In the case of ICES, train the world model.
                 if args.explorer == "ices":
