@@ -110,7 +110,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
             self.assertTrue(any(not torch.equal(old, new) for old, new in zip(old_parameters, module.parameters())))
             self.assertTrue(all(torch.isfinite(p).all() for p in module.parameters()))
         data = {'obs': [[batch['obs'][b, 0, a].numpy().copy() for a in range(args.n_agents)]
-                        for b in range(args.batch_size)]}
+                        for b in range(args.batch_size)],
+                'avail_actions': batch['avail_actions'][:args.batch_size, 0].numpy().copy()}
         actions = torch.zeros(args.batch_size, args.n_agents, dtype=torch.long)
         explorer.select_actions(actions, t=0, test_mode=False, data=data)
         self.assertEqual(explorer.ivf_flag, [True] * args.batch_size)
