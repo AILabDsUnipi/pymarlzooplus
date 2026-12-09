@@ -10,6 +10,7 @@ from torch.optim import Adam
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.torch_utils import soft_update
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -361,10 +362,7 @@ class comaLearner:
         Returns:
             None: No value is returned.
         """
-        for target_param, param in zip(
-            self.target_critic.parameters(), self.critic.parameters()
-        ):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+        soft_update(self.target_critic.parameters(), self.critic.parameters(), tau)
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.

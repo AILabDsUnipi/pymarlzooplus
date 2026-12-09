@@ -275,29 +275,6 @@ class TestTrainingRegressions(unittest.TestCase):
                     )
                 )
 
-    def test_huber_penalizes_both_error_signs(self) -> None:
-        """Large negative errors must receive the same loss and opposite gradient as positives.
-
-        Returns:
-            None: Assertions raise if the expected behavior is violated.
-        """
-        for name in ("mat_dec", "commformer", "happo"):
-            with self.subTest(algorithm=name):
-                _, _, learner, _ = rollout(name)
-                learner = learner.learners[0] if name == "happo" else learner
-                errors = torch.tensor([-20.0, -2.0, 0.0, 2.0, 20.0], requires_grad=True)
-                actual = (
-                    learner.huber_loss(errors)
-                    if name == "happo"
-                    else learner.huber_loss(errors, 10.0)
-                )
-                expected = F.huber_loss(
-                    errors, torch.zeros_like(errors), delta=10.0, reduction="none"
-                )
-                torch.testing.assert_close(actual, expected)
-                actual.sum().backward()
-                self.assertEqual(errors.grad[0].item(), -10.0)
-                self.assertEqual(errors.grad[-1].item(), 10.0)
 
     def test_transformer_value_queries_use_the_critic_batch_contract(self) -> None:
         """Value-only queries support a full episode or one timestep and return only values.

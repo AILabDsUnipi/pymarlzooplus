@@ -16,12 +16,11 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
     from torch import Tensor
-    from torch.nn import Module
 
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
@@ -401,25 +400,9 @@ class vdnLearner:
         Returns:
             None: No value is returned.
         """
-        self.soft_update(self.soft_target_mac, self.mac, self.args.soft_update_tau)
-
-    @staticmethod
-    def soft_update(target: Module, source: Module, tau: float) -> None:
-        """Blend source parameters into target parameters with interpolation coefficient tau.
-
-        Args:
-            target (Module): Neural-network module participating in the operation; target
-                modules provide detached learning targets where used.
-            source (Module): Neural-network module participating in the operation; target
-                modules provide detached learning targets where used.
-            tau (float): Interpolation coefficient for target updates or sampling temperature,
-                according to the containing method.
-
-        Returns:
-            None: No value is returned.
-        """
-        for target_param, param in zip(target.parameters(), source.parameters()):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+        soft_update(
+            self.soft_target_mac.parameters(), self.mac.parameters(), self.args.soft_update_tau
+        )
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.

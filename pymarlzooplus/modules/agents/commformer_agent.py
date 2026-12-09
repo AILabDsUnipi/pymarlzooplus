@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -14,10 +14,10 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
+from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
     from torch import Tensor
-    from torch.nn import Module
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
@@ -938,11 +938,11 @@ class commformerDecoder(nn.Module):
         self.n_agent = n_agent
 
         self.action_encoder = nn.Sequential(
-            self.init_(nn.Linear(action_dim + 1, n_embd, bias=False), activate=True), nn.GELU()
+            init_orthogonal(nn.Linear(action_dim + 1, n_embd, bias=False), activate=True), nn.GELU()
         )
 
         self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim), self.init_(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
+            nn.LayerNorm(obs_dim), init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
         )
 
         self.ln = nn.LayerNorm(n_embd)
@@ -958,13 +958,13 @@ class commformerDecoder(nn.Module):
             if self.share_actor:
                 self.mlp = nn.Sequential(
                     nn.LayerNorm(n_embd),
-                    self.init_(nn.Linear(n_embd, n_embd), activate=True),
+                    init_orthogonal(nn.Linear(n_embd, n_embd), activate=True),
                     nn.GELU(),
                     nn.LayerNorm(n_embd),
-                    self.init_(nn.Linear(n_embd, n_embd), activate=True),
+                    init_orthogonal(nn.Linear(n_embd, n_embd), activate=True),
                     nn.GELU(),
                     nn.LayerNorm(n_embd),
-                    self.init_(nn.Linear(n_embd, action_dim)),
+                    init_orthogonal(nn.Linear(n_embd, action_dim)),
                 )
             else:
                 self.mlp = nn.ModuleList()
@@ -972,18 +972,18 @@ class commformerDecoder(nn.Module):
                     self.mlp.append(
                         nn.Sequential(
                             nn.LayerNorm(n_embd),
-                            self.init_(nn.Linear(n_embd, n_embd), activate=True),
+                            init_orthogonal(nn.Linear(n_embd, n_embd), activate=True),
                             nn.GELU(),
                             nn.LayerNorm(n_embd),
-                            self.init_(nn.Linear(n_embd, action_dim)),
+                            init_orthogonal(nn.Linear(n_embd, action_dim)),
                         )
                     )
         else:
             self.head = nn.Sequential(
-                self.init_(nn.Linear(n_embd, n_embd), activate=True),
+                init_orthogonal(nn.Linear(n_embd, n_embd), activate=True),
                 nn.GELU(),
                 nn.LayerNorm(n_embd),
-                self.init_(nn.Linear(n_embd, action_dim)),
+                init_orthogonal(nn.Linear(n_embd, action_dim)),
             )
 
     def forward(
@@ -1029,93 +1029,3 @@ class commformerDecoder(nn.Module):
             logit = self.head(x)
 
         return logit
-
-    @staticmethod
-    def init(
-        module: Module,
-        weight_init: Callable[..., Tensor],
-        bias_init: Callable[..., Tensor],
-        gain: float = 1,
-    ) -> Module:
-        """Apply the supplied weight and bias initializers to a module, then return that module.
-
-        Args:
-            module (Module): Layer whose weight and bias tensors are initialized in place.
-            weight_init (Callable[..., Tensor]): In-place initializer applied to the layer's
-                weight or bias tensor.
-            bias_init (Callable[..., Tensor]): In-place initializer applied to the layer's
-                weight or bias tensor.
-            gain (float): Multiplicative gain supplied to the weight initialization rule.
-                Defaults to ``1``.
-
-        Returns:
-            Module: The same module instance, with its weight and bias tensors initialized in
-                place.
-        """
-        weight_init(module.weight.data, gain=gain)
-        if module.bias is not None:
-            bias_init(module.bias.data)
-        return module
-
-    def init_(self, m: Module, gain: float = 0.01, activate: bool = False) -> Module:
-        """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
-
-        Args:
-            m (Module): Layer whose weight and bias tensors are initialized in place.
-            gain (float): Multiplicative gain supplied to the weight initialization rule.
-                Defaults to ``0.01``.
-            activate (bool): Whether the initialized linear layer uses the activation-dependent
-                gain. Defaults to ``False``.
-
-        Returns:
-            Module: The same module instance, with its weight and bias tensors initialized in
-                place.
-        """
-        if activate:
-            gain = nn.init.calculate_gain("relu")
-        return self.init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), gain=gain)
-
-
-def gumbel_softmax_topk(
-    logits: Tensor, topk: int = 1, tau: float = 1, hard: bool = False, dim: int = -1
-) -> Tensor:
-    r"""Sample a differentiable top-k graph mask using Gumbel-perturbed logits.
-
-    When hard is enabled, return a discrete mask in the forward pass while retaining gradients
-    through the soft probabilities.
-
-    .. math::
-
-        y=\operatorname{softmax}((\ell+g)/\tau),\quad g=-\log(-\log U)
-
-    U is uniform noise, ell denotes logits, and tau is the sampling temperature. Hard
-    selections use the straight-through expression y_hard - stop_gradient(y) + y; the
-    forward selection is discrete while gradients follow the soft sample.
-
-    Args:
-        logits (Tensor): Per-action scores with the action axis last; controller selection
-            usually uses shape (batch, agents, actions).
-        topk (int): Number of entries retained along the selected dimension when
-            constructing a sparse graph or sample. Defaults to ``1``.
-        tau (float): Interpolation coefficient for target updates or sampling temperature,
-            according to the containing method. Defaults to ``1``.
-        hard (bool): Whether to return a hard selection while retaining the differentiable
-            soft-sample gradient. Defaults to ``False``.
-        dim (int): Tensor axis on which sampling, reduction, or normalization is performed;
-            negative values count from the end. Defaults to ``-1``.
-
-    Returns:
-        Tensor: Projected features, communication messages, or selected adjacency values on
-            the input device, with the dimensions specified by the projection or graph
-            operation.
-    """
-    gumbels = -torch.empty_like(logits).exponential_().log()
-    gumbels = (logits + gumbels) / tau
-    y_soft = gumbels.softmax(dim)
-    if hard:
-        index = y_soft.topk(k=topk, dim=dim)[1]
-        y_hard = torch.zeros_like(logits).scatter_(dim, index, 1.0)
-        ret = y_hard - y_soft.detach() + y_soft
-    else:
-        ret = y_soft
-    return ret

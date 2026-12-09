@@ -10,6 +10,7 @@ on:
       - "tests/test_prioritized_replay.py"
       - "tests/test_ices_explorer.py"
       - "tests/test_algorithm_configs.py"
+      - "tests/test_torch_utils.py"
       - "tests/test_training_regressions.py"
       - "tests/test_checkpoint_regressions.py"
       - "tests/test_image_observations.py"
@@ -23,6 +24,7 @@ on:
       - "tests/test_prioritized_replay.py"
       - "tests/test_ices_explorer.py"
       - "tests/test_algorithm_configs.py"
+      - "tests/test_torch_utils.py"
       - "tests/test_training_regressions.py"
       - "tests/test_checkpoint_regressions.py"
       - "tests/test_image_observations.py"
@@ -46,5 +48,5 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install "numpy<2" PyYAML pyro-ppl scikit-learn
       - name: Test replay, training, checkpoints, algorithm configs, and raw images
-        run: python -m unittest tests.test_proportional tests.test_prioritized_replay tests.test_ices_explorer tests.test_algorithm_configs tests.test_training_regressions tests.test_checkpoint_regressions tests.test_image_observations -v
+        run: python -m unittest tests.test_torch_utils tests.test_proportional tests.test_prioritized_replay tests.test_ices_explorer tests.test_algorithm_configs tests.test_training_regressions tests.test_checkpoint_regressions tests.test_image_observations -v
 

@@ -15,6 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
+from pymarlzooplus.utils.torch_utils import soft_update
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -289,11 +290,9 @@ class qLearner:
         Returns:
             None: No value is returned.
         """
-        for target_param, param in zip(self.target_mac.parameters(), self.mac.parameters()):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+        soft_update(self.target_mac.parameters(), self.mac.parameters(), tau)
         if self.mixer is not None:
-            for target_param, param in zip(self.target_mixer.parameters(), self.mixer.parameters()):
-                target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+            soft_update(self.target_mixer.parameters(), self.mixer.parameters(), tau)
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.

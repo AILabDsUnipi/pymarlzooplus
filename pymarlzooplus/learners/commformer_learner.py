@@ -12,6 +12,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     transition_mask,
 )
 from pymarlzooplus.learners.mat_learner import matLearner
+from pymarlzooplus.utils.torch_utils import get_grad_norm
 
 if TYPE_CHECKING:
     from pymarlzooplus.controllers.basic_controller import basicController
@@ -158,7 +159,7 @@ class commformerLearner(matLearner):
         if self.use_max_grad_norm:
             grad_norm = nn.utils.clip_grad_norm_(active_params, self.grad_norm_clip)
         else:
-            grad_norm = self.get_grad_norm(active_params)
+            grad_norm = get_grad_norm(active_params)
 
         optimizer = self.edge_optimizer if update_edges else self.optimizer
         optimizer.step()

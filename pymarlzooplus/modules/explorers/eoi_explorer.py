@@ -11,6 +11,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.torch_utils import soft_update
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -511,10 +512,7 @@ class eoiTrainer(object):
         self.optimizer_ivf.step()
 
         # Update target IVF net
-        with torch.no_grad():
-            for p, p_targ in zip(self.ivf.parameters(), self.ivf_tar.parameters()):
-                p_targ.data.mul_(1.0 - self.tau)
-                p_targ.data.add_(self.tau * p.data)
+        soft_update(self.ivf_tar.parameters(), self.ivf.parameters(), self.tau)
 
 
 class eoiBatchTrainer(object):

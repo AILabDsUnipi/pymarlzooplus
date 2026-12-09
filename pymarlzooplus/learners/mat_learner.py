@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
 
 import numpy as np
 import torch as th
@@ -14,6 +14,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.torch_utils import get_grad_norm, huber_loss
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -161,11 +162,11 @@ class matLearner:
             error_original = return_batch - values
 
         if self.use_huber_loss:
-            value_loss_clipped = self.huber_loss(error_clipped, self.huber_delta)
-            value_loss_original = self.huber_loss(error_original, self.huber_delta)
+            value_loss_clipped = huber_loss(error_clipped, self.huber_delta)
+            value_loss_original = huber_loss(error_original, self.huber_delta)
         else:
-            value_loss_clipped = self.mse_loss(error_clipped)
-            value_loss_original = self.mse_loss(error_original)
+            value_loss_clipped = error_clipped.square() / 2
+            value_loss_original = error_original.square() / 2
 
         if self.use_clipped_value_loss:
             value_loss = th.max(value_loss_original, value_loss_clipped)
@@ -244,7 +245,7 @@ class matLearner:
         if self.use_max_grad_norm:
             grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
         else:
-            grad_norm = self.get_grad_norm(self.actor_critic_params)
+            grad_norm = get_grad_norm(self.actor_critic_params)
 
         self.optimizer.step()
 
@@ -322,69 +323,6 @@ class matLearner:
             None: No value is returned.
         """
         self.mac.agent.eval()
-
-    @staticmethod
-    def get_grad_norm(it: Iterable[Tensor]) -> Tensor:
-        """Compute the Euclidean norm of available parameter gradients.
-
-        Args:
-            it (Iterable[Tensor]): Model parameters whose gradients or target values are
-                inspected or updated.
-
-        Returns:
-            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
-                the input device.
-        """
-        norms = [
-            parameter.grad.detach().norm() for parameter in it if parameter.grad is not None
-        ]
-        return th.stack(norms).norm() if norms else th.tensor(0.0)
-
-    @staticmethod
-    def huber_loss(e: Tensor, d: float) -> Tensor:
-        r"""Return elementwise Huber loss using the configured quadratic-to-linear threshold.
-
-        .. math::
-
-            \ell_\delta(e)=\begin{cases}\tfrac12 e^2,&|e|\leq\delta\\\delta(|e|-\tfrac12\delta),&|e|>\delta\end{cases}
-
-        The threshold is d or the configured huber_delta. The expression is symmetric in
-        positive and negative errors and leaves reduction to the caller.
-
-        Args:
-            e (Tensor): Prediction error tensor; the loss is computed independently for every
-                element.
-            d (float): Positive error threshold separating the quadratic and linear Huber
-                regions.
-
-        Returns:
-            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
-                the input device.
-        """
-        a = (abs(e) <= d).float()
-        b = (abs(e) > d).float()
-        return a * e**2 / 2 + b * d * (abs(e) - d / 2)
-
-    @staticmethod
-    def mse_loss(e: Tensor) -> Tensor:
-        r"""Return half the elementwise squared error.
-
-        .. math::
-
-            \ell(e)=\tfrac12 e^2
-
-        The result retains the shape of the error tensor; valid-transition masking and averaging
-        are performed by the caller.
-
-        Args:
-            e (Tensor): Prediction error tensor; the loss is computed independently for every
-                element.
-
-        Returns:
-            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
-                the input device.
-        """
-        return e**2 / 2
 
     def compute_returns(self, batch: EpisodeBatch) -> Tensor:
         r"""Compute GAE return targets from stored rewards and denormalized rollout values.

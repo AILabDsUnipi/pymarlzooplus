@@ -15,6 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.torch_utils import huber_loss
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -714,11 +715,11 @@ class happoAgentLearner:
 
         # Compute loss
         if self.use_huber_loss is True:
-            value_loss_clipped = self.huber_loss(error_clipped)
-            value_loss_original = self.huber_loss(error_original)
+            value_loss_clipped = huber_loss(error_clipped, self.huber_delta)
+            value_loss_original = huber_loss(error_original, self.huber_delta)
         else:
-            value_loss_clipped = self.mse_loss(error_clipped)
-            value_loss_original = self.mse_loss(error_original)
+            value_loss_clipped = error_clipped.square() / 2
+            value_loss_original = error_original.square() / 2
 
         # Clip value loss
         value_loss = th.max(value_loss_original, value_loss_clipped)
@@ -741,48 +742,6 @@ class happoAgentLearner:
         )
 
         return running_log
-
-    def huber_loss(self, e: Tensor) -> Tensor:
-        r"""Return elementwise Huber loss using the configured quadratic-to-linear threshold.
-
-        .. math::
-
-            \ell_\delta(e)=\begin{cases}\tfrac12 e^2,&|e|\leq\delta\\\delta(|e|-\tfrac12\delta),&|e|>\delta\end{cases}
-
-        The threshold is d or the configured huber_delta. The expression is symmetric in
-        positive and negative errors and leaves reduction to the caller.
-
-        Args:
-            e (Tensor): Prediction error tensor; the loss is computed independently for every
-                element.
-
-        Returns:
-            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
-                the input device.
-        """
-        a = (abs(e) <= self.huber_delta).float()
-        b = (abs(e) > self.huber_delta).float()
-        return a * e**2 / 2 + b * self.huber_delta * (abs(e) - self.huber_delta / 2)
-
-    def mse_loss(self, e: Tensor) -> Tensor:
-        r"""Return half the elementwise squared error.
-
-        .. math::
-
-            \ell(e)=\tfrac12 e^2
-
-        The result retains the shape of the error tensor; valid-transition masking and averaging
-        are performed by the caller.
-
-        Args:
-            e (Tensor): Prediction error tensor; the loss is computed independently for every
-                element.
-
-        Returns:
-            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
-                the input device.
-        """
-        return e**2 / 2
 
     def minibatch_indices(self, batch: Union[EpisodeBatch, Dict[str, Any]]) -> List[ndarray]:
         """Shuffle valid transitions or within-episode chunks without dropping short tails.

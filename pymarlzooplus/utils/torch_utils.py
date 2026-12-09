@@ -1,53 +1,181 @@
+"""Shared tensor operations used by learners, networks, and exploration modules."""
+
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import Any, Callable, Iterable, Optional, Protocol, TypeVar, Union
 
-if TYPE_CHECKING:
-    from torch import Tensor, device
-    from torch.nn import Module
+import torch as th
+from torch import Tensor, nn
 
 
-def to_cuda(module: Module, device: Optional[Union[str, device]] = None) -> Module:
-    """Assume module in cpu
+class _DeviceMovable(Protocol):
+    """Device-transfer interface implemented by tensors, modules, and controllers."""
+
+    def cuda(self) -> Any:
+        """Move to the default CUDA device, optionally returning the moved object."""
+        ...
+
+    def to(self, device: Union[str, th.device]) -> Any:
+        """Move to the requested device, optionally returning the moved object."""
+        ...
+
+
+_Movable = TypeVar("_Movable", bound=_DeviceMovable)
+_Module = TypeVar("_Module", bound=nn.Module)
+
+
+def to_cuda(module: _Movable, device: Optional[Union[str, th.device]] = None) -> _Movable:
+    """Move a tensor, module, or controller to CUDA or an explicitly selected device.
 
     Args:
-        module (Module): Neural-network module participating in the operation; target
-            modules provide detached learning targets where used.
-        device (Optional[Union[str, device]]): Device on which tensors or model parameters
-            are stored, for example cpu or cuda:0. Defaults to ``None``.
+        module (_Movable): Object implementing ``cuda()`` and ``to(device)``.
+        device (Optional[Union[str, th.device]]): Destination device. ``None`` uses
+            ``cuda()``; an explicit CPU device moves the object back to CPU.
 
     Returns:
-        Module: Assume module in cpu
+        _Movable: Moved object. Controllers whose transfer method returns ``None``
+            are returned unchanged after their contained modules have been moved.
     """
-    if device is None:
-        return module.cuda()
-    elif device == "cpu":
-        return module
-    else:
-        return module.to(device)
+    moved = module.cuda() if device is None else module.to(device)
+    return module if moved is None else moved
 
 
+@th.no_grad()
 def init(
-    module: Module,
+    module: _Module,
     weight_init: Callable[..., Tensor],
-    bias_init: Callable[..., Tensor],
+    bias_init: Callable[..., Tensor] = nn.init.zeros_,
     gain: float = 1,
-) -> Module:
-    """Apply weight and bias initialization functions with the supplied gain and return the module.
+) -> _Module:
+    """Initialize a layer's weights and optional bias without creating a gradient graph.
 
     Args:
-        module (Module): Layer whose weight and bias tensors are initialized in place.
-        weight_init (Callable[..., Tensor]): In-place initializer applied to the layer's
-            weight or bias tensor.
-        bias_init (Callable[..., Tensor]): In-place initializer applied to the layer's
-            weight or bias tensor.
-        gain (float): Multiplicative gain supplied to the weight initialization rule.
-            Defaults to ``1``.
+        module (_Module): Layer exposing ``weight`` and ``bias`` attributes.
+        weight_init (Callable[..., Tensor]): In-place weight initializer accepting ``gain``.
+        bias_init (Callable[..., Tensor]): In-place bias initializer; defaults to zeros.
+            It is not called for layers constructed with ``bias=False``.
+        gain (float): Gain passed to the weight initializer. Defaults to ``1``.
 
     Returns:
-        Module: The same module instance, with its weight and bias tensors initialized in
-            place.
+        _Module: The same layer, preserving its parameter objects, device, and dtype.
     """
-    weight_init(module.weight.data, gain=gain)
-    bias_init(module.bias.data)
+    weight_init(module.weight, gain=gain)
+    if module.bias is not None:
+        bias_init(module.bias)
     return module
+
+
+def init_orthogonal(module: _Module, gain: float = 0.01, activate: bool = False) -> _Module:
+    """Initialize orthogonal weights and zero bias using the MAT/CommFormer convention.
+
+    Args:
+        module (_Module): Layer exposing ``weight`` and an optional ``bias`` tensor.
+        gain (float): Output-layer gain. Defaults to ``0.01``.
+        activate (bool): Use the ReLU gain instead of ``gain`` for hidden layers.
+            This preserves the existing convention, including layers followed by GELU.
+
+    Returns:
+        _Module: The initialized layer.
+    """
+    if activate:
+        gain = nn.init.calculate_gain("relu")
+    return init(module, nn.init.orthogonal_, gain=gain)
+
+
+@th.no_grad()
+def soft_update(
+    target_parameters: Iterable[Tensor], source_parameters: Iterable[Tensor], tau: float
+) -> None:
+    """Interpolate target parameters toward source parameters in place.
+
+    Each target becomes ``(1 - tau) * target + tau * source``. Only the supplied
+    parameters are updated; module buffers are deliberately not included. Iterable
+    inputs also support controllers and non-shared networks with custom parameter lists.
+
+    Args:
+        target_parameters (Iterable[Tensor]): Target parameters in model order.
+        source_parameters (Iterable[Tensor]): Source parameters in the same order.
+        tau (float): Source weight in ``[0, 1]``.
+
+    Returns:
+        None: Updates target values while preserving parameter identities and gradients.
+
+    Raises:
+        ValueError: The weight is outside ``[0, 1]``, or parameter counts/shapes differ.
+            These checks complete before any target is modified.
+    """
+    if not 0 <= tau <= 1:
+        raise ValueError("tau must be between 0 and 1")
+    targets, sources = list(target_parameters), list(source_parameters)
+    if len(targets) != len(sources):
+        raise ValueError("Source and target must have the same number of parameters")
+    if any(target.shape != source.shape for target, source in zip(targets, sources)):
+        raise ValueError("Source and target parameter shapes must match")
+    for target, source in zip(targets, sources):
+        target.copy_(target * (1.0 - tau) + source * tau)
+
+
+def get_grad_norm(parameters: Iterable[Tensor]) -> Tensor:
+    """Compute the total L2 gradient norm without modifying gradients.
+
+    Args:
+        parameters (Iterable[Tensor]): Parameters on one device; missing gradients
+            are ignored. Generators and lists are both accepted.
+
+    Returns:
+        Tensor: Detached scalar norm. With no gradients, returns zero on the first
+            parameter's device and dtype; an empty iterable returns a CPU scalar zero.
+    """
+    parameters = list(parameters)
+    norms = [
+        parameter.grad.detach().norm() for parameter in parameters if parameter.grad is not None
+    ]
+    if norms:
+        return th.stack(norms).norm()
+    return parameters[0].new_zeros(()) if parameters else th.tensor(0.0)
+
+
+def huber_loss(error: Tensor, delta: float) -> Tensor:
+    """Return the elementwise Huber loss, leaving masking and reduction to the caller.
+
+    Args:
+        error (Tensor): Signed prediction errors.
+        delta (float): Positive threshold separating quadratic and linear penalties.
+
+    Returns:
+        Tensor: Half the squared error inside the threshold and
+            ``delta * (abs(error) - delta / 2)`` outside it, with the input shape.
+    """
+    if not delta > 0:
+        raise ValueError("delta must be positive")
+    absolute_error = error.abs()
+    return th.where(
+        absolute_error <= delta, error.square() / 2, delta * (absolute_error - delta / 2)
+    )
+
+
+def gumbel_softmax_topk(
+    logits: Tensor, topk: int = 1, tau: float = 1, hard: bool = False, dim: int = -1
+) -> Tensor:
+    """Sample a differentiable categorical distribution or a straight-through top-k mask.
+
+    Args:
+        logits (Tensor): Unnormalized log probabilities.
+        topk (int): Selected entries along ``dim`` when ``hard=True``. Defaults to ``1``.
+        tau (float): Positive softmax temperature. Defaults to ``1``.
+        hard (bool): Return a binary top-k mask with soft-sample gradients.
+        dim (int): Categorical dimension. Defaults to the last axis.
+
+    Returns:
+        Tensor: A soft sample summing to one, or a hard mask summing to ``topk``
+            along ``dim``, with the same shape, dtype, and device as ``logits``.
+    """
+    if not tau > 0:
+        raise ValueError("tau must be positive")
+    gumbels = -th.empty_like(logits).exponential_().log()
+    y_soft = ((logits + gumbels) / tau).softmax(dim)
+    if not hard:
+        return y_soft
+    index = y_soft.topk(k=topk, dim=dim)[1]
+    y_hard = th.zeros_like(logits).scatter_(dim, index, 1.0)
+    return y_hard - y_soft.detach() + y_soft
