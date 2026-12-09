@@ -38,7 +38,7 @@ class MultinomialActionSelector:
             args.epsilon_start, args.epsilon_finish, args.epsilon_anneal_time, decay="linear"
         )
         self.epsilon = self.schedule.eval(0)
-        self.test_greedy = getattr(args, "test_greedy", True)
+        self.test_greedy = args.test_greedy
 
     def select_action(
         self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
@@ -142,12 +142,9 @@ class EpsilonGreedyActionSelector:
         self.epsilon = self.schedule.eval(t_env)
 
         if test_mode:
-            # Greedy action selection only
+            self.epsilon = self.args.evaluation_epsilon
             if self.algo_name == "ices":
-                self.epsilon = getattr(self.args, "test_noise", 0.0)
                 int_ratio = 0.0
-            else:
-                self.epsilon = self.args.evaluation_epsilon
 
         # mask actions that are excluded from selection
         masked_q_values = agent_inputs.clone()
@@ -214,6 +211,8 @@ class SoftPoliciesSelector:
         """
         self.args = args
         self.algo_name = args.name
+        # Every selector exposes epsilon; policy sampling has no epsilon schedule.
+        self.epsilon: Optional[float] = None
 
     def select_action(
         self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False

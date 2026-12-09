@@ -152,49 +152,24 @@ class _BoxPushingWrapper(MultiAgentEnv):
         self.original_env = gym.make(f"{key}", **kwargs)
 
         # Set the seed
-        if hasattr(self.original_env.unwrapped, "seed"):
-            self._seed = self.original_env.unwrapped.seed(self._seed)
-        else:
-            raise AttributeError(
-                f"'seed' attribute not found in the Box Pushing environment with key: {key}"
-            )
+        self._seed = self.original_env.unwrapped.seed(self._seed)
 
         # Get the timelimit
-        if hasattr(self.original_env.unwrapped, "terminate_step"):
-            self.episode_limit = self.original_env.unwrapped.terminate_step
-        else:
-            raise AttributeError(
-                f"'terminate_step' attribute not found in the Box Pushing environment with key: {key}"
-            )
+        self.episode_limit = self.original_env.unwrapped.terminate_step
 
         # TimeLimit wrapper
         self._env = TimeLimitBP(self.original_env, max_episode_steps=self.episode_limit)
 
         # Get the number of agents
-        if hasattr(self.original_env.unwrapped, "n_agent"):
-            self.n_agents = self.original_env.unwrapped.n_agent
-            # Check if there are only 2 agents
-            assert self.n_agents == 2
-        else:
-            raise AttributeError(
-                f"'n_agents' attribute not found in the Box Pushing environment with key: {key}"
-            )
+        self.n_agents = self.original_env.unwrapped.n_agent
+        # Check if there are only 2 agents
+        assert self.n_agents == 2
 
         # Define the observation space
-        if hasattr(self._env.observation_space, "n"):
-            self._obs_size = self._env.observation_space.n
-        else:
-            raise AttributeError(
-                f"'n' attribute not found in the observation space of the Box Pushing environment with key: {key}"
-            )
+        self._obs_size = self._env.observation_space.n
 
         # Define the action space
-        if hasattr(self._env.action_space, "n"):
-            self.action_space = self._env.action_space.n
-        else:
-            raise AttributeError(
-                f"'n' attribute not found in the action space of the Box Pushing environment with key: {key}"
-            )
+        self.action_space = self._env.action_space.n
 
         # Placeholders
         self._obs = None
@@ -213,23 +188,13 @@ class _BoxPushingWrapper(MultiAgentEnv):
             self.render_capable = False
 
         # Check if obs_size is the same for every agent
-        if hasattr(self.original_env.unwrapped, "obs_size"):
-            assert all(
-                [self._obs_size == obs_size for obs_size in self.original_env.unwrapped.obs_size]
-            )
-        else:
-            raise AttributeError(
-                f"'obs_size' attribute not found in the Box Pushing environment with key: {key}"
-            )
-        if hasattr(self.original_env.unwrapped, "n_action"):
-            # Check if n_action is the same for every agent
-            assert all(
-                [self.action_space == n_action for n_action in self.original_env.unwrapped.n_action]
-            )
-        else:
-            raise AttributeError(
-                f"'n_action' attribute not found in the Box Pushing environment with key: {key}"
-            )
+        assert all(
+            [self._obs_size == obs_size for obs_size in self.original_env.unwrapped.obs_size]
+        )
+        # Check if n_action is the same for every agent
+        assert all(
+            [self.action_space == n_action for n_action in self.original_env.unwrapped.n_action]
+        )
 
     @staticmethod
     def gym_registration() -> None:
@@ -400,12 +365,7 @@ class _BoxPushingWrapper(MultiAgentEnv):
 
         # Control seed
         if seed is not None:
-            if hasattr(self.original_env.unwrapped, "seed"):
-                self._seed = self.original_env.unwrapped.seed(seed)
-            else:
-                raise AttributeError(
-                    f"'seed' attribute not found in the Box Pushing environment with key: {self.key}"
-                )
+            self._seed = self.original_env.unwrapped.seed(seed)
 
         self._obs, _ = self._env.reset()
         # From numpy to tuple
@@ -463,12 +423,7 @@ class _BoxPushingWrapper(MultiAgentEnv):
             Any: Return value of the underlying environment seed method, whose concrete API is
                 environment-specific.
         """
-        if hasattr(self.original_env.unwrapped, "seed"):
-            return self.original_env.unwrapped.seed()
-        else:
-            raise AttributeError(
-                f"'seed' attribute not found in the Box Pushing environment with key: {self.key}"
-            )
+        return self.original_env.unwrapped.seed()
 
     def save_replay(self) -> None:
         """Satisfy the runner replay interface; this adapter does not write a replay.

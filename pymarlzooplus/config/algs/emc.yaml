@@ -59,6 +59,7 @@ include_q_values_in_attention_keys: False  # Append individual Q-values to the f
 
 # --- EMC curiosity ---
 curiosity_scale: 0.001           # Multiplier applied to the curiosity intrinsic reward
+mask_other_agents: False  # Compute curiosity from agent 0 only instead of averaging all agents. Options: true, false
 curiosity_decay: True            # Enable periodic multiplicative updates of the curiosity scale. Options: true, false
 curiosity_decay_rate: 0.9        # Multiplier applied at each curiosity-scale update
 curiosity_decay_cycle: 100000    # Environment steps between curiosity-scale updates

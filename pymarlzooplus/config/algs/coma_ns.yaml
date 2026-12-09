@@ -19,6 +19,7 @@ prioritized_buffer: False  # Keep False: this on-policy algorithm does not suppo
 
 # --- Action selection and exploration ---
 action_selector: "soft_policies"  # Sample policy probabilities; multinomial requires epsilon_start/finish/anneal_time and supports test_greedy; soft_policies also samples during evaluation. Options: multinomial, soft_policies
+test_greedy: True  # Select the most probable action during evaluation with the multinomial selector. Options: true, false
 
 # --- Observations ---
 obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false

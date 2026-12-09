@@ -104,12 +104,7 @@ class FlattenObservation(ObservationWrapper):
         self.timelimit_env = env
 
         # Define the observation space
-        if hasattr(env.observation_space, "spaces"):
-            env_observation_spaces = env.observation_space.spaces
-        else:
-            raise AttributeError(
-                f"'spaces' attribute not found in observation space in the environment"
-            )
+        env_observation_spaces = env.observation_space.spaces
         ma_spaces = []
         for sa_obs in env_observation_spaces:
             flatted_dim = spaces.flatdim(sa_obs)
@@ -122,12 +117,7 @@ class FlattenObservation(ObservationWrapper):
                 )
             ]
         self.observation_space = spaces.Tuple(tuple(ma_spaces))
-        if hasattr(self.observation_space, "spaces"):
-            self.env_observation_spaces = self.observation_space.spaces
-        else:
-            raise AttributeError(
-                f"'spaces' attribute not found in observation space in the environment"
-            )
+        self.env_observation_spaces = self.observation_space.spaces
 
     def observation(self, observation: tuple) -> tuple:
         """Flatten each observation with its corresponding Gym space and retain tuple agent
@@ -164,13 +154,8 @@ class FlattenObservation(ObservationWrapper):
                 ``self.observation(observation)``, ``reward``, ``done``, ``info`` in that order.
         """
 
-        if hasattr(self.timelimit_env, "timelimit_step"):
-            observation, reward, done, info = self.timelimit_env.timelimit_step(action)
-            return self.observation(observation), reward, done, info
-        else:
-            raise AttributeError(
-                "The 'timelimit_step' method is not implemented in the 'FlattenObservation'"
-            )
+        observation, reward, done, info = self.timelimit_env.timelimit_step(action)
+        return self.observation(observation), reward, done, info
 
 
 class _GymmaWrapper(MultiAgentEnv):
@@ -272,37 +257,21 @@ class _GymmaWrapper(MultiAgentEnv):
         self._env = FlattenObservation(self.timelimit_env)
 
         # Define the number of agents
-        if hasattr(self._env.unwrapped, "n_agents"):
-            self.n_agents = self._env.unwrapped.n_agents
-        else:
-            raise AttributeError(f"'n_agents' attribute not found in environment with key: {key}")
+        self.n_agents = self._env.unwrapped.n_agents
 
         # Placeholders
         self._obs = None
         self._info = None
 
         # Common observation and action spaces for different agent types
-        if hasattr(self._env.action_space, "spaces"):
-            self.longest_action_space = max(self._env.action_space.spaces, key=lambda x: x.n)
-        else:
-            raise AttributeError(
-                f"'spaces' attribute not found in action space in environment with key: {key}"
-            )
-        if hasattr(self._env.observation_space, "spaces"):
-            self.longest_observation_space = max(
-                self._env.observation_space.spaces, key=lambda x: x.shape
-            )
-        else:
-            raise AttributeError(
-                f"'spaces' attribute not found in observation space in environment with key: {key}"
-            )
+        self.longest_action_space = max(self._env.action_space.spaces, key=lambda x: x.n)
+        self.longest_observation_space = max(
+            self._env.observation_space.spaces, key=lambda x: x.shape
+        )
 
         # Set seed
         self._seed = seed
-        if hasattr(self._env.unwrapped, "seed"):
-            self._env.unwrapped.seed(self._seed)
-        else:
-            raise AttributeError(f"'seed' attribute not found in environment with key: {key}")
+        self._env.unwrapped.seed(self._seed)
 
     def get_print_info(self) -> Optional[str]:
         """Return the environment description used in experiment logging.
@@ -436,6 +405,8 @@ class _GymmaWrapper(MultiAgentEnv):
             Union[int, Tuple[int, ...]]: Centralized state width or image dimensions, excluding
                 the batch axis.
         """
+        # Custom Gym environments may expose a centralized state width; otherwise
+        # the wrapper constructs the state by concatenating padded observations.
         if hasattr(self.original_env, "state_size"):
             return self.original_env.state_size
 
@@ -504,12 +475,7 @@ class _GymmaWrapper(MultiAgentEnv):
 
         if seed is not None:
             self._seed = seed
-            if hasattr(self._env.unwrapped, "seed"):
-                self._env.unwrapped.seed(self._seed)
-            else:
-                raise AttributeError(
-                    f"'seed' attribute not found in environment with key: {self.key}"
-                )
+            self._env.unwrapped.seed(self._seed)
 
         self._obs, _ = self._env.reset()
         self._obs = tuple(
@@ -574,10 +540,7 @@ class _GymmaWrapper(MultiAgentEnv):
             Callable[..., Any]: The wrapped environment seed method itself; this adapter does
                 not invoke it.
         """
-        if hasattr(self._env.unwrapped, "seed"):
-            return self._env.unwrapped.seed
-        else:
-            raise AttributeError(f"'seed' attribute not found in environment with key: {self.key}")
+        return self._env.unwrapped.seed
 
     def save_replay(self) -> None:
         """Satisfy the runner replay interface; this adapter does not write a replay.

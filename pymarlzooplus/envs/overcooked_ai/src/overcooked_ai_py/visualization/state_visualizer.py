@@ -151,8 +151,8 @@ class StateVisualizer:
             None: No value is returned.
         """
         pygame.font.init()
-        if not hasattr(self, "_font"):
-            self._fonts = {}
+        # Reloading starts a fresh cache for the current rendering settings.
+        self._fonts = {}
         # initializing fonts only if needed because it can take quite a long time,
         #   see https://pygame.readthedocs.io/en/latest/4_text/text.html#initialize-a-font
         if self.is_rendering_hud:
@@ -431,10 +431,14 @@ class StateVisualizer:
 
         if self.is_rendering_hud and hud_data:
             hud_width = self.width or grid_surface.get_width()
-            hud_surface = pygame.surface.Surface((hud_width, self._calculate_hud_height(hud_data)))
+            hud_surface = pygame.surface.Surface(
+                (hud_width, self._calculate_hud_height(hud_data))
+            )
             hud_surface.fill(self.background_color)
             self._render_hud_data(hud_surface, hud_data)
-            rendered_surface = vstack_surfaces([hud_surface, grid_surface], self.background_color)
+            rendered_surface = vstack_surfaces(
+                [hud_surface, grid_surface], self.background_color
+            )
         else:
             hud_width = None
             rendered_surface = grid_surface
@@ -697,7 +701,9 @@ class StateVisualizer:
             None: No value is returned.
         """
 
-        def render_soup(surface: Surface, obj: ObjectState, grid: Sequence[Sequence[str]]) -> None:
+        def render_soup(
+            surface: Surface, obj: ObjectState, grid: Sequence[Sequence[str]]
+        ) -> None:
             """Choose a soup sprite from its ingredients, readiness, and whether it occupies a pot.
 
             Args:
@@ -885,7 +891,9 @@ class StateVisualizer:
                 self.UNSCALED_TILE_SIZE,
             )
 
-            recipes_surface = pygame.surface.Surface((orders_surface_width, orders_surface_height))
+            recipes_surface = pygame.surface.Surface(
+                (orders_surface_width, orders_surface_height)
+            )
             recipes_surface.fill(self.background_color)
             next_surface_x = 0
             for order_dict in orders_dicts:
@@ -927,10 +935,13 @@ class StateVisualizer:
                 ]
                 and value
             ):
-                recipes_surface_position = hud_recipes_position(text_surface, text_surface_position)
+                recipes_surface_position = hud_recipes_position(
+                    text_surface, text_surface_position
+                )
                 recipes_surface = get_hud_recipes_surface(value)
                 assert (
-                    recipes_surface.get_width() + text_surface.get_width() <= surface.get_width()
+                    recipes_surface.get_width() + text_surface.get_width()
+                    <= surface.get_width()
                 ), "surface width is too small to fit recipes in single line"
                 surface.blit(recipes_surface, recipes_surface_position)
 
@@ -944,7 +955,9 @@ class StateVisualizer:
             float: Compute HUD height from its number of entries, line spacing, and vertical
                 margins.
         """
-        return self.hud_margin_top + len(hud_data) * self.hud_line_height + self.hud_margin_bottom
+        return (
+            self.hud_margin_top + len(hud_data) * self.hud_line_height + self.hud_margin_bottom
+        )
 
     def _render_on_tile_position(
         self,
@@ -981,7 +994,8 @@ class StateVisualizer:
             x = left_x + self.tile_size - source_surface.get_width()
         else:
             raise ValueError(
-                "horizontal_align can have one of the values: " + str(["left", "center", "right"])
+                "horizontal_align can have one of the values: "
+                + str(["left", "center", "right"])
             )
 
         if vertical_align == "top":
@@ -1040,7 +1054,9 @@ class StateVisualizer:
             },
         }
 
-        rescaled_arrow = pygame.transform.scale(self.ARROW_IMG, (self.tile_size, self.tile_size))
+        rescaled_arrow = pygame.transform.scale(
+            self.ARROW_IMG, (self.tile_size, self.tile_size)
+        )
         # divide width by math.sqrt(2) to always fit both interacted icon and stay icon into a single tile
         rescaled_interact = pygame.transform.scale(
             self.INTERACT_IMG,

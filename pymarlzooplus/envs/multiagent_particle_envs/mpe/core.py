@@ -180,6 +180,9 @@ class World(object):
         # contact response parameters
         self.contact_force = 1e2
         self.contact_margin = 1e-3
+        # Scenarios may override these explicit environment-behavior defaults.
+        self.discrete_action = False
+        self.collaborative = False
 
         self.np_random = np.random.RandomState()
 
@@ -270,13 +273,17 @@ class World(object):
         for i, agent in enumerate(self.agents):
             if agent.movable:
                 noise = (
-                    np.random.randn(*agent.action.u.shape) * agent.u_noise if agent.u_noise else 0.0
+                    np.random.randn(*agent.action.u.shape) * agent.u_noise
+                    if agent.u_noise
+                    else 0.0
                 )
                 p_force[i] = agent.action.u + noise
         return p_force
 
     # gather physical forces acting on entities
-    def apply_environment_force(self, p_force: List[Optional[ndarray]]) -> List[Optional[ndarray]]:
+    def apply_environment_force(
+        self, p_force: List[Optional[ndarray]]
+    ) -> List[Optional[ndarray]]:
         """Accumulate pairwise collision forces for all eligible entity pairs.
 
         Args:
@@ -329,7 +336,9 @@ class World(object):
             if p_force[i] is not None:
                 entity.state.p_vel += (p_force[i] / entity.mass) * self.dt
             if entity.max_speed is not None:
-                speed = np.sqrt(np.square(entity.state.p_vel[0]) + np.square(entity.state.p_vel[1]))
+                speed = np.sqrt(
+                    np.square(entity.state.p_vel[0]) + np.square(entity.state.p_vel[1])
+                )
                 if speed > entity.max_speed:
                     entity.state.p_vel = (
                         entity.state.p_vel
@@ -355,11 +364,15 @@ class World(object):
         if agent.silent:
             agent.state.c = np.zeros(self.dim_c)
         else:
-            noise = np.random.randn(*agent.action.c.shape) * agent.c_noise if agent.c_noise else 0.0
+            noise = (
+                np.random.randn(*agent.action.c.shape) * agent.c_noise if agent.c_noise else 0.0
+            )
             agent.state.c = agent.action.c + noise
 
     # get collision forces for any contact between two entities
-    def get_collision_force(self, entity_a: Entity, entity_b: Entity) -> List[Optional[ndarray]]:
+    def get_collision_force(
+        self, entity_a: Entity, entity_b: Entity
+    ) -> List[Optional[ndarray]]:
         r"""Return equal/opposite soft-contact forces for movable colliding entities.
 
         A smooth penetration term replaces a hard overlap threshold. Non-colliding or identical

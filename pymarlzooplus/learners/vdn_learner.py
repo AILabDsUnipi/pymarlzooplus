@@ -196,8 +196,10 @@ class vdnLearner:
             prediction_error.reshape(batch.batch_size, -1, self.args.n_agents) * prediction_mask
         )
 
-        if hasattr(self.args, "mask_other_agents") and self.args.mask_other_agents:
-            intrinsic_rewards = self.args.curiosity_scale * (prediction_error.detach()[:, :, 0:1])
+        if self.args.mask_other_agents:
+            intrinsic_rewards = (
+                self.args.curiosity_scale * (prediction_error.detach()[:, :, 0:1])
+            )
         else:
             intrinsic_rewards = self.args.curiosity_scale * (
                 prediction_error.mean(dim=-1, keepdim=True).detach()
@@ -255,8 +257,10 @@ class vdnLearner:
 
         # 0-out the targets that came from padded data
         masked_td_error = td_error * mask
-        if hasattr(self.args, "use_qtotal_td") and self.args.use_qtotal_td:
-            intrinsic_rewards = self.args.curiosity_scale * th.abs(masked_td_error.clone().detach())
+        if self.args.use_qtotal_td:
+            intrinsic_rewards = self.args.curiosity_scale * th.abs(
+                masked_td_error.clone().detach()
+            )
 
         # Normal L2 loss, take mean over actual data
         loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
@@ -293,7 +297,9 @@ class vdnLearner:
             self.logger.log_stat("vdn loss", loss.item(), t_env)
             self.logger.log_stat("curiosity_scale", self.args.curiosity_scale, t_env)
             self.logger.log_stat("curiosity_decay_rate", self.args.curiosity_decay_rate, t_env)
-            self.logger.log_stat("curiosity_decay_cycle", self.args.curiosity_decay_cycle, t_env)
+            self.logger.log_stat(
+                "curiosity_decay_cycle", self.args.curiosity_decay_cycle, t_env
+            )
             self.logger.log_stat("curiosity_decay_stop", self.args.curiosity_decay_stop, t_env)
             self.logger.log_stat("vdn hit_prob", hit_prob.item(), t_env)
             self.logger.log_stat("vdn grad_norm", grad_norm.item(), t_env)
@@ -303,7 +309,9 @@ class vdnLearner:
             self.logger.log_stat(
                 "vdn intrinsic rewards", intrinsic_rewards.sum().item() / mask_elems, t_env
             )
-            self.logger.log_stat("vdn extrinsic rewards", rewards.sum().item() / mask_elems, t_env)
+            self.logger.log_stat(
+                "vdn extrinsic rewards", rewards.sum().item() / mask_elems, t_env
+            )
             self.logger.log_stat(
                 "vdn td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
             )

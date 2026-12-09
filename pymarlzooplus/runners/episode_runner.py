@@ -77,7 +77,9 @@ class EpisodeRunner:
         if print_info != "None" and print_info is not None:
             # Simulate the message format of the logger defined in _logging.py
             current_time = datetime.datetime.now().strftime("%H:%M:%S")
-            self.logger.console_logger.info(f"\n[INFO {current_time}] episode_runner {print_info}")
+            self.logger.console_logger.info(
+                f"\n[INFO {current_time}] episode_runner {print_info}"
+            )
 
         self.episode_limit = self.env.episode_limit
         self.t = 0
@@ -269,7 +271,10 @@ class EpisodeRunner:
         cur_returns = self.test_returns if test_mode else self.train_returns
         log_prefix = "test_" if test_mode else ""
         cur_stats.update(
-            {k: cur_stats.get(k, 0) + env_info.get(k, 0) for k in set(cur_stats) | set(env_info)}
+            {
+                k: cur_stats.get(k, 0) + env_info.get(k, 0)
+                for k in set(cur_stats) | set(env_info)
+            }
         )
         cur_stats["n_episodes"] = 1 + cur_stats.get("n_episodes", 0)
         cur_stats["ep_length"] = self.t + cur_stats.get("ep_length", 0)
@@ -283,7 +288,10 @@ class EpisodeRunner:
             self._log(cur_returns, cur_stats, log_prefix)
         elif self.t_env - self.log_train_stats_t >= self.args.runner_log_interval:
             self._log(cur_returns, cur_stats, log_prefix)
-            if hasattr(self.mac.action_selector, "epsilon"):
+            if (
+                self.mac.action_selector is not None
+                and self.mac.action_selector.epsilon is not None
+            ):
                 self.logger.log_stat("epsilon", self.mac.action_selector.epsilon, self.t_env)
             self.log_train_stats_t = self.t_env
 

@@ -37,6 +37,8 @@ target_update_interval_episodes: 200  # Episodes between hard target-network cop
 # --- Value mixing ---
 mixer: "qmix"         # Network combining per-agent action values into a joint value. Options: vdn, qmix
 mixing_embed_dim: 32  # Hidden embedding width of the value mixer
+hypernet_layers: 1  # Number of layers in mixer weight-generating hypernetworks. Options: 1, 2
+hypernet_hidden_dim: 64  # Hypernetwork hidden width when hypernet_layers=2
 
 # --- MASER subgoals and auxiliary losses ---
 distance_embed_dim: 128                 # Hidden width of the MASER observation-distance network

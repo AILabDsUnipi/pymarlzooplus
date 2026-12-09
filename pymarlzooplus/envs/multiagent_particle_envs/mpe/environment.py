@@ -120,11 +120,9 @@ class MultiAgentEnv(gym.Env):
         # if true, action is a number 0...N, otherwise action is a one-hot N-dimensional vector
         self.discrete_action_input = False
         # if true, even the action is continuous, action will be performed discretely
-        self.force_discrete_action = (
-            world.discrete_action if hasattr(world, "discrete_action") else False
-        )
+        self.force_discrete_action = world.discrete_action
         # if true, every agent has the same reward
-        self.shared_reward = world.collaborative if hasattr(world, "collaborative") else False
+        self.shared_reward = world.collaborative
         self.time = 0
 
         # configure spaces
@@ -137,7 +135,10 @@ class MultiAgentEnv(gym.Env):
                 u_action_space = spaces.Discrete(world.dim_p * 2 + 1)
             else:
                 u_action_space = spaces.Box(
-                    low=-agent.u_range, high=+agent.u_range, shape=(world.dim_p,), dtype=np.float32
+                    low=-agent.u_range,
+                    high=+agent.u_range,
+                    shape=(world.dim_p,),
+                    dtype=np.float32,
                 )
             if agent.movable:
                 total_action_space.append(u_action_space)
@@ -219,10 +220,7 @@ class MultiAgentEnv(gym.Env):
                 diagnostics, in that order.
         """
 
-        if hasattr(self.action_space, "spaces"):
-            action_space = self.action_space.spaces
-        else:
-            raise AttributeError("The observation space must be a Tuple of spaces")
+        action_space = self.action_space.spaces
 
         one_hot_actions = []
         for act, acsp in zip(action_n, action_space):

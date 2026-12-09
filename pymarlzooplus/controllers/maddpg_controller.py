@@ -57,6 +57,9 @@ class maddpgController:
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.agent_output_type == "pi_logits", (
+            "MADDPG requires agent_output_type='pi_logits' for Gumbel-Softmax"
+        )
         self.n_agents = args.n_agents
         self.args = args
         self.is_image = False  # Image input
@@ -281,7 +284,9 @@ class maddpgController:
 
         return inputs
 
-    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+    def _get_input_shape(
+        self, scheme: Dict[str, Dict[str, Any]]
+    ) -> Union[int, Tuple[Any, ...]]:
         """Compute the agent input specification from observations and optional previous actions
         and IDs.
 

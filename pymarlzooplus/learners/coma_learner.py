@@ -36,6 +36,8 @@ class comaLearner:
             and environment-provided dimensions.
     """
 
+    supports_per = False
+
     def __init__(
         self,
         mac: Union[basicController, nonSharedController, maddpgController],
@@ -292,7 +294,9 @@ class comaLearner:
 
         return q_vals, running_log
 
-    def nstep_returns(self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int) -> Tensor:
+    def nstep_returns(
+        self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int
+    ) -> Tensor:
         r"""Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
 
         Masks exclude unavailable transitions; the final stored state supplies values beyond the
@@ -357,7 +361,9 @@ class comaLearner:
         Returns:
             None: No value is returned.
         """
-        for target_param, param in zip(self.target_critic.parameters(), self.critic.parameters()):
+        for target_param, param in zip(
+            self.target_critic.parameters(), self.critic.parameters()
+        ):
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
     def cuda(self) -> None:

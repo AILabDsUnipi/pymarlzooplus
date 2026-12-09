@@ -50,10 +50,13 @@ class magicController(basicController):
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.agent_output_type == "pi_logits", (
+            "MAGIC requires agent_output_type='pi_logits'"
+        )
+        assert args.action_selector in ("soft_policies", "multinomial"), (
+            "MAGIC requires a policy action selector"
+        )
         super().__init__(scheme, groups, args)
-
-        assert self.agent_output_type == "pi_logits"
-        assert args.action_selector in ["soft_policies", "multinomial"]
 
     def forward(
         self,
@@ -86,10 +89,12 @@ class magicController(basicController):
         agent_inputs = self._build_inputs(ep_batch, t)
         avail_actions = ep_batch["avail_actions"][:, t]
 
-        agent_outs, self.hidden_states, critic_inputs = self.agent(agent_inputs, self.hidden_states)
+        agent_outs, self.hidden_states, critic_inputs = self.agent(
+            agent_inputs, self.hidden_states
+        )
 
         if self.agent_output_type == "pi_logits":
-            if self.mask_before_softmax:
+            if self.args.mask_before_softmax:
                 agent_outs = agent_outs.clone()
                 reshaped_avail_actions = avail_actions.reshape(
                     ep_batch.batch_size * self.n_agents, -1

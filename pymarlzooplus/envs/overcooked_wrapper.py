@@ -127,15 +127,10 @@ class ObservationOvercooked(ObservationWrapper):
                 zero.
         """
 
-        if hasattr(self.timelimit_env, "get_elapsed_steps"):
-            if self.timelimit_env.get_elapsed_steps() == 0:  # Called from reset()
-                # Get agents' ids to fix their observations and actions' order
-                self.other_agent_idx = observation["other_agent_env_idx"]
-                self.agent_policy_idx = 1 - self.other_agent_idx
-        else:
-            raise AttributeError(
-                "The 'get_elapsed_steps' method is not implemented in the '_OvercookedWrapper'"
-            )
+        if self.timelimit_env.get_elapsed_steps() == 0:  # Called from reset()
+            # Get agents' ids to fix their observations and actions' order
+            self.other_agent_idx = observation["other_agent_env_idx"]
+            self.agent_policy_idx = 1 - self.other_agent_idx
 
         # Fix the order of observations, 'policy_agent_idx' always corresponds to agent 0
         assert self.agent_policy_idx == 1 - self.other_agent_idx
@@ -161,12 +156,7 @@ class ObservationOvercooked(ObservationWrapper):
             Tuple[Any, float, bool, Dict[str, Any]]: Tuple containing
                 ``self.observation(observation)``, ``reward``, ``done``, ``info`` in that order.
         """
-        if hasattr(self.timelimit_env, "timelimit_step"):
-            observation, reward, done, info = self.timelimit_env.timelimit_step(action)
-        else:
-            raise AttributeError(
-                "The 'timelimit_step' method is not implemented in the '_OvercookedWrapper'"
-            )
+        observation, reward, done, info = self.timelimit_env.timelimit_step(action)
 
         return self.observation(observation), reward, done, info
 
@@ -312,12 +302,7 @@ class _OvercookedWrapper(MultiAgentEnv):
         self.observation_space: tuple = self._env.observation_space  # type: ignore[override]
 
         # Define the action space
-        if hasattr(self._env.action_space, "n"):
-            self.action_space = self._env.action_space.n
-        else:
-            raise AttributeError(
-                f"'n' attribute not found in action space in overcooked environment with key: {key}"
-            )
+        self.action_space = self._env.action_space.n
 
         # Needed for rendering
         import cv2

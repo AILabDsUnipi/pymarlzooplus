@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 import torch
@@ -59,6 +69,17 @@ class matMlpAgent(nn.Module):
         self.decoder = matDecoder(input_shape, args.n_actions, args.transformer_embed_dim)
         self.critic = None
         self.device = None
+
+    def model_parameters(self) -> Iterable[nn.Parameter]:
+        """Return the MAT policy and attached critic parameters optimized together.
+
+        The learner attaches the critic before requesting this group. CommFormer
+        provides the same interface but excludes its separately optimized edges.
+
+        Returns:
+            Iterable[nn.Parameter]: Parameters used by the policy/value optimizer.
+        """
+        return self.parameters()
 
     def encode_inputs(self, inputs: Union[Tensor, List[Any]]) -> Tensor:
         """Prepare observation features before the controller restores the agent axis.
