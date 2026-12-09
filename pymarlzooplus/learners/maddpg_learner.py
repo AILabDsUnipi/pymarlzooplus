@@ -20,6 +20,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers.maddpg_controller import gumbel_softmax
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.torch_utils import soft_update
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -392,11 +393,9 @@ class maddpgLearner:
         Returns:
             None: No value is returned.
         """
-        for target_param, param in zip(self.target_mac.parameters(), self.mac.parameters()):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+        soft_update(self.target_mac.parameters(), self.mac.parameters(), tau)
 
-        for target_param, param in zip(self.target_critic.parameters(), self.critic.parameters()):
-            target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
+        soft_update(self.target_critic.parameters(), self.critic.parameters(), tau)
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.

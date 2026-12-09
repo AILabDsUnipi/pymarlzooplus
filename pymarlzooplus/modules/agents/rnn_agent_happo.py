@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
@@ -19,7 +20,6 @@ from pymarlzooplus.utils.torch_utils import init
 
 if TYPE_CHECKING:
     from torch import Tensor
-    from torch.nn import Module
 
 
 class happoRnnAgent(nn.Module):
@@ -69,30 +69,19 @@ class happoRnnAgent(nn.Module):
             self.feature_norm = nn.LayerNorm(input_shape)
 
         # Layers initialization
-        def init_(m: Module) -> Module:
-            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
-
-            Args:
-                m (Module): Layer whose weight and bias tensors are initialized in place.
-
-            Returns:
-                Module: The same module instance, with its weight and bias tensors initialized in
-                    place.
-            """
-            return init(
-                m,
-                [nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn],
-                lambda x: nn.init.constant_(x, 0),
-                gain=nn.init.calculate_gain("relu"),
-            )
+        initialize = partial(
+            init,
+            weight_init=[nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn],
+            gain=nn.init.calculate_gain("relu"),
+        )
 
         # MLP layers
         self.fc1 = nn.Sequential(
-            init_(nn.Linear(input_shape, args.hidden_dim)), nn.ReLU(), nn.LayerNorm(args.hidden_dim)
+            initialize(nn.Linear(input_shape, args.hidden_dim)), nn.ReLU(), nn.LayerNorm(args.hidden_dim)
         )
         if self.is_image is False:
             self.fc2 = nn.Sequential(
-                init_(nn.Linear(args.hidden_dim, args.hidden_dim)),
+                initialize(nn.Linear(args.hidden_dim, args.hidden_dim)),
                 nn.ReLU(),
                 nn.LayerNorm(args.hidden_dim),
             )
@@ -107,17 +96,7 @@ class happoRnnAgent(nn.Module):
         # Output layer
         if self.use_orthogonal_init_rnn is True:
 
-            def init_(m: Module) -> Module:
-                """Initialize a layer with the local orthogonal/Xavier and activation-gain
-                conventions.
-
-                Args:
-                    m (Module): Layer whose weight and bias tensors are initialized in place.
-
-                Returns:
-                    Module: The same neural layer after in-place parameter initialization.
-                """
-                return init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), 0.01)
+            initialize = partial(init, weight_init=nn.init.orthogonal_, gain=0.01)
 
             for name, param in self.rnn.named_parameters():
                 if "bias" in name:
@@ -125,29 +104,17 @@ class happoRnnAgent(nn.Module):
                 elif "weight" in name:
                     nn.init.orthogonal_(param)
                 if self.is_image is False:
-                    self.fc3 = init_(nn.Linear(args.hidden_dim, args.n_actions))
+                    self.fc3 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
                 else:
-                    self.fc2 = init_(nn.Linear(args.hidden_dim, args.n_actions))
+                    self.fc2 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
         else:
 
-            def init_(m: Module) -> Module:
-                """Initialize a layer with the local orthogonal/Xavier and activation-gain
-                conventions.
-
-                Args:
-                    m (Module): Layer whose weight and bias tensors are initialized in place.
-
-                Returns:
-                    Module: The same neural layer after in-place parameter initialization.
-                """
-                return init(
-                    m, nn.init.xavier_uniform_, lambda x: nn.init.constant_(x, 0), gain=0.01
-                )
+            initialize = partial(init, weight_init=nn.init.xavier_uniform_, gain=0.01)
 
             if self.is_image is False:
-                self.fc3 = init_(nn.Linear(args.hidden_dim, args.n_actions))
+                self.fc3 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
             else:
-                self.fc2 = init_(nn.Linear(args.hidden_dim, args.n_actions))
+                self.fc2 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
 
     def init_hidden(self) -> Tensor:
         """Return zero recurrent state on the same device and dtype as the network parameters.

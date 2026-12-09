@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 import numpy as np
 import pyro
@@ -17,6 +16,7 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )
+from pymarlzooplus.utils.torch_utils import get_grad_norm
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -244,7 +244,7 @@ class icesExplorer:
                 self.world_bl_optimizer_global.step()
 
                 # learn prediction network
-                world_grad_norm = self._get_grad_norm(self.world_model.parameters())
+                world_grad_norm = get_grad_norm(self.world_model.parameters()).item()
                 pred_loss_global = self.world_svi_global.step(
                     s_ori * mask_sample,
                     (a_all * mask_sample).long(),
@@ -303,7 +303,7 @@ class icesExplorer:
                 self.world_bl_optimizer_local.step()
 
                 # learn prediction network
-                world_grad_norm = self._get_grad_norm(self.world_model.parameters())
+                world_grad_norm = get_grad_norm(self.world_model.parameters()).item()
                 pred_loss_local = self.world_svi_local.step(
                     s_ori * mask_sample,
                     (a_masked * mask_sample).long(),
@@ -422,23 +422,6 @@ class icesExplorer:
         )
         div = div.mean(dim=-1)
         return div
-
-    def _get_grad_norm(self, it: Iterable[Tensor]) -> float:
-        """Return the Euclidean norm of gradients that are present in the parameter iterable.
-
-        Args:
-            it (Iterable[Tensor]): Model parameters whose gradients or target values are
-                inspected or updated.
-
-        Returns:
-            float: the Euclidean norm of gradients that are present in the parameter iterable.
-        """
-        sum_grad = 0
-        for x in it:
-            if x.grad is None:
-                continue
-            sum_grad += x.grad.norm() ** 2
-        return math.sqrt(sum_grad)
 
     def save_models(self, path: str) -> None:
         """Persist the explorer's model state and any associated checkpoint data.

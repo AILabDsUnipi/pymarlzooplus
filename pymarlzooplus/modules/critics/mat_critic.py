@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 import torch.nn as nn
 from torch.nn import functional as F
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
     from torch import Tensor
-    from torch.nn import Module
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
@@ -252,7 +252,7 @@ class matEncoder(nn.Module):
         self.n_agent = n_agent
 
         self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim), init_(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
+            nn.LayerNorm(obs_dim), init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
         )
 
         self.ln = nn.LayerNorm(n_embd)
@@ -260,10 +260,10 @@ class matEncoder(nn.Module):
             *[matEncoderBlock(n_embd, n_head, n_agent) for _ in range(n_block)]
         )
         self.head = nn.Sequential(
-            init_(nn.Linear(n_embd, n_embd), activate=True),
+            init_orthogonal(nn.Linear(n_embd, n_embd), activate=True),
             nn.GELU(),
             nn.LayerNorm(n_embd),
-            init_(nn.Linear(n_embd, 1)),
+            init_orthogonal(nn.Linear(n_embd, 1)),
         )
 
     def forward(self, obs: Tensor) -> Tensor:
@@ -319,9 +319,9 @@ class matEncoderBlock(nn.Module):
         # self.attn = SelfAttention(n_embd, n_head, n_agent, masked=True)
         self.attn = matSelfAttention(n_embd, n_head, n_agent, masked=False)
         self.mlp = nn.Sequential(
-            init_(nn.Linear(n_embd, 1 * n_embd), activate=True),
+            init_orthogonal(nn.Linear(n_embd, 1 * n_embd), activate=True),
             nn.GELU(),
-            init_(nn.Linear(1 * n_embd, n_embd)),
+            init_orthogonal(nn.Linear(1 * n_embd, n_embd)),
         )
 
     def forward(self, x: Tensor) -> Tensor:
@@ -375,11 +375,11 @@ class matSelfAttention(nn.Module):
         self.masked = masked
         self.n_head = n_head
         # key, query, value projections for all heads
-        self.key = init_(nn.Linear(n_embd, n_embd))
-        self.query = init_(nn.Linear(n_embd, n_embd))
-        self.value = init_(nn.Linear(n_embd, n_embd))
+        self.key = init_orthogonal(nn.Linear(n_embd, n_embd))
+        self.query = init_orthogonal(nn.Linear(n_embd, n_embd))
+        self.value = init_orthogonal(nn.Linear(n_embd, n_embd))
         # output projection
-        self.proj = init_(nn.Linear(n_embd, n_embd))
+        self.proj = init_orthogonal(nn.Linear(n_embd, n_embd))
         # causal mask to ensure that attention is only applied to the left in the input sequence
         self.register_buffer(
             "mask", th.tril(th.ones(n_agent + 1, n_agent + 1)).view(1, 1, n_agent + 1, n_agent + 1)
@@ -443,49 +443,3 @@ class matSelfAttention(nn.Module):
         # output projection
         y = self.proj(y)
         return y
-
-
-def init(
-    module: Module,
-    weight_init: Callable[..., Tensor],
-    bias_init: Callable[..., Tensor],
-    gain: float = 1,
-) -> Module:
-    """Apply the supplied weight and bias initializers to a module, then return that module.
-
-    Args:
-        module (Module): Layer whose weight and bias tensors are initialized in place.
-        weight_init (Callable[..., Tensor]): In-place initializer applied to the layer's
-            weight or bias tensor.
-        bias_init (Callable[..., Tensor]): In-place initializer applied to the layer's
-            weight or bias tensor.
-        gain (float): Multiplicative gain supplied to the weight initialization rule.
-            Defaults to ``1``.
-
-    Returns:
-        Module: The same module instance, with its weight and bias tensors initialized in
-            place.
-    """
-    weight_init(module.weight.data, gain=gain)
-    if module.bias is not None:
-        bias_init(module.bias.data)
-    return module
-
-
-def init_(m: Module, gain: float = 0.01, activate: bool = False) -> Module:
-    """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
-
-    Args:
-        m (Module): Layer whose weight and bias tensors are initialized in place.
-        gain (float): Multiplicative gain supplied to the weight initialization rule.
-            Defaults to ``0.01``.
-        activate (bool): Whether the initialized linear layer uses the activation-dependent
-            gain. Defaults to ``False``.
-
-    Returns:
-        Module: The same module instance, with its weight and bias tensors initialized in
-            place.
-    """
-    if activate:
-        gain = nn.init.calculate_gain("relu")
-    return init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), gain=gain)

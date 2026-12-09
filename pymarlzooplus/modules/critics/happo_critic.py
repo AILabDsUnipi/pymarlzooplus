@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
@@ -15,7 +16,6 @@ from pymarlzooplus.utils.torch_utils import init
 
 if TYPE_CHECKING:
     from torch import Tensor
-    from torch.nn import Module
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
@@ -89,32 +89,23 @@ class happoCritic(nn.Module):
             self.feature_norm = nn.LayerNorm(self.state_dim - n_extra_feat)
 
         # Layers initialization
-        def init_(m: Module) -> Module:
-            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
-
-            Args:
-                m (Module): Layer whose weight and bias tensors are initialized in place.
-
-            Returns:
-                Module: The same module instance, with its weight and bias tensors initialized in
-                    place.
-            """
-            return init(
-                m,
-                [nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn_critic],
-                lambda x: nn.init.constant_(x, 0),
-                gain=nn.init.calculate_gain("relu"),
-            )
+        initialize = partial(
+            init,
+            weight_init=[nn.init.xavier_uniform_, nn.init.orthogonal_][
+                self.use_orthogonal_init_rnn_critic
+            ],
+            gain=nn.init.calculate_gain("relu"),
+        )
 
         # MLP layers
         self.fc1 = nn.Sequential(
-            init_(nn.Linear(self.state_dim, args.hidden_dim)),
+            initialize(nn.Linear(self.state_dim, args.hidden_dim)),
             nn.ReLU(),
             nn.LayerNorm(args.hidden_dim),
         )
         if self.is_image is False:
             self.fc2 = nn.Sequential(
-                init_(nn.Linear(args.hidden_dim, args.hidden_dim)),
+                initialize(nn.Linear(args.hidden_dim, args.hidden_dim)),
                 nn.ReLU(),
                 nn.LayerNorm(args.hidden_dim),
             )
@@ -133,7 +124,7 @@ class happoCritic(nn.Module):
 
         # Output layer
         if self.use_orthogonal_init_rnn_critic is True:
-            self.v_out = init_(nn.Linear(args.hidden_dim, 1))
+            self.v_out = initialize(nn.Linear(args.hidden_dim, 1))
         else:
             self.v_out = nn.Linear(args.hidden_dim, 1)
 
