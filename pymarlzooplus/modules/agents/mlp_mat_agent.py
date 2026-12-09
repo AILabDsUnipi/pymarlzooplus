@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
+
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -44,15 +49,29 @@ class matMlpAgent(nn.Module):
 
         # Currently, only vector-based input is supported
         self.is_image = False
-        assert isinstance(input_shape, int), (
-            "MAT-DEC does not support image obs for the time being!"
-        )
+        if isinstance(input_shape, tuple):
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            input_shape = self.cnn.features_dim + input_shape[1]
+            self.is_image = True
 
         self.n_agent = args.n_agents
         self.input_shape = input_shape
         self.decoder = matDecoder(input_shape, args.n_actions, args.transformer_embed_dim)
         self.critic = None
         self.device = None
+
+    def encode_inputs(self, inputs: Union[Tensor, List[Any]]) -> Tensor:
+        """Prepare observation features before the controller restores the agent axis.
+
+        Args:
+            inputs (Union[Tensor, List[Any]]): Controller inputs: a vector tensor or a
+                pair of channel-first images and optional action/identity features.
+
+        Returns:
+            Tensor: Features with final width ``input_shape``. In image mode, gradients
+                update this policy's NatureCNN through the policy loss.
+        """
+        return encode_image_inputs(self.cnn, inputs) if self.is_image else inputs
 
     def forward(
         self, obs: Tensor, action: Tensor, available_actions: Optional[Tensor] = None

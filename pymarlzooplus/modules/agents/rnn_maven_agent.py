@@ -10,7 +10,10 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -52,8 +55,6 @@ class mavenRnnAgent(nn.Module):
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
-        assert self.is_image is False, "HAPPO does not support image obs for the time being!"
-
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
         self.rnn = nn.GRUCell(args.hidden_dim, args.hidden_dim)
         self.hyper_noise_fc1 = nn.Linear(
@@ -91,6 +92,8 @@ class mavenRnnAgent(nn.Module):
                 outputs have a final n_actions axis; the hidden state has a final hidden_dim or
                 transformer embedding axis.
         """
+        if self.is_image:
+            inputs = encode_image_inputs(self.cnn, inputs)
         agent_ids = th.eye(self.args.n_agents, device=inputs.device).repeat(noise.shape[0], 1)
         noise_repeated = noise.repeat(1, self.args.n_agents).reshape(agent_ids.shape[0], -1)
 

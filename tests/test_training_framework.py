@@ -5,14 +5,10 @@ import sys
 import time
 import traceback
 import unittest
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from pymarlzooplus import pymarlzooplus
 from tests.config import algorithms
-
-if TYPE_CHECKING:
-    from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import Warehouse
-
 
 parser = argparse.ArgumentParser(add_help=False)
 parser.add_argument(
@@ -23,23 +19,10 @@ args, remaining = parser.parse_known_args()
 sys.argv = [sys.argv[0]] + remaining
 FILTER_ALGOS = [a.strip().upper() for a in args.algo.split(",")] if args.algo else None
 FILTER_ENVS = [e.strip().lower() for e in args.env.split(",")] if args.env else None
-ALGO_RAW_IMGS_NOT_SUPPORTED = [
-    "CDS",
-    "MASER",
-    "EMC",
-    "EOI",
-    "MAT-DEC",
-    "HAPPO",
-    "QPLEX",
-    "MAVEN",
-    "CommFormer",
-    "MAGIC",
-    "UPDET",
-]
 
 
 def generate_training_configs(
-    env_type: Warehouse,
+    env_type: str,
     keys: Sequence[str],
     common_args: Dict[str, Any],
     algo_names: Sequence[str],
@@ -49,8 +32,7 @@ def generate_training_configs(
     configurations.
 
     Args:
-        env_type (Warehouse): Warehouse fixture initialized with the agent count and layout
-            required by this test.
+        env_type (str): Environment configuration name, such as ``pettingzoo`` or ``gymma``.
         keys (Sequence[str]): Dictionary field names to select, validate, or exclude from
             the operation.
         common_args (Dict[str, Any]): Shared test configuration or per-algorithm overrides
@@ -110,7 +92,13 @@ class TestsTrainingFramework(unittest.TestCase):
         }
         fully_coop_variants = {
             "_encoded": {"trainable_cnn": False},
-            "_raw": {"trainable_cnn": True, "centralized_image_encoding": False},
+            "_raw": {
+                "trainable_cnn": True,
+                "centralized_image_encoding": False,
+                # Four agents still exercise communication and joint image states while
+                # bounding memory for independent HAPPO CNNs and pixel world models.
+                "kwargs": "('n_pistons',4),",
+            },
         }
         fc_configs = generate_training_configs(
             env_type="pettingzoo",
@@ -219,7 +207,10 @@ class TestsTrainingFramework(unittest.TestCase):
             self.train_framework_params_dict = {
                 name: cfg
                 for name, cfg in self.train_framework_params_dict.items()
-                if any(name.endswith(f"_{algo}") or f"_{algo}_" in name for algo in FILTER_ALGOS)
+                if any(
+                    name.upper().endswith(f"_{algo}") or f"_{algo}_" in name.upper()
+                    for algo in FILTER_ALGOS
+                )
             }
         if FILTER_ENVS:
             self.train_framework_params_dict = {
@@ -249,15 +240,8 @@ class TestsTrainingFramework(unittest.TestCase):
                     completed.append(name)
                 except (Exception, SystemExit) as e:
                     tb_str = "".join(traceback.format_exc())
-                    if (
-                        "AssertionError" in tb_str
-                        and "raw" in name
-                        and any(algo in name for algo in ALGO_RAW_IMGS_NOT_SUPPORTED)
-                    ):
-                        completed.append(name)
-                    else:
-                        failed[name] = tb_str
-                        self.fail(f"Test for '{name}' failed with exception: {e}")
+                    failed[name] = tb_str
+                    self.fail(f"Test for '{name}' failed with exception: {e}")
                 time.sleep(5)
         if failed:
             msg = "Some tests failed:\n"

@@ -65,8 +65,6 @@ class updetAgent(nn.Module):
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
-        assert self.is_image is False, "UPDeT does not support image obs for the time being!"
-
         self.transformer = updetTransformer(
             input_shape,
             args.transformer_embed_dim,
@@ -103,6 +101,9 @@ class updetAgent(nn.Module):
                 outputs have a final n_actions axis; the hidden state has a final hidden_dim or
                 transformer embedding axis.
         """
+        if self.is_image:
+            # Each token keeps the same agent observation as in the vector implementation.
+            inputs = self.cnn(inputs)
         outputs, _ = self.transformer.forward(inputs, hidden_state)
 
         # Self token (index 0) is enriched via attention over all entity tokens.

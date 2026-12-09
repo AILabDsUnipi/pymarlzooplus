@@ -185,16 +185,22 @@ class qplexLearner:
             initial_hidden = initial_hidden.reshape(-1, initial_hidden.shape[-1]).to(
                 self.args.device
             )
-            input_here = (
-                th.cat((batch["obs"], last_actions_onehot), dim=-1)
-                .permute(0, 2, 1, 3)
-                .to(self.args.device)
-            )
+            if mac.is_image:
+                input_here = [
+                    batch["obs"].permute(0, 2, 1, 3, 4, 5).detach(),
+                    last_actions_onehot.permute(0, 2, 1, 3).detach(),
+                ]
+            else:
+                input_here = (
+                    th.cat((batch["obs"], last_actions_onehot), dim=-1)
+                    .permute(0, 2, 1, 3)
+                    .to(self.args.device)
+                )
             mac_out, hidden_store, local_qs = mac.agent.forward(
-                input_here.clone().detach(), initial_hidden.clone().detach()
+                input_here, initial_hidden.clone().detach()
             )
             hidden_store = hidden_store.reshape(
-                -1, input_here.shape[1], hidden_store.shape[-2], hidden_store.shape[-1]
+                -1, self.args.n_agents, hidden_store.shape[-2], hidden_store.shape[-1]
             ).permute(0, 2, 1, 3)
         else:
             for t in range(batch.max_seq_length):
@@ -223,7 +229,7 @@ class qplexLearner:
                 -1, initial_hidden_target.shape[-1]
             ).to(self.args.device)
             target_mac_out, _, _ = self.target_mac.agent.forward(
-                input_here.clone().detach(), initial_hidden_target.clone().detach()
+                input_here, initial_hidden_target.clone().detach()
             )
             target_mac_out = target_mac_out[:, 1:]
         else:
@@ -264,6 +270,11 @@ class qplexLearner:
             with th.no_grad():
                 obs = batch["obs"][:, :-1]
                 obs_next = batch["obs"][:, 1:]
+                if mac.is_image:
+                    # Preserve the predictor's existing h/observation/action layout;
+                    # the convolutional predictor reconstructs pixels, not features.
+                    obs = obs.flatten(start_dim=3)
+                    obs_next = obs_next.flatten(start_dim=3)
                 mask_clone = (
                     mask.detach().clone().unsqueeze(-2).expand(obs.shape[:-1] + mask.shape[-1:])
                 )

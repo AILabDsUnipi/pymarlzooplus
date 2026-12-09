@@ -11,7 +11,10 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -54,7 +57,6 @@ class emcRnnAgent(nn.Module):
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
-        assert self.is_image is False, "EMC does not support image obs for the time being!"
         assert self.use_rnn is True, "EMC is implemented only to use RNN for the time being!"
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
@@ -99,12 +101,8 @@ class emcRnnAgent(nn.Module):
                 transformer embedding axis.
         """
 
-        if self.is_image is True:
-            inputs[0] = self.cnn(inputs[0])
-            if len(inputs[1] > 0):
-                inputs = th.concat(inputs, dim=1)
-            else:
-                inputs = inputs[0]
+        if self.is_image:
+            inputs = encode_image_inputs(self.cnn, inputs)
 
         bs = inputs.shape[0]
         epi_len = inputs.shape[1]

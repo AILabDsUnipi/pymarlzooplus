@@ -249,15 +249,13 @@ class EpisodicMemoryBuffer:
             None: Initializes the instance in place.
         """
 
-        assert not isinstance(scheme["state"]["vshape"], tuple), (
-            "EMC does not support image obs for the time being!"
-        )
-
         self.ec_buffer = NearestNeighborMemory(
             args.emdqn_buffer_size, args.emdqn_latent_dim, "game"
         )
         self.rng = np.random.RandomState(123456)  # deterministic, erase 123456 for stochastic
-        state_dim = scheme["state"]["vshape"]
+        # Keep memory keys fixed throughout training: project the flattened state,
+        # including pixels, rather than a CNN representation whose weights can change.
+        state_dim = int(np.prod(scheme["state"]["vshape"]))
         self.random_projection = self.rng.normal(
             loc=0,
             scale=1.0 / np.sqrt(args.emdqn_latent_dim),

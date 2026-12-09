@@ -7,7 +7,10 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -52,13 +55,6 @@ class magicAgent(nn.Module):
             self.cnn = TrainableImageEncoder(input_shape, args)
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
-
-        assert self.is_image is False, "MAGIC does not support image obs for the time being!"
-
-        if not isinstance(input_shape, int):
-            raise ValueError(
-                "MAGIC currently supports vector observations only in this integration."
-            )
 
         gat_hidden_dim = args.gat_hidden_dim
         gat_num_heads = args.gat_num_heads
@@ -174,6 +170,8 @@ class magicAgent(nn.Module):
                 LSTM hidden/cell states, and a pair containing the recurrent features and
                 communicated messages consumed by the critic.
         """
+        if self.is_image:
+            inputs = encode_image_inputs(self.cnn, inputs)
         batch_size = hidden_state[0].shape[0]
         if inputs.dim() == 2:
             inputs = inputs.view(batch_size, self.n_agents, -1)

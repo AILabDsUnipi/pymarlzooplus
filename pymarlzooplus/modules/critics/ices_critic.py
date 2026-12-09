@@ -9,6 +9,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.nn.init as init
 
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_state_conditioned_images,
+)
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -43,6 +48,11 @@ class icesCritic(nn.Module):
         self.args = args
         self.use_rnn = args.use_rnn
         self.is_image = False
+        if isinstance(input_shape, tuple):
+            self.cnn = TrainableImageEncoder(input_shape, args)
+            self.state_cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+            input_shape = args.cnn_features_dim * (1 + args.state_shape[0]) + input_shape[1]
+            self.is_image = True
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
         if self.use_rnn is True:
@@ -76,6 +86,8 @@ class icesCritic(nn.Module):
             Tuple[Tensor, Tensor]: Action values and updated hidden states, each retaining batch
                 and agent axes.
         """
+        if self.is_image:
+            inputs = encode_state_conditioned_images(self.cnn, self.state_cnn, inputs)
         b, a, e = inputs.size()
 
         inputs = inputs.view(-1, e)

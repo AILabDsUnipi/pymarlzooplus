@@ -14,6 +14,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -220,8 +222,16 @@ class mavenLatentPolicy(nn.Module):
         """
         super(mavenLatentPolicy, self).__init__()
         self.args = args
-        self.affine1 = nn.Linear(args.state_shape, 128)
-        self.affine2 = nn.Linear(128, args.num_latent_skills)
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
+        )
+        if self.is_image:
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+        self.affine1 = nn.Linear(self.state_dim, 128).to(args.device)
+        self.affine2 = nn.Linear(128, args.num_latent_skills).to(args.device)
 
     def forward(self, x: Tensor) -> Tensor:
         """Return categorical probabilities over latent skills for each initial state.
@@ -234,7 +244,9 @@ class mavenLatentPolicy(nn.Module):
             Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
                 sample axes retained; the final axis follows the corresponding model output.
         """
-        x = x.view(-1, self.args.state_shape)
+        if self.is_image:
+            x = self.cnn(x).flatten(start_dim=-2)
+        x = x.reshape(-1, self.state_dim).to(self.affine1.weight.device)
         x = self.affine1(x)
         x = F.relu(x)
         action_scores = self.affine2(x)

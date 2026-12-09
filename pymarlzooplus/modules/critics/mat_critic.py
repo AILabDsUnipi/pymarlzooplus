@@ -8,6 +8,8 @@ import torch as th
 import torch.nn as nn
 from torch.nn import functional as F
 
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+
 if TYPE_CHECKING:
     from torch import Tensor
     from torch.nn import Module
@@ -49,6 +51,9 @@ class matCritic(nn.Module):
         self.is_image = False
 
         self.input_shape = self._get_input_shape(scheme)
+        if self.is_image:
+            self.cnn = TrainableImageEncoder(self.input_shape, args)
+            self.input_shape = self.cnn.features_dim + self.input_shape[1]
 
         self.encoder = matEncoder(
             self.input_shape,
@@ -77,6 +82,12 @@ class matCritic(nn.Module):
                 action-conditioned heads.
         """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
+        if self.is_image:
+            features = self.cnn(inputs[0])
+            # Match the vector critic's optional repeated local observation without
+            # duplicating pixel storage or running the same CNN twice.
+            observations = [features, features] if self.args.obs_individual_obs else [features]
+            inputs = th.cat([*observations, inputs[1]], dim=-1)
         inputs = inputs.reshape(-1, self.n_agents, self.input_shape)
 
         v_loc = self.encoder(inputs)
@@ -112,10 +123,7 @@ class matCritic(nn.Module):
         inputs.append(batch["obs"][:, ts])
 
         # observation
-        assert not (self.is_image is True and self.args.obs_individual_obs is True), (
-            "In case of state image, obs_individual_obs is not supported."
-        )
-        if self.args.obs_individual_obs:
+        if self.args.obs_individual_obs and not self.is_image:
             inputs.append(batch["obs"][:, ts])
 
         # actions (masked out by agent)
@@ -196,11 +204,10 @@ class matCritic(nn.Module):
             if self.args.obs_agent_id:
                 input_shape += self.n_agents
         elif isinstance(input_shape, tuple):
-            assert self.args.obs_individual_obs is False, (
-                "In case of state image, obs_individual_obs is not supported."
-            )
             self.is_image = True
             input_shape = [input_shape, 0]
+            if self.args.obs_individual_obs:
+                input_shape[1] += self.args.cnn_features_dim
             input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             if self.args.obs_last_action:
                 input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents

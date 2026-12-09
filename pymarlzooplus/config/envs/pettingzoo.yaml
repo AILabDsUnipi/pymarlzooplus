@@ -5,7 +5,7 @@ env_args:
   time_limit: null  # Episode horizon. Not used in "classic" environments except from: Rock Paper Scissors.
   render_mode: "rgb_array" # Options: "human", "rgb_array
   partial_observation: False # Choices: True or False. Only applicable to "Entombed Cooperative" and "Space Invaders"
-  trainable_cnn: False # When this is True, a pretrained frozen image encoder is used as specified in 'image_encoder'. If it is False, the NatureCNN is used, adopted from openAI: # https://github.com/DLR-RM/stable-baselines3/blob/master/stable_baselines3/common/torch_layers.py.
+  trainable_cnn: False # True returns raw images for trainable NatureCNN modules; False uses the frozen pretrained 'image_encoder'.
   image_encoder: "ResNet18" # Options: "ResNet18", "SlimSAM", "CLIP"
   image_encoder_batch_size: 1  # How many images to encode in a single pass.
   image_encoder_use_cuda: True  # Whether to load image-encoder(s) in GPU or not.

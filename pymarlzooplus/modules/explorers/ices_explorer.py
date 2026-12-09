@@ -13,6 +13,10 @@ import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageDecoder,
+    TrainableImageEncoder,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -86,6 +90,10 @@ class icesExplorer:
             baseline_net_local=self.world_bl_local,
         ).to(args.device)
 
+        # Keep the optional CNN device separate from the MLP/learner device.
+        for module in self.world_model.modules():
+            if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
+                module.to(self.args.device_cnn_modules)
         self._setup_optimizers()
         self.world_log_stats_t = -args.learner_log_interval - 1
         self.world_flag = True
@@ -193,7 +201,11 @@ class icesExplorer:
         np.random.shuffle(idxes)
 
         # (bs, seq_len, s_dim)
-        s = batch["state"][:, :-1, :]
+        states = batch["state"]
+        if states.ndim == 6:
+            # Pixel states are represented in [0, 1], so their differences fit [-1, 1].
+            states = states.flatten(start_dim=2) / 255.0
+        s = states[:, :-1, :]
         # (bs, seq_len, n_agents)
         a = batch["actions"][:, :-1, :, 0].long()
         n_agents = a.shape[-1]
@@ -211,7 +223,7 @@ class icesExplorer:
             ) = (0, 0, 0, 0)
 
             for idx in idxes:
-                s_prime = batch["state"][:, idx:, :]
+                s_prime = states[:, idx:, :]
                 bs, seq_len_cut, _ = s_prime.shape
                 s_ori = s[:, :seq_len_cut, :]
                 s_diff = (s_prime - s_ori).reshape(bs * seq_len_cut, -1)
@@ -265,7 +277,7 @@ class icesExplorer:
             ) = (0, 0, 0, 0)
 
             for idx in idxes:
-                s_prime = batch["state"][:, idx:, :]
+                s_prime = states[:, idx:, :]
                 bs, seq_len_cut, _ = s_prime.shape
                 s_ori = s[:, :seq_len_cut, :]
                 s_diff = (s_prime - s_ori).reshape(bs * seq_len_cut, -1)
@@ -336,11 +348,14 @@ class icesExplorer:
         actions = batch["actions"][:, :-1]
         bs, seq_len, n_agents, _ = actions.shape
         # (bs, seq_len, s_dim) -> (bs * seq_len, s_dim)
-        s = batch["state"][:, :-1, :].reshape(bs * seq_len, -1)
+        states = batch["state"]
+        if states.ndim == 6:
+            states = states.flatten(start_dim=2) / 255.0
+        s = states[:, :-1, :].reshape(bs * seq_len, -1)
         # (bs, seq_len, n_agents, 1) -> (bs * seq_len, n_agents)
         a_all = actions.reshape(bs * seq_len, n_agents).long()
         s_expand = (
-            batch["state"][:, :-1, None, :]
+            states[:, :-1, None, :]
             .expand(-1, -1, n_agents, -1)
             .reshape(bs * seq_len * n_agents, -1)
         )
@@ -462,6 +477,10 @@ class icesExplorer:
         checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
         self.world_model.load_state_dict(checkpoint["world_model"])
         self._param_store_state = {"params": {}, "constraints": {}}
+        # Keep the optional CNN device separate from the MLP/learner device.
+        for module in self.world_model.modules():
+            if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
+                module.to(self.args.device_cnn_modules)
         self._setup_optimizers()
         self.world_bl_optimizer_global.load_state_dict(checkpoint["world_bl_optimizer_global"])
         self.world_bl_optimizer_local.load_state_dict(checkpoint["world_bl_optimizer_local"])
@@ -480,48 +499,51 @@ class icesBaselineStatePredictor(nn.Module):
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Deterministic next-state predictor conditioned on current state and joint actions.
+        """Build a state-difference baseline for vectors or normalized image pixels.
 
         Args:
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
+            args (SimpleNamespace): ICES state/action dimensions, hidden width, CNN feature
+                width, and devices. Image states have shape ``(N, C, H, W)``.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Creates action embeddings and the vector or convolutional predictor.
         """
         super().__init__()
-
         hidden_dim = args.hidden_dim
         embedding_dim = args.world_action_embed_dim
         n_actions = args.n_actions
         state_dim = int(np.prod(args.state_shape))
         self.n_agents = args.n_agents
-
-        # 0 is no embedding!!!
+        self.state_shape = args.state_shape
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        input_dim = state_dim
+        if self.is_image:
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+            input_dim = args.state_shape[0] * args.cnn_features_dim
         self.embedding = nn.Embedding(n_actions + 1, embedding_dim, padding_idx=0)
         self.mlp = nn.Sequential(
-            nn.Linear(state_dim + embedding_dim * self.n_agents, hidden_dim),
+            nn.Linear(input_dim + embedding_dim * self.n_agents, hidden_dim),
             nn.ReLU(),
             nn.Linear(hidden_dim, hidden_dim),
             nn.ReLU(),
-            nn.Linear(hidden_dim, state_dim),
+            TrainableImageDecoder(hidden_dim, args.state_shape, args)
+            if self.is_image
+            else nn.Linear(hidden_dim, state_dim),
         )
         self.non_linear = nn.Tanh()
 
     def forward(self, s: Tensor, a: Tensor) -> Tensor:
-        """Predict next-state features from current state and embedded joint actions.
+        """Predict state differences from the current state and embedded joint actions.
 
         Args:
-            s (Tensor): State, action, latent, or conditioning tensor consumed by the prediction
-                model; leading dimensions identify samples.
-            a (Tensor): State, action, latent, or conditioning tensor consumed by the prediction
-                model; leading dimensions identify samples.
+            s (Tensor): Current state with shape ``(B, state_dim)``. Image states contain
+                flattened pixels normalized to [0, 1], restored to images before the CNN.
+            a (Tensor): Integer joint actions with shape ``(B, n_agents)``. A masked action
+                is -1 and maps to the embedding's padding index.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: Predicted state difference of shape ``(B, state_dim)``. For image
+                states, the decoder predicts every pixel change, bounded to [-1, 1].
         """
         assert len(a.shape) == 2
         bs, n_agents = a.shape
@@ -529,26 +551,30 @@ class icesBaselineStatePredictor(nn.Module):
         # avoid zeros, (bs, n_agents) range(1, n_actions)
         a = a + 1
         a_embedding = self.embedding(a).reshape((bs, -1))
+        if self.is_image:
+            s = self.cnn(s.reshape(bs, *self.state_shape)).reshape(bs, -1)
         x = torch.cat([s, a_embedding], dim=-1)
 
-        out = self.mlp(x)
-        # not 100% correct because the z axis is unbounded, however, otherwise numerical stability can not be ensured
+        out = self.mlp(x).reshape(bs, -1)
+        # Normalized image differences lie in [-1, 1]; retain the original
+        # vector model's bounded-mean parameterization as well.
         out = self.non_linear(out)
 
         return out
 
 
 class icesCvaeEncoder(nn.Module):
-    """Gaussian latent encoder combining state, embedded actions, and a next-state estimate.
+    """Gaussian latent encoder conditioned on state, actions, and a state-difference estimate.
 
     Args:
-        state_dim (int): Width of the flattened global-state feature vector.
-        embedding_dim (int): Width of the hidden or embedding feature dimension.
-        n_agents (int): Number of agents represented by the joint input or environment.
-        n_actions (int): Number of discrete actions available to each agent.
-        z_dim (int): Width of the latent representation or projected memory key.
-        hidden_dim (int): Width of the hidden or embedding feature dimension. Defaults to
-            ``64``.
+        state_dim (int): Flattened state dimension, including every pixel for image states.
+        embedding_dim (int): Width of each action embedding.
+        n_agents (int): Number of agent actions in the joint action.
+        n_actions (int): Discrete action count; an extra embedding represents masked actions.
+        z_dim (int): Width of the Gaussian latent variable.
+        hidden_dim (int): MLP hidden width. Defaults to 64.
+        args (Optional[SimpleNamespace]): Image dimensions and encoder/device settings.
+            ``None`` retains the original vector-only construction.
     """
 
     def __init__(
@@ -559,27 +585,32 @@ class icesCvaeEncoder(nn.Module):
         n_actions: int,
         z_dim: int,
         hidden_dim: int = 64,
+        args: Optional[SimpleNamespace] = None,
     ) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Gaussian latent encoder combining state, embedded actions, and a next-state estimate.
+        """Construct the Gaussian latent encoder of the pixel or vector world model.
 
         Args:
-            state_dim (int): Width of the flattened global-state feature vector.
-            embedding_dim (int): Width of the hidden or embedding feature dimension.
-            n_agents (int): Number of agents represented by the joint input or environment.
-            n_actions (int): Number of discrete actions available to each agent.
-            z_dim (int): Width of the latent representation or projected memory key.
-            hidden_dim (int): Width of the hidden or embedding feature dimension. Defaults to
-                ``64``.
+            state_dim (int): Flattened state dimension, including every pixel for image states.
+            embedding_dim (int): Width of each action embedding.
+            n_agents (int): Number of agent actions in the joint action.
+            n_actions (int): Discrete action count; an extra embedding represents masked actions.
+            z_dim (int): Width of the Gaussian latent variable.
+            hidden_dim (int): MLP hidden width. Defaults to 64.
+            args (Optional[SimpleNamespace]): Image dimensions and encoder/device settings.
+                ``None`` retains the original vector-only construction.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes the conditional latent encoder.
         """
         super().__init__()
         self.n_agents = n_agents
-
-        # 0 is no embedding!!!
+        self.is_image = (
+            args is not None and isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        )
+        if self.is_image:
+            self.state_shape = args.state_shape
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+            state_dim = args.state_shape[0] * args.cnn_features_dim
         self.embedding = nn.Embedding(n_actions + 1, embedding_dim, padding_idx=0)
         self.mlp = nn.Sequential(
             nn.Linear(2 * state_dim + embedding_dim * n_agents, hidden_dim),
@@ -590,20 +621,20 @@ class icesCvaeEncoder(nn.Module):
         )
 
     def forward(self, x_s: Tensor, x_a: Tensor, y_s_prime: Tensor) -> Tuple[Tensor, Tensor]:
-        """Return latent Gaussian mean and positive scale conditioned on state, actions, and
-        next-state features.
+        """Return Gaussian latent parameters conditioned on a state transition.
 
         Args:
-            x_s (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
-            x_a (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
-            y_s_prime (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
+            x_s (Tensor): Current states with shape ``(B, state_dim)``. Image pixels are
+                flattened and normalized to [0, 1].
+            x_a (Tensor): Integer joint actions with shape ``(B, n_agents)``; -1 denotes
+                an omitted action in the local model.
+            y_s_prime (Tensor): Observed or baseline-predicted state differences with shape
+                ``(B, state_dim)``. In image mode, these are normalized pixel changes,
+                encoded by the same CNN used for the current state.
 
         Returns:
-            Tuple[Tensor, Tensor]: Diagonal Gaussian latent mean and positive standard
-                deviation, each shaped (samples, latent_dim).
+            Tuple[Tensor, Tensor]: Latent means and positive standard deviations, each
+                with shape ``(B, z_dim)``. The caller applies the minimum scale of 0.01.
         """
         assert len(x_a.shape) == 2
         bs, n_agents = x_a.shape
@@ -612,6 +643,10 @@ class icesCvaeEncoder(nn.Module):
         x_a = x_a + 1
         x_a_embedding = self.embedding(x_a).reshape((bs, -1))
 
+        if self.is_image:
+            # Both conditions are encoded, but the reconstruction target remains pixels.
+            x_s = self.cnn(x_s.reshape(bs, *self.state_shape)).reshape(bs, -1)
+            y_s_prime = self.cnn(y_s_prime.reshape(bs, *self.state_shape)).reshape(bs, -1)
         xy = torch.cat([x_s, x_a_embedding, y_s_prime], dim=-1)
         z_param = self.mlp(xy)
         z_mu, z_sigma = torch.chunk(z_param, 2, dim=-1)
@@ -621,53 +656,66 @@ class icesCvaeEncoder(nn.Module):
 
 
 class icesCvaeDecoder(nn.Module):
-    """Gaussian next-state decoder mapping latent features to mean and scale.
+    """Gaussian state-difference decoder mapping latent samples to vector or pixel predictions.
 
     Args:
-        state_dim (int): Width of the flattened global-state feature vector.
-        z_dim (int): Width of the latent representation or projected memory key.
-        hidden_dim (int): Width of the hidden or embedding feature dimension.
+        state_dim (int): Number of scalar state components or normalized image pixels.
+        z_dim (int): Width of the latent sample.
+        hidden_dim (int): Hidden width before the output decoder.
+        args (Optional[SimpleNamespace]): Image shape and CNN device settings. Defaults
+            to ``None`` for the vector decoder.
     """
 
-    def __init__(self, state_dim: int, z_dim: int, hidden_dim: int) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Gaussian next-state decoder mapping latent features to mean and scale.
+    def __init__(
+        self,
+        state_dim: int,
+        z_dim: int,
+        hidden_dim: int,
+        args: Optional[SimpleNamespace] = None,
+    ) -> None:
+        """Construct Gaussian state-difference predictions in the original observation space.
 
         Args:
-            state_dim (int): Width of the flattened global-state feature vector.
-            z_dim (int): Width of the latent representation or projected memory key.
-            hidden_dim (int): Width of the hidden or embedding feature dimension.
+            state_dim (int): Number of scalar state components or normalized image pixels.
+            z_dim (int): Width of the latent sample.
+            hidden_dim (int): Hidden width before the output decoder.
+            args (Optional[SimpleNamespace]): Image shape and CNN device settings. Defaults
+                to ``None`` for the vector decoder.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes mean and log-standard-deviation outputs.
         """
         super().__init__()
-
+        self.is_image = (
+            args is not None and isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        )
         self.mlp = nn.Sequential(
             nn.Linear(z_dim, hidden_dim),
             nn.ReLU(),
             nn.Linear(hidden_dim, hidden_dim),
             nn.ReLU(),
-            nn.Linear(hidden_dim, 2 * state_dim),
+            TrainableImageDecoder(hidden_dim, (2, *args.state_shape), args)
+            if self.is_image
+            else nn.Linear(hidden_dim, 2 * state_dim),
         )
         self.non_linear = nn.Tanh()
 
     def forward(self, z: Tensor) -> Tuple[Tensor, Tensor]:
-        """Return next-state Gaussian mean and scale from a latent sample.
+        """Decode a Gaussian distribution over state differences in the original space.
 
         Args:
-            z (Tensor): State, action, latent, or conditioning tensor consumed by the prediction
-                model; leading dimensions identify samples.
+            z (Tensor): Latent samples with shape ``(B, z_dim)``.
 
         Returns:
-            Tuple[Tensor, Tensor]: Decoded next-state mean and positive standard deviation, each
-                shaped (samples, state_dim).
+            Tuple[Tensor, Tensor]: Means and standard deviations, each shaped
+                ``(B, state_dim)``. Image outputs cover every normalized pixel change;
+                tanh bounds the mean to [-1, 1], and exp makes the scale positive.
+                The probabilistic model applies a minimum scale of 0.01.
         """
-        y_param = self.mlp(z)
-        # y_param = self.non_linear(x)
+        y_param = self.mlp(z).reshape(z.shape[0], -1)
         y_mu, y_sigma = torch.chunk(y_param, 2, dim=-1)
-        # not 100% correct because the z axis is unbounded, however, otherwise numerical stability can not be ensured
+        # Normalized image differences lie in [-1, 1]; retain the original
+        # vector model's bounded-mean parameterization as well.
         y_mu = self.non_linear(y_mu)
         y_sigma = torch.exp(y_sigma)
 
@@ -726,9 +774,10 @@ class icesCvaeStatePredictor(nn.Module):
             n_actions=n_actions,
             z_dim=z_dim,
             hidden_dim=hidden_dim,
+            args=args,
         )
         self.generation_net = icesCvaeDecoder(
-            state_dim=state_dim, z_dim=z_dim, hidden_dim=hidden_dim
+            state_dim=state_dim, z_dim=z_dim, hidden_dim=hidden_dim, args=args
         )
         self.recognition_net_glboal = icesCvaeEncoder(
             state_dim=state_dim,
@@ -737,6 +786,7 @@ class icesCvaeStatePredictor(nn.Module):
             n_actions=n_actions,
             z_dim=z_dim,
             hidden_dim=hidden_dim,
+            args=args,
         )
 
         self.prior_net_local = icesCvaeEncoder(
@@ -746,6 +796,7 @@ class icesCvaeStatePredictor(nn.Module):
             n_actions=n_actions,
             z_dim=z_dim,
             hidden_dim=hidden_dim,
+            args=args,
         )
         self.recognition_net_local = icesCvaeEncoder(
             state_dim=state_dim,
@@ -754,6 +805,7 @@ class icesCvaeStatePredictor(nn.Module):
             n_actions=n_actions,
             z_dim=z_dim,
             hidden_dim=hidden_dim,
+            args=args,
         )
 
     def model(

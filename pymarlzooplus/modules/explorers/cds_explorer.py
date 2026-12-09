@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
 
+import numpy as np
 import torch as th
 import torch.optim as optim
 from torch import nn as nn
 from torch.nn import functional as F
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageDecoder,
+    TrainableImageEncoder,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -48,7 +54,9 @@ class cdsExplorer:
         self.args = args
         self._device = "cuda" if args.use_cuda and th.cuda.is_available() else "cpu"
 
-        self.obs_shape = scheme["obs"]["vshape"]
+        obs_shape = scheme["obs"]["vshape"]
+        image_shape = obs_shape if isinstance(obs_shape, tuple) else None
+        self.obs_shape = int(np.prod(obs_shape))
         input_shape_without_id = args.hidden_dim + self.obs_shape + args.n_actions
         hidden_dim = args.observation_predictor_hidden_dim
         num_outputs = self.obs_shape
@@ -56,12 +64,17 @@ class cdsExplorer:
         input_shape_with_id = args.hidden_dim + self.obs_shape + args.n_actions + args.n_agents
 
         self.eval_predict_without_id = cdsObservationPredictor(
-            input_shape_without_id, hidden_dim, num_outputs
+            input_shape_without_id, hidden_dim, num_outputs, image_shape=image_shape, args=args
         )
         self.target_predict_without_id = copy.deepcopy(self.eval_predict_without_id)
 
         self.eval_predict_with_id = cdsAgentIdObservationPredictor(
-            input_shape_with_id, hidden_dim, num_outputs, args.n_agents
+            input_shape_with_id,
+            hidden_dim,
+            num_outputs,
+            args.n_agents,
+            image_shape=image_shape,
+            args=args,
         )
         self.target_predict_with_id = copy.deepcopy(self.eval_predict_with_id)
 
@@ -90,6 +103,13 @@ class cdsExplorer:
         """
         th.save(self.eval_predict_with_id.state_dict(), "{}/pid.th".format(path))
         th.save(self.eval_predict_without_id.state_dict(), "{}/poid.th".format(path))
+        th.save(
+            {
+                "with_id": self.eval_predict_with_id.optimizer.state_dict(),
+                "without_id": self.eval_predict_without_id.optimizer.state_dict(),
+            },
+            "{}/cds_predictor_optimizers.th".format(path),
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the explorer's saved model state and associated checkpoint data.
@@ -113,6 +133,11 @@ class cdsExplorer:
         self.target_predict_without_id.load_state_dict(
             th.load("{}/poid.th".format(path), map_location=lambda storage, loc: storage)
         )
+        optimizer_path = Path(path) / "cds_predictor_optimizers.th"
+        if optimizer_path.exists():
+            optimizers = th.load(optimizer_path, map_location=self.args.device)
+            self.eval_predict_with_id.optimizer.load_state_dict(optimizers["with_id"])
+            self.eval_predict_without_id.optimizer.load_state_dict(optimizers["without_id"])
 
     def update_targets(self) -> None:
         """Copy the live prediction networks into their target counterparts.
@@ -148,56 +173,81 @@ class cdsObservationPredictor(nn.Module):
     """Observation predictor conditioned on agent history without explicit identity.
 
     Args:
-        num_inputs (int): Width of the input feature dimension.
-        hidden_dim (int): Width of the hidden or embedding feature dimension.
-        num_outputs (int): Width of the output feature dimension.
-        lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
-            to ``0.001``.
+        num_inputs (int): Width of concatenated recurrent, observation, action, and ID inputs.
+        hidden_dim (int): Hidden width of the observation-prediction network.
+        num_outputs (int): Flattened observation width, including all pixels in image mode.
+        lr (float): Predictor Adam learning rate. Defaults to 0.001.
+        image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
+            ``None`` retains the vector predictor.
+        args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
+            Required when ``image_shape`` is supplied.
     """
 
     def __init__(
-        self, num_inputs: int, hidden_dim: int, num_outputs: int, lr: float = 1e-3
+        self,
+        num_inputs: int,
+        hidden_dim: int,
+        num_outputs: int,
+        lr: float = 0.001,
+        image_shape: Optional[Tuple[int, int, int]] = None,
+        args: Optional[SimpleNamespace] = None,
     ) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Observation predictor conditioned on agent history without explicit identity.
+        """Build the next-observation predictor with optional pixel reconstruction.
 
         Args:
-            num_inputs (int): Width of the input feature dimension.
-            hidden_dim (int): Width of the hidden or embedding feature dimension.
-            num_outputs (int): Width of the output feature dimension.
-            lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
-                to ``0.001``.
+            num_inputs (int): Width of concatenated recurrent, observation, action, and ID inputs.
+            hidden_dim (int): Hidden width of the observation-prediction network.
+            num_outputs (int): Flattened observation width, including all pixels in image mode.
+            lr (float): Predictor Adam learning rate. Defaults to 0.001.
+            image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
+                ``None`` retains the vector predictor.
+            args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
+                Required when ``image_shape`` is supplied.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes the predictor and an optimizer covering its encoder and decoder.
         """
-        super(cdsObservationPredictor, self).__init__()
-
+        super().__init__()
+        self.image_shape = image_shape
+        self.obs_width = num_outputs
+        if image_shape is not None:
+            self.obs_offset = args.hidden_dim
+            self.cnn = TrainableImageEncoder((image_shape, 0), args)
+            num_inputs += args.cnn_features_dim - num_outputs
         self.linear1 = nn.Linear(num_inputs, hidden_dim)
         self.linear2 = nn.Linear(hidden_dim, hidden_dim)
-        self.last_fc = nn.Linear(hidden_dim, num_outputs)
-
+        self.last_fc = (
+            TrainableImageDecoder(hidden_dim, image_shape, args)
+            if image_shape is not None
+            else nn.Linear(hidden_dim, num_outputs)
+        )
         self.apply(weights_init_)
         self.lr = lr
-
         self.optimizer = optim.Adam(self.parameters(), lr=self.lr)
 
-    def forward(self, inputs: Union[Tensor, Sequence[Any]]) -> Tensor:
-        """Predict observation features from the supplied conditioning variables.
+    def forward(self, inputs: Tensor) -> Tensor:
+        """Predict the next observation in its original vector or pixel space.
 
         Args:
-            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
-                Image-capable paths accept image tensors plus appended scalar features.
+            inputs (Tensor): Concatenated history, current observation, and action with shape
+                ``(..., hidden_dim + observation_width + n_actions)``. Image observations
+                occupy the observation slice as flattened raw pixels; the CNN receives
+                those pixels divided by 255.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: Predicted next observation with shape ``(..., observation_width)``.
+                Pixel outputs are unbounded estimates of normalized values in [0, 1].
         """
+        if self.image_shape is not None:
+            start = self.obs_offset
+            stop = start + self.obs_width
+            pixels = inputs[..., start:stop].reshape(*inputs.shape[:-1], *self.image_shape) / 255.0
+            features = self.cnn(pixels)
+            inputs = th.cat((inputs[..., :start], features, inputs[..., stop:]), dim=-1)
         h = F.relu(self.linear1(inputs))
 
         h = F.relu(self.linear2(h))
-        x = self.last_fc(h)
+        x = self.last_fc(h).reshape(*h.shape[:-1], -1)
         return x
 
     def get_log_pi(self, own_variable: Tensor, other_variable: Tensor) -> Tensor:
@@ -207,6 +257,8 @@ class cdsObservationPredictor(nn.Module):
 
             \log\tilde p(y\mid x)=-\sum_j(f_j(x)-y_j)^2
 
+        For image targets, both prediction and target use the [0, 1] pixel scale.
+        The sum includes every channel and spatial location, preserving pixel prediction.
         This is a negative squared-error score, without a Gaussian normalization constant. The
         agent-conditioned predictor appends the identity features before computing the
         prediction.
@@ -221,6 +273,8 @@ class cdsObservationPredictor(nn.Module):
             Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
                 sample axes retained; the final axis follows the corresponding model output.
         """
+        if self.image_shape is not None:
+            other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable)
         log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
         log_prob = th.sum(log_prob, -1, keepdim=True)
@@ -252,6 +306,8 @@ class cdsObservationPredictor(nn.Module):
         Returns:
             None: No value is returned.
         """
+        if self.image_shape is not None:
+            other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable)
         loss = F.mse_loss(predict_variable, other_variable, reduction="none")
         loss = loss.sum(dim=-1, keepdim=True)
@@ -267,61 +323,86 @@ class cdsAgentIdObservationPredictor(nn.Module):
     """Observation predictor additionally conditioned on an explicit agent identity.
 
     Args:
-        num_inputs (int): Width of the input feature dimension.
-        hidden_dim (int): Width of the hidden or embedding feature dimension.
-        num_outputs (int): Width of the output feature dimension.
-        n_agents (int): Number of agents represented by the joint input or environment.
-        lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
-            to ``0.001``.
+        num_inputs (int): Width of concatenated recurrent, observation, action, and ID inputs.
+        hidden_dim (int): Hidden width of the observation-prediction network.
+        num_outputs (int): Flattened observation width, including all pixels in image mode.
+        n_agents (int): Width of the agent identity supplied to the second layer.
+        lr (float): Predictor Adam learning rate. Defaults to 0.001.
+        image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
+            ``None`` retains the vector predictor.
+        args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
+            Required when ``image_shape`` is supplied.
     """
 
     def __init__(
-        self, num_inputs: int, hidden_dim: int, num_outputs: int, n_agents: int, lr: float = 1e-3
+        self,
+        num_inputs: int,
+        hidden_dim: int,
+        num_outputs: int,
+        n_agents: int,
+        lr: float = 0.001,
+        image_shape: Optional[Tuple[int, int, int]] = None,
+        args: Optional[SimpleNamespace] = None,
     ) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Observation predictor additionally conditioned on an explicit agent identity.
+        """Build the next-observation predictor with optional pixel reconstruction.
 
         Args:
-            num_inputs (int): Width of the input feature dimension.
-            hidden_dim (int): Width of the hidden or embedding feature dimension.
-            num_outputs (int): Width of the output feature dimension.
-            n_agents (int): Number of agents represented by the joint input or environment.
-            lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
-                to ``0.001``.
+            num_inputs (int): Width of concatenated recurrent, observation, action, and ID inputs.
+            hidden_dim (int): Hidden width of the observation-prediction network.
+            num_outputs (int): Flattened observation width, including all pixels in image mode.
+            n_agents (int): Width of the agent identity supplied to the second layer.
+            lr (float): Predictor Adam learning rate. Defaults to 0.001.
+            image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
+                ``None`` retains the vector predictor.
+            args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
+                Required when ``image_shape`` is supplied.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes the predictor and an optimizer covering its encoder and decoder.
         """
-        super(cdsAgentIdObservationPredictor, self).__init__()
-
+        super().__init__()
+        self.image_shape = image_shape
+        self.obs_width = num_outputs
+        if image_shape is not None:
+            self.obs_offset = args.hidden_dim
+            self.cnn = TrainableImageEncoder((image_shape, 0), args)
+            num_inputs += args.cnn_features_dim - num_outputs
         self.linear1 = nn.Linear(num_inputs, hidden_dim)
         self.linear2 = nn.Linear(hidden_dim + n_agents, hidden_dim)
-        self.last_fc = nn.Linear(hidden_dim, num_outputs)
-
+        self.last_fc = (
+            TrainableImageDecoder(hidden_dim, image_shape, args)
+            if image_shape is not None
+            else nn.Linear(hidden_dim, num_outputs)
+        )
         self.apply(weights_init_)
         self.lr = lr
         self.optimizer = optim.Adam(self.parameters(), lr=self.lr)
 
     def forward(self, input: Tensor, add_id: Tensor) -> Tensor:
-        """Predict observation features from the supplied conditioning variables and appended agent
-        identity.
+        """Predict the next observation conditioned additionally on the agent's identity.
 
         Args:
-            input (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
-            add_id (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
+            input (Tensor): Concatenated history, flattened observation, action, and identity
+                features with shape ``(..., num_inputs)``. Raw pixels are divided by 255
+                before convolution; the other conditioning features keep their scale.
+            add_id (Tensor): One-hot agent identities with shape ``(..., n_agents)``, also
+                injected at the second hidden layer.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: Predicted vector or flattened normalized image with shape
+                ``(..., observation_width)``. The image decoder reconstructs every pixel.
         """
+        if self.image_shape is not None:
+            start = self.obs_offset
+            stop = start + self.obs_width
+            pixels = input[..., start:stop].reshape(*input.shape[:-1], *self.image_shape) / 255.0
+            features = self.cnn(pixels)
+            input = th.cat((input[..., :start], features, input[..., stop:]), dim=-1)
         h = F.relu(self.linear1(input))
 
         h = th.cat([h, add_id], dim=-1)
         h = F.relu(self.linear2(h))
-        x = self.last_fc(h)
+        x = self.last_fc(h).reshape(*h.shape[:-1], -1)
         return x
 
     def get_log_pi(self, own_variable: Tensor, other_variable: Tensor, add_id: Tensor) -> Tensor:
@@ -331,6 +412,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
 
             \log\tilde p(y\mid x)=-\sum_j(f_j(x)-y_j)^2
 
+        For image targets, both prediction and target use the [0, 1] pixel scale.
+        The sum includes every channel and spatial location, preserving pixel prediction.
         This is a negative squared-error score, without a Gaussian normalization constant. The
         agent-conditioned predictor appends the identity features before computing the
         prediction.
@@ -347,6 +430,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
             Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
                 sample axes retained; the final axis follows the corresponding model output.
         """
+        if self.image_shape is not None:
+            other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable, add_id)
         log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
         log_prob = th.sum(log_prob, -1, keepdim=True)
@@ -381,6 +466,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
         Returns:
             None: No value is returned.
         """
+        if self.image_shape is not None:
+            other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable, add_id)
         loss = F.mse_loss(predict_variable, other_variable, reduction="none")
         loss = loss.sum(dim=-1, keepdim=True)
