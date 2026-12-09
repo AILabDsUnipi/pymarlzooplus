@@ -8,5 +8,5 @@ algo_names:
 
 env_name: "pistonball_v6"
 path_to_save: "results/multiple-exps-plots/pistonball_v6/"
-plot_train: false
-plot_legend_bool: true
+plot_train: false  # Plot training statistics when true, evaluation statistics when false. Options: true, false
+plot_legend_bool: true  # Display the plot legend. Options: true, false

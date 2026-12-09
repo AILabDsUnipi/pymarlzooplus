@@ -1,9 +1,9 @@
 # --- Defaults ---
 
 # --- pymarlzooplus options ---
-runner: "episode" # Runs 1 env for an episode
-mac: "basic_mac" # Basic controller
-env: "sc2" # Environment name
+runner: "episode" # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/agent combination. Options: basic_mac, non_shared_mac, maddpg_mac, mat_mac, happo_mac, emc_mac, cds_mac, maven_mac, commformer_mac, magic_mac, updet_mac, ices_mac
+env: "sc2" # Environment wrapper; override with --env-config because the legacy sc2 placeholder is not registered. Options: gymma, pettingzoo, overcooked, pressureplate, capturetarget, boxpushing
 env_args: {} # Arguments for the environment
 batch_size_run: 1 # Number of environments to run in parallel
 test_nepisode: 20 # Number of episodes to test for
@@ -12,20 +12,20 @@ log_interval: 2000 # Log summary of stats after every {} timesteps
 runner_log_interval: 2000 # Log runner stats (not test stats) every {} timesteps
 learner_log_interval: 2000 # Log training stats every {} timesteps
 t_max: 10000 # Stop running after this many timesteps
-use_cuda: False # Use gpu by default unless it isn't available
-use_cuda_cnn_modules: True # Use gpu. This is only for the CNN modules. If 'use_cuda' is True, 'use_cuda_cnn_modules' should also be True.
-buffer_cpu_only: True # If true, we won't keep all of the replay buffer in vram
-extra_in_buffer: []
+use_cuda: False # Use gpu by default unless it isn't available. Options: true, false
+use_cuda_cnn_modules: True # Use gpu. This is only for the CNN modules. If 'use_cuda' is True, 'use_cuda_cnn_modules' should also be True. Options: true, false
+buffer_cpu_only: True # If true, we won't keep all of the replay buffer in vram. Options: true, false
+extra_in_buffer: []  # Additional rollout fields; nonempty fields require the parallel runner and a controller that supplies them. Options: [] or a list containing log_probs, values, hidden_states, hidden_states_critic
 
 # --- Logging options ---
-use_tensorboard: False # Log results to tensorboard
-save_model: False # Save the models to disk
+use_tensorboard: False # Log results to tensorboard. Options: true, false
+save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
 checkpoint_path: "" # Load a checkpoint from this path
-evaluate: False # Evaluate model for test_nepisode episodes and quit (no training)
-render: False # Render the environment when evaluating (only when evaluate == True)
-load_step: 0 # Load model trained on this many timesteps (0 if choose max possible)
-save_replay: False # Saving the replay of the model loaded from checkpoint_path
+evaluate: False # Evaluate model for test_nepisode episodes and quit (no training). Options: true, false
+render: False # Render the environment when evaluating (only when evaluate == True). Options: true, false
+load_step: 0 # Checkpoint training step to restore. Options: 0 (latest checkpoint), positive step (nearest available checkpoint)
+save_replay: False # Saving the replay of the model loaded from checkpoint_path. Options: true, false
 local_results_path: "results" # Path for local results
 
 # --- RL hyperparameters ---
@@ -35,15 +35,15 @@ buffer_size: 32 # Size of the replay buffer
 lr: 0.0005 # Learning rate for agents
 grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
 training_updates_per_collection: 1 # Learner update attempts after collecting episodes
-prioritized_buffer: False
+prioritized_buffer: False  # Use prioritized replay; true requires a learner with PER support. Options: true, false
 
 # --- Agent parameters ---
-agent: "rnn" # Default rnn agent
+agent: "rnn" # Default rnn agent; choose a compatible algorithm/controller/agent combination. Options: rnn, rnn_ns, mlp_mat, rnn_happo, rnn_emc, rnn_cds, rnn_maven, commformer_agent, magic_agent, updet
 cnn_features_dim: 128 # Size of the dense layer after flattening CNN features. Only applicable with image observations and trainable CNN.
-obs_agent_id: True # Include the agent's one_hot id in the observation
-obs_last_action: True # Include the agent's last action (one_hot) in the observation
-has_explorer: False
-explorer: null
+obs_agent_id: True # Include the agent's one_hot id in the observation. Options: true, false
+obs_last_action: True # Include the agent's last action (one_hot) in the observation. Options: true, false
+has_explorer: False  # Enable the auxiliary explorer; must match explorer and the algorithm. Options: true, false
+explorer: null  # Auxiliary explorer; must match has_explorer and the selected algorithm. Options: null (disabled), eoi, maven, ices
 
 # --- Experiment running params ---
 repeat_id: 1
@@ -52,13 +52,13 @@ hypergroup: null
 
 # --- Weights & Biases (wandb) logging ---
 wandb:
-  enable: False # Enable W&B logging
+  enable: False # Enable W&B logging. Options: true, false
   project: "" # W&B project name
   entity: "" # W&B entity/user (optional)
   run_name: null # If null, a token based on the env and algorithm will be used
   notes: "" # Optional notes/description for the run
   tags: [] # Optional list of tags
   save_dir: "results/wandb" # Directory where W&B will store run files (overrides wandb default dir)
-  sync_tensorboard: False # Whether to enable wandb's tensorboard sync
-  resume: False # Whether to attempt to resume previous run
+  sync_tensorboard: False # Whether to enable wandb's tensorboard sync. Options: true, false
+  resume: False # Whether to attempt to resume previous run. Options: true, false
   id: null # If provided and resume True, use this run id

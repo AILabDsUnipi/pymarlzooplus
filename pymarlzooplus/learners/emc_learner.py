@@ -87,9 +87,9 @@ class emcLearner:
         self.mixer = None
         self.vdn_learner = vdnLearner(mac, scheme, logger, args)
         if args.mixer is not None:
-            if args.mixer == "dmaq":
+            if args.mixer == "qplex":
                 self.mixer = qplexMixer(args)
-            elif args.mixer == "dmaq_qatten":
+            elif args.mixer == "qplex_qatten":
                 self.mixer = qplexQattenMixer(args)
             else:
                 raise ValueError("Mixer {} not recognised.".format(args.mixer))
@@ -225,7 +225,7 @@ class emcLearner:
 
         # Mix
         if mixer is not None:
-            if self.args.mixer == "dmaq_qatten":
+            if self.args.mixer == "qplex_qatten":
                 ans_chosen, q_attend_regs, head_entropies = mixer(
                     chosen_action_qvals, batch["state"][:, :-1], is_v=True
                 )
@@ -249,7 +249,7 @@ class emcLearner:
                 chosen_action_qvals = ans_chosen + ans_adv
 
             if self.args.double_q:
-                if self.args.mixer == "dmaq_qatten":
+                if self.args.mixer == "qplex_qatten":
                     target_chosen, _, _ = self.target_mixer(
                         target_chosen_qvals, batch["state"][:, 1:], is_v=True
                     )
@@ -320,7 +320,7 @@ class emcLearner:
         masked_td_error = td_error * mask
 
         # Normal L2 loss, take mean over actual data
-        if self.args.mixer == "dmaq_qatten":
+        if self.args.mixer == "qplex_qatten":
             loss = (
                 weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum() + q_attend_regs
             )

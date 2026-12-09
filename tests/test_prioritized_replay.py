@@ -564,7 +564,7 @@ class TestOffPolicyLearners(unittest.TestCase):
         Returns:
             None: Assertions raise if the expected behavior is violated.
         """
-        for mixer in ["dmaq", "dmaq_qatten"]:
+        for mixer in ["qplex", "qplex_qatten"]:
             with self.subTest(mixer=mixer):
                 pyro.set_rng_seed(12)
                 args = config("emc", mixer=mixer, target_update_interval_episodes=1)

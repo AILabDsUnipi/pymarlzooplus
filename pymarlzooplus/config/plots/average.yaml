@@ -5,4 +5,4 @@ paths_to_pickle_results:
 
 plot_title: "PettingZoo"
 path_to_save: "results/multiple-exps-plots/pettingzoo_benchmark/"
-plot_legend_bool: true
+plot_legend_bool: true  # Display the plot legend. Options: true, false

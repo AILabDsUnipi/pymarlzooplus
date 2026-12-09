@@ -1,11 +1,11 @@
 # EOI algorithm configuration.
 
 # --- Algorithm and components ---
-name: "eoi"                      # Algorithm identifier used for dispatch, logging, and result directories
-runner: "parallel"               # Episode collection backend (single environment or parallel environments)
-agent_output_type: "pi_logits"   # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "actor_critic_learner"  # Training implementation registered in learners/REGISTRY
-critic_type: "cv_critic"         # Critic network registered in modules/critics/REGISTRY
+name: "eoi"                      # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: eoi
+runner: "parallel"               # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+agent_output_type: "pi_logits"   # Policy logits required by this actor-critic algorithm. Options: pi_logits
+learner: "actor_critic_learner"  # Training implementation required by this algorithm configuration. Options: actor_critic_learner
+critic_type: "cv_critic"         # Value critic; ac uses local observations, cv uses global state, and _ns uses separate agent networks. Options: ac_critic, ac_critic_ns, cv_critic, cv_critic_ns
 
 # --- Episode collection and replay ---
 batch_size_run: 10  # Number of environments collecting episodes concurrently
@@ -13,34 +13,34 @@ buffer_size: 10     # Replay capacity in episodes
 batch_size: 10      # Number of episodes sampled for each learner update
 
 # --- Prioritized replay ---
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
 
 # --- Action selection and exploration ---
-action_selector: "soft_policies"  # Rule for converting policy outputs into environment actions
+action_selector: "soft_policies"  # Sample policy probabilities; multinomial requires epsilon_start/finish/anneal_time and supports test_greedy; soft_policies also samples during evaluation. Options: multinomial, soft_policies
 
 # --- Observations ---
-obs_agent_id: True         # Append a one-hot agent identifier to network inputs
-obs_last_action: True      # Append the previous action as a one-hot input
-obs_individual_obs: False  # Append each agent's local observation to critic inputs
-mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false
+obs_last_action: True      # Append the previous action as a one-hot input. Options: true, false
+obs_individual_obs: False  # Append each agent's local observation to critic inputs. Options: true, false
+mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities. Options: true, false
 
 # --- Policy and critic networks ---
 hidden_dim: 128  # Hidden width of policy and critic networks using this setting
-use_rnn: True    # Use recurrent policy state rather than a feed-forward hidden layer
+use_rnn: True    # Use recurrent policy state rather than a feed-forward hidden layer. Options: true, false
 
 # --- Returns, normalization, and target networks ---
 q_nstep: 5                          # Number of reward steps in bootstrapped return targets
-add_value_last_step: True           # Bootstrap from the last available value when an n-step target reaches the batch end
-standardise_returns: False          # Normalize return/value targets using running mean and variance
-standardise_rewards: True           # Normalize sampled rewards using running mean and variance
-target_update_interval_or_tau: 200  # >1: hard-copy interval in critic updates; <=1: soft-update coefficient
+add_value_last_step: True           # Bootstrap from the last available value when an n-step target reaches the batch end. Options: true, false
+standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
+standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
+target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
 
 # --- Policy and value losses ---
 entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration
 
 # --- Explorer component ---
-has_explorer: True  # Enable the registered auxiliary exploration component
-explorer: "eoi"     # Exploration component registered in modules/explorers/REGISTRY
+has_explorer: True  # Enable the registered auxiliary exploration component; required by this algorithm. Options: true
+explorer: "eoi"     # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: eoi
 
 # --- EOI exploration ---
 eoi_exploration_episode_prob: 0.4  # Probability of enabling intrinsic-value exploration for an episode

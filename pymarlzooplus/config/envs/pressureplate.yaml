@@ -1,9 +1,9 @@
-env: "pressureplate"
+env: "pressureplate"  # Environment wrapper selected by this configuration; select other wrappers through --env-config. Options: pressureplate
 
 env_args:
-  key: null # 3 options from gym implemented envs: "pressureplate-linear-4p-v0", "pressureplate-linear-5p-v0", "pressureplate-linear-6p-v0", where the number of agents is 4, 5, or 6, respectively.
+  key: null # Environment ID; replace the null placeholder before running. Options: pressureplate-linear-4p-v0, pressureplate-linear-5p-v0, pressureplate-linear-6p-v0
   time_limit: 500 # Episode horizon. Set by default to 500 by EpisodeRunner wrapper
-  render: False
+  render: False  # Render the environment. Options: true, false
 
 test_nepisode: 100
 test_interval: 50000

@@ -1,64 +1,64 @@
 # CDS algorithm configuration.
 
 # --- Algorithm and components ---
-name: "cds"                     # Algorithm identifier used for dispatch, logging, and result directories
-runner: "episode"               # Episode collection backend (single environment or parallel environments)
-mac: "cds_mac"                  # Multi-agent controller registered in controllers/REGISTRY
-agent: "rnn_cds"                # Policy network registered in modules/agents/REGISTRY
-agent_output_type: "q"          # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "qplex_learner"        # Training implementation registered in learners/REGISTRY
+name: "cds"                     # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: cds
+runner: "episode"               # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+mac: "cds_mac"                  # Multi-agent controller registered in controllers/REGISTRY; must match this algorithm's other components. Options: cds_mac
+agent: "rnn_cds"                # Policy network registered in modules/agents/REGISTRY; must match this algorithm's other components. Options: rnn_cds
+agent_output_type: "q"          # Action values required by this Q-learning algorithm. Options: q
+learner: "qplex_learner"        # Training implementation required by this algorithm configuration. Options: qplex_learner
 
 # --- Episode collection and replay ---
 buffer_size: 5000           # Replay capacity in episodes
 replay_burn_in_episodes: 2  # Minimum stored episodes before replay sampling can start
 
 # --- Prioritized replay ---
-prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay. Options: true, false
 prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
 prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
 prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
 # --- Action selection and exploration ---
-action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector: "epsilon_greedy"                    # Choose actions from Q-values with epsilon-greedy exploration. Options: epsilon_greedy
 epsilon_start: 1.0                                   # Initial probability of selecting a random available action
 epsilon_finish: 0.05                                 # Final probability of selecting a random available action
 epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
 evaluation_epsilon: 0                                # Random-action probability during evaluation (0 is greedy)
 
 # --- Observations ---
-obs_agent_id: False    # Keep False: this controller expects inputs without an appended agent identifier
-obs_last_action: True  # Keep True: CDS predictors expect previous-action inputs
+obs_agent_id: False    # Keep False: this controller expects inputs without an appended agent identifier. Options: false
+obs_last_action: True  # Keep True: CDS predictors expect previous-action inputs. Options: true
 
 # --- Policy and critic networks ---
 hidden_dim: 64  # Hidden width of policy and critic networks using this setting
-use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
+use_rnn: True   # Keep true: the CDS agent requires recurrent sequence processing. Options: true
 
 # --- Optimization ---
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
 optim_eps: 0.00001  # RMSProp numerical-stability epsilon
 
 # --- Returns, normalization, and target networks ---
-double_q: True                        # Select target actions with the online network and evaluate them with the target network
-standardise_rewards: True             # Normalize sampled rewards using running mean and variance
+double_q: True                        # Keep true: the CDS learner requires its sequence-based double-Q target path. Options: true
+standardise_rewards: True             # Normalize sampled rewards using running mean and variance. Options: true, false
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
-mixer: "dmaq_qatten"                       # Network combining per-agent action values into a joint value
+mixer: "qplex_qatten"                       # Joint-value mixer; qplex uses hypernetworks and qplex_qatten adds Qatten value attention. Options: qplex, qplex_qatten, null (no mixer)
 mixing_embed_dim: 32                       # Hidden embedding width of the value mixer
 hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
-adv_hypernet_layers: 1                     # Number of layers in advantage-weight hypernetworks
+adv_hypernet_layers: 1                     # Number of layers in advantage-weight hypernetworks; qplex_qatten with use_advantage_attention=false supports only 1 or 2. Options: 1, 2, 3
 advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks
 advantage_attention_heads: 4               # Number of state-action weighting heads for advantage mixing
-subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages
-use_advantage_attention: True              # Use state-action attention rather than simple advantage weights
-use_mixer_state_weights: False             # Learn state-dependent weights for Qatten attention heads
+subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages. Options: true, false
+use_advantage_attention: True              # Use state-action attention rather than simple advantage weights; false requires adv_hypernet_layers=1 or 2. Options: true, false
+use_mixer_state_weights: False             # Learn state-dependent weights for Qatten attention heads. Options: true, false
 
 # --- Mixer attention ---
 mixer_attention_heads: 4                   # Number of attention heads in the Qatten value mixer
 attention_logit_reg_coef: 0.001            # Penalty coefficient for squared attention logits
-use_mixer_state_bias: True                 # Add a learned state-dependent scalar bias to the mixed value
-mask_inactive_agents_in_attention: False   # Mask agents taking action 0 (assumed inactive) in mixer attention
-include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys
+use_mixer_state_bias: True                 # Add a learned state-dependent scalar bias to the mixed value. Options: true, false
+mask_inactive_agents_in_attention: False   # Keep false: this learner does not supply inactivity masks to the Qatten value branch. Options: false
+include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys. Options: true, false
 
 # --- CDS diversity and prediction ---
 observation_predictor_hidden_dim: 128  # Hidden width of the CDS next-observation predictors

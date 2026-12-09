@@ -1,45 +1,45 @@
 # QMIX (non-shared) algorithm configuration.
 
 # --- Algorithm and components ---
-name: "qmix_ns"         # Algorithm identifier used for dispatch, logging, and result directories
-runner: "episode"       # Episode collection backend (single environment or parallel environments)
-mac: "non_shared_mac"   # Multi-agent controller registered in controllers/REGISTRY
-agent: "rnn_ns"         # Policy network registered in modules/agents/REGISTRY
-agent_output_type: "q"  # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "q_learner"    # Training implementation registered in learners/REGISTRY
+name: "qmix_ns"         # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: qmix_ns
+runner: "episode"       # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+mac: "non_shared_mac"   # Controller; pair basic_mac with rnn and non_shared_mac with rnn_ns. Options: basic_mac, non_shared_mac
+agent: "rnn_ns"         # Policy network; rnn shares parameters and rnn_ns uses separate agent networks; match the controller and sharing configuration. Options: rnn, rnn_ns
+agent_output_type: "q"  # Action values required by this Q-learning algorithm. Options: q
+learner: "q_learner"    # Training implementation required by this algorithm configuration. Options: q_learner
 
 # --- Episode collection and replay ---
 buffer_size: 5000  # Replay capacity in episodes
 
 # --- Prioritized replay ---
-prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay. Options: true, false
 prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
 prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
 prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
 # --- Action selection and exploration ---
-action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector: "epsilon_greedy"                    # Choose actions from Q-values with epsilon-greedy exploration. Options: epsilon_greedy
 epsilon_start: 1.0                                   # Initial probability of selecting a random available action
 epsilon_finish: 0.05                                 # Final probability of selecting a random available action
 epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
 evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
 
 # --- Observations ---
-obs_agent_id: False        # Append a one-hot agent identifier to network inputs
-obs_last_action: False     # Append the previous action as a one-hot input
+obs_agent_id: False        # Append a one-hot agent identifier to network inputs. Options: true, false
+obs_last_action: False     # Append the previous action as a one-hot input. Options: true, false
 
 # --- Policy and critic networks ---
 hidden_dim: 64  # Hidden width of policy and critic networks using this setting
-use_rnn: False  # Use recurrent policy state rather than a feed-forward hidden layer
+use_rnn: False  # Use recurrent policy state rather than a feed-forward hidden layer. Options: true, false
 
 # --- Returns, normalization, and target networks ---
-double_q: True                      # Select target actions with the online network and evaluate them with the target network
-standardise_returns: False          # Normalize return/value targets using running mean and variance
-standardise_rewards: True           # Normalize sampled rewards using running mean and variance
-target_update_interval_or_tau: 200  # >1: hard-copy interval in learner updates; <=1: soft-update coefficient
+double_q: True                      # Select target actions with the online network and evaluate them with the target network. Options: true, false
+standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
+standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
+target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
 
 # --- Value mixing ---
-mixer: "qmix"            # Network combining per-agent action values into a joint value
+mixer: "qmix"            # Network combining per-agent action values into a joint value; qmix also requires mixing_embed_dim and hypernet settings. Options: null (independent Q-values), vdn, qmix
 mixing_embed_dim: 32     # Hidden embedding width of the value mixer
-hypernet_layers: 2       # Number of layers in mixer weight-generating hypernetworks
+hypernet_layers: 2       # Number of layers in mixer weight-generating hypernetworks. Options: 1, 2
 hypernet_hidden_dim: 64  # Hidden width of mixer weight-generating hypernetworks

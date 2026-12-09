@@ -1,7 +1,7 @@
 exclude: null
 grid-search:
 
-  "--config":
+  "--config":  # Algorithm configurations included in the search. Options: cds, coma, coma_ns, commformer, emc, eoi, happo, ia2c, ia2c_ns, ices, ippo, ippo_ns, iql, iql_ns, maa2c, maa2c_ns, maddpg, maddpg_ns, magic, mappo, mappo_ns, maser, mat_dec, maven, qmix, qmix_ns, qplex, updet, vdn, vdn_ns
     - "iql"
     - "iql_ns"
     - "updet"
@@ -11,13 +11,13 @@ grid-search:
     - 0.0003
     - 0.0005
 
-  standardise_rewards:
+  standardise_rewards:  # Reward-normalization choices in the search. Options: true, false
     - True
 
-  use_rnn:
+  use_rnn:  # Recurrent-policy choices in the search. Options: true, false
     - False
 
-  target_update_interval_or_tau:
+  target_update_interval_or_tau:  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
     - 200
     - 0.01
 
@@ -43,12 +43,12 @@ grid-search:
     - 25000
   save_model_interval:
     - 50000
-  save_model:
+  save_model:  # Checkpoint-saving choices in the search. Options: true, false
     - false
     
 grid-search-groups:
   env0:
-    - "--env-config": "gymma"
+    - "--env-config": "gymma"  # Environment configuration used by this search group. Options: boxpushing, capturetarget, gymma, overcooked, pettingzoo, pressureplate
     - env_args.key: lbforaging:Foraging-4s-11x11-3p-2f-coop-v2
     - env_args.time_limit: 25
 
@@ -56,8 +56,8 @@ plotting:
   base_sacred_path: "./results/sacred"
   base_save_path: "./results/multiple-exps-plots"
   env_name: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"
-  plot_train: false
-  plot_legend_bool: true
+  plot_train: false  # Plot training statistics when true, evaluation statistics when false. Options: true, false
+  plot_legend_bool: true  # Display the plot legend. Options: true, false
   algorithm_legend_map:
     "qmix": "QMIX"
     "qmix_ns": "QMIX_ns"

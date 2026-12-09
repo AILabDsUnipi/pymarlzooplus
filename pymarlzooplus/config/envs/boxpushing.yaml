@@ -1,11 +1,11 @@
-env: "boxpushing"
+env: "boxpushing"  # Environment wrapper selected by this configuration; select other wrappers through --env-config. Options: boxpushing
 
 env_args:
-  key: null # Options: BoxPushing-6x6-2a-v0
+  key: null # Environment ID; replace the null placeholder before running. Options: BoxPushing-6x6-2a-v0
   seed: null
   time_limit: 60 # Maximal steps for termination
-  random_init: True # random initial position of agents
-  render: False
+  random_init: True # random initial position of agents. Options: true, false
+  render: False  # Render the environment. Options: true, false
 
 test_nepisode: 100
 test_interval: 50000

@@ -1,35 +1,35 @@
 # COMMFORMER algorithm configuration.
 
 # --- Algorithm and components ---
-name: "commformer"                # Algorithm identifier used for dispatch, logging, and result directories
-runner: "parallel"                # Episode collection backend (single environment or parallel environments)
-mac: "commformer_mac"             # Multi-agent controller registered in controllers/REGISTRY
-agent: "commformer_agent"         # Policy network registered in modules/agents/REGISTRY
-agent_output_type: "pi_logits"    # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "commformer_learner"     # Training implementation registered in learners/REGISTRY
-critic_type: "commformer_critic"  # Critic network registered in modules/critics/REGISTRY
+name: "commformer"                # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: commformer
+runner: "parallel"                # Episode collection backend; parallel is required to store behavior log probabilities and values. Options: parallel
+mac: "commformer_mac"             # Multi-agent controller registered in controllers/REGISTRY; must match this algorithm's other components. Options: commformer_mac
+agent: "commformer_agent"         # Policy network registered in modules/agents/REGISTRY; must match this algorithm's other components. Options: commformer_agent
+agent_output_type: "pi_logits"    # Policy logits required by this actor-critic algorithm. Options: pi_logits
+learner: "commformer_learner"     # Training implementation required by this algorithm configuration. Options: commformer_learner
+critic_type: "commformer_critic"  # Critic network registered in modules/critics/REGISTRY; required by this algorithm. Options: commformer_critic
 
 # --- Episode collection and replay ---
 batch_size_run: 16                        # Number of environments collecting episodes concurrently
 buffer_size: 16                           # Replay capacity in episodes
 batch_size: 16                            # Number of episodes sampled for each learner update
-extra_in_buffer: ["log_probs", "values"]  # Additional rollout fields stored with each episode
+extra_in_buffer: ["log_probs", "values"]  # Behavior log probabilities and values required by this learner. Options: [log_probs, values]
 
 # --- Prioritized replay ---
-prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER
+prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
 
 # --- Action selection and exploration ---
-action_selector: "soft_policies"  # Rule for converting policy outputs into environment actions
+action_selector: "soft_policies"  # Action selection required by the controller and its rollout-data contract. Options: soft_policies
 
 # --- Observations ---
-obs_agent_id: False        # Append a one-hot agent identifier to network inputs
-obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration
-obs_individual_obs: True   # Append each agent's local observation to critic inputs
+obs_agent_id: False        # Keep false: the CommFormer controller rejects appended agent identifiers. Options: false
+obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
+obs_individual_obs: True   # Append each agent's local observation to critic inputs. Options: true, false
 
 # --- Policy and critic networks ---
-use_rnn: False                 # Keep False: this configuration uses a feed-forward transformer policy
-use_decentralized_actor: True  # Use decentralized actor heads and the corresponding attention mask
-share_actor: False             # Share the decentralized actor head across agents
+use_rnn: False                 # Keep False: this configuration uses a feed-forward transformer policy. Options: false
+use_decentralized_actor: True  # Use decentralized actor heads and the corresponding attention mask. Options: true, false
+share_actor: False             # Share the decentralized actor head across agents. Options: true, false
 
 # --- Transformer architecture ---
 transformer_embed_dim: 64  # Transformer embedding width for policy and critic networks
@@ -40,21 +40,21 @@ transformer_num_blocks: 1  # Number of stacked transformer blocks
 lr: 5e-4                  # Learning rate for the main policy/learner optimizer
 optim_eps: 0.00001        # Adam numerical-stability epsilon
 weight_decay: 0           # L2 weight decay used by the Adam optimizers
-use_grad_norm_clip: True  # Enable gradient clipping with the grad_norm_clip threshold
+use_grad_norm_clip: True  # Enable gradient clipping with the grad_norm_clip threshold. Options: true, false
 grad_norm_clip: 10.0      # Maximum gradient L2 norm when gradient clipping is enabled
 
 # --- Returns, normalization, and target networks ---
 gamma: 0.99                 # Discount factor for future rewards
 gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
-standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled
-standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled
-use_popart: False           # Adapt value normalization and output scaling with PopArt
+standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
+standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
+use_popart: False           # Adapt value normalization and output scaling with PopArt. Options: true, false
 
 # --- Policy and value losses ---
 entropy_coef: 0.01            # Entropy bonus coefficient encouraging policy exploration
 value_loss_coef: 1            # Coefficient multiplying the value-function regression loss
-use_clipped_value_loss: True  # Use the larger of clipped and unclipped value-regression losses
-use_huber_loss: True          # Use Huber loss instead of squared error for value regression
+use_clipped_value_loss: True  # Use the larger of clipped and unclipped value-regression losses. Options: true, false
+use_huber_loss: True          # Use Huber loss instead of squared error for value regression. Options: true, false
 huber_delta: 10.0             # Error threshold where Huber loss changes from quadratic to linear
 
 # --- PPO updates ---
@@ -64,6 +64,6 @@ ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 
 # --- CommFormer communication graph ---
 communication_graph_warmup_steps: 1000000  # Environment steps using the initial dense communication graph
-freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction
+freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction. Options: true, false
 communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled
 edge_lr: 5e-4                              # Adam learning rate for learned communication-edge scores
