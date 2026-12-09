@@ -1,43 +1,6 @@
 from __future__ import annotations
 
 import time
-from typing import Sequence
-
-import numpy as np
-
-
-def print_time(
-    start_time: float, T: int, t_max: int, episode: int, episode_rewards: Sequence[float]
-) -> None:
-    """Print elapsed and projected remaining training time together with recent episode rewards.
-
-    Args:
-        start_time (float): Wall-clock timestamp marking the beginning of the timed
-            interval.
-        T (int): Step at which to evaluate the schedule or report progress.
-        t_max (int): Environment-step budget at which the run ends.
-        episode (int): Number of completed episodes, used for episode-based progress or
-            target-update schedules.
-        episode_rewards (Sequence[float]): Episode returns used in the progress summary.
-
-    Returns:
-        None: No value is returned.
-    """
-    time_elapsed = time.time() - start_time
-    T = max(1, T)
-    time_left = time_elapsed * (t_max - T) / T
-    # Just in case its over 100 days
-    time_left = min(time_left, 60 * 60 * 24 * 100)
-    last_reward = "N\A"
-    if len(episode_rewards) > 5:
-        last_reward = "{:.2f}".format(np.mean(episode_rewards[-50:]))
-    print(
-        "\033[F\033[F\x1b[KEp: {:,}, T: {:,}/{:,}, Reward: {}, \n\x1b[KElapsed: {}, Left: {}\n".format(
-            episode, T, t_max, last_reward, time_str(time_elapsed), time_str(time_left)
-        ),
-        " " * 10,
-        end="\r",
-    )
 
 
 def time_left(start_time: float, t_start: int, t_current: int, t_max: int) -> str:
