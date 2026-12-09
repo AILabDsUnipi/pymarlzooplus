@@ -13,6 +13,7 @@ import pyro
 import torch
 import yaml
 
+from tests.config import algorithms
 from tests.test_ices_explorer import EXPLORERS
 from tests.test_prioritized_replay import (
     REGISTRIES,
@@ -136,6 +137,27 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 args = SimpleNamespace(**copy.deepcopy(values))
                 validate_algorithm_config(args)
                 self.assertEqual(vars(args), values)
+
+    def test_emc_integration_config_passes_validation(self) -> None:
+        """Validate the real EMC smoke-test overrides without helper defaults masking errors.
+
+        Returns:
+            None: Checks that the small replay configuration is valid and every override
+                names an existing setting in the merged YAML configuration.
+        """
+        test_config = algorithms["EMC"]
+        defaults = yaml.safe_load((ROOT / "pymarlzooplus/config/default.yaml").read_text())
+        algorithm = yaml.safe_load(
+            (ROOT / "pymarlzooplus/config/algs" / (test_config["config"] + ".yaml")).read_text()
+        )
+        configured = {**defaults, **algorithm}
+        overrides = test_config["algo_args"]
+        args = SimpleNamespace(**copy.deepcopy({**configured, **overrides}))
+        validate_algorithm_config(args)
+        self.assertFalse(
+            overrides.keys() - configured.keys(),
+            "EMC smoke-test overrides must use current configuration names",
+        )
 
     def test_incompatible_settings_fail_with_actionable_messages(self) -> None:
         """Reject configurations that would otherwise fail during collection or learning.

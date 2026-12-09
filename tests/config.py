@@ -253,8 +253,8 @@ algorithms = {
             "learner_log_interval": 2,
             "batch_size": 2,
             "buffer_size": 2,
-            "burn_in_period": 2,
-            "target_update_interval": 4,
+            "replay_burn_in_episodes": 2,
+            "target_update_interval_episodes": 4,
         },
     },
     "EOI": {
