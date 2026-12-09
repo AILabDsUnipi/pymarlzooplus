@@ -1,25 +1,52 @@
-"""Collect one environment episode into the shared EpisodeBatch interface.
-
-The runner writes observations before action selection and transition outcomes
-after environment stepping. A final observation/action slot supports learner
-bootstrapping. ``t_env`` advances only during training collection, while
-evaluation returns and statistics are accumulated separately.
-"""
+from __future__ import annotations
 
 import datetime
 from functools import partial
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+
 import numpy as np
 
-from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.data_processing.transforms import Transform
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
+    from pymarlzooplus.modules.explorers.eoi_explorer import eoiExplorer
+    from pymarlzooplus.modules.explorers.ices_explorer import icesExplorer
+    from pymarlzooplus.modules.explorers.maven_explorer import mavenExplorer
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class EpisodeRunner:
-    """Collect one episode from a single environment using the PyMARL runner API."""
+    """Collect one episode from a single environment using the PyMARL runner API.
 
-    def __init__(self, args, logger):
-        """Create the environment and initialize collection counters and statistics."""
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+    """
+
+    def __init__(self, args: SimpleNamespace, logger: Logger) -> None:
+        """Create the environment and initialize collection counters and statistics.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
 
         # Check if the requirements for the selected environment are installed
         check_env_installation(args.env, env_REGISTRY, logger)
@@ -64,12 +91,36 @@ class EpisodeRunner:
         # Log the first run
         self.log_train_stats_t = -1000000
 
-    def setup(self, scheme, groups, preprocess, mac, explorer):
+    def setup(
+        self,
+        scheme: Dict[str, Dict[str, Any]],
+        groups: Dict[str, int],
+        preprocess: Dict[str, Tuple[str, Sequence[Transform]]],
+        mac: Union[basicController, nonSharedController, maddpgController],
+        explorer: Optional[Union[eoiExplorer, icesExplorer, mavenExplorer, cdsExplorer]],
+    ) -> None:
         """Bind the batch schema, controller, and optional explorer after environment discovery.
 
         The batch factory allocates episode_limit + 1 time positions. Network and
         learner construction happens in ``run_sequential``; setup reuses those same
         objects for collection rather than constructing independent policies.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents.
+            preprocess (Dict[str, Tuple[str, Sequence[Transform]]]): Mapping from source fields
+                to a derived field name and the transforms applied when the source is written.
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            explorer (Optional[Union[eoiExplorer, icesExplorer, mavenExplorer, cdsExplorer]]): Optional
+                exploration component that supplies intrinsic rewards, episode latents, or
+                action modifications.
+
+        Returns:
+            None: No value is returned.
         """
         self.new_batch = partial(
             EpisodeBatch,
@@ -83,36 +134,53 @@ class EpisodeRunner:
         self.mac = mac
         self.explorer = explorer
 
-    def get_env_info(self):
-        """Return environment dimensions and episode limits used to construct the batch scheme."""
+    def get_env_info(self) -> Dict[str, Any]:
+        """Return environment dimensions and episode limits used to construct the batch scheme.
+
+        Returns:
+            Dict[str, Any]: Environment dimensions, agent/action counts, and episode limit used
+                to allocate rollout tensors.
+        """
         return self.env.get_env_info()
 
-    def save_replay(self):
-        """Request an environment replay from the underlying environment."""
+    def save_replay(self) -> None:
+        """Request an environment replay from the underlying environment.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.env.save_replay()
 
-    def close_env(self):
-        """Close the underlying environment resources."""
+    def close_env(self) -> None:
+        """Close the underlying environment resources.
+
+        Returns:
+            None: No value is returned.
+        """
         self.env.close()
 
-    def reset(self):
-        """Allocate an empty batch, reset the environment, and reset the episode timestep."""
+    def reset(self) -> None:
+        """Allocate an empty batch, reset the environment, and reset the episode timestep.
+
+        Returns:
+            None: No value is returned.
+        """
         self.batch = self.new_batch()
         self.env.reset()
         self.t = 0
 
-    def run(self, test_mode=False):
+    def run(self, test_mode: bool = False) -> Tuple[None, List[int]]:
         """Collect complete episodes and return their batch and episode returns.
 
         Args:
-            test_mode: Use evaluation action selection and statistics without
-                increasing the training environment-step counter.
+            test_mode (bool): Use evaluation action selection and statistics without increasing
+                the training environment-step counter. Defaults to ``False``.
 
         Returns:
-            ``(batch, episode_returns)`` with initial and final observations stored.
-
-        The stored terminated flag distinguishes genuine terminal transitions from
-        time-limit endings so value learners can retain the intended bootstrap term.
+            Tuple[None, List[int]]: ``(batch, episode_returns)`` with initial and final
+                observations stored.  The stored terminated flag distinguishes genuine terminal
+                transitions from time-limit endings so value learners can retain the intended
+                bootstrap term.
         """
         self.reset()
 
@@ -221,8 +289,19 @@ class EpisodeRunner:
 
         return self.batch, [episode_return]
 
-    def _log(self, returns, stats, prefix):
-        """Log accumulated return/statistic means and clear the corresponding aggregation buffers."""
+    def _log(self, returns: Tensor, stats: Dict[str, float], prefix: str) -> None:
+        """Log accumulated return/statistic means and clear the corresponding aggregation buffers.
+
+        Args:
+            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
+                observations and padding are excluded from the training objective.
+            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
+                totals by the number of completed episodes when logging.
+            prefix (str): Prefix attached to generated paths, labels, or logged statistic names.
+
+        Returns:
+            None: No value is returned.
+        """
         self.logger.log_stat(prefix + "return_mean", np.mean(returns), self.t_env)
         self.logger.log_stat(prefix + "return_std", np.std(returns), self.t_env)
         returns.clear()

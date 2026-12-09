@@ -1,25 +1,43 @@
-"""Checkpoint round trips for learners, target networks, optimizers, and value normalization."""
+from __future__ import annotations
 
 import copy
 import tempfile
 import unittest
+from typing import TYPE_CHECKING, Any
 
 import torch
 
 from tests.test_prioritized_replay import config, make_data, make_learner
 from tests.test_training_regressions import rollout
 
+if TYPE_CHECKING:
+    from torch.optim import Optimizer
+
 
 class TestCheckpointRegressions(unittest.TestCase):
     """Restore trained state into freshly initialized components rather than the saved instance."""
 
     @classmethod
-    def setUpClass(cls):
-        """Use one CPU thread for the small checkpoint fixtures."""
+    def setUpClass(cls) -> None:
+        """Use one CPU thread for the small checkpoint fixtures.
+
+        Returns:
+            None: No value is returned.
+        """
         torch.set_num_threads(1)
 
-    def assert_state_equal(self, actual, expected):
-        """Compare nested optimizer/model state, including all tensor values."""
+    def assert_state_equal(self, actual: Any, expected: Any) -> None:
+        """Compare nested optimizer/model state, including all tensor values.
+
+        Args:
+            actual (Any): Nested checkpoint value: mappings, sequences, tensors, and scalar
+                leaves are compared recursively.
+            expected (Any): Nested checkpoint value: mappings, sequences, tensors, and scalar
+                leaves are compared recursively.
+
+        Returns:
+            None: No value is returned.
+        """
         if isinstance(expected, torch.Tensor):
             torch.testing.assert_close(actual, expected)
         elif isinstance(expected, dict):
@@ -34,8 +52,15 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assertEqual(actual, expected)
 
     @staticmethod
-    def populate_optimizer(optimizer):
-        """Create genuine optimizer moments and change weights using a deterministic gradient."""
+    def populate_optimizer(optimizer: Optimizer) -> None:
+        """Create genuine optimizer moments and change weights using a deterministic gradient.
+
+        Args:
+            optimizer (Optimizer): Optimizer that owns the parameters updated by this operation.
+
+        Returns:
+            None: No value is returned.
+        """
         optimizer.zero_grad()
         for group in optimizer.param_groups:
             for parameter in group["params"]:
@@ -43,8 +68,12 @@ class TestCheckpointRegressions(unittest.TestCase):
         optimizer.step()
         optimizer.zero_grad()
 
-    def test_transformer_checkpoints_restore_models_and_training_state(self):
-        """MAT and CommFormer implement the save/load interface used by run.py."""
+    def test_transformer_checkpoints_restore_models_and_training_state(self) -> None:
+        """MAT and CommFormer implement the save/load interface used by run.py.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("mat_dec", "commformer"):
             with self.subTest(algorithm=name):
                 _, mac, learner, _ = rollout(name, use_popart=True)
@@ -68,8 +97,12 @@ class TestCheckpointRegressions(unittest.TestCase):
                         restored.edge_optimizer.state_dict(), learner.edge_optimizer.state_dict()
                     )
 
-    def test_maddpg_restores_critic_and_critic_optimizer(self):
-        """Resuming MADDPG must not combine the saved policy with a newly randomized critic."""
+    def test_maddpg_restores_critic_and_critic_optimizer(self) -> None:
+        """Resuming MADDPG must not combine the saved policy with a newly randomized critic.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("maddpg", "maddpg_ns"):
             with self.subTest(algorithm=name):
                 args = config(name)
@@ -88,8 +121,12 @@ class TestCheckpointRegressions(unittest.TestCase):
                     restored.critic_optimiser.state_dict(), learner.critic_optimiser.state_dict()
                 )
 
-    def test_loaded_mixers_initialize_the_target_network(self):
-        """Learners without separate target checkpoints synchronize targets from loaded weights."""
+    def test_loaded_mixers_initialize_the_target_network(self) -> None:
+        """Learners without separate target checkpoints synchronize targets from loaded weights.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("qmix", "ices", "maser", "qtran"):
             with self.subTest(algorithm=name):
                 args = config(name)
@@ -106,8 +143,12 @@ class TestCheckpointRegressions(unittest.TestCase):
                     restored.target_mixer.state_dict(), learner.mixer.state_dict()
                 )
 
-    def test_maven_loads_the_saved_target_agent(self):
-        """MAVEN restores its target agent through the agent module, not a nonexistent controller API."""
+    def test_maven_loads_the_saved_target_agent(self) -> None:
+        """MAVEN restores its target agent through the agent module, not a nonexistent controller API.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config("maven")
         scheme, groups, _, _ = make_data(args)
         _, learner, _ = make_learner(args, scheme, groups)
@@ -122,8 +163,12 @@ class TestCheckpointRegressions(unittest.TestCase):
             restored.target_mac.agent.state_dict(), learner.target_mac.agent.state_dict()
         )
 
-    def test_happo_restores_each_agents_value_normalization(self):
-        """A restored normalized critic must retain the scale used to interpret its predictions."""
+    def test_happo_restores_each_agents_value_normalization(self) -> None:
+        """A restored normalized critic must retain the scale used to interpret its predictions.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, _, learner, _ = rollout("happo")
         for index, unit in enumerate(learner.learners):
             unit.value_normalizer(torch.tensor([[2.0 + index], [8.0 + index]]))
@@ -136,8 +181,12 @@ class TestCheckpointRegressions(unittest.TestCase):
                 new.value_normalizer.state_dict(), old.value_normalizer.state_dict()
             )
 
-    def test_emc_restores_its_curiosity_models(self):
-        """EMC checkpoints retain the auxiliary predictor and its optimizer alongside the main policy."""
+    def test_emc_restores_its_curiosity_models(self) -> None:
+        """EMC checkpoints retain the auxiliary predictor and its optimizer alongside the main policy.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config("emc")
         scheme, groups, _, _ = make_data(args)
         _, learner, _ = make_learner(args, scheme, groups)

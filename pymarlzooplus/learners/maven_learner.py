@@ -1,28 +1,77 @@
 # Code based on: https://github.com/AnujMahajanOxf/MAVEN/blob/master/maven_code/src/learners/noise_q_learner.py
 
-"""MAVEN latent-conditioned value learning with a trajectory discriminator."""
+
+from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
+import numpy as np
 import torch as th
 from torch.optim import RMSprop
-import numpy as np
 
+from pymarlzooplus.components.buffers.per_buffer import (
+    episode_priorities,
+    weight_episodes,
+)
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
 from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class mavenLearner:
-    """MAVEN latent-conditioned value learning with a trajectory discriminator."""
+    """MAVEN latent-conditioned value learning with a trajectory discriminator.
+
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode. Accepted for interface compatibility; this implementation does not read
+            it directly.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
 
     supports_per = True
 
-    def __init__(self, mac, scheme, logger, args):
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode. Accepted for interface compatibility; this implementation does not read
+                it directly.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.mac = mac
@@ -53,7 +102,13 @@ class mavenLearner:
         self.log_stats_t = -self.args.learner_log_interval - 1
         self.last_target_update_episode = 0
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+    def train(
+        self,
+        batch: EpisodeBatch,
+        t_env: int,
+        episode_num: int,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> ndarray:
         """Optimize latent-conditioned TD values and the trajectory discriminator's
         mutual-information objective.
 
@@ -63,6 +118,21 @@ class mavenLearner:
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
         and are independent of importance weights.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            ndarray: One detached, unweighted replay priority per sampled episode, in batch
+                order. The runner uses these values to update PER sampling mass.
         """
 
         # Get the relevant quantities
@@ -202,15 +272,23 @@ class mavenLearner:
             # losses back into the replay sampling distribution.
             return episode_priorities(td_error, mask_expanded)
 
-    def _update_targets(self):
-        """Refresh the target networks from their live counterparts and log the synchronization."""
+    def _update_targets(self) -> None:
+        """Refresh the target networks from their live counterparts and log the synchronization.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         self.logger.console_logger.info("Updated target network")
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.cuda()
         self.target_mac.cuda()
         self.discrim.cuda()
@@ -219,8 +297,16 @@ class mavenLearner:
             self.mixer.cuda()
             self.target_mixer.cuda()
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         th.save(self.target_mac.agent.state_dict(), "{}/target_agent.th".format(path))
         if self.mixer is not None:
@@ -230,8 +316,16 @@ class mavenLearner:
         th.save(self.rnn_agg.state_dict(), "{}/rnn_agg.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         self.target_mac.agent.load_state_dict(
             th.load("{}/target_agent.th".format(path), map_location=lambda storage, loc: storage)
@@ -257,10 +351,27 @@ class mavenLearner:
 
 
 class Discrim(th.nn.Module):
-    """Trajectory-feature classifier predicting the episode's MAVEN latent variable."""
+    """Trajectory-feature classifier predicting the episode's MAVEN latent variable.
 
-    def __init__(self, input_size, output_size, args):
-        """Build the latent classifier with the configured hidden width and output categories."""
+    Args:
+        input_size (int): Width of the input feature dimension.
+        output_size (int): Width of the output feature dimension.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, input_size: int, output_size: int, args: SimpleNamespace) -> None:
+        """Build the latent classifier with the configured hidden width and output categories.
+
+        Args:
+            input_size (int): Width of the input feature dimension.
+            output_size (int): Width of the output feature dimension.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         super().__init__()
 
         self.args = args
@@ -275,16 +386,39 @@ class Discrim(th.nn.Module):
 
         self.model = th.nn.Sequential(*layers)
 
-    def forward(self, x):
-        """Return latent-class logits for the supplied trajectory features."""
+    def forward(self, x: Tensor) -> Tensor:
+        """Return latent-class logits for the supplied trajectory features.
+
+        Args:
+            x (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Latent-class logits predicted from the aggregated trajectory features.
+        """
         return self.model(x)
 
 
 class RNNAggregator(th.nn.Module):
-    """GRU feature aggregator used by the MAVEN trajectory discriminator."""
+    """GRU feature aggregator used by the MAVEN trajectory discriminator.
 
-    def __init__(self, input_size, args):
-        """Construct the recurrent trajectory-feature aggregator."""
+    Args:
+        input_size (int): Width of the input feature dimension.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, input_size: int, args: SimpleNamespace) -> None:
+        """Construct the recurrent trajectory-feature aggregator.
+
+        Args:
+            input_size (int): Width of the input feature dimension.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         super().__init__()
 
         self.args = args
@@ -293,6 +427,16 @@ class RNNAggregator(th.nn.Module):
 
         self.rnn = th.nn.GRUCell(input_size, output_size)
 
-    def forward(self, x, h):
-        """Advance the trajectory aggregator and return its output and hidden state."""
+    def forward(self, x: Tensor, h: Tensor) -> Tensor:
+        """Advance the trajectory GRU cell and return its updated hidden state.
+
+        Args:
+            x (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+            h (Tensor): Recurrent hidden state carried from the previous step.
+
+        Returns:
+            Tensor: Updated GRUCell hidden state of shape (batch,
+                trajectory_encoder_hidden_dim).
+        """
         return self.rnn(x, h)

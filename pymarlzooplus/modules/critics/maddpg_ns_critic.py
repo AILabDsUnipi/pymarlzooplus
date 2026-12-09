@@ -1,24 +1,46 @@
 # code adapted from https://github.com/oxwhirl/facmac/
-"""Independent centralized MADDPG critics conditioning on each agent's supplied joint-action
-context.
-"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
 
 import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
 
 class maddpgNonSharedCritic(nn.Module):
     """Independent centralized MADDPG critics conditioning on each agent's supplied joint-action
     context.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, scheme, args):
+    def __init__(self, scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         Independent centralized MADDPG critics conditioning on each agent's supplied
         joint-action context.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(maddpgNonSharedCritic, self).__init__()
         self.args = args
@@ -31,12 +53,23 @@ class maddpgNonSharedCritic(nn.Module):
 
         assert self.args.obs_agent_id is False, "MADDPG-NS does not support 'obs_agent_id'"
 
-    def forward(self, inputs, actions):
+    def forward(self, inputs: Union[Tensor, Sequence[Any]], actions: Tensor) -> Tensor:
         """Concatenate joint-action features with centralized inputs and return action-value
         estimates.
 
         Image inputs retain their state/observation tensors while actions join the auxiliary
         vector features.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
+                time axes.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
         """
 
         qs = []
@@ -76,8 +109,18 @@ class maddpgNonSharedCritic(nn.Module):
 
         return th.cat(qs, dim=2)
 
-    def _get_input_shape(self, scheme):
-        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
+    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+
+        Returns:
+            Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
+                auxiliary-feature widths for the image-capable path.
+        """
         # state
         input_shape = scheme["state"]["vshape"]
         if isinstance(input_shape, int):  # vector input
@@ -111,23 +154,48 @@ class maddpgNonSharedCritic(nn.Module):
 
         return input_shape
 
-    def parameters(self):
-        """Return parameters from every independent critic for joint optimizer construction."""
+    def parameters(self) -> List[Tensor]:
+        """Return parameters from every independent critic for joint optimizer construction.
+
+        Returns:
+            List[Tensor]: Parameters concatenated across the independently parameterized
+                per-agent critics.
+        """
         params = list(self.critics[0].parameters())
         for i in range(1, self.n_agents):
             params += list(self.critics[i].parameters())
         return params
 
-    def state_dict(self):
-        """Return one state dictionary per independent critic, preserving agent order."""
+    def state_dict(self) -> List[Dict[str, Tensor]]:
+        """Return one state dictionary per independent critic, preserving agent order.
+
+        Returns:
+            List[Dict[str, Tensor]]: One parameter/buffer mapping for each independent critic,
+                in agent order.
+        """
         return [a.state_dict() for a in self.critics]
 
-    def load_state_dict(self, state_dict):
-        """Restore each independent critic from the corresponding state dictionary."""
+    def load_state_dict(
+        self, state_dict: Union[Dict[str, Tensor], List[Dict[str, Tensor]]]
+    ) -> None:
+        """Restore each independent critic from the corresponding state dictionary.
+
+        Args:
+            state_dict (Union[Dict[str, Tensor], List[Dict[str, Tensor]]]): Saved parameter
+                tensors, either one module mapping or one mapping per independently
+                parameterized agent.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         for i, c in enumerate(self.critics):
             c.load_state_dict(state_dict[i])
 
-    def cuda(self):
-        """Move each independently stored network to the requested CUDA device."""
+    def cuda(self) -> None:
+        """Move each independently stored network to the requested CUDA device.
+
+        Returns:
+            None: No value is returned.
+        """
         for c in self.critics:
             c.cuda()

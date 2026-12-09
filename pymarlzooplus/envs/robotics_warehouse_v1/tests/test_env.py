@@ -1,22 +1,26 @@
-"""Regression checks for bundled warehouse env behavior."""
+from __future__ import annotations
 
-import pytest
 import gymnasium as gym
+import pytest
 from gymnasium import spaces
 
 from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
-    ObserationType,
-    Warehouse,
-    Direction,
     Action,
+    Direction,
+    ObserationType,
     RewardType,
+    Warehouse,
 )
 
 
 @pytest.fixture
-def env_single_agent():
+def env_single_agent() -> Warehouse:
     """Create the controlled environment fixture used to isolate the following layout, movement, or
     reward checks.
+
+    Returns:
+        Warehouse: Warehouse fixture configured for the following movement, delivery, or
+            wrapper assertions.
     """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, None, None, RewardType.GLOBAL)
     env.reset()
@@ -24,9 +28,13 @@ def env_single_agent():
 
 
 @pytest.fixture
-def env_0():
+def env_0() -> Warehouse:
     """Create the controlled environment fixture used to isolate the following layout, movement, or
     reward checks.
+
+    Returns:
+        Warehouse: Warehouse fixture configured for the following movement, delivery, or
+            wrapper assertions.
     """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, 10, None, RewardType.GLOBAL)
     env.reset()
@@ -45,8 +53,12 @@ def env_0():
     return env
 
 
-def test_grid_size():
-    """Check grid size under the specified environment configuration and action sequence."""
+def test_grid_size() -> None:
+    """Check grid size under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -75,8 +87,12 @@ def test_grid_size():
     assert env.grid_size == (14, 10)
 
 
-def test_action_space_0():
-    """Check action space under the specified environment configuration and action sequence."""
+def test_action_space_0() -> None:
+    """Check action space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -94,8 +110,12 @@ def test_action_space_0():
     env.step(env.action_space.sample())
 
 
-def test_action_space_1():
-    """Check action space under the specified environment configuration and action sequence."""
+def test_action_space_1() -> None:
+    """Check action space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -113,8 +133,12 @@ def test_action_space_1():
     env.step(env.action_space.sample())
 
 
-def test_action_space_2():
-    """Check action space under the specified environment configuration and action sequence."""
+def test_action_space_2() -> None:
+    """Check action space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -132,8 +156,12 @@ def test_action_space_2():
     env.step(env.action_space.sample())
 
 
-def test_action_space_3():
-    """Check action space under the specified environment configuration and action sequence."""
+def test_action_space_3() -> None:
+    """Check action space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -151,8 +179,12 @@ def test_action_space_3():
     env.step(env.action_space.sample())
 
 
-def test_obs_space_0():
-    """Check observation space under the specified environment configuration and action sequence."""
+def test_obs_space_0() -> None:
+    """Check observation space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -174,8 +206,12 @@ def test_obs_space_0():
     assert env.observation_space.contains(nobs)
 
 
-def test_obs_space_1():
-    """Check observation space under the specified environment configuration and action sequence."""
+def test_obs_space_1() -> None:
+    """Check observation space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -194,8 +230,12 @@ def test_obs_space_1():
         assert env.observation_space.contains(obs)
 
 
-def test_obs_space_2():
-    """Check observation space under the specified environment configuration and action sequence."""
+def test_obs_space_2() -> None:
+    """Check observation space under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -213,8 +253,16 @@ def test_obs_space_2():
         assert len(gym.spaces.flatten(s, o)) == env._obs_length
 
 
-def test_inactivity_0(env_0):
-    """Check inactivity under the specified environment configuration and action sequence."""
+def test_inactivity_0(env_0: Warehouse) -> None:
+    """Check inactivity under the specified environment configuration and action sequence.
+
+    Args:
+        env_0 (Warehouse): Warehouse fixture initialized with the agent count and layout
+            required by this test.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = env_0
     for i in range(9):
         _, _, done, _, _ = env.step([Action.NOOP])
@@ -223,8 +271,16 @@ def test_inactivity_0(env_0):
     assert done == [True]
 
 
-def test_inactivity_1(env_0):
-    """Check inactivity under the specified environment configuration and action sequence."""
+def test_inactivity_1(env_0: Warehouse) -> None:
+    """Check inactivity under the specified environment configuration and action sequence.
+
+    Args:
+        env_0 (Warehouse): Warehouse fixture initialized with the agent count and layout
+            required by this test.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = env_0
     for i in range(4):
         _, _, done, _, _ = env.step([Action.NOOP])
@@ -241,8 +297,16 @@ def test_inactivity_1(env_0):
 
 
 @pytest.mark.parametrize("time_limit,", [1, 100, 200])
-def test_time_limit(time_limit):
-    """Check time limit under the specified environment configuration and action sequence."""
+def test_time_limit(time_limit: int) -> None:
+    """Check time limit under the specified environment configuration and action sequence.
+
+    Args:
+        time_limit (int): Maximum number of environment transitions before the episode is
+            truncated.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         shelf_columns=1,
         column_height=3,
@@ -265,8 +329,16 @@ def test_time_limit(time_limit):
     assert done == 10 * [True]
 
 
-def test_inactivity_2(env_0):
-    """Check inactivity under the specified environment configuration and action sequence."""
+def test_inactivity_2(env_0: Warehouse) -> None:
+    """Check inactivity under the specified environment configuration and action sequence.
+
+    Args:
+        env_0 (Warehouse): Warehouse fixture initialized with the agent count and layout
+            required by this test.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = env_0
     for i in range(9):
         _, _, done, _, _ = env.step([Action.NOOP])
@@ -281,8 +353,12 @@ def test_inactivity_2(env_0):
     assert done == [True]
 
 
-def test_fast_obs_0():
-    """Check fast observation under the specified environment configuration and action sequence."""
+def test_fast_obs_0() -> None:
+    """Check fast observation under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         3, 8, 3, 2, 0, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT
     )
@@ -307,8 +383,12 @@ def test_fast_obs_0():
         env.step(env.action_space.sample())
 
 
-def test_fast_obs_1():
-    """Check fast observation under the specified environment configuration and action sequence."""
+def test_fast_obs_1() -> None:
+    """Check fast observation under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         3, 8, 3, 3, 0, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT
     )
@@ -333,8 +413,12 @@ def test_fast_obs_1():
         env.step(env.action_space.sample())
 
 
-def test_fast_obs_2():
-    """Check fast observation under the specified environment configuration and action sequence."""
+def test_fast_obs_2() -> None:
+    """Check fast observation under the specified environment configuration and action sequence.
+
+    Returns:
+        None: Assertions raise if the expected behavior is violated.
+    """
     env = Warehouse(
         3, 8, 3, 3, 2, 1, 5, 10, None, RewardType.GLOBAL, observation_type=ObserationType.DICT
     )

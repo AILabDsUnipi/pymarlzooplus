@@ -1,33 +1,37 @@
-"""Experiment entry points and configuration assembly.
+from __future__ import annotations
 
-The public ``pymarlzooplus`` function accepts either API parameters or a
-PyMARL-style command line. It merges default, environment, and algorithm YAML,
-creates the Sacred experiment, and delegates execution to ``run.run``.
-Configuration selectors remain registry keys rather than Python class names.
-"""
-
-import sys
-import os
-from os.path import dirname, abspath
 import collections
-from copy import deepcopy
 import inspect
-import yaml
+import logging
+import os
+import sys
+from copy import deepcopy
+from os.path import abspath, dirname
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from sacred import Experiment, SETTINGS
-from sacred.observers import FileStorageObserver
 import numpy as np
 import torch as th
+import yaml
+from sacred import SETTINGS, Experiment
+from sacred.observers import FileStorageObserver
 
-from pymarlzooplus.utils.logger_utils import get_logger, captured_filter
 from pymarlzooplus.run import run
+from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
+
+if TYPE_CHECKING:
+    from sacred.run import Run
+
 
 SETTINGS["CAPTURE_MODE"] = "fd"  # set to "no" if you want to see stdout/stderr in the console
 logger = get_logger(name="pymarlzooplus")
 
 
-def generate_seed():
-    """Return an unsigned 32-bit seed derived from operating-system randomness."""
+def generate_seed() -> int:
+    """Return an unsigned 32-bit seed derived from operating-system randomness.
+
+    Returns:
+        int: an unsigned 32-bit seed derived from operating-system randomness.
+    """
     # Generate 16 bytes (128 bits) of cryptographically strong randomness
     secure_bytes = os.urandom(16)
     # Convert those bytes to a (potentially large) integer
@@ -36,16 +40,19 @@ def generate_seed():
     return seed_value % (2**32)
 
 
-def my_main(_run, _config, _log):
+def my_main(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     """Resolve the experiment seed and enter the training framework.
 
     Args:
-        _run: Sacred run containing observers and experiment metadata.
-        _config: Merged experiment configuration, copied before seed updates.
-        _log: Sacred console logger forwarded to ``run``.
+        _run (Run): Sacred run containing observers and experiment metadata.
+        _config (Dict[str, Any]): Merged experiment configuration, copied before seed
+            updates.
+        _log (logging.Logger): Sacred console logger forwarded to ``run``. The environment
+            seed takes precedence when present. NumPy, PyTorch, and the environment
+            configuration receive the resolved seed before runner creation.
 
-    The environment seed takes precedence when present. NumPy, PyTorch, and the
-    environment configuration receive the resolved seed before runner creation.
+    Returns:
+        None: No value is returned.
     """
 
     ## Setting the random seed throughout the modules
@@ -66,25 +73,28 @@ def my_main(_run, _config, _log):
     run(_run, config, _log)
 
 
-def get_caller_path():
-    """Return the directory of the outermost calling script for result placement."""
+def get_caller_path() -> str:
+    """Return the directory of the outermost calling script for result placement.
+
+    Returns:
+        str: Directory path containing the outermost calling script.
+    """
     frame = inspect.stack()
     return dirname(abspath(frame[-1].filename))
 
 
-def _get_config(params, arg_name, subfolder):
+def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Dict[str, Any]]:
     """Remove a named selector from params and load its YAML preset.
 
     Args:
-        params: Mutable command-line argument list; the matched selector is removed.
-        arg_name: Selector such as ``--config`` or ``--env-config``.
-        subfolder: Configuration subdirectory, normally ``algs`` or ``envs``.
+        params (List[str]): Mutable command-line argument list; the matched selector is
+            removed.
+        arg_name (str): Selector such as ``--config`` or ``--env-config``.
+        subfolder (str): Configuration subdirectory, normally ``algs`` or ``envs``.
 
     Returns:
-        The loaded mapping, or None when no matching selector is present.
-
-    Environment seed overrides are also reflected in the loaded environment
-    mapping so environment construction and framework seeding remain aligned.
+        Optional[Dict[str, Any]]: Loaded YAML mapping, or None when the named selector is
+            absent.
     """
     config_name = None
     for _i, _v in enumerate(params):
@@ -124,11 +134,20 @@ def _get_config(params, arg_name, subfolder):
         return config_dict
 
 
-def recursive_dict_update(d, u):
+def recursive_dict_update(d: Dict[str, Any], u: Dict[str, Any]) -> Dict[str, Any]:
     """Merge mapping u into d recursively and return the mutated d.
 
     Nested mappings retain keys omitted by the override. Other values, including
     lists, replace the earlier value rather than being concatenated.
+
+    Args:
+        d (Dict[str, Any]): Nested configuration mapping; u overrides matching entries in
+            the destination d.
+        u (Dict[str, Any]): Nested configuration mapping; u overrides matching entries in
+            the destination d.
+
+    Returns:
+        Dict[str, Any]: Merge mapping u into d recursively and return the mutated d.
     """
     for k, v in u.items():
         if isinstance(v, collections.abc.Mapping):
@@ -138,8 +157,17 @@ def recursive_dict_update(d, u):
     return d
 
 
-def config_copy(config):
-    """Recursively copy configuration dictionaries and lists, deep-copying leaves."""
+def config_copy(config: Dict[str, Any]) -> Any:
+    """Recursively copy configuration dictionaries and lists, deep-copying leaves.
+
+    Args:
+        config (Dict[str, Any]): Named configuration values passed to the selected
+            component; supported keys depend on that component.
+
+    Returns:
+        Any: Deep copy of the input configuration value, preserving nested
+            mapping/list/scalar structure.
+    """
     if isinstance(config, dict):
         return {k: config_copy(v) for k, v in config.items()}
     elif isinstance(config, list):
@@ -148,17 +176,16 @@ def config_copy(config):
         return deepcopy(config)
 
 
-def format_params(params_dict):
+def format_params(params_dict: Dict[str, Any]) -> Tuple[List[str], Optional[Dict[str, Any]]]:
     """Translate API parameters into Sacred-compatible arguments.
 
     Args:
-        params_dict: API options containing selectors and optional ``env_args``
-            and ``algo_args`` mappings.
+        params_dict (Dict[str, Any]): API options containing selectors and optional
+            ``env_args`` and ``algo_args`` mappings.
 
     Returns:
-        A pair ``(arguments, algorithm_overrides)``. Environment overrides become
-        ``env_args.key=value`` entries after ``with``; algorithm overrides remain
-        a dictionary for the explicit YAML merge.
+        Tuple[List[str], Optional[Dict[str, Any]]]: Command-line parameters and any external
+            configuration mapping selected by the invocation.
     """
     args = []
 
@@ -186,16 +213,18 @@ def format_params(params_dict):
     return args, algo_params
 
 
-def pymarlzooplus(params):
+def pymarlzooplus(params: Dict[str, Any]) -> None:
     """Run one configured experiment through the public API or command line.
 
     Args:
-        params: A parameter dictionary or a PyMARL/Sacred argument list. List
-            selectors are consumed while presets are loaded.
+        params (Dict[str, Any]): A parameter dictionary or a PyMARL/Sacred argument list.
+            List selectors are consumed while presets are loaded. Default settings are
+            overlaid by environment and algorithm presets, then by API algorithm overrides.
+            Sacred applies remaining command-line overrides and calls ``my_main``. Result
+            directories are created relative to the caller.
 
-    Default settings are overlaid by environment and algorithm presets, then by
-    API algorithm overrides. Sacred applies remaining command-line overrides and
-    calls ``my_main``. Result directories are created relative to the caller.
+    Returns:
+        None: No value is returned.
 
     Raises:
         RuntimeError: Wraps an experiment setup or execution exception while

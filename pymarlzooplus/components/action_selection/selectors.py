@@ -1,22 +1,36 @@
-"""Translate controller outputs into discrete actions.
+from __future__ import annotations
 
-Inputs normally have shape [batch, agents, actions]. Availability masks come
-from the environment batch. Return values retain algorithm-specific extras:
-HAPPO receives behavior log probabilities and ICES receives intrinsic-policy
-entropy. Controllers adapt those outputs to the runner's extras dictionary.
-"""
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Optional, Tuple, Union
 
 import torch as th
-from torch.distributions import Categorical
-from .schedules import DecayThenFlatSchedule
 import torch.nn.functional as F
+from torch.distributions import Categorical
+
+from pymarlzooplus.components.action_selection.schedules import DecayThenFlatSchedule
+
+if TYPE_CHECKING:
+    from torch import Tensor
 
 
 class MultinomialActionSelector:
-    """Sample available actions from policy probabilities, with optional greedy evaluation."""
+    """Sample available actions from policy probabilities, with optional greedy evaluation.
 
-    def __init__(self, args):
-        """Initialize the logged exploration schedule and categorical-selection settings."""
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
+        """Initialize the logged exploration schedule and categorical-selection settings.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.args = args
 
         self.schedule = DecayThenFlatSchedule(
@@ -26,13 +40,28 @@ class MultinomialActionSelector:
         self.test_greedy = getattr(args, "test_greedy", True)
         self.action_selector_strategy = args.action_selector_strategy
 
-    def select_action(self, agent_inputs, avail_actions, t_env, test_mode=False):
+    def select_action(
+        self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
+    ) -> Tensor:
         """Return [batch, agents] action indices from masked policy probabilities.
 
         Unavailable actions receive zero probability. Evaluation uses the maximum
         when ``test_greedy`` is enabled; otherwise sampling remains categorical.
         The epsilon schedule is updated for reporting, but is not mixed into this
         categorical policy by this selector.
+
+        Args:
+            agent_inputs (Tensor): Per-action scores with the action axis last; controller
+                selection usually uses shape (batch, agents, actions).
+            avail_actions (Tensor): Legal-action indicator with the same leading axes and final
+                action axis as the policy scores; zero marks an unavailable action.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``.
+
+        Returns:
+            Tensor: [batch, agents] action indices from masked policy probabilities.
         """
         masked_policies = agent_inputs.clone()
         masked_policies[avail_actions == 0.0] = 0.0
@@ -54,10 +83,23 @@ class MultinomialActionSelector:
 
 
 class EpsilonGreedyActionSelector:
-    """Combine available-action Q maximization with scheduled random exploration."""
+    """Combine available-action Q maximization with scheduled random exploration.
 
-    def __init__(self, args):
-        """Initialize the epsilon schedule and algorithm-specific selection strategy."""
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
+        """Initialize the epsilon schedule and algorithm-specific selection strategy.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.args = args
         self.algo_name = args.name
 
@@ -69,27 +111,31 @@ class EpsilonGreedyActionSelector:
 
     def select_action(
         self,
-        agent_inputs,
-        avail_actions,
-        t_env,
-        test_mode=False,
+        agent_inputs: Tensor,
+        avail_actions: Tensor,
+        t_env: int,
+        test_mode: bool = False,
         *,
-        int_agent_inputs=None,
-        int_ratio=0.0,
-    ):
+        int_agent_inputs: Optional[Tensor] = None,
+        int_ratio: float = 0.0,
+    ) -> Union[Tensor, Tuple[Tensor, Tensor]]:
         """Choose actions from Q values, optionally mixing the ICES intrinsic policy.
 
         Args:
-            agent_inputs: Extrinsic action scores shaped [batch, agents, actions].
-            avail_actions: Same-shaped indicator of legal actions.
-            t_env: Cumulative environment steps used by the epsilon schedule.
-            test_mode: Select the configured evaluation exploration rate.
-            int_agent_inputs: ICES intrinsic-policy logits with the same action axes.
-            int_ratio: Probability of using intrinsic actions before epsilon mixing.
+            agent_inputs (Tensor): Extrinsic action scores shaped [batch, agents, actions].
+            avail_actions (Tensor): Same-shaped indicator of legal actions.
+            t_env (int): Cumulative environment steps used by the epsilon schedule.
+            test_mode (bool): Select the configured evaluation exploration rate. Defaults to
+                ``False``.
+            int_agent_inputs (Optional[Tensor]): ICES intrinsic-policy logits with the same
+                action axes. Defaults to ``None``.
+            int_ratio (float): Probability of using intrinsic actions before epsilon mixing.
+                Defaults to ``0.0``.
 
         Returns:
-            Action indices [batch, agents], or for ICES a pair containing those
-            indices and the intrinsic categorical policy's entropy.
+            Union[Tensor, Tuple[Tensor, Tensor]]: Selected integer actions of shape (batch,
+                agents); with intrinsic-policy inputs, also return its categorical entropy on
+                the same batch/agent axes.
         """
 
         # Assuming agent_inputs is a batch of Q-Values for each agent bav
@@ -148,19 +194,51 @@ class EpsilonGreedyActionSelector:
 
 
 class SoftPoliciesSelector:
-    """Sample controller-provided categorical policies and expose HAPPO behavior log probabilities."""
+    """Sample controller-provided categorical policies and expose HAPPO behavior log probabilities.
 
-    def __init__(self, args):
-        """Store the algorithm name used to select the return-value contract."""
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
+        """Store the algorithm name used to select the return-value contract.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.args = args
         self.algo_name = args.name
 
-    def select_action(self, agent_inputs, avail_actions, t_env, test_mode=False):
+    def select_action(
+        self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
+    ) -> Tuple[Tensor, Tensor]:
         """Sample [batch, agents] action indices from the supplied probabilities.
 
         This selector relies on upstream policy processing rather than applying
         ``avail_actions`` itself. HAPPO additionally receives the selected actions'
         log probabilities, which are stored for its later importance-ratio update.
+
+        Args:
+            agent_inputs (Tensor): Per-action scores with the action axis last; controller
+                selection usually uses shape (batch, agents, actions).
+            avail_actions (Tensor): Legal-action indicator with the same leading axes and final
+                action axis as the policy scores; zero marks an unavailable action. Accepted for
+                interface compatibility; this implementation does not read it directly.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts. Accepted for interface
+                compatibility; this implementation does not read it directly.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``. Accepted for interface
+                compatibility; this implementation does not read it directly.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Sampled actions and their categorical log probabilities, both
+                retaining the batch and agent axes.
         """
         m = Categorical(agent_inputs)
         picked_actions = m.sample().long()

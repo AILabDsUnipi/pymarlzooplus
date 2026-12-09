@@ -1,25 +1,45 @@
-"""MAT transformer critic assembling episode inputs for per-agent value prediction.
-
-Observation encoder with transformer blocks and a per-agent scalar value head.
-
-Residual self-attention and feed-forward block for centralized value features.
-
-Multi-head scaled dot-product attention with optional causal masking.
-"""
+from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
+
 import torch as th
 import torch.nn as nn
 from torch.nn import functional as F
 
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.nn import Module
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+
 
 class matCritic(nn.Module):
-    """MAT transformer critic assembling episode inputs for per-agent value prediction."""
+    """MAT transformer critic assembling episode inputs for per-agent value prediction.
 
-    def __init__(self, scheme, args):
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         MAT transformer critic assembling episode inputs for per-agent value prediction.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(matCritic, self).__init__()
 
@@ -38,8 +58,24 @@ class matCritic(nn.Module):
             self.n_agents,
         )
 
-    def forward(self, batch, t=None):
-        """Assemble batch inputs and return per-agent values from the transformer encoder."""
+    def forward(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
+    ) -> Tensor:
+        """Assemble batch inputs and return per-agent values from the transformer encoder.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
+                minibatch, including the batch_size and max_seq_length metadata required by the
+                input builder.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
+        """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
         inputs = inputs.reshape(-1, self.n_agents, self.input_shape)
 
@@ -47,11 +83,26 @@ class matCritic(nn.Module):
 
         return v_loc
 
-    def _build_inputs(self, batch, t=None):
+    def _build_inputs(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
+    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
         """Combine observations, other agents' current actions, and configured auxiliary features.
 
         The focal agent's current action is masked, and previous actions are shifted with zero
         initialization at t=0. Return inputs and the selected batch/time dimensions.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
+                minibatch, including the batch_size and max_seq_length metadata required by the
+                input builder.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
+                number of selected time positions. Image inputs remain separate from appended
+                scalar features until encoding.
         """
         bs = batch["batch_size"]
         max_t = batch["max_seq_length"] if t is None else 1
@@ -118,8 +169,18 @@ class matCritic(nn.Module):
             assert len(inputs) == 2, "length of inputs: {}".format(len(inputs))
         return inputs, bs, max_t
 
-    def _get_input_shape(self, scheme):
-        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
+    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+
+        Returns:
+            Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
+                auxiliary-feature widths for the image-capable path.
+        """
         # state
         input_shape = scheme["obs"]["vshape"]
         if isinstance(input_shape, int):
@@ -150,12 +211,32 @@ class matCritic(nn.Module):
 
 
 class matEncoder(nn.Module):
-    """Observation encoder with transformer blocks and a per-agent scalar value head."""
+    """Observation encoder with transformer blocks and a per-agent scalar value head.
 
-    def __init__(self, obs_dim, n_block, n_embd, n_head, n_agent):
+    Args:
+        obs_dim (int): Number of scalar features in one agent observation.
+        n_block (int): Number of stacked transformation or attention blocks.
+        n_embd (int): Width of the hidden or embedding feature dimension.
+        n_head (int): Number of attention heads; the embedding width must split evenly
+            across heads.
+        n_agent (int): Number of agents represented by the joint input or environment.
+    """
+
+    def __init__(self, obs_dim: int, n_block: int, n_embd: int, n_head: int, n_agent: int) -> None:
         """Construct the layers and configuration for this network.
 
         Observation encoder with transformer blocks and a per-agent scalar value head.
+
+        Args:
+            obs_dim (int): Number of scalar features in one agent observation.
+            n_block (int): Number of stacked transformation or attention blocks.
+            n_embd (int): Width of the hidden or embedding feature dimension.
+            n_head (int): Number of attention heads; the embedding width must split evenly
+                across heads.
+            n_agent (int): Number of agents represented by the joint input or environment.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(matEncoder, self).__init__()
 
@@ -178,8 +259,18 @@ class matEncoder(nn.Module):
             init_(nn.Linear(n_embd, 1)),
         )
 
-    def forward(self, obs):
-        """Embed observations, attend across agents, and predict a scalar value for each agent."""
+    def forward(self, obs: Tensor) -> Tensor:
+        """Embed observations, attend across agents, and predict a scalar value for each agent.
+
+        Args:
+            obs (Tensor): Agent observations with an agent axis and final observation-feature
+                axis.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
+        """
         # obs: (batch, n_agent, obs_dim)
         obs_embeddings = self.obs_encoder(obs)
         x = obs_embeddings
@@ -191,12 +282,28 @@ class matEncoder(nn.Module):
 
 
 class matEncoderBlock(nn.Module):
-    """Residual self-attention and feed-forward block for centralized value features."""
+    """Residual self-attention and feed-forward block for centralized value features.
 
-    def __init__(self, n_embd, n_head, n_agent):
+    Args:
+        n_embd (int): Width of the hidden or embedding feature dimension.
+        n_head (int): Number of attention heads; the embedding width must split evenly
+            across heads.
+        n_agent (int): Number of agents represented by the joint input or environment.
+    """
+
+    def __init__(self, n_embd: int, n_head: int, n_agent: int) -> None:
         """Construct the layers and configuration for this network.
 
         Residual self-attention and feed-forward block for centralized value features.
+
+        Args:
+            n_embd (int): Width of the hidden or embedding feature dimension.
+            n_head (int): Number of attention heads; the embedding width must split evenly
+                across heads.
+            n_agent (int): Number of agents represented by the joint input or environment.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(matEncoderBlock, self).__init__()
 
@@ -210,20 +317,50 @@ class matEncoderBlock(nn.Module):
             init_(nn.Linear(1 * n_embd, n_embd)),
         )
 
-    def forward(self, x):
-        """Apply self-attention and feed-forward residual updates with layer normalization."""
+    def forward(self, x: Tensor) -> Tensor:
+        """Apply self-attention and feed-forward residual updates with layer normalization.
+
+        Args:
+            x (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
+        """
         x = self.ln1(x + self.attn(x, x, x))
         x = self.ln2(x + self.mlp(x))
         return x
 
 
 class matSelfAttention(nn.Module):
-    """Multi-head scaled dot-product attention with optional causal masking."""
+    """Multi-head scaled dot-product attention with optional causal masking.
 
-    def __init__(self, n_embd, n_head, n_agent, masked=False):
+    Args:
+        n_embd (int): Width of the hidden or embedding feature dimension.
+        n_head (int): Number of attention heads; the embedding width must split evenly
+            across heads.
+        n_agent (int): Number of agents represented by the joint input or environment.
+        masked (bool): Whether attention masks future agent tokens to preserve
+            autoregressive action generation. Defaults to ``False``.
+    """
+
+    def __init__(self, n_embd: int, n_head: int, n_agent: int, masked: bool = False) -> None:
         """Construct the layers and configuration for this network.
 
         Multi-head scaled dot-product attention with optional causal masking.
+
+        Args:
+            n_embd (int): Width of the hidden or embedding feature dimension.
+            n_head (int): Number of attention heads; the embedding width must split evenly
+                across heads.
+            n_agent (int): Number of agents represented by the joint input or environment.
+            masked (bool): Whether attention masks future agent tokens to preserve
+                autoregressive action generation. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(matSelfAttention, self).__init__()
 
@@ -243,10 +380,31 @@ class matSelfAttention(nn.Module):
 
         self.att_bp = None
 
-    def forward(self, key, value, query):
-        """Return scaled dot-product attention over [batch, agents, embedding] inputs.
+    def forward(self, key: Tensor, value: Tensor, query: Tensor) -> Tensor:
+        r"""Return scaled dot-product attention over [batch, agents, embedding] inputs.
 
         When masked is enabled, the causal mask prevents a token from attending to later tokens.
+
+        .. math::
+
+            \operatorname{Attn}(Q,K,V)=\operatorname{softmax}(QK^\top/\sqrt{d_k}+M)V
+
+        d_k is the per-head key width. M suppresses disallowed connections before normalization.
+        Projections, relation terms, head recombination, and optional dropout follow the
+        layer-specific implementation below.
+
+        Args:
+            key (Tensor): Query, key, value, or combined features projected along the final
+                embedding dimension.
+            value (Tensor): Query, key, value, or combined features projected along the final
+                embedding dimension.
+            query (Tensor): Query, key, value, or combined features projected along the final
+                embedding dimension.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
         """
         B, L, D = query.size()
 
@@ -280,16 +438,47 @@ class matSelfAttention(nn.Module):
         return y
 
 
-def init(module, weight_init, bias_init, gain=1):
-    """Apply the supplied weight and bias initializers to a module, then return that module."""
+def init(
+    module: Module,
+    weight_init: Callable[..., Tensor],
+    bias_init: Callable[..., Tensor],
+    gain: float = 1,
+) -> Module:
+    """Apply the supplied weight and bias initializers to a module, then return that module.
+
+    Args:
+        module (Module): Layer whose weight and bias tensors are initialized in place.
+        weight_init (Callable[..., Tensor]): In-place initializer applied to the layer's
+            weight or bias tensor.
+        bias_init (Callable[..., Tensor]): In-place initializer applied to the layer's
+            weight or bias tensor.
+        gain (float): Multiplicative gain supplied to the weight initialization rule.
+            Defaults to ``1``.
+
+    Returns:
+        Module: The same module instance, with its weight and bias tensors initialized in
+            place.
+    """
     weight_init(module.weight.data, gain=gain)
     if module.bias is not None:
         bias_init(module.bias.data)
     return module
 
 
-def init_(m, gain=0.01, activate=False):
-    """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions."""
+def init_(m: Module, gain: float = 0.01, activate: bool = False) -> Module:
+    """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
+
+    Args:
+        m (Module): Layer whose weight and bias tensors are initialized in place.
+        gain (float): Multiplicative gain supplied to the weight initialization rule.
+            Defaults to ``0.01``.
+        activate (bool): Whether the initialized linear layer uses the activation-dependent
+            gain. Defaults to ``False``.
+
+    Returns:
+        Module: The same module instance, with its weight and bias tensors initialized in
+            place.
+    """
     if activate:
         gain = nn.init.calculate_gain("relu")
     return init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), gain=gain)

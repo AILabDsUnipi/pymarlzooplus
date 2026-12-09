@@ -1,10 +1,14 @@
-"""Code adapted from:
-https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
+# Code adapted from:
+# https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
 
-Agent movement, orientations, and box geometry for the cooperative pushing task.
-"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Sequence, Tuple, Union
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 ACTIONS = ["Move_Forward", "Turn_L", "Turn_R", "Stay"]
@@ -13,12 +17,48 @@ DIRECTION = np.array([[0.0, 1.0], [1.0, 0.0], [0.0, -1.0], [-1.0, 0.0]])
 
 
 class Agent(object):
-    """Oriented pushing agent tracking position, action, and grid boundaries."""
+    """Oriented pushing agent tracking position, action, and grid boundaries.
 
-    def __init__(self, idx, init_x, init_y, init_ori, grid_dim, speed=1.0):
+    Args:
+        idx (int): Zero-based entry or graph-node index in the corresponding collection.
+        init_x (float): Initial coordinate or geometric extent in box-pushing world units,
+            including half-cell offsets.
+        init_y (float): Initial coordinate or geometric extent in box-pushing world units,
+            including half-cell offsets.
+        init_ori (int): Initial orientation index into the box-pushing direction table.
+        grid_dim (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+            ordering used by this operation.
+        speed (float): Rendering playback rate used to control the delay between frames.
+            Defaults to ``1.0``.
+    """
+
+    def __init__(
+        self,
+        idx: int,
+        init_x: float,
+        init_y: float,
+        init_ori: int,
+        grid_dim: Tuple[int, int],
+        speed: float = 1.0,
+    ) -> None:
         """Initialize the configured object state and dimensions.
 
         Oriented pushing agent tracking position, action, and grid boundaries.
+
+        Args:
+            idx (int): Zero-based entry or graph-node index in the corresponding collection.
+            init_x (float): Initial coordinate or geometric extent in box-pushing world units,
+                including half-cell offsets.
+            init_y (float): Initial coordinate or geometric extent in box-pushing world units,
+                including half-cell offsets.
+            init_ori (int): Initial orientation index into the box-pushing direction table.
+            grid_dim (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+                ordering used by this operation.
+            speed (float): Rendering playback rate used to control the delay between frames.
+                Defaults to ``1.0``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         self.idx = idx
@@ -32,11 +72,22 @@ class Agent(object):
 
         self.xlen, self.ylen = grid_dim
 
-    def step(self, action, boxes):
+    def step(
+        self, action: Union[int, Sequence[int], ndarray], boxes: Sequence[Tuple[int, int]]
+    ) -> float:
         """Apply a movement/turn/no-op action and return collision penalties.
 
         Small boxes can be pushed forward in the supported direction; cooperative large-box
         movement is handled by the environment before individual movement.
+
+        Args:
+            action (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+            boxes (Sequence[Tuple[int, int]]): Current box coordinates used by movement and
+                occupancy checks.
+
+        Returns:
+            float: Apply a movement/turn/no-op action and return collision penalties.
         """
 
         assert action < 4, "The action received is out of range"
@@ -90,12 +141,40 @@ class Agent(object):
 
 
 class Box(object):
-    """Movable box geometry identified by index and its footprint dimensions."""
+    """Movable box geometry identified by index and its footprint dimensions.
 
-    def __init__(self, idx, init_x, init_y, size_h, size_w):
+    Args:
+        idx (int): Zero-based entry or graph-node index in the corresponding collection.
+        init_x (float): Initial coordinate or geometric extent in box-pushing world units,
+            including half-cell offsets.
+        init_y (float): Initial coordinate or geometric extent in box-pushing world units,
+            including half-cell offsets.
+        size_h (float): Initial coordinate or geometric extent in box-pushing world units,
+            including half-cell offsets.
+        size_w (float): Initial coordinate or geometric extent in box-pushing world units,
+            including half-cell offsets.
+    """
+
+    def __init__(
+        self, idx: int, init_x: float, init_y: float, size_h: float, size_w: float
+    ) -> None:
         """Initialize the configured object state and dimensions.
 
         Movable box geometry identified by index and its footprint dimensions.
+
+        Args:
+            idx (int): Zero-based entry or graph-node index in the corresponding collection.
+            init_x (float): Initial coordinate or geometric extent in box-pushing world units,
+                including half-cell offsets.
+            init_y (float): Initial coordinate or geometric extent in box-pushing world units,
+                including half-cell offsets.
+            size_h (float): Initial coordinate or geometric extent in box-pushing world units,
+                including half-cell offsets.
+            size_w (float): Initial coordinate or geometric extent in box-pushing world units,
+                including half-cell offsets.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.idx = idx
         self.xcoord = init_x

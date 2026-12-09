@@ -1,32 +1,70 @@
-"""Collect synchronized episode batches from environment subprocesses.
+from __future__ import annotations
 
-The parent owns the controller and EpisodeBatch; workers own environments and
-communicate over pipes. Episodes may terminate at different times, so active
-environment indices map compact action arrays back to fixed batch slots.
-Controller extras preserve on-policy log probabilities, values, and recurrent
-states for learners that require them.
-"""
-
+import datetime
 import time
 from functools import partial
-import datetime
+from multiprocessing.connection import Connection
+from types import SimpleNamespace
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
+
 import numpy as np
 import torch as th
 from torch.multiprocessing import Pipe, Process
 
-from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
+from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.data_processing.transforms import Transform
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
+    from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
+    from pymarlzooplus.modules.explorers.eoi_explorer import eoiExplorer
+    from pymarlzooplus.modules.explorers.ices_explorer import icesExplorer
+    from pymarlzooplus.modules.explorers.maven_explorer import mavenExplorer
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 # Based (very) heavily on SubprocVecEnv from OpenAI Baselines
 # https://github.com/openai/baselines/blob/master/baselines/common/vec_env/subproc_vec_env.py
 class ParallelRunner:
-    """Collect one episode per subprocess into fixed episode-batch slots."""
+    """Collect one episode per subprocess into fixed episode-batch slots.
 
-    def __init__(self, args, logger):
-        """Create environment workers, communication pipes, and optional shared image encoding."""
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+    """
+
+    def __init__(self, args: SimpleNamespace, logger: Logger) -> None:
+        """Create environment workers, communication pipes, and optional shared image encoding.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
 
         # Check if the requirements for the selected environment are installed
         check_env_installation(args.env, env_REGISTRY, logger)
@@ -109,12 +147,36 @@ class ParallelRunner:
         self.test_stats = {}
         self.log_train_stats_t = -100000
 
-    def setup(self, scheme, groups, preprocess, mac, explorer):
+    def setup(
+        self,
+        scheme: Dict[str, Dict[str, Any]],
+        groups: Dict[str, int],
+        preprocess: Dict[str, Tuple[str, Sequence[Transform]]],
+        mac: Union[basicController, nonSharedController, maddpgController],
+        explorer: Optional[Union[eoiExplorer, icesExplorer, mavenExplorer, cdsExplorer]],
+    ) -> None:
         """Bind the batch schema, controller, and optional explorer after environment discovery.
 
         The batch factory allocates episode_limit + 1 time positions. Network and
         learner construction happens in ``run_sequential``; setup reuses those same
         objects for collection rather than constructing independent policies.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents.
+            preprocess (Dict[str, Tuple[str, Sequence[Transform]]]): Mapping from source fields
+                to a derived field name and the transforms applied when the source is written.
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            explorer (Optional[Union[eoiExplorer, icesExplorer, mavenExplorer, cdsExplorer]]): Optional
+                exploration component that supplies intrinsic rewards, episode latents, or
+                action modifications.
+
+        Returns:
+            None: No value is returned.
         """
         self.new_batch = partial(
             EpisodeBatch,
@@ -131,22 +193,39 @@ class ParallelRunner:
         self.groups = groups
         self.preprocess = preprocess
 
-    def get_env_info(self):
-        """Return environment dimensions and episode limits used to construct the batch scheme."""
+    def get_env_info(self) -> Dict[str, Any]:
+        """Return environment dimensions and episode limits used to construct the batch scheme.
+
+        Returns:
+            Dict[str, Any]: Environment dimensions, agent/action counts, and episode limit used
+                to allocate rollout tensors.
+        """
         return self.env_info
 
-    def save_replay(self):
-        """Ask the first environment worker to save its replay."""
+    def save_replay(self) -> None:
+        """Ask the first environment worker to save its replay.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.parent_conns[0].send(("save_replay", None))
 
-    def close_env(self):
-        """Send a close request to every environment worker."""
+    def close_env(self) -> None:
+        """Send a close request to every environment worker.
+
+        Returns:
+            None: No value is returned.
+        """
         for parent_conn in self.parent_conns:
             parent_conn.send(("close", None))
 
-    def reset(self):
+    def reset(self) -> Dict[str, Any]:
         """Reset workers and controller state, then store and return the initial pre-transition
         data.
+
+        Returns:
+            Dict[str, Any]: Reset workers and controller state, then store and return the
+                initial pre-transition data.
         """
         self.batch = self.new_batch()
 
@@ -190,18 +269,18 @@ class ParallelRunner:
 
         return pre_transition_data
 
-    def run(self, test_mode=False):
+    def run(self, test_mode: bool = False) -> Tuple[None, List[int]]:
         """Collect complete episodes and return their batch and episode returns.
 
         Args:
-            test_mode: Use evaluation action selection and statistics without
-                increasing the training environment-step counter.
+            test_mode (bool): Use evaluation action selection and statistics without increasing
+                the training environment-step counter. Defaults to ``False``.
 
         Returns:
-            ``(batch, episode_returns)`` with initial and final observations stored.
-
-        The stored terminated flag distinguishes genuine terminal transitions from
-        time-limit endings so value learners can retain the intended bootstrap term.
+            Tuple[None, List[int]]: ``(batch, episode_returns)`` with initial and final
+                observations stored.  The stored terminated flag distinguishes genuine terminal
+                transitions from time-limit endings so value learners can retain the intended
+                bootstrap term.
         """
         pre_transition_data = self.reset()
 
@@ -359,8 +438,19 @@ class ParallelRunner:
 
         return self.batch, episode_returns
 
-    def _log(self, returns, stats, prefix):
-        """Log accumulated return/statistic means and clear the corresponding aggregation buffers."""
+    def _log(self, returns: Tensor, stats: Dict[str, float], prefix: str) -> None:
+        """Log accumulated return/statistic means and clear the corresponding aggregation buffers.
+
+        Args:
+            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
+                observations and padding are excluded from the training objective.
+            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
+                totals by the number of completed episodes when logging.
+            prefix (str): Prefix attached to generated paths, labels, or logged statistic names.
+
+        Returns:
+            None: No value is returned.
+        """
         self.logger.log_stat(prefix + "return_mean", np.mean(returns), self.t_env)
         self.logger.log_stat(prefix + "return_std", np.std(returns), self.t_env)
         returns.clear()
@@ -371,16 +461,19 @@ class ParallelRunner:
         stats.clear()
 
 
-def env_worker(remote, env_fn, image_encoder):
+def env_worker(remote: Connection, env_fn: CloudpickleWrapper, image_encoder: str) -> None:
     """Serve environment lifecycle and stepping requests on one pipe.
 
     Args:
-        remote: Worker endpoint receiving command/data pairs from ParallelRunner.
-        env_fn: Cloudpickle-wrapped environment factory.
-        image_encoder: Optional encoder used to convert worker observations.
+        remote (Connection): Worker endpoint receiving command/data pairs from
+            ParallelRunner.
+        env_fn (CloudpickleWrapper): Cloudpickle-wrapped environment factory.
+        image_encoder (str): Optional encoder used to convert worker observations. Step
+            responses contain both current transition outcomes and next-state inputs.
+            Closing shuts down the environment and pipe before leaving the loop.
 
-    Step responses contain both current transition outcomes and next-state
-    inputs. Closing shuts down the environment and pipe before leaving the loop.
+    Returns:
+        None: No value is returned.
     """
     # Make environment
     env = env_fn.x()
@@ -451,22 +544,44 @@ def env_worker(remote, env_fn, image_encoder):
 
 
 class CloudpickleWrapper:
-    """
-    Uses cloudpickle to serialize contents (otherwise multiprocessing tries to use pickle)
+    """Uses cloudpickle to serialize contents (otherwise multiprocessing tries to use pickle)
+
+    Args:
+        x (Callable[[], MultiAgentEnv]): Environment factory serialized to each spawned
+            worker process.
     """
 
-    def __init__(self, x):
-        """Retain the environment factory to be transferred to a spawned worker."""
+    def __init__(self, x: Callable[[], MultiAgentEnv]) -> None:
+        """Retain the environment factory to be transferred to a spawned worker.
+
+        Args:
+            x (Callable[[], MultiAgentEnv]): Environment factory serialized to each spawned
+                worker process.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.x = x
 
-    def __getstate__(self):
-        """Serialize the wrapped factory with cloudpickle for multiprocessing transport."""
+    def __getstate__(self) -> bytes:
+        """Serialize the wrapped factory with cloudpickle for multiprocessing transport.
+
+        Returns:
+            bytes: Cloudpickle payload encoding the wrapped environment factory.
+        """
         import cloudpickle
 
         return cloudpickle.dumps(self.x)
 
-    def __setstate__(self, ob):
-        """Restore the serialized factory when the wrapper is unpickled in a worker."""
+    def __setstate__(self, ob: bytes) -> None:
+        """Restore the serialized factory when the wrapper is unpickled in a worker.
+
+        Args:
+            ob (bytes): Serialized payload produced by the wrapper's __getstate__ method.
+
+        Returns:
+            None: No value is returned.
+        """
         import pickle
 
         self.x = pickle.loads(ob)

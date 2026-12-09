@@ -1,7 +1,7 @@
-"""MAGIC recurrent policy with learned communication graphs and graph-attention messages.
+from __future__ import annotations
 
-Multi-head graph attention with configurable self-loops and head aggregation.
-"""
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -9,14 +9,34 @@ import torch.nn.functional as F
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.nn import Module
+
 
 class magicAgent(nn.Module):
-    """MAGIC recurrent policy with learned communication graphs and graph-attention messages."""
+    """MAGIC recurrent policy with learned communication graphs and graph-attention messages.
 
-    def __init__(self, input_shape, args):
+    Args:
+        input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+            and appended scalar-feature widths for the image-capable path.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         MAGIC recurrent policy with learned communication graphs and graph-attention messages.
+
+        Args:
+            input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+                and appended scalar-feature widths for the image-capable path.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(magicAgent, self).__init__()
         self.args = args
@@ -78,8 +98,16 @@ class magicAgent(nn.Module):
         self.action_head = nn.Linear(2 * self.hidden_dim, self.n_actions)
         self._zero_init_communication()
 
-    def _build_scheduler(self, input_dim):
-        """Build a pairwise network producing two logits for whether agents communicate."""
+    def _build_scheduler(self, input_dim: int) -> Module:
+        """Build a pairwise network producing two logits for whether agents communicate.
+
+        Args:
+            input_dim (int): Width of the input feature dimension.
+
+        Returns:
+            Module: Pairwise-edge scoring network mapping concatenated agent features to two
+                edge logits.
+        """
         hidden_dim = max(input_dim // 2, 1)
         return nn.Sequential(
             nn.Linear(input_dim * 2, hidden_dim),
@@ -89,32 +117,62 @@ class magicAgent(nn.Module):
             nn.Linear(hidden_dim, 2),
         )
 
-    def _zero_init_communication(self):
-        """Zero-initialize the communication modules selected by this configuration."""
+    def _zero_init_communication(self) -> None:
+        """Zero-initialize the communication modules selected by this configuration.
+
+        Returns:
+            None: No value is returned.
+        """
         nn.init.zeros_(self.message_encoder.weight)
         nn.init.zeros_(self.message_decoder.weight)
         self.sub_scheduler_mlp1.apply(self._zero_init_linear)
         self.sub_scheduler_mlp2.apply(self._zero_init_linear)
 
     @staticmethod
-    def _zero_init_linear(module):
-        """Set linear-layer weights and biases to zero when visiting communication modules."""
+    def _zero_init_linear(module: Module) -> None:
+        """Set linear-layer weights and biases to zero when visiting communication modules.
+
+        Args:
+            module (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+
+        Returns:
+            None: No value is returned.
+        """
         if isinstance(module, nn.Linear):
             nn.init.zeros_(module.weight)
             nn.init.zeros_(module.bias)
 
-    def init_hidden(self):
-        """Return separate zero hidden and cell states for the LSTM observation encoder."""
+    def init_hidden(self) -> Tuple[Tensor, Tensor]:
+        """Return separate zero hidden and cell states for the LSTM observation encoder.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Zero LSTM hidden and cell states, each shaped (1,
+                hidden_dim), on the model device.
+        """
         return (
             self.obs_encoder.weight.new(1, self.hidden_dim).zero_(),
             self.obs_encoder.weight.new(1, self.hidden_dim).zero_(),
         )
 
-    def forward(self, inputs, hidden_state):
+    def forward(
+        self, inputs: Union[Tensor, Sequence[Any]], hidden_state: Tuple[Tensor, Tensor]
+    ) -> Tuple[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor]]:
         """Return policy logits, updated LSTM state, and features for the MAGIC critic.
 
         Communication operates independently within each environment sample. The critic receives
         both recurrent state and the messages produced by graph attention.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+            hidden_state (Tuple[Tensor, Tensor]): LSTM hidden and cell states, each with a final
+                hidden-feature axis.
+
+        Returns:
+            Tuple[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor]]: Action logits, updated
+                LSTM hidden/cell states, and a pair containing the recurrent features and
+                communicated messages consumed by the critic.
         """
         batch_size = hidden_state[0].shape[0]
         if inputs.dim() == 2:
@@ -144,9 +202,18 @@ class magicAgent(nn.Module):
 
         return logits.view(batch_size * n_agents, -1), hidden_state, critic_inputs
 
-    def _communicate(self, hidden_state):
+    def _communicate(self, hidden_state: Tensor) -> Tensor:
         """Encode messages, apply the configured graph-attention communication rounds, and decode
         the result.
+
+        Args:
+            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
+                controller supplies batch/agent axes and the network uses hidden_dim features.
+
+        Returns:
+            Tensor: Projected features, communication messages, or selected adjacency values on
+                the input device, with the dimensions specified by the projection or graph
+                operation.
         """
         agent_mask = hidden_state.new_ones(self.n_agents, 1)
 
@@ -163,8 +230,22 @@ class magicAgent(nn.Module):
         comm = comm * agent_mask
         return self.message_decoder(comm)
 
-    def _sub_scheduler(self, scheduler, hidden_state, agent_mask):
-        """Sample a differentiable pairwise communication graph and apply the active-agent mask."""
+    def _sub_scheduler(self, scheduler: Module, hidden_state: Tensor, agent_mask: Tensor) -> Tensor:
+        """Sample a differentiable pairwise communication graph and apply the active-agent mask.
+
+        Args:
+            scheduler (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
+                controller supplies batch/agent axes and the network uses hidden_dim features.
+            agent_mask (Tensor): Communication adjacency, pairwise relation features, or
+                visibility mask aligned with sender and receiver agent axes.
+
+        Returns:
+            Tensor: Projected features, communication messages, or selected adjacency values on
+                the input device, with the dimensions specified by the projection or graph
+                operation.
+        """
         n_agents = self.n_agents
         hidden_dim = hidden_state.size(-1)
         pair_inputs = th.cat(
@@ -181,8 +262,18 @@ class magicAgent(nn.Module):
         agent_mask = agent_mask.expand(n_agents, n_agents)
         return adj * agent_mask * agent_mask.transpose(0, 1)
 
-    def _complete_graph(self, agent_mask):
-        """Construct the complete communication adjacency matrix restricted to active agents."""
+    def _complete_graph(self, agent_mask: Tensor) -> Tensor:
+        """Construct the complete communication adjacency matrix restricted to active agents.
+
+        Args:
+            agent_mask (Tensor): Communication adjacency, pairwise relation features, or
+                visibility mask aligned with sender and receiver agent axes.
+
+        Returns:
+            Tensor: Projected features, communication messages, or selected adjacency values on
+                the input device, with the dimensions specified by the projection or graph
+                operation.
+        """
         n_agents = self.n_agents
         adj = agent_mask.new_ones(n_agents, n_agents)
         agent_mask = agent_mask.expand(n_agents, n_agents)
@@ -190,21 +281,53 @@ class magicAgent(nn.Module):
 
 
 class magicGraphAttention(nn.Module):
-    """Multi-head graph attention with configurable self-loops and head aggregation."""
+    """Multi-head graph attention with configurable self-loops and head aggregation.
+
+    Args:
+        in_features (int): Width of the input feature dimension.
+        out_features (int): Width of the output feature dimension.
+        num_heads (int): Number of attention heads; the embedding width must split evenly
+            across heads. Defaults to ``1``.
+        self_loop_type (int): Configured self-edge handling rule for the graph-attention
+            layer. Defaults to ``2``.
+        average (bool): Whether to average attention heads instead of concatenating their
+            outputs. Defaults to ``False``.
+        dropout (float): Probability of dropping an activation or attention weight during
+            training. Defaults to ``0.0``.
+        negative_slope (float): Leaky-ReLU slope for negative attention scores. Defaults to
+            ``0.2``.
+    """
 
     def __init__(
         self,
-        in_features,
-        out_features,
-        num_heads=1,
-        self_loop_type=2,
-        average=False,
-        dropout=0.0,
-        negative_slope=0.2,
-    ):
+        in_features: int,
+        out_features: int,
+        num_heads: int = 1,
+        self_loop_type: int = 2,
+        average: bool = False,
+        dropout: float = 0.0,
+        negative_slope: float = 0.2,
+    ) -> None:
         """Construct the layers and configuration for this network.
 
         Multi-head graph attention with configurable self-loops and head aggregation.
+
+        Args:
+            in_features (int): Width of the input feature dimension.
+            out_features (int): Width of the output feature dimension.
+            num_heads (int): Number of attention heads; the embedding width must split evenly
+                across heads. Defaults to ``1``.
+            self_loop_type (int): Configured self-edge handling rule for the graph-attention
+                layer. Defaults to ``2``.
+            average (bool): Whether to average attention heads instead of concatenating their
+                outputs. Defaults to ``False``.
+            dropout (float): Probability of dropping an activation or attention weight during
+                training. Defaults to ``0.0``.
+            negative_slope (float): Leaky-ReLU slope for negative attention scores. Defaults to
+                ``0.2``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(magicGraphAttention, self).__init__()
         self.in_features = in_features
@@ -222,9 +345,12 @@ class magicGraphAttention(nn.Module):
         self.leakyrelu = nn.LeakyReLU(negative_slope)
         self.reset_parameters()
 
-    def reset_parameters(self):
+    def reset_parameters(self) -> None:
         """Initialize the layer's learnable projections with its configured weight and bias
         initialization.
+
+        Returns:
+            None: No value is returned.
         """
         gain = nn.init.calculate_gain("relu")
         nn.init.xavier_normal_(self.W.data, gain=gain)
@@ -232,11 +358,21 @@ class magicGraphAttention(nn.Module):
         nn.init.xavier_normal_(self.a_j.data, gain=gain)
         nn.init.zeros_(self.bias.data)
 
-    def forward(self, inputs, adj):
+    def forward(self, inputs: Union[Tensor, Sequence[Any]], adj: Tensor) -> Tensor:
         """Aggregate neighbor features using normalized attention restricted by adj.
 
         Self-loop settings modify the graph before attention; output heads are averaged or
         concatenated according to the layer configuration.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+            adj (Tensor): Communication adjacency, pairwise relation features, or visibility
+                mask aligned with sender and receiver agent axes.
+
+        Returns:
+            Tensor: Transformed features or action logits with the same leading sample/token
+                axes and the output feature dimension last.
         """
         h = th.mm(inputs, self.W).view(-1, self.num_heads, self.out_features)
         n_agents = h.size(0)

@@ -1,15 +1,31 @@
-"""Level-Based Foraging dynamics with simultaneous movement and cooperative food loading."""
+from __future__ import annotations
 
-from collections import namedtuple, defaultdict
+import logging
+from collections import defaultdict, namedtuple
 from enum import Enum
 from itertools import product
-import logging
-from typing import Iterable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import gymnasium as gym
+import numpy as np
 from gymnasium import Env
 from gymnasium.utils import seeding
-import numpy as np
+
+if TYPE_CHECKING:
+    from gymnasium.spaces import Space
+    from numpy import integer, ndarray
+
+    from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.agent import Agent
 
 
 class Action(Enum):
@@ -36,10 +52,13 @@ class CellEntity(Enum):
 class Player:
     """Foraging player state, level, reward history, and optional scripted controller."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the configured object state and dimensions.
 
         Foraging player state, level, reward history, and optional scripted controller.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.controller = None
         self.position = None
@@ -50,25 +69,57 @@ class Player:
         self.history = None
         self.current_step = None
 
-    def setup(self, position, level, field_size):
-        """Initialize the player's position, level, field dimensions, and episode reward state."""
+    def setup(self, position: Tuple[int, int], level: int, field_size: Tuple[int, int]) -> None:
+        """Initialize the player's position, level, field dimensions, and episode reward state.
+
+        Args:
+            position (Tuple[int, int]): Grid coordinate in the ordering used by this
+                environment; movement and collision checks use the same ordering.
+            level (int): Foraging player strength, used to determine whether adjacent food can
+                be collected.
+            field_size (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+                ordering used by this operation.
+
+        Returns:
+            None: No value is returned.
+        """
         self.history = []
         self.position = position
         self.level = level
         self.field_size = field_size
         self.score = 0
 
-    def set_controller(self, controller):
-        """Attach a scripted controller responsible for this player's decisions."""
+    def set_controller(self, controller: Agent) -> None:
+        """Attach a scripted controller responsible for this player's decisions.
+
+        Args:
+            controller (Agent): Policy controller assigned to this player.
+
+        Returns:
+            None: No value is returned.
+        """
         self.controller = controller
 
-    def step(self, obs):
-        """Delegate a policy decision to the attached controller."""
+    def step(self, obs: Any) -> int:
+        """Delegate a policy decision to the attached controller.
+
+        Args:
+            obs (Any): Foraging observation record with field, players, actions, and game_over
+                attributes; its namedtuple class is created by the environment.
+
+        Returns:
+            int: Discrete foraging action chosen by the attached scripted policy; abstract
+                policies raise NotImplementedError.
+        """
         return self.controller._step(obs)
 
     @property
-    def name(self):
-        """Return the controller name when attached, otherwise the generic player label."""
+    def name(self) -> str:
+        """Return the controller name when attached, otherwise the generic player label.
+
+        Returns:
+            str: the controller name when attached, otherwise the generic player label.
+        """
         if self.controller:
             return self.controller.name
         else:
@@ -80,6 +131,34 @@ class ForagingEnv(Env):
 
     The field uses row/column coordinates. Each step first resolves simultaneous movement, then
     groups loading agents around food and distributes the resulting reward.
+
+    Args:
+        players (int): Number of cooperating players created in the field.
+        min_player_level (int): Minimum or maximum strength level used when generating
+            players or food.
+        max_player_level (int): Minimum or maximum strength level used when generating
+            players or food.
+        min_food_level (int): Minimum or maximum strength level used when generating players
+            or food.
+        max_food_level (int): Minimum or maximum strength level used when generating players
+            or food.
+        field_size (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+            ordering used by this operation.
+        max_num_food (int): Maximum number of food items initially placed in the foraging
+            field.
+        sight (int): Observation radius around an agent, measured in grid cells.
+        max_episode_steps (int): Maximum number of environment transitions before the
+            episode is truncated.
+        force_coop (bool): Whether generated food requires cooperation between multiple
+            players to collect.
+        normalize_reward (bool): Whether successful food rewards are divided by the
+            environment normalization factor. Defaults to ``True``.
+        grid_observation (bool): Whether observations use spatial feature layers instead of
+            flattened entity records. Defaults to ``False``.
+        observe_agent_levels (bool): Whether observations include the strength levels of
+            visible players. Defaults to ``True``.
+        penalty (float): Reward penalty applied when an attempted food-loading action fails.
+            Defaults to ``0.0``.
     """
 
     metadata = {"render.modes": ["human"]}
@@ -95,27 +174,58 @@ class ForagingEnv(Env):
 
     def __init__(
         self,
-        players,
-        min_player_level,
-        max_player_level,
-        min_food_level,
-        max_food_level,
-        field_size,
-        max_num_food,
-        sight,
-        max_episode_steps,
-        force_coop,
-        normalize_reward=True,
-        grid_observation=False,
-        observe_agent_levels=True,
-        penalty=0.0,
-    ):
+        players: int,
+        min_player_level: int,
+        max_player_level: int,
+        min_food_level: int,
+        max_food_level: int,
+        field_size: Tuple[int, int],
+        max_num_food: int,
+        sight: int,
+        max_episode_steps: int,
+        force_coop: bool,
+        normalize_reward: bool = True,
+        grid_observation: bool = False,
+        observe_agent_levels: bool = True,
+        penalty: float = 0.0,
+    ) -> None:
         """Initialize the configured object state and dimensions.
 
         Multi-agent food collection requiring sufficient combined adjacent player levels.
 
         The field uses row/column coordinates. Each step first resolves simultaneous movement,
         then groups loading agents around food and distributes the resulting reward.
+
+        Args:
+            players (int): Number of cooperating players created in the field.
+            min_player_level (int): Minimum or maximum strength level used when generating
+                players or food.
+            max_player_level (int): Minimum or maximum strength level used when generating
+                players or food.
+            min_food_level (int): Minimum or maximum strength level used when generating players
+                or food.
+            max_food_level (int): Minimum or maximum strength level used when generating players
+                or food.
+            field_size (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+                ordering used by this operation.
+            max_num_food (int): Maximum number of food items initially placed in the foraging
+                field.
+            sight (int): Observation radius around an agent, measured in grid cells.
+            max_episode_steps (int): Maximum number of environment transitions before the
+                episode is truncated.
+            force_coop (bool): Whether generated food requires cooperation between multiple
+                players to collect.
+            normalize_reward (bool): Whether successful food rewards are divided by the
+                environment normalization factor. Defaults to ``True``.
+            grid_observation (bool): Whether observations use spatial feature layers instead of
+                flattened entity records. Defaults to ``False``.
+            observe_agent_levels (bool): Whether observations include the strength levels of
+                visible players. Defaults to ``True``.
+            penalty (float): Reward penalty applied when an attempted food-loading action fails.
+                Defaults to ``0.0``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.logger = logging.getLogger(__name__)
         self.seed()
@@ -199,15 +309,27 @@ class ForagingEnv(Env):
 
         self.n_agents = len(self.players)
 
-    def seed(self, seed=None):
-        """Initialize the environment's random generator from the optional seed."""
+    def seed(self, seed: Optional[int] = None) -> None:
+        """Initialize the environment's random generator from the optional seed.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+
+        Returns:
+            None: No value is returned.
+        """
         if seed is not None:
             self._np_random, seed = seeding.np_random(seed)
 
-    def _get_observation_space(self):
+    def _get_observation_space(self) -> Space:
         """The Observation Space for each agent.
         - all of the board (board_size^2) with foods
         - player description (x, y, level)*player_count
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
         """
         player_levels = sorted(self.max_player_level)
         max_food_level = (
@@ -259,8 +381,16 @@ class ForagingEnv(Env):
         return gym.spaces.Box(np.array(min_obs), np.array(max_obs), dtype=np.float32)
 
     @classmethod
-    def from_obs(cls, obs):
-        """Reconstruct a foraging environment from a structured observation for local reasoning."""
+    def from_obs(cls, obs: Any) -> ForagingEnv:
+        """Reconstruct a foraging environment from a structured observation for local reasoning.
+
+        Args:
+            obs (Any): Foraging observation record with field, players, actions, and game_over
+                attributes; its namedtuple class is created by the environment.
+
+        Returns:
+            ForagingEnv: Foraging environment reconstructed from the visible observation record.
+        """
         players = []
         for p in obs.players:
             player = Player()
@@ -277,34 +407,71 @@ class ForagingEnv(Env):
         return env
 
     @property
-    def field_size(self):
-        """Return the field's row and column dimensions."""
+    def field_size(self) -> Tuple[int, ...]:
+        """Return the field's row and column dimensions.
+
+        Returns:
+            Tuple[int, ...]: the field's row and column dimensions.
+        """
         return self.field.shape
 
     @property
-    def rows(self):
-        """Return the number of grid rows."""
+    def rows(self) -> int:
+        """Return the number of grid rows.
+
+        Returns:
+            int: the number of grid rows.
+        """
         return self.field_size[0]
 
     @property
-    def cols(self):
-        """Return the number of grid columns."""
+    def cols(self) -> int:
+        """Return the number of grid columns.
+
+        Returns:
+            int: the number of grid columns.
+        """
         return self.field_size[1]
 
     @property
-    def game_over(self):
-        """Return the stored episode-completion flag."""
+    def game_over(self) -> bool:
+        """Return the stored episode-completion flag.
+
+        Returns:
+            bool: Stored episode-completion flag.
+        """
         return self._game_over
 
-    def _gen_valid_moves(self):
-        """Refresh the legal-action set for each player using the current field."""
+    def _gen_valid_moves(self) -> None:
+        """Refresh the legal-action set for each player using the current field.
+
+        Returns:
+            None: No value is returned.
+        """
         self._valid_actions = {
             player: [action for action in Action if self._is_valid_action(player, action)]
             for player in self.players
         }
 
-    def neighborhood(self, row, col, distance=1, ignore_diag=False):
-        """Return nearby food cells, or their cardinal-axis sum when diagonal cells are ignored."""
+    def neighborhood(
+        self, row: int, col: int, distance: float = 1, ignore_diag: bool = False
+    ) -> Union[ndarray, integer]:
+        """Return nearby food cells, or their cardinal-axis sum when diagonal cells are ignored.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            distance (float): Distance threshold used to determine whether positions are
+                adjacent or in range. Defaults to ``1``.
+            ignore_diag (bool): Whether diagonal entries are excluded from the reported matrix
+                statistic. Defaults to ``False``.
+
+        Returns:
+            Union[ndarray, integer]: Nearby food-level grid when ignore_diag is false; otherwise
+                the sum along the cardinal row and column as a NumPy integer.
+        """
         if not ignore_diag:
             return self.field[
                 max(row - distance, 0) : min(row + distance + 1, self.rows),
@@ -316,8 +483,18 @@ class ForagingEnv(Env):
             + self.field[row, max(col - distance, 0) : min(col + distance + 1, self.cols)].sum()
         )
 
-    def adjacent_food(self, row, col):
-        """Sum food levels in the cardinally adjacent cells using boundary-clamped indices."""
+    def adjacent_food(self, row: int, col: int) -> integer:
+        """Sum food levels in the cardinally adjacent cells using boundary-clamped indices.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+
+        Returns:
+            integer: Sum of food levels in the boundary-clamped cardinally adjacent cells.
+        """
         return (
             self.field[max(row - 1, 0), col]
             + self.field[min(row + 1, self.rows - 1), col]
@@ -325,8 +502,18 @@ class ForagingEnv(Env):
             + self.field[row, min(col + 1, self.cols - 1)]
         )
 
-    def adjacent_food_location(self, row, col):
-        """Find a cardinally adjacent food location in the implementation's search order."""
+    def adjacent_food_location(self, row: int, col: int) -> Optional[Tuple[int, int]]:
+        """Find a cardinally adjacent food location in the implementation's search order.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+
+        Returns:
+            Optional[Tuple[int, int]]: Tuple containing ``row``, ``col + 1`` in that order.
+        """
         if row > 1 and self.field[row - 1, col] > 0:
             return row - 1, col
         elif row < self.rows - 1 and self.field[row + 1, col] > 0:
@@ -336,8 +523,18 @@ class ForagingEnv(Env):
         elif col < self.cols - 1 and self.field[row, col + 1] > 0:
             return row, col + 1
 
-    def adjacent_players(self, row, col):
-        """Return players one cardinal step from the selected cell."""
+    def adjacent_players(self, row: int, col: int) -> List[Player]:
+        """Return players one cardinal step from the selected cell.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+
+        Returns:
+            List[Player]: players one cardinal step from the selected cell.
+        """
         return [
             player
             for player in self.players
@@ -347,9 +544,22 @@ class ForagingEnv(Env):
             and player.position[0] == row
         ]
 
-    def spawn_food(self, max_num_food, min_levels, max_levels):
+    def spawn_food(
+        self, max_num_food: int, min_levels: Sequence[int], max_levels: Sequence[int]
+    ) -> None:
         """Sample separated food positions and shuffled levels until the requested count or attempt
         limit is reached.
+
+        Args:
+            max_num_food (int): Maximum number of food items initially placed in the foraging
+                field.
+            min_levels (Sequence[int]): Per-player lower or upper strength bounds, in player
+                order.
+            max_levels (Sequence[int]): Per-player lower or upper strength bounds, in player
+                order.
+
+        Returns:
+            None: No value is returned.
         """
         food_count = 0
         attempts = 0
@@ -381,8 +591,18 @@ class ForagingEnv(Env):
             food_count += 1
         self._food_spawned = self.field.sum()
 
-    def _is_empty_location(self, row, col):
-        """Return whether a cell contains neither food nor a player."""
+    def _is_empty_location(self, row: int, col: int) -> bool:
+        """Return whether a cell contains neither food nor a player.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+
+        Returns:
+            bool: whether a cell contains neither food nor a player.
+        """
         if self.field[row, col] != 0:
             return False
         for a in self.players:
@@ -391,8 +611,20 @@ class ForagingEnv(Env):
 
         return True
 
-    def spawn_players(self, min_player_levels, max_player_levels):
-        """Assign shuffled player levels and sample distinct empty starting positions."""
+    def spawn_players(
+        self, min_player_levels: Sequence[int], max_player_levels: Sequence[int]
+    ) -> None:
+        """Assign shuffled player levels and sample distinct empty starting positions.
+
+        Args:
+            min_player_levels (Sequence[int]): Per-player lower or upper strength bounds, in
+                player order.
+            max_player_levels (Sequence[int]): Per-player lower or upper strength bounds, in
+                player order.
+
+        Returns:
+            None: No value is returned.
+        """
         # Permute player levels
         player_permutation = np.random.permutation(len(self.players))
         min_player_levels = min_player_levels[player_permutation]
@@ -415,8 +647,19 @@ class ForagingEnv(Env):
                     break
                 attempts += 1
 
-    def _is_valid_action(self, player, action):
-        """Check a player's movement bounds, food occupancy, or adjacent-food loading requirement."""
+    def _is_valid_action(self, player: Player, action: Action) -> bool:
+        """Check a player's movement bounds, food occupancy, or adjacent-food loading requirement.
+
+        Args:
+            player (Player): Foraging player whose position, strength, and legal actions are
+                used by this operation.
+            action (Action): Foraging action enum member whose movement or loading preconditions
+                are checked.
+
+        Returns:
+            bool: Check a player's movement bounds, food occupancy, or adjacent-food loading
+                requirement.
+        """
         if action == Action.NONE:
             return True
         elif action == Action.NORTH:
@@ -446,20 +689,46 @@ class ForagingEnv(Env):
         raise ValueError("Undefined action")
 
     @staticmethod
-    def _transform_to_neighborhood(center, sight, position):
-        """Translate a global position into coordinates of a clipped local observation window."""
+    def _transform_to_neighborhood(
+        center: Tuple[int, int], sight: int, position: Tuple[int, int]
+    ) -> Tuple[int, int]:
+        """Translate a global position into coordinates of a clipped local observation window.
+
+        Args:
+            center (Tuple[int, int]): Reference field coordinate used for neighborhood
+                translation or nearest-food search.
+            sight (int): Observation radius around an agent, measured in grid cells.
+            position (Tuple[int, int]): Grid coordinate in the ordering used by this
+                environment; movement and collision checks use the same ordering.
+
+        Returns:
+            Tuple[int, int]: Tuple containing ``position[0] - center[0] + min(sight,
+                center[0])``, ``position[1] - center[1] + min(sight, center[1])`` in that order.
+        """
         return (
             position[0] - center[0] + min(sight, center[0]),
             position[1] - center[1] + min(sight, center[1]),
         )
 
     def get_valid_actions(self) -> list:
-        """Enumerate the Cartesian product of the players' current legal-action sets."""
+        """Enumerate the Cartesian product of the players' current legal-action sets.
+
+        Returns:
+            list: Enumerate the Cartesian product of the players' current legal-action sets.
+        """
         return list(product(*[self._valid_actions[player] for player in self.players]))
 
-    def _make_obs(self, player):
+    def _make_obs(self, player: Player) -> Any:
         """Build one player's visible field, visible player records, legal actions, and episode
         metadata.
+
+        Args:
+            player (Player): Foraging player whose position, strength, and legal actions are
+                used by this operation.
+
+        Returns:
+            Any: ForagingEnv.Observation namedtuple containing visible field, player records,
+                legal actions, game_over, sight, and current_step.
         """
         return self.Observation(
             actions=self._valid_actions[player],
@@ -488,13 +757,27 @@ class ForagingEnv(Env):
             current_step=self.current_step,
         )
 
-    def _make_gym_obs(self):
+    def _make_gym_obs(self) -> Tuple[Tuple[Any, ...], List[Any], List[Any], Dict[str, Any]]:
         """Convert structured observations into configured vector/grid arrays and collect rewards,
         dones, and info.
+
+        Returns:
+            Tuple[Tuple[Any, ...], List[Any], List[Any], Dict[str, Any]]: Tuple containing
+                ``nobs``, ``nreward``, ``ndone``, ``ninfo`` in that order.
         """
 
-        def make_obs_array(observation):
-            """Flatten visible food and player records into the vector observation layout."""
+        def make_obs_array(
+            observation: Union[ndarray, Sequence[ndarray], Dict[str, Any]],
+        ) -> ndarray:
+            """Flatten visible food and player records into the vector observation layout.
+
+            Args:
+                observation (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
+                    representation supplied by the underlying environment or wrapper.
+
+            Returns:
+                ndarray: Flatten visible food and player records into the vector observation layout.
+            """
             obs = np.zeros(self.observation_space[0].shape, dtype=np.float32)
             # obs[: observation.field.size] = observation.field.flatten()
             # self player is always first
@@ -527,9 +810,11 @@ class ForagingEnv(Env):
 
             return obs
 
-        def make_global_grid_arrays():
-            """
-            Create global arrays for grid observation space
+        def make_global_grid_arrays() -> ndarray:
+            """Create global arrays for grid observation space
+
+            Returns:
+                ndarray: Create global arrays for grid observation space
             """
             grid_shape_x, grid_shape_y = self.field_size
             grid_shape_x += 2 * self.sight
@@ -564,12 +849,33 @@ class ForagingEnv(Env):
 
             return np.stack([agents_layer, foods_layer, access_layer])
 
-        def get_agent_grid_bounds(agent_x, agent_y):
-            """Return the padded image crop bounds centered on an agent."""
+        def get_agent_grid_bounds(agent_x: int, agent_y: int) -> Tuple[int, int, int, int]:
+            """Return the padded image crop bounds centered on an agent.
+
+            Args:
+                agent_x (int): Grid-axis coordinate used to place an entity or split candidate
+                    positions.
+                agent_y (int): Grid-axis coordinate used to place an entity or split candidate
+                    positions.
+
+            Returns:
+                Tuple[int, int, int, int]: the padded image crop bounds centered on an agent.
+            """
             return agent_x, agent_x + 2 * self.sight + 1, agent_y, agent_y + 2 * self.sight + 1
 
-        def get_player_reward(observation):
-            """Return the reward of the observing player from its structured observation."""
+        def get_player_reward(
+            observation: Union[ndarray, Sequence[ndarray], Dict[str, Any]],
+        ) -> Optional[float]:
+            """Return the reward of the observing player from its structured observation.
+
+            Args:
+                observation (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
+                    representation supplied by the underlying environment or wrapper.
+
+            Returns:
+                Optional[float]: Reward stored on the observing player record, or None when no self
+                    record is present.
+            """
             for p in observation.players:
                 if p.is_self:
                     return p.reward
@@ -598,9 +904,22 @@ class ForagingEnv(Env):
 
         return nobs, nreward, ndone, ninfo
 
-    def reset(self, seed=None, options=None):
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Tuple[Any, ...], Dict[str, Any]]:
         """Clear the field, spawn players and food, recompute legal actions, and return initial
         observations and info.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Tuple[Any, ...], Dict[str, Any]]: Tuple containing ``nobs``, ``{}`` in that
+                order.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -630,12 +949,23 @@ class ForagingEnv(Env):
         # Dictionary returned just for compatibility with gymnasium
         return nobs, {}
 
-    def step(self, actions):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Tuple[Any, ...], List[Any], List[Any], List[bool], Dict[str, Any]]:
         """Resolve simultaneous moves, then combine adjacent loading agents to collect food.
 
         Moves with a shared destination fail. Loading succeeds only when combined player levels
         meet the food level; rewards follow the configured normalization and penalty settings.
         Recompute legal actions after updating the field.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Tuple[Any, ...], List[Any], List[Any], List[bool], Dict[str, Any]]: Tuple
+                containing ``nobs``, ``nreward``, ``ndone``, ``truncated``, ``ninfo`` in that
+                order.
         """
         self.current_step += 1
 
@@ -731,21 +1061,40 @@ class ForagingEnv(Env):
 
         return nobs, nreward, ndone, truncated, ninfo
 
-    def _init_render(self):
-        """Create the rendering viewer using the environment's grid dimensions."""
-        from .rendering import Viewer
+    def _init_render(self) -> None:
+        """Create the rendering viewer using the environment's grid dimensions.
+
+        Returns:
+            None: No value is returned.
+        """
+        from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.rendering import (
+            Viewer,
+        )
 
         self.viewer = Viewer((self.rows, self.cols))
         self._rendering_initialized = True
 
-    def render(self, mode="human"):
-        """Lazily create the viewer and render the current world, optionally returning RGB pixels."""
+    def render(self, mode: str = "human") -> Union[ndarray, bool]:
+        """Lazily create the viewer and render the current world, optionally returning RGB pixels.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``.
+
+        Returns:
+            Union[ndarray, bool]: RGB image array in rgb_array mode; otherwise the viewer
+                open-state flag after drawing the frame.
+        """
         if not self._rendering_initialized:
             self._init_render()
 
         return self.viewer.render(self, return_rgb_array=mode == "rgb_array")
 
-    def close(self):
-        """Close an existing rendering window and release viewer state."""
+    def close(self) -> None:
+        """Close an existing rendering window and release viewer state.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         if self.viewer:
             self.viewer.close()

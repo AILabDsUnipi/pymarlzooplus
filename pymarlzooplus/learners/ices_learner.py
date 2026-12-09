@@ -1,28 +1,71 @@
-"""ICES learning of extrinsic joint values and an intrinsic exploration policy."""
+from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
+import numpy as np
 import torch as th
 import torch.nn.functional as F
 from torch.optim import Adam
-import numpy as np
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
+from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class icesLearner:
-    """ICES learning of extrinsic joint values and an intrinsic exploration policy."""
+    """ICES learning of extrinsic joint values and an intrinsic exploration policy.
+
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
 
     supports_per = True
 
-    def __init__(self, mac, scheme, logger, args):
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.mac = mac
@@ -75,8 +118,8 @@ class icesLearner:
         batch: EpisodeBatch,
         t_env: int,
         episode_num: int,
-        per_weights=None,
-    ):
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> ndarray:
         """Update extrinsic TD-lambda values and the separate intrinsic policy using rewards from
         the shared explorer.
 
@@ -86,6 +129,21 @@ class icesLearner:
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
         and are independent of importance weights.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            ndarray: One detached, unweighted replay priority per sampled episode, in batch
+                order. The runner uses these values to update PER sampling mass.
         """
         assert self.explorer is not None, "ICES requires an explorer."
 
@@ -276,15 +334,23 @@ class icesLearner:
             priorities /= td_mask.sum(dim=(1, 2)).clamp_min(1).sqrt()
             return priorities.cpu().numpy()
 
-    def _update_targets(self):
-        """Refresh the target networks from their live counterparts and log the synchronization."""
+    def _update_targets(self) -> None:
+        """Refresh the target networks from their live counterparts and log the synchronization.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         self.logger.console_logger.info("Updated target network")
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.cuda()
         self.target_mac.cuda()
         self.int_critic.cuda()
@@ -292,15 +358,31 @@ class icesLearner:
             self.mixer.cuda()
             self.target_mixer.cuda()
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         # Not quite right but I don't want to save target networks
         self.target_mac.load_models(path)
@@ -317,12 +399,47 @@ class icesLearner:
         )
 
     def build_td_lambda_targets(
-        self, rewards, terminated, mask, target_qs, n_agents, gamma, td_lambda
-    ):
-        """Compute backward TD-lambda returns with termination and filled masks.
+        self,
+        rewards: Tensor,
+        terminated: Tensor,
+        mask: Tensor,
+        target_qs: Tensor,
+        n_agents: int,
+        gamma: float,
+        td_lambda: float,
+    ) -> Tensor:
+        r"""Compute backward TD-lambda returns with termination and filled masks.
 
         The final target value bootstraps unfinished episodes; return only reward-bearing
         transition targets.
+
+        .. math::
+
+            G_t=\lambda\gamma G_{t+1}+m_t\left[r_t+(1-\lambda)\gamma(1-d_t)Q_{t+1}\right]
+
+        This is the implemented backward recursion. The final target value is multiplied by one
+        minus the episode sum of terminal indicators; the returned array excludes that final
+        bootstrap slot.
+
+        Args:
+            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
+                axes support broadcasting across agents.
+            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
+                bootstrap values when the runner distinguishes them from terminals.
+            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
+                padded transitions or reset the corresponding hidden state.
+            target_qs (Tensor): Action-value estimates or temporal-difference errors aligned
+                with episode, timestep, and agent dimensions.
+            n_agents (int): Number of agents represented by the joint input or environment.
+                Accepted for interface compatibility; this implementation does not read it
+                directly.
+            gamma (float): Discount factor multiplying rewards or bootstrap values one
+                transition into the future.
+            td_lambda (float): Trace-decay factor controlling how much multi-step
+                temporal-difference information is retained.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         # Assumes <target_qs > in B*T*A and <reward >, <terminated >, <mask > in (at least) B*T-1*1
         # Initialise last lambda-return for not terminated episodes
@@ -337,9 +454,45 @@ class icesLearner:
         # Returns lambda-return from t=0 to t=T-1, i.e., in B*T-1*A
         return ret[:, 0:-1]
 
-    def build_q_lambda_targets(self, rewards, terminated, mask, exp_qvals, qvals, gamma, td_lambda):
-        """Compute backward Q-lambda returns with the expected-versus-selected action-value
+    def build_q_lambda_targets(
+        self,
+        rewards: Tensor,
+        terminated: Tensor,
+        mask: Tensor,
+        exp_qvals: Tensor,
+        qvals: Tensor,
+        gamma: float,
+        td_lambda: float,
+    ) -> Tensor:
+        r"""Compute backward Q-lambda returns with the expected-versus-selected action-value
         correction.
+
+        .. math::
+
+            \tilde r_t=r_t+\bar Q_t-Q_t,\quad G_t=\lambda\gamma G_{t+1}+m_t[\tilde r_t+(1-\lambda)\gamma(1-d_t)\bar Q_{t+1}]
+
+        exp_qvals supplies the expected values denoted by bar Q, and qvals supplies the
+        recorded-action values. The recursion preserves the implementation masking and terminal
+        bootstrap convention.
+
+        Args:
+            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
+                axes support broadcasting across agents.
+            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
+                bootstrap values when the runner distinguishes them from terminals.
+            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
+                padded transitions or reset the corresponding hidden state.
+            exp_qvals (Tensor): Action-value estimates or temporal-difference errors aligned
+                with episode, timestep, and agent dimensions.
+            qvals (Tensor): Action-value estimates or temporal-difference errors aligned with
+                episode, timestep, and agent dimensions.
+            gamma (float): Discount factor multiplying rewards or bootstrap values one
+                transition into the future.
+            td_lambda (float): Trace-decay factor controlling how much multi-step
+                temporal-difference information is retained.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         # Assumes  <target_qs > in B*T*A and <reward >, <terminated >, <mask > in (at least) B*T-1*1
         # Initialise  last  lambda -return  for  not  terminated  episodes
@@ -354,6 +507,15 @@ class icesLearner:
         # Returns lambda-return from t=0 to t=T-1, i.e. in B*T-1*A
         return ret[:, 0:-1]
 
-    def get_parameters_num(self, param_list):
-        """Format the total parameter count using the implementation's approximate K-unit divisor."""
+    def get_parameters_num(self, param_list: Iterable[Tensor]) -> str:
+        """Format the total parameter count using the implementation's approximate K-unit divisor.
+
+        Args:
+            param_list (Iterable[Tensor]): Model parameters whose gradients or target values are
+                inspected or updated.
+
+        Returns:
+            str: Format the total parameter count using the implementation's approximate K-unit
+                divisor.
+        """
         return str(sum(p.numel() for p in param_list) / 999) + "K"

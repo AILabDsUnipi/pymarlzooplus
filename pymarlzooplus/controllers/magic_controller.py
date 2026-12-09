@@ -1,8 +1,16 @@
-"""MAGIC controller carrying LSTM state and communication features for the critic."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
 
 import torch as th
 
-from .basic_controller import basicController
+from pymarlzooplus.controllers.basic_controller import basicController
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 class magicController(basicController):
@@ -11,24 +19,69 @@ class magicController(basicController):
     The runner calls select_actions during collection; learners call forward or evaluate_actions
     on stored batches. Controller state belongs to the current rollout or recurrent unroll and
     must be initialized at its start.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+            number of cooperating agents.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, scheme, groups, args):
+    def __init__(
+        self, scheme: Dict[str, Dict[str, Any]], groups: Dict[str, int], args: SimpleNamespace
+    ) -> None:
         """Build the controller from the batch scheme, agent groups, and merged configuration.
 
         The scheme describes stored tensor shapes; args selects the agent implementation and its
         action-selection behavior.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(scheme, groups, args)
 
         assert self.agent_output_type == "pi_logits"
         assert args.action_selector in ["soft_policies", "multinomial"]
 
-    def forward(self, ep_batch, t, test_mode=False, return_critic_inputs=False):
+    def forward(
+        self,
+        ep_batch: EpisodeBatch,
+        t: int,
+        test_mode: bool = False,
+        return_critic_inputs: bool = False,
+    ) -> Union[Tensor, Tuple[Tensor, Tuple[Tensor, Tensor]]]:
         """Evaluate the communication policy and update its LSTM hidden and cell states.
 
         Return [batch, agents, actions] outputs; when return_critic_inputs is true, also return
         communication features consumed by the MAGIC critic.
+
+        Args:
+            ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
+                including the final observation used for bootstrapping.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``. Accepted for interface
+                compatibility; this implementation does not read it directly.
+            return_critic_inputs (bool): Whether to include the centralized critic feature
+                tensor in the return value. Defaults to ``False``.
+
+        Returns:
+            Union[Tensor, Tuple[Tensor, Tuple[Tensor, Tensor]]]: Agent action outputs,
+                optionally followed by the pair of recurrent and communicated critic features
+                when return_critic_inputs is true.
         """
         agent_inputs = self._build_inputs(ep_batch, t)
         avail_actions = ep_batch["avail_actions"][:, t]
@@ -49,8 +102,16 @@ class magicController(basicController):
             return agent_outs, critic_inputs
         return agent_outs
 
-    def init_hidden(self, batch_size):
-        """Expand both LSTM hidden and cell states across the episode batch and agents."""
+    def init_hidden(self, batch_size: int) -> None:
+        """Expand both LSTM hidden and cell states across the episode batch and agents.
+
+        Args:
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+
+        Returns:
+            None: No value is returned.
+        """
         hidden_state, cell_state = self.agent.init_hidden()
         self.hidden_states = (
             hidden_state.unsqueeze(0).expand(batch_size, self.n_agents, -1),

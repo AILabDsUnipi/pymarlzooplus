@@ -1,22 +1,43 @@
-"""ICES value network preserving separate batch and agent axes around an optional recurrent core."""
+from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
+
+import numpy as np
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.nn.init as init
-import numpy as np
+
+if TYPE_CHECKING:
+    from torch import Tensor
 
 
 class icesCritic(nn.Module):
     """ICES value network preserving separate batch and agent axes around an optional recurrent
     core.
+
+    Args:
+        input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+            and appended scalar-feature widths for the image-capable path.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, input_shape, args):
+    def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         ICES value network preserving separate batch and agent axes around an optional recurrent
         core.
+
+        Args:
+            input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+                and appended scalar-feature widths for the image-capable path.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(icesCritic, self).__init__()
         self.args = args
@@ -30,14 +51,30 @@ class icesCritic(nn.Module):
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
         self.fc2 = nn.Linear(args.hidden_dim, 1)
 
-    def init_hidden(self):
-        """Return zero recurrent state on the same device and dtype as the network parameters."""
+    def init_hidden(self) -> Tensor:
+        """Return zero recurrent state on the same device and dtype as the network parameters.
+
+        Returns:
+            Tensor: Zero recurrent hidden state on the critic parameter device.
+        """
         # make hidden states on same device as model
         return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
 
-    def forward(self, inputs, hidden_state):
+    def forward(
+        self, inputs: Union[Tensor, Sequence[Any]], hidden_state: Tensor
+    ) -> Tuple[Tensor, Tensor]:
         """Return action values and next hidden states with explicit [batch, agents, features]
         axes.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
+                controller supplies batch/agent axes and the network uses hidden_dim features.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Action values and updated hidden states, each retaining batch
+                and agent axes.
         """
         b, a, e = inputs.size()
 

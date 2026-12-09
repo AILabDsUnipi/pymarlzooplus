@@ -1,14 +1,28 @@
-"""Aggregate benchmark scores into normalized LaTeX comparison tables."""
+from __future__ import annotations
+
+from typing import Sequence, Tuple
 
 import numpy as np
 
 
-def compute_stats(data, min_val, max_val):
+def compute_stats(data: Sequence[float], min_val: float, max_val: float) -> Tuple[float, float]:
     """Normalize valid mean scores to the supplied range and return their mean and scaled standard
     error.
 
     The reported spread is 1.15 times the standard error across normalized means; supplied
     per-result standard deviations are not used. Missing scores return a pair of NaNs.
+
+    Args:
+        data (Sequence[float]): Benchmark scores whose finite values are normalized before
+            aggregation.
+        min_val (float): Lower or upper reference score used to normalize benchmark
+            performance.
+        max_val (float): Lower or upper reference score used to normalize benchmark
+            performance.
+
+    Returns:
+        Tuple[float, float]: Normalized mean score and scaled standard deviation over the
+            valid supplied scores.
     """
     means = [m for m, s in data if m is not None]
     normalized_means = [
@@ -24,8 +38,18 @@ def compute_stats(data, min_val, max_val):
     return mean_avg, std
 
 
-def print_latex_table(all_algorithms, environments):
-    """Print a LaTeX benchmark table with normalized algorithm scores and aggregate statistics."""
+def print_latex_table(all_algorithms: Sequence[str], environments: Sequence[str]) -> None:
+    """Print a LaTeX benchmark table with normalized algorithm scores and aggregate statistics.
+
+    Args:
+        all_algorithms (Sequence[str]): Names selecting algorithms, environments, output
+            files, or labels in the supplied order.
+        environments (Sequence[str]): Names selecting algorithms, environments, output
+            files, or labels in the supplied order.
+
+    Returns:
+        None: No value is returned.
+    """
 
     for alg in all_algorithms:
         print(f"\\textbf{{{alg}}}", end="")

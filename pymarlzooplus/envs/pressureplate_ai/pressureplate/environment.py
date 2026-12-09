@@ -1,11 +1,18 @@
-"""Pressure Plate grid dynamics linking designated agents, plates, doors, and the final goal."""
+from __future__ import annotations
+
+from enum import IntEnum
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import gymnasium as gym
+import numpy as np
 from gymnasium import spaces
 from gymnasium.utils import seeding
-import numpy as np
-from enum import IntEnum
-from .assets import LINEAR
+
+from pymarlzooplus.envs.pressureplate_ai.pressureplate.assets import LINEAR
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+
 
 # Global elements
 _LAYER_AGENTS = 0
@@ -26,12 +33,26 @@ class Actions(IntEnum):
 
 
 class Entity:
-    """Grid entity with an identifier and Cartesian cell coordinates."""
+    """Grid entity with an identifier and Cartesian cell coordinates.
 
-    def __init__(self, _id, x, y):
+    Args:
+        _id (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, _id: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Grid entity with an identifier and Cartesian cell coordinates.
+
+        Args:
+            _id (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.id = _id
         self.x = x
@@ -39,72 +60,173 @@ class Entity:
 
 
 class Agent(Entity):
-    """Movable player assigned to a pressure plate or final goal."""
+    """Movable player assigned to a pressure plate or final goal.
 
-    def __init__(self, _id, x, y):
+    Args:
+        _id (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, _id: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Movable player assigned to a pressure plate or final goal.
+
+        Args:
+            _id (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(_id, x, y)
 
 
 class Plate(Entity):
-    """Pressure plate activated only by its designated agent."""
+    """Pressure plate activated only by its designated agent.
 
-    def __init__(self, _id, x, y):
+    Args:
+        _id (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, _id: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Pressure plate activated only by its designated agent.
+
+        Args:
+            _id (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(_id, x, y)
         self.pressed = False
 
 
 class Door(Entity):
-    """Passage whose open state follows its corresponding pressure plate."""
+    """Passage whose open state follows its corresponding pressure plate.
 
-    def __init__(self, _id, x, y):
+    Args:
+        _id (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, _id: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Passage whose open state follows its corresponding pressure plate.
+
+        Args:
+            _id (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(_id, x, y)
         self.open = False
 
 
 class Wall(Entity):
-    """Static impassable grid cell."""
+    """Static impassable grid cell.
 
-    def __init__(self, _id, x, y):
+    Args:
+        _id (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, _id: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Static impassable grid cell.
+
+        Args:
+            _id (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(_id, x, y)
 
 
 class Goal(Entity):
-    """Goal location retaining whether the task has been completed."""
+    """Goal location retaining whether the task has been completed.
 
-    def __init__(self, _id, x, y):
+    Args:
+        _id (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, _id: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Goal location retaining whether the task has been completed.
+
+        Args:
+            _id (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(_id, x, y)
         self.achieved = False
 
 
 class PressurePlate(gym.Env):
-    """Cooperative navigation task where agents hold doors open using their assigned plates."""
+    """Cooperative navigation task where agents hold doors open using their assigned plates.
+
+    Args:
+        height (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+        width (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+        n_agents (int): Number of agents represented by the joint input or environment.
+        sensor_range (int): Observation radius around an agent, measured in grid cells.
+        layout (Sequence[Sequence[str]]): Row-major terrain cells or layout symbols defining
+            walkable and occupied locations.
+    """
 
     metadata = {"render.modes": ["human"]}
 
-    def __init__(self, height, width, n_agents, sensor_range, layout):
+    def __init__(
+        self,
+        height: float,
+        width: float,
+        n_agents: int,
+        sensor_range: int,
+        layout: Sequence[Sequence[str]],
+    ) -> None:
         """Initialize the configured object state and dimensions.
 
         Cooperative navigation task where agents hold doors open using their assigned plates.
+
+        Args:
+            height (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            width (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            n_agents (int): Number of agents represented by the joint input or environment.
+            sensor_range (int): Observation radius around an agent, measured in grid cells.
+            layout (Sequence[Sequence[str]]): Row-major terrain cells or layout symbols defining
+                walkable and occupied locations.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.grid_size = (height, width)
         self.n_agents = n_agents
@@ -157,19 +279,39 @@ class PressurePlate(gym.Env):
         self._seed = 1  # Default seed
         self.np_random, self._seed = seeding.np_random(self._seed)
 
-    def seed(self, seed=None):
-        """Initialize the environment's random generator from the optional seed."""
+    def seed(self, seed: Optional[int] = None) -> Optional[int]:
+        """Initialize the environment's random generator from the optional seed.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+
+        Returns:
+            Optional[int]: Stored seed used for environment initialization; None permits random
+                seed selection.
+        """
         if seed is not None:
             self.np_random, self._seed = seeding.np_random(seed)
 
         return self._seed
 
-    def step(self, actions):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Tuple[Any, ...], List[Any], List[bool], List[bool], Dict[str, Any]]:
         """Apply agent moves in randomized order, update designated plates and doors, and return
         local observations and rewards.
 
         Reaching the goal with any agent marks the shared goal as achieved; all agents receive
         that completion flag.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Tuple[Any, ...], List[Any], List[bool], List[bool], Dict[str, Any]]: Tuple
+                containing ``self._get_obs()``, ``self._get_rewards()``, ``[self.goal.achieved]
+                * self.n_agents``, ``[False] * self.n_agents``, ``{}`` in that order.
         """
         self.np_random.shuffle(self.agent_order)
 
@@ -234,8 +376,17 @@ class PressurePlate(gym.Env):
             {},
         )
 
-    def _detect_collision(self, proposed_position):
-        """Need to check for collision with (1) grid edge, (2) walls, (3) closed doors (4) other agents"""
+    def _detect_collision(self, proposed_position: Tuple[int, int]) -> bool:
+        """Need to check for collision with (1) grid edge, (2) walls, (3) closed doors (4) other agents
+
+        Args:
+            proposed_position (Tuple[int, int]): Grid coordinate in the ordering used by this
+                environment; movement and collision checks use the same ordering.
+
+        Returns:
+            bool: Need to check for collision with (1) grid edge, (2) walls, (3) closed doors
+                (4) other agents
+        """
         # Grid edge
         if np.any(
             [
@@ -266,9 +417,22 @@ class PressurePlate(gym.Env):
 
         return False
 
-    def reset(self, seed=None, options=None):
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Tuple[Any, ...], Dict[str, Any]]:
         """Recreate agents, walls, doors, plates, and goal from the configured layout and return
         initial observations.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Tuple[Any, ...], Dict[str, Any]]: Tuple containing ``self._get_obs()``, ``{}``
+                in that order.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -324,8 +488,13 @@ class PressurePlate(gym.Env):
         # Dictionary returned just for compatibility with gymnasium
         return self._get_obs(), {}
 
-    def _get_obs(self):
-        """Return per-agent local grid observations and associated positional features."""
+    def _get_obs(self) -> Tuple[Any, ...]:
+        """Return per-agent local grid observations and associated positional features.
+
+        Returns:
+            Tuple[Any, ...]: per-agent local grid observations and associated positional
+                features.
+        """
         obs = []
 
         for agent in self.agents:
@@ -412,8 +581,13 @@ class PressurePlate(gym.Env):
 
         return tuple(obs)
 
-    def _get_flat_grid(self):
-        """Encode current entities and door/plate state into the global grid representation."""
+    def _get_flat_grid(self) -> ndarray:
+        """Encode current entities and door/plate state into the global grid representation.
+
+        Returns:
+            ndarray: Encode current entities and door/plate state into the global grid
+                representation.
+        """
         grid = np.zeros(self.grid_size)
 
         # Plate
@@ -440,9 +614,13 @@ class PressurePlate(gym.Env):
 
         return grid
 
-    def _get_rewards(self):
+    def _get_rewards(self) -> List[Any]:
         """Shape each agent's reward using its current room and distance to its assigned plate or
         final goal.
+
+        Returns:
+            List[Any]: Rewards aligned with the sampled transitions; singleton trailing axes
+                support broadcasting across agents.
         """
         rewards = []
 
@@ -468,8 +646,16 @@ class PressurePlate(gym.Env):
             rewards.append(reward)
         return rewards
 
-    def _get_curr_room_reward(self, agent_y):
-        """Map a vertical agent coordinate to its room index using the layout boundaries."""
+    def _get_curr_room_reward(self, agent_y: int) -> int:
+        """Map a vertical agent coordinate to its room index using the layout boundaries.
+
+        Args:
+            agent_y (int): Grid-axis coordinate used to place an entity or split candidate
+                positions.
+
+        Returns:
+            int: Map a vertical agent coordinate to its room index using the layout boundaries.
+        """
         curr_room = None
         for i, room_level in enumerate(self.room_boundaries):
             if agent_y > room_level:
@@ -478,20 +664,37 @@ class PressurePlate(gym.Env):
 
         return curr_room
 
-    def _init_render(self):
-        """Create the rendering viewer using the environment's grid dimensions."""
-        from .rendering import Viewer
+    def _init_render(self) -> None:
+        """Create the rendering viewer using the environment's grid dimensions.
+
+        Returns:
+            None: No value is returned.
+        """
+        from pymarlzooplus.envs.pressureplate_ai.pressureplate.rendering import Viewer
 
         self.viewer = Viewer(self.grid_size)
         self._rendering_initialized = True
 
-    def render(self, mode="human"):
-        """Lazily create the viewer and render the current world, optionally returning RGB pixels."""
+    def render(self, mode: str = "human") -> Union[ndarray, bool]:
+        """Lazily create the viewer and render the current world, optionally returning RGB pixels.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``.
+
+        Returns:
+            Union[ndarray, bool]: RGB image array in rgb_array mode; otherwise the viewer
+                open-state flag after drawing the frame.
+        """
         if not self._rendering_initialized:
             self._init_render()
         return self.viewer.render(self, mode == "rgb_array")
 
-    def close(self):
-        """Close an existing rendering window and release viewer state."""
+    def close(self) -> None:
+        """Close an existing rendering window and release viewer state.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         if self.viewer:
             self.viewer.close()

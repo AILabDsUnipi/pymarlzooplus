@@ -1,18 +1,38 @@
-"""QTRAN joint-action value and state-value networks using agent recurrent features."""
+from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Optional, Tuple
+
+import numpy as np
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 class qtranMixer(nn.Module):
-    """QTRAN joint-action value and state-value networks using agent recurrent features."""
+    """QTRAN joint-action value and state-value networks using agent recurrent features.
 
-    def __init__(self, args):
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         QTRAN joint-action value and state-value networks using agent recurrent features.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(qtranMixer, self).__init__()
 
@@ -83,11 +103,25 @@ class qtranMixer(nn.Module):
         else:
             assert False
 
-    def forward(self, batch, hidden_states, actions=None):
+    def forward(
+        self, batch: EpisodeBatch, hidden_states: Tensor, actions: Optional[Tensor] = None
+    ) -> Tuple[Tensor, Tensor]:
         """Return joint action values and state baselines for QTRAN constraints.
 
         Use supplied actions when evaluating a counterfactual joint action; otherwise read
         actions from the batch. Agent hidden states encode observation histories.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            hidden_states (Tensor): Recurrent state at the beginning of the step or chunk. The
+                controller supplies batch/agent axes and the network uses hidden_dim features.
+            actions (Optional[Tensor]): Joint or per-agent actions aligned with the sampled
+                episode and time axes. Defaults to ``None``.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Centralized joint-action value and state-only baseline, each
+                flattened over batch and time with a singleton output axis.
         """
         bs = batch.batch_size
         ts = batch.max_seq_length

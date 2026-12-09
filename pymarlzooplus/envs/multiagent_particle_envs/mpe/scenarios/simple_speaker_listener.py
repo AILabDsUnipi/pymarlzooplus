@@ -1,20 +1,25 @@
-"""A speaker communicates a landmark goal to a mobile listener.
+from __future__ import annotations
 
-Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
-particle-world environment.
-"""
+from typing import TYPE_CHECKING
 
 import numpy as np
-from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
+
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 class Scenario(BaseScenario):
     """A speaker communicates a landmark goal to a mobile listener."""
 
-    def make_world(self):
+    def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
         settings, then reset it.
+
+        Returns:
+            World: Initialized world with scenario-specific agents and landmarks.
         """
         world = World()
         # set any world properties first
@@ -42,9 +47,16 @@ class Scenario(BaseScenario):
         self.reset_world(world)
         return world
 
-    def reset_world(self, world):
+    def reset_world(self, world: World) -> None:
         """Initialize episode positions, velocities, communications, colors, and role-specific
         goals for this scenario.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            None: Resets positions, velocities, goals, and communications in the existing world.
         """
         # assign goals to agents
         for agent in world.agents:
@@ -72,23 +84,54 @@ class Scenario(BaseScenario):
             landmark.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             landmark.state.p_vel = np.zeros(world.dim_p)
 
-    def benchmark_data(self, agent, world):
-        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
+    def benchmark_data(self, agent: Agent, world: World) -> float:
+        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            float: task-specific reward, distance, or collision diagnostics for evaluation.
+        """
         # returns data for benchmarking purposes
         return self.reward(agent, world)
 
     @staticmethod
-    def reward(agent, world):
-        """Return negative squared listener-to-goal distance."""
+    def reward(agent: Agent, world: World) -> float:
+        """Return negative squared listener-to-goal distance.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated. Accepted for interface compatibility; this
+                implementation does not read it directly.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            float: Scenario reward computed from the current particle positions, goals,
+                communication, and collision rules.
+        """
         # squared distance from listener to landmark
         a = world.agents[0]
         dist2 = np.sum(np.square(a.goal_a.state.p_pos - a.goal_b.state.p_pos))
         return -dist2
 
     @staticmethod
-    def observation(agent, world):
+    def observation(agent: Agent, world: World) -> ndarray:
         """Give the speaker its goal color; give the listener velocity, relative landmarks, and
         received messages.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            ndarray: Flattened per-agent observation features in the scenario-defined ordering.
         """
         # goal color
         goal_color = np.zeros(world.dim_color)

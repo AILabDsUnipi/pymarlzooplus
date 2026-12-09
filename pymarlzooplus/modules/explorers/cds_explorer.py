@@ -1,27 +1,49 @@
 # Code adapted from: https://github.com/lich14/CDS
-"""CDS observation predictors used by the learner to compute diversity rewards.
 
-Observation predictor conditioned on agent history without explicit identity.
-
-Observation predictor additionally conditioned on an explicit agent identity.
-"""
+from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
 import torch as th
 import torch.optim as optim
 from torch import nn as nn
 from torch.nn import functional as F
+
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+    from torch.nn import Module
 
 
 class cdsExplorer:
-    """CDS observation predictors used by the learner to compute diversity rewards."""
+    """CDS observation predictors used by the learner to compute diversity rewards.
 
-    def __init__(self, args, scheme):
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+    """
+
+    def __init__(self, args: SimpleNamespace, scheme: Dict[str, Dict[str, Any]]) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         CDS observation predictors used by the learner to compute diversity rewards.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self._device = "cuda" if args.use_cuda and th.cuda.is_available() else "cpu"
@@ -43,8 +65,12 @@ class cdsExplorer:
         )
         self.target_predict_with_id = copy.deepcopy(self.eval_predict_with_id)
 
-    def cuda(self):
-        """Move the explorer's networks to CUDA."""
+    def cuda(self) -> None:
+        """Move the explorer's networks to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         if self.args.use_cuda:
             self.eval_predict_with_id.to(self._device)
             self.target_predict_with_id.to(self._device)
@@ -52,13 +78,29 @@ class cdsExplorer:
             self.eval_predict_without_id.to(self._device)
             self.target_predict_without_id.to(self._device)
 
-    def save_models(self, path):
-        """Persist the explorer's model state and any associated checkpoint data."""
+    def save_models(self, path: str) -> None:
+        """Persist the explorer's model state and any associated checkpoint data.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         th.save(self.eval_predict_with_id.state_dict(), "{}/pid.th".format(path))
         th.save(self.eval_predict_without_id.state_dict(), "{}/poid.th".format(path))
 
-    def load_models(self, path):
-        """Restore the explorer's saved model state and associated checkpoint data."""
+    def load_models(self, path: str) -> None:
+        """Restore the explorer's saved model state and associated checkpoint data.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.eval_predict_with_id.load_state_dict(
             th.load("{}/pid.th".format(path), map_location=lambda storage, loc: storage)
         )
@@ -72,8 +114,12 @@ class cdsExplorer:
             th.load("{}/poid.th".format(path), map_location=lambda storage, loc: storage)
         )
 
-    def update_targets(self):
-        """Copy the live prediction networks into their target counterparts."""
+    def update_targets(self) -> None:
+        """Copy the live prediction networks into their target counterparts.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_predict_with_id.load_state_dict(self.eval_predict_with_id.state_dict())
         self.target_predict_without_id.load_state_dict(self.eval_predict_without_id.state_dict())
 
@@ -83,20 +129,48 @@ LOG_SIG_MIN = -20
 epsilon = 1e-6
 
 
-def weights_init_(m):
-    """Initialize Policy weights"""
+def weights_init_(m: Module) -> None:
+    """Initialize Policy weights
+
+    Args:
+        m (Module): Neural-network module participating in the operation; target modules
+            provide detached learning targets where used.
+
+    Returns:
+        None: No value is returned.
+    """
     if isinstance(m, nn.Linear):
         th.nn.init.xavier_uniform_(m.weight, gain=1)
         th.nn.init.constant_(m.bias, 0)
 
 
 class cdsObservationPredictor(nn.Module):
-    """Observation predictor conditioned on agent history without explicit identity."""
+    """Observation predictor conditioned on agent history without explicit identity.
 
-    def __init__(self, num_inputs, hidden_dim, num_outputs, lr=1e-3):
+    Args:
+        num_inputs (int): Width of the input feature dimension.
+        hidden_dim (int): Width of the hidden or embedding feature dimension.
+        num_outputs (int): Width of the output feature dimension.
+        lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
+            to ``0.001``.
+    """
+
+    def __init__(
+        self, num_inputs: int, hidden_dim: int, num_outputs: int, lr: float = 1e-3
+    ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Observation predictor conditioned on agent history without explicit identity.
+
+        Args:
+            num_inputs (int): Width of the input feature dimension.
+            hidden_dim (int): Width of the hidden or embedding feature dimension.
+            num_outputs (int): Width of the output feature dimension.
+            lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
+                to ``0.001``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(cdsObservationPredictor, self).__init__()
 
@@ -109,26 +183,74 @@ class cdsObservationPredictor(nn.Module):
 
         self.optimizer = optim.Adam(self.parameters(), lr=self.lr)
 
-    def forward(self, inputs):
-        """Predict observation features from the supplied conditioning variables."""
+    def forward(self, inputs: Union[Tensor, Sequence[Any]]) -> Tensor:
+        """Predict observation features from the supplied conditioning variables.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
+        """
         h = F.relu(self.linear1(inputs))
 
         h = F.relu(self.linear2(h))
         x = self.last_fc(h)
         return x
 
-    def get_log_pi(self, own_variable, other_variable):
-        """Return negative summed squared prediction error as an unnormalized log-likelihood score."""
+    def get_log_pi(self, own_variable: Tensor, other_variable: Tensor) -> Tensor:
+        r"""Return negative summed squared prediction error as an unnormalized log-likelihood score.
+
+        .. math::
+
+            \log\tilde p(y\mid x)=-\sum_j(f_j(x)-y_j)^2
+
+        This is a negative squared-error score, without a Gaussian normalization constant. The
+        agent-conditioned predictor appends the identity features before computing the
+        prediction.
+
+        Args:
+            own_variable (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+            other_variable (Tensor): State, action, latent, or conditioning tensor consumed by
+                the prediction model; leading dimensions identify samples.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
+        """
         predict_variable = self.forward(own_variable)
         log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
         log_prob = th.sum(log_prob, -1, keepdim=True)
         return log_prob
 
-    def update(self, own_variable, other_variable, mask, per_weights=None):
+    def update(
+        self,
+        own_variable: Tensor,
+        other_variable: Tensor,
+        mask: Tensor,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> None:
         """Fit next-observation predictions with a masked squared-error objective.
 
         Optional episode importance weights scale the loss; the valid mask determines its
         normalization.
+
+        Args:
+            own_variable (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+            other_variable (Tensor): State, action, latent, or conditioning tensor consumed by
+                the prediction model; leading dimensions identify samples.
+            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
+                padded transitions or reset the corresponding hidden state.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            None: No value is returned.
         """
         predict_variable = self.forward(own_variable)
         loss = F.mse_loss(predict_variable, other_variable, reduction="none")
@@ -142,12 +264,34 @@ class cdsObservationPredictor(nn.Module):
 
 
 class cdsAgentIdObservationPredictor(nn.Module):
-    """Observation predictor additionally conditioned on an explicit agent identity."""
+    """Observation predictor additionally conditioned on an explicit agent identity.
 
-    def __init__(self, num_inputs, hidden_dim, num_outputs, n_agents, lr=1e-3):
+    Args:
+        num_inputs (int): Width of the input feature dimension.
+        hidden_dim (int): Width of the hidden or embedding feature dimension.
+        num_outputs (int): Width of the output feature dimension.
+        n_agents (int): Number of agents represented by the joint input or environment.
+        lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
+            to ``0.001``.
+    """
+
+    def __init__(
+        self, num_inputs: int, hidden_dim: int, num_outputs: int, n_agents: int, lr: float = 1e-3
+    ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Observation predictor additionally conditioned on an explicit agent identity.
+
+        Args:
+            num_inputs (int): Width of the input feature dimension.
+            hidden_dim (int): Width of the hidden or embedding feature dimension.
+            num_outputs (int): Width of the output feature dimension.
+            n_agents (int): Number of agents represented by the joint input or environment.
+            lr (float): Optimizer learning rate for the corresponding model parameters. Defaults
+                to ``0.001``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(cdsAgentIdObservationPredictor, self).__init__()
 
@@ -159,9 +303,19 @@ class cdsAgentIdObservationPredictor(nn.Module):
         self.lr = lr
         self.optimizer = optim.Adam(self.parameters(), lr=self.lr)
 
-    def forward(self, input, add_id):
+    def forward(self, input: Tensor, add_id: Tensor) -> Tensor:
         """Predict observation features from the supplied conditioning variables and appended agent
         identity.
+
+        Args:
+            input (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+            add_id (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
         """
         h = F.relu(self.linear1(input))
 
@@ -170,18 +324,62 @@ class cdsAgentIdObservationPredictor(nn.Module):
         x = self.last_fc(h)
         return x
 
-    def get_log_pi(self, own_variable, other_variable, add_id):
-        """Return negative summed squared prediction error as an unnormalized log-likelihood score."""
+    def get_log_pi(self, own_variable: Tensor, other_variable: Tensor, add_id: Tensor) -> Tensor:
+        r"""Return negative summed squared prediction error as an unnormalized log-likelihood score.
+
+        .. math::
+
+            \log\tilde p(y\mid x)=-\sum_j(f_j(x)-y_j)^2
+
+        This is a negative squared-error score, without a Gaussian normalization constant. The
+        agent-conditioned predictor appends the identity features before computing the
+        prediction.
+
+        Args:
+            own_variable (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+            other_variable (Tensor): State, action, latent, or conditioning tensor consumed by
+                the prediction model; leading dimensions identify samples.
+            add_id (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
+        """
         predict_variable = self.forward(own_variable, add_id)
         log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
         log_prob = th.sum(log_prob, -1, keepdim=True)
         return log_prob
 
-    def update(self, own_variable, other_variable, add_id, mask, per_weights=None):
+    def update(
+        self,
+        own_variable: Tensor,
+        other_variable: Tensor,
+        add_id: Tensor,
+        mask: Tensor,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> None:
         """Fit next-observation predictions with a masked squared-error objective.
 
         Optional episode importance weights scale the loss; the valid mask determines its
         normalization.
+
+        Args:
+            own_variable (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+            other_variable (Tensor): State, action, latent, or conditioning tensor consumed by
+                the prediction model; leading dimensions identify samples.
+            add_id (Tensor): State, action, latent, or conditioning tensor consumed by the
+                prediction model; leading dimensions identify samples.
+            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
+                padded transitions or reset the corresponding hidden state.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            None: No value is returned.
         """
         predict_variable = self.forward(own_variable, add_id)
         loss = F.mse_loss(predict_variable, other_variable, reduction="none")

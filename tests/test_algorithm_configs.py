@@ -1,7 +1,8 @@
-"""Exercise shipped configs without test-only fallbacks for learner settings."""
+from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import pyro
@@ -9,12 +10,22 @@ import torch
 import yaml
 
 from tests.test_ices_explorer import EXPLORERS
-from tests.test_prioritized_replay import ROOT, buffers, make_data, make_learner
-from tests.test_prioritized_replay import Logger
+from tests.test_prioritized_replay import ROOT, Logger, buffers, make_data, make_learner
 
 
-def configured_args(name, **overrides):
-    """Merge the shipped defaults and selected algorithm YAML with focused test overrides."""
+def configured_args(name: str, **overrides: Any) -> SimpleNamespace:
+    """Merge the shipped defaults and selected algorithm YAML with focused test overrides.
+
+    Args:
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        overrides (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder.
+
+    Returns:
+        SimpleNamespace: Merge the shipped defaults and selected algorithm YAML with focused
+            test overrides.
+    """
     values = yaml.safe_load(
         (ROOT / "pymarlzooplus/config/default.yaml").read_text(encoding="utf-8")
     )
@@ -50,16 +61,28 @@ class TestAlgorithmConfigs(unittest.TestCase):
     """
 
     @classmethod
-    def setUpClass(cls):
-        """Limit PyTorch to one CPU thread for these component tests."""
+    def setUpClass(cls) -> None:
+        """Limit PyTorch to one CPU thread for these component tests.
+
+        Returns:
+            None: No value is returned.
+        """
         torch.set_num_threads(1)
 
-    def tearDown(self):
-        """Release per-test resources and reset mutable runtime state before the next test."""
+    def tearDown(self) -> None:
+        """Release per-test resources and reset mutable runtime state before the next test.
+
+        Returns:
+            None: No value is returned.
+        """
         pyro.clear_param_store()
 
-    def test_every_shipped_config_constructs_its_components(self):
-        """Verify every shipped config constructs its components."""
+    def test_every_shipped_config_constructs_its_components(self) -> None:
+        """Verify every shipped config constructs its components.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         paths = sorted((ROOT / "pymarlzooplus/config/algs").glob("*.yaml"))
         self.assertTrue(paths)
         for path in paths:
@@ -84,8 +107,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     self.assertIsInstance(learner.optimizer, torch.optim.Adam)
                     self.assertEqual(learner.optimizer.defaults["eps"], 0.00001)
 
-    def test_canonical_transformer_options_reach_real_updates(self):
-        """Verify canonical transformer options reach real updates."""
+    def test_canonical_transformer_options_reach_real_updates(self) -> None:
+        """Verify canonical transformer options reach real updates.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ["mat_dec", "commformer"]:
             with self.subTest(algorithm=name):
                 torch.manual_seed(12)
@@ -123,8 +150,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 )
                 self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
 
-    def test_maven_bandit_updates_with_descriptive_config(self):
-        """Verify maven bandit updates with descriptive config."""
+    def test_maven_bandit_updates_with_descriptive_config(self) -> None:
+        """Verify maven bandit updates with descriptive config.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         torch.manual_seed(12)
         args = configured_args("maven")
         scheme, groups, _, _ = make_data(args)
@@ -140,8 +171,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
         )
         self.assertTrue(all(torch.isfinite(p).all() for p in explorer.policy.parameters()))
 
-    def test_eoi_explorer_updates_and_overrides_actions(self):
-        """Verify eoi explorer updates and overrides actions."""
+    def test_eoi_explorer_updates_and_overrides_actions(self) -> None:
+        """Verify eoi explorer updates and overrides actions.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         torch.manual_seed(12)
         args = configured_args(
             "eoi", eoi_batch_size=4, eoi_exploration_episode_prob=1.0, eoi_action_override_prob=1.0
@@ -171,8 +206,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertEqual(explorer.ivf_flag, [True] * args.batch_size)
         self.assertTrue(((actions >= 0) & (actions < args.n_actions)).all())
 
-    def test_magic_uses_canonical_optimizer_and_value_loss_options(self):
-        """Verify magic uses canonical optimizer and value loss options."""
+    def test_magic_uses_canonical_optimizer_and_value_loss_options(self) -> None:
+        """Verify magic uses canonical optimizer and value loss options.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         torch.manual_seed(12)
         args = configured_args(
             "magic", optim_alpha=0.88, optim_eps=0.00003, value_loss_coef=0.37, grad_norm_clip=0.7

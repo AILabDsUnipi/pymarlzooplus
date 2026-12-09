@@ -1,19 +1,22 @@
-"""2D rendering of the pressure plate domain
-
-Rendering primitives for the bundled Pressure Plate environment.
-
-Simulation code owns world state; the viewer only converts that state to display geometry and
-optional RGB frames.
-"""
+from __future__ import annotations
 
 import math
 import os
 import sys
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
-import math
 import six
 from gymnasium import error
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from pyglet.canvas import Display
+
+    from pymarlzooplus.envs.pressureplate_ai.pressureplate.environment import (
+        PressurePlate,
+    )
+
 
 if "Apple" in sys.version:
     if "DYLD_FALLBACK_LIBRARY_PATH" in os.environ:
@@ -54,10 +57,17 @@ _GREEN = (0, 255, 0)
 _RED = (255, 0, 0)
 
 
-def get_display(spec):
+def get_display(spec: Union[str, Display]) -> Optional[Display]:
     """Convert a display specification (such as :0) into an actual Display
     object.
     Pyglet only supports multiple Displays on Linux.
+
+    Args:
+        spec (Union[str, Display]): X11 display address or existing Pyglet display; None
+            uses the platform default display.
+
+    Returns:
+        Optional[Display]: Resolved Pyglet display, or None to request the default display.
     """
     if spec is None:
         return None
@@ -70,10 +80,21 @@ def get_display(spec):
 
 
 class Viewer:
-    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames.
 
-    def __init__(self, world_size):
-        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
+    Args:
+        world_size (int): Side length of the discrete world grid.
+    """
+
+    def __init__(self, world_size: int) -> None:
+        """Create the rendering window, pixel/world dimensions, and persistent draw state.
+
+        Args:
+            world_size (int): Side length of the discrete world grid.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         display = get_display(None)
 
         # Let's have the display auto-scale to a 500x500 window
@@ -114,19 +135,37 @@ class Viewer:
         self.goal = pyglet.resource.image("chest.png")
         self.goal_open = pyglet.resource.image("open-treasure-chest.png")
 
-    def close(self):
-        """Close the viewer window and release its rendering resources."""
+    def close(self) -> None:
+        """Close the viewer window and release its rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         self.window.close()
 
-    def window_closed_by_user(self):
-        """Handle the window-close event and update the viewer's open state."""
+    def window_closed_by_user(self) -> None:
+        """Handle the window-close event and update the viewer's open state.
+
+        Returns:
+            None: No value is returned.
+        """
         self.isopen = False
         exit()
 
-    def render(self, env, return_rgb_array=False):
+    def render(self, env: PressurePlate, return_rgb_array: bool = False) -> Union[ndarray, bool]:
         """Draw the current frame and process window events.
 
         When return_rgb_array is true, read RGB pixels before swapping buffers.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+            return_rgb_array (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Union[ndarray, bool]: RGB pixels when requested; otherwise None for the particle
+                renderer or the viewer open-state flag for the grid renderers.
         """
         glClearColor(0.65, 0.65, 0.65, 0.65)
         self.window.clear()
@@ -154,8 +193,12 @@ class Viewer:
         self.window.flip()
         return arr if return_rgb_array else self.isopen
 
-    def _draw_grid(self):
-        """Draw the environment's cell boundaries using the configured world-to-pixel scale."""
+    def _draw_grid(self) -> None:
+        """Draw the environment's cell boundaries using the configured world-to-pixel scale.
+
+        Returns:
+            None: No value is returned.
+        """
         batch = pyglet.graphics.Batch()
         for r in range(self.rows + 1):
             batch.add(
@@ -191,8 +234,16 @@ class Viewer:
             )
         batch.draw()
 
-    def _draw_players(self, env):
-        """Draw each player at its current grid position."""
+    def _draw_players(self, env: PressurePlate) -> None:
+        """Draw each player at its current grid position.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         players = []
         batch = pyglet.graphics.Batch()
 
@@ -210,8 +261,16 @@ class Viewer:
             p.update(scale=self.grid_size / p.width)
         batch.draw()
 
-    def _draw_walls(self, env):
-        """Draw impassable wall cells from the environment layout."""
+    def _draw_walls(self, env: PressurePlate) -> None:
+        """Draw impassable wall cells from the environment layout.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         walls = []
         batch = pyglet.graphics.Batch()
 
@@ -230,8 +289,16 @@ class Viewer:
             w.update(scale=self.grid_size / w.width)
         batch.draw()
 
-    def _draw_doors(self, env):
-        """Draw doors according to the current pressure-plate state."""
+    def _draw_doors(self, env: PressurePlate) -> None:
+        """Draw doors according to the current pressure-plate state.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         doors = []
         batch = pyglet.graphics.Batch()
 
@@ -253,8 +320,16 @@ class Viewer:
             d.update(scale=self.grid_size / d.width)
         batch.draw()
 
-    def _draw_plates(self, env):
-        """Draw the pressure-plate cells in the current layout."""
+    def _draw_plates(self, env: PressurePlate) -> None:
+        """Draw the pressure-plate cells in the current layout.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         plates = []
         batch = pyglet.graphics.Batch()
 
@@ -284,8 +359,16 @@ class Viewer:
             p.update(scale=self.grid_size / p.width)
         batch.draw()
 
-    def _draw_goal(self, env):
-        """Draw the task's goal cell."""
+    def _draw_goal(self, env: PressurePlate) -> None:
+        """Draw the task's goal cell.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         goals = []
         batch = pyglet.graphics.Batch()
 
@@ -314,8 +397,16 @@ class Viewer:
             g.update(scale=self.grid_size / g.width)
         batch.draw()
 
-    def _draw_badges(self, env):
-        """Draw identity badges for the agents in the current state."""
+    def _draw_badges(self, env: PressurePlate) -> None:
+        """Draw identity badges for the agents in the current state.
+
+        Args:
+            env (PressurePlate): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         # Agents
         for agent in env.agents:
             self._draw_badge(agent.y, agent.x, agent.id)
@@ -331,8 +422,19 @@ class Viewer:
                 for j in range(len(door.x)):
                     self._draw_badge(door.y[j], door.x[j], door.id)
 
-    def _draw_badge(self, row, col, id):
-        """Draw a text badge at the selected grid cell."""
+    def _draw_badge(self, row: int, col: int, id: int) -> None:
+        """Draw a text badge at the selected grid cell.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            id (int): Unique integer identifier assigned to the environment entity.
+
+        Returns:
+            None: No value is returned.
+        """
         resolution = 6
         radius = self.grid_size / 5
 

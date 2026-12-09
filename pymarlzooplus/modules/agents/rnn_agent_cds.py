@@ -1,7 +1,11 @@
 # code adapted from https://github.com/wendelinboehmer/dcg
 # and https://github.com/lich14/CDS/blob/main/CDS_GRF/modules/agents/rnn_agent.py
 
-"""CDS recurrent agent combining a shared action-value head with agent-specific local heads."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -9,15 +13,34 @@ import torch.nn.functional as F
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
 
 class cdsRnnAgent(nn.Module):
-    """CDS recurrent agent combining a shared action-value head with agent-specific local heads."""
+    """CDS recurrent agent combining a shared action-value head with agent-specific local heads.
 
-    def __init__(self, input_shape, args):
+    Args:
+        input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+            and appended scalar-feature widths for the image-capable path.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         CDS recurrent agent combining a shared action-value head with agent-specific local
         heads.
+
+        Args:
+            input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+                and appended scalar-feature widths for the image-capable path.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(cdsRnnAgent, self).__init__()
         self.args = args
@@ -52,17 +75,34 @@ class cdsRnnAgent(nn.Module):
             [nn.Linear(args.hidden_dim, args.n_actions) for _ in range(self.n_agents)]
         )
 
-    def init_hidden(self):
-        """Return zero recurrent state on the same device and dtype as the network parameters."""
+    def init_hidden(self) -> Tensor:
+        """Return zero recurrent state on the same device and dtype as the network parameters.
+
+        Returns:
+            Tensor: Zero initial recurrent state on the model device. Controllers expand its
+                leading axis to the rollout batch and agent count.
+        """
         # make hidden states on same device as model
         return self.fc1.weight.new(1, self.args.hidden_dim).zero_()
 
-    def forward(self, inputs, hidden_state):
+    def forward(
+        self, inputs: Union[Tensor, Sequence[Any]], hidden_state: Tensor
+    ) -> Tuple[Tensor, Tensor, Tensor]:
         """Evaluate shared and agent-specific value heads and return (combined Q, recurrent
         features, local Q).
 
         The rank of inputs selects one-step or batched sequence processing. Local heads preserve
         the agent index when adding diversity-specific values to the shared prediction.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
+                controller supplies batch/agent axes and the network uses hidden_dim features.
+
+        Returns:
+            Tuple[Tensor, Tensor, Tensor]: Combined action values, recurrent output states, and
+                agent-specific local action values, in that order.
         """
 
         if self.is_image is True:

@@ -1,21 +1,36 @@
-"""QPLEX dueling mixer combining transformed agent values and weighted advantages.
+from __future__ import annotations
 
-Multi-head state/action-conditioned weights for the QPLEX advantage term.
-"""
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Optional
 
+import numpy as np
 import torch as th
 import torch.nn as nn
-import numpy as np
 import torch.nn.functional as F
+
+if TYPE_CHECKING:
+    from torch import Tensor
 
 
 class qplexMixer(nn.Module):
-    """QPLEX dueling mixer combining transformed agent values and weighted advantages."""
+    """QPLEX dueling mixer combining transformed agent values and weighted advantages.
 
-    def __init__(self, args):
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         QPLEX dueling mixer combining transformed agent values and weighted advantages.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(qplexMixer, self).__init__()
 
@@ -47,17 +62,50 @@ class qplexMixer(nn.Module):
 
         self.si_weight = qplexAdvantageWeights(args)
 
-    def calc_v(self, agent_qs):
-        """Sum transformed per-agent values into the joint value component."""
+    def calc_v(self, agent_qs: Tensor) -> Tensor:
+        """Sum transformed per-agent values into the joint value component.
+
+        Args:
+            agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
+                agents), before joint-value mixing.
+
+        Returns:
+            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
+                vector for the internal branch helpers. Weight heads retain a final agent axis.
+        """
         agent_qs = agent_qs.view(-1, self.n_agents)
         v_tot = th.sum(agent_qs, dim=-1)
         return v_tot
 
-    def calc_adv(self, agent_qs, states, actions, max_q_i):
-        """Weight detached differences between selected and maximal agent values.
+    def calc_adv(
+        self, agent_qs: Tensor, states: Tensor, actions: Tensor, max_q_i: Tensor
+    ) -> Tensor:
+        r"""Weight detached differences between selected and maximal agent values.
 
         State/action-conditioned weights train the advantage mixing branch; the configured
         subtraction of one controls how it complements the value branch.
+
+        .. math::
+
+            A_{\mathrm{tot}}=\sum_a w_a(s,\mathbf{u})\,\operatorname{stopgrad}(Q_a-\max_{u_a}Q_a)
+
+        When subtract_one_from_advantage_weights is enabled, the coefficient is w_a - 1 instead.
+        The local advantage is detached here; the weighting network supplies the trainable
+        advantage transformation.
+
+        Args:
+            agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
+                agents), before joint-value mixing.
+            states (Tensor): Global state features with batch/time axes, used by centralized
+                critics or state-conditioned mixing networks.
+            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
+                time axes.
+            max_q_i (Tensor): Per-agent maximum action values, aligned with agent_qs, used to
+                form local advantages.
+
+        Returns:
+            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
+                vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
         states = states.reshape(-1, self.state_dim)
         actions = actions.reshape(-1, self.action_dim)
@@ -77,8 +125,32 @@ class qplexMixer(nn.Module):
             adv_tot = th.sum(adv_q * adv_w_final, dim=1)
         return adv_tot
 
-    def calc(self, agent_qs, states, actions=None, max_q_i=None, is_v=False):
-        """Select the value or advantage branch according to is_v."""
+    def calc(
+        self,
+        agent_qs: Tensor,
+        states: Tensor,
+        actions: Optional[Tensor] = None,
+        max_q_i: Optional[Tensor] = None,
+        is_v: bool = False,
+    ) -> Tensor:
+        """Select the value or advantage branch according to is_v.
+
+        Args:
+            agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
+                agents), before joint-value mixing.
+            states (Tensor): Global state features with batch/time axes, used by centralized
+                critics or state-conditioned mixing networks.
+            actions (Optional[Tensor]): Joint or per-agent actions aligned with the sampled
+                episode and time axes. Defaults to ``None``.
+            max_q_i (Optional[Tensor]): Per-agent maximum action values, aligned with agent_qs,
+                used to form local advantages. Defaults to ``None``.
+            is_v (bool): Whether to compute the value branch; false selects the advantage branch
+                of the QPLEX decomposition. Defaults to ``False``.
+
+        Returns:
+            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
+                vector for the internal branch helpers. Weight heads retain a final agent axis.
+        """
 
         if is_v:
             v_tot = self.calc_v(agent_qs)
@@ -87,10 +159,33 @@ class qplexMixer(nn.Module):
             adv_tot = self.calc_adv(agent_qs, states, actions, max_q_i)
             return adv_tot
 
-    def forward(self, agent_qs, states, actions=None, max_q_i=None, is_v=False):
+    def forward(
+        self,
+        agent_qs: Tensor,
+        states: Tensor,
+        actions: Optional[Tensor] = None,
+        max_q_i: Optional[Tensor] = None,
+        is_v: bool = False,
+    ) -> Tensor:
         """Transform agent values using global context, then evaluate the requested dueling branch.
 
         Return [batch, time, 1] values.
+
+        Args:
+            agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
+                agents), before joint-value mixing.
+            states (Tensor): Global state features with batch/time axes, used by centralized
+                critics or state-conditioned mixing networks.
+            actions (Optional[Tensor]): Joint or per-agent actions aligned with the sampled
+                episode and time axes. Defaults to ``None``.
+            max_q_i (Optional[Tensor]): Per-agent maximum action values, aligned with agent_qs,
+                used to form local advantages. Defaults to ``None``.
+            is_v (bool): Whether to compute the value branch; false selects the advantage branch
+                of the QPLEX decomposition. Defaults to ``False``.
+
+        Returns:
+            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
+                vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
         bs = agent_qs.size(0)
         states = states.reshape(-1, self.state_dim)
@@ -117,12 +212,24 @@ class qplexMixer(nn.Module):
 
 # Advantage-weight network shared by both QPLEX mixer variants.
 class qplexAdvantageWeights(nn.Module):
-    """Multi-head state/action-conditioned weights for the QPLEX advantage term."""
+    """Multi-head state/action-conditioned weights for the QPLEX advantage term.
 
-    def __init__(self, args):
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Multi-head state/action-conditioned weights for the QPLEX advantage term.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(qplexAdvantageWeights, self).__init__()
 
@@ -200,9 +307,19 @@ class qplexAdvantageWeights(nn.Module):
             else:
                 raise Exception("Error setting number of adv hypernet layers.")
 
-    def forward(self, states, actions):
+    def forward(self, states: Tensor, actions: Tensor) -> Tensor:
         """Return per-agent advantage weights from state keys, agent selectors, and joint-action
         gates.
+
+        Args:
+            states (Tensor): Global state features with batch/time axes, used by centralized
+                critics or state-conditioned mixing networks.
+            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
+                time axes.
+
+        Returns:
+            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
+                vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
         states = states.reshape(-1, self.state_dim)
         actions = actions.reshape(-1, self.action_dim)

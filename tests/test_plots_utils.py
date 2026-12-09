@@ -1,17 +1,16 @@
-"""Integration checks generating plots from representative saved experiment results."""
+from __future__ import annotations
 
 import os
-import sys
 import subprocess
-from pathlib import Path
+import sys
 import unittest
+from pathlib import Path
 
 from pymarlzooplus.utils.plot_utils import (
-    plot_single_experiment_results,
-    plot_multiple_experiment_results,
     plot_average_per_algo_for_all_tasks_of_a_benchmark,
+    plot_multiple_experiment_results,
+    plot_single_experiment_results,
 )
-
 
 # -----------------------------------------------------------------------------
 # CONFIG
@@ -58,8 +57,12 @@ class TestPlotUtilsIntegration(unittest.TestCase):
     """Exercise saved-result plotting across single runs, algorithm comparisons, and benchmarks."""
 
     @classmethod
-    def setUpClass(cls):
-        """Generate real experiment results for the plotting integration checks."""
+    def setUpClass(cls) -> None:
+        """Generate real experiment results for the plotting integration checks.
+
+        Returns:
+            None: No value is returned.
+        """
         if not SEARCH_CMD:
             raise RuntimeError(
                 "SEARCH_CMD is empty. Fill it with the correct command to run search.py."
@@ -87,8 +90,12 @@ class TestPlotUtilsIntegration(unittest.TestCase):
             )
             raise RuntimeError(msg)
 
-    def test_single_algo_plot(self):
-        """Verify single algo plot."""
+    def test_single_algo_plot(self) -> None:
+        """Verify single algo plot.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         self.assertTrue(
             os.path.isdir(SINGLE_PATH),
             f"Single-experiment path does not exist: {SINGLE_PATH}. "
@@ -112,8 +119,12 @@ class TestPlotUtilsIntegration(unittest.TestCase):
             f"No plot files were created in {plots_dir}",
         )
 
-    def test_multiple_algos_plot(self):
-        """Verify multiple algos plot."""
+    def test_multiple_algos_plot(self) -> None:
+        """Verify multiple algos plot.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for MULTI_ENV_NAME in MULTI_ENV_NAMES:
             multi_paths = [
                 os.path.expanduser(
@@ -166,8 +177,12 @@ class TestPlotUtilsIntegration(unittest.TestCase):
                 "plot_multiple_experiment_results should create it.",
             )
 
-    def test_benchmark_average_plot(self):
-        """Verify benchmark average plot."""
+    def test_benchmark_average_plot(self) -> None:
+        """Verify benchmark average plot.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         os.makedirs(BENCHMARK_SAVE_PATH, exist_ok=True)
 
         existing_pickles = [p for p in BENCHMARK_PICKLES if os.path.isfile(p)]

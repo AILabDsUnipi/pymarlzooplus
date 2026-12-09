@@ -1,13 +1,23 @@
-"""Command-line demonstration of CLIP image/text similarity predictions."""
+from __future__ import annotations
 
 import argparse
-from transformers import CLIPProcessor, CLIPModel
+from argparse import Namespace
+from types import SimpleNamespace
+
 import cv2
+from transformers import CLIPModel, CLIPProcessor
 
 
-def get_CLIP_preds(args):
+def get_CLIP_preds(args: SimpleNamespace) -> None:
     """Load the configured CLIP model, encode image/text inputs, and report their similarity
     predictions.
+
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+
+    Returns:
+        None: No value is returned.
     """
 
     # Define the model
@@ -35,8 +45,12 @@ def get_CLIP_preds(args):
     print(probs)
 
 
-def parse_args():
-    """Parse command-line paths, model choice, and device options for the CLIP example."""
+def parse_args() -> Namespace:
+    """Parse command-line paths, model choice, and device options for the CLIP example.
+
+    Returns:
+        Namespace: Parsed command-line options for the image/text encoder example.
+    """
     parser = argparse.ArgumentParser()
 
     parser.add_argument("--input_path", type=str, required=True)

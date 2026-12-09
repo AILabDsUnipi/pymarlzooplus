@@ -1,4 +1,4 @@
-"""CPU tests of real off-policy learners and the shared PER training path."""
+from __future__ import annotations
 
 import ast
 import copy
@@ -9,6 +9,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 from unittest import mock
 
 import numpy as np
@@ -18,11 +19,21 @@ import yaml
 
 from tests.test_ices_explorer import TRAINING, compile_block
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_units():
-    """Load the real components under test while stubbing unrelated package dependencies."""
+def load_units() -> Tuple[Dict[str, Any], Any, Any, Any, Any, Any]:
+    """Load the real components under test while stubbing unrelated package dependencies.
+
+    Returns:
+        Tuple[Dict[str, Any], Any, Any, Any, Any, Any]: Tuple containing ``registries``,
+            ``buffers``, ``per_buffers``, ``onehot``, ``explorer``, ``memory`` in that
+            order.
+    """
     packages = {}
     for suffix in [
         "",
@@ -88,18 +99,46 @@ OFF_POLICY = [
 class Logger:
     """Minimal test logger recording statistics without external logging backends."""
 
-    def __init__(self):
-        """Initialize the in-memory statistics recorded by the test logger."""
+    def __init__(self) -> None:
+        """Initialize the in-memory statistics recorded by the test logger.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.console_logger = SimpleNamespace(info=lambda message: None)
         self.stats = {}
 
-    def log_stat(self, name, value, t_env):
-        """Record a statistic for assertions without invoking external logging services."""
+    def log_stat(self, name: str, value: Union[float, Tensor], t_env: int) -> None:
+        """Record a statistic for assertions without invoking external logging services.
+
+        Args:
+            name (str): Identifier selecting the environment, algorithm, component, or named
+                resource used by this operation.
+            value (Union[float, Tensor]): Scalar training statistic captured by the test logger,
+                including scalar tensors before conversion.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts. Accepted for interface
+                compatibility; this implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
+        """
         self.stats[name] = value
 
 
-def config(name, **overrides):
-    """Build a minimal training configuration and apply the requested test overrides."""
+def config(name: str, **overrides: Any) -> SimpleNamespace:
+    """Build a minimal training configuration and apply the requested test overrides.
+
+    Args:
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        overrides (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder.
+
+    Returns:
+        SimpleNamespace: Build a minimal training configuration and apply the requested test
+            overrides.
+    """
     values = yaml.safe_load((ROOT / "pymarlzooplus/config/default.yaml").read_text())
     filename = "qmix" if name == "qtran" else name
     values.update(
@@ -146,8 +185,19 @@ def config(name, **overrides):
     return SimpleNamespace(**values)
 
 
-def make_data(args, count=6):
-    """Construct synthetic episode transitions and their matching replay-buffer scheme."""
+def make_data(args: SimpleNamespace, count: int = 6) -> Tuple[Any, Dict[str, Any], Any, Any]:
+    """Construct synthetic episode transitions and their matching replay-buffer scheme.
+
+    Args:
+        args (SimpleNamespace): Merged algorithm settings used to construct the components
+            in this regression fixture.
+        count (int): Number of entries or samples requested by the operation. Defaults to
+            ``6``.
+
+    Returns:
+        Tuple[Any, Dict[str, Any], Any, Any]: Tuple containing ``buffer.scheme``,
+            ``groups``, ``batch``, ``buffer`` in that order.
+    """
     scheme = {
         "state": {"vshape": args.state_shape},
         "obs": {"vshape": 3, "group": "agents"},
@@ -199,8 +249,24 @@ def make_data(args, count=6):
     return buffer.scheme, groups, batch, buffer
 
 
-def make_learner(args, scheme, groups):
-    """Construct the configured controller, learner, and optional explorer for an update test."""
+def make_learner(
+    args: SimpleNamespace, scheme: Dict[str, Dict[str, Any]], groups: Dict[str, int]
+) -> Tuple[Any, Any, Optional[icesExplorer]]:
+    """Construct the configured controller, learner, and optional explorer for an update test.
+
+    Args:
+        args (SimpleNamespace): Merged algorithm settings used to construct the components
+            in this regression fixture.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+            number of cooperating agents.
+
+    Returns:
+        Tuple[Any, Any, Optional[icesExplorer]]: Configured controller, learner, and an ICES
+            explorer when required; the explorer entry is None for other algorithms.
+    """
     mac = REGISTRIES["controllers"][args.mac](scheme, groups, args)
     learner = REGISTRIES["learners"][args.learner](mac, scheme, Logger(), args)
     mac.learner = learner
@@ -211,8 +277,13 @@ def make_learner(args, scheme, groups):
     return mac, learner, explorer
 
 
-def episodic_memory_blocks():
-    """Extract EMC memory setup/update blocks from run.py without launching an environment."""
+def episodic_memory_blocks() -> Tuple[Any, Any]:
+    """Extract EMC memory setup/update blocks from run.py without launching an environment.
+
+    Returns:
+        Tuple[Any, Any]: Tuple containing ``computed value``, ``computed value`` in that
+            order.
+    """
     tree = ast.parse((ROOT / "pymarlzooplus/run.py").read_text())
     run = next(
         node
@@ -256,8 +327,12 @@ MEMORY_SETUP, MEMORY_UPDATE = episodic_memory_blocks()
 class TestReplayUtilities(unittest.TestCase):
     """Check replay masks, sampling schedules, capabilities, and episode/priority alignment."""
 
-    def test_episodic_memory_is_exclusive_to_emc(self):
-        """Verify episodic memory is exclusive to emc."""
+    def test_episodic_memory_is_exclusive_to_emc(self) -> None:
+        """Verify episodic memory is exclusive to emc.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ["emc", "qmix", "ices"]:
             with self.subTest(algorithm=name):
                 args = SimpleNamespace(name=name, explorer=None, prioritized_buffer=False)
@@ -285,8 +360,12 @@ class TestReplayUtilities(unittest.TestCase):
                     self.assertIsNone(memory)
                     learner.train.assert_called_once_with(sample, 20, 1)
 
-    def test_masked_priorities_ignore_padding_agents_and_loss_weights(self):
-        """Verify masked priorities ignore padding agents and loss weights."""
+    def test_masked_priorities_ignore_padding_agents_and_loss_weights(self) -> None:
+        """Verify masked priorities ignore padding agents and loss weights.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         error = torch.tensor(
             [[[1.0, -3.0], [100.0, 100.0]], [[-2.0, 4.0], [2.0, 8.0]]], requires_grad=True
         )
@@ -303,15 +382,23 @@ class TestReplayUtilities(unittest.TestCase):
             per_buffers.episode_priorities(error, torch.zeros_like(mask)), [0.0, 0.0]
         )
 
-    def test_beta_annealing(self):
-        """Verify beta annealing."""
+    def test_beta_annealing(self) -> None:
+        """Verify beta annealing.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config("qmix")
         self.assertAlmostEqual(per_buffers.replay_beta(args, 0), 0.4)
         self.assertAlmostEqual(per_buffers.replay_beta(args, 50), 0.7)
         self.assertAlmostEqual(per_buffers.replay_beta(args, 1000), 1.0)
 
-    def test_every_configuration_checks_learner_capability(self):
-        """Verify every configuration checks learner capability."""
+    def test_every_configuration_checks_learner_capability(self) -> None:
+        """Verify every configuration checks learner capability.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         accepted, rejected = [], []
         for path in (ROOT / "pymarlzooplus/config/algs").glob("*.yaml"):
             name = path.stem
@@ -333,8 +420,12 @@ class TestReplayUtilities(unittest.TestCase):
             )
         )
 
-    def test_buffer_wraparound_keeps_data_and_priority_cursor_aligned(self):
-        """Verify buffer wraparound keeps data and priority cursor aligned."""
+    def test_buffer_wraparound_keeps_data_and_priority_cursor_aligned(self) -> None:
+        """Verify buffer wraparound keeps data and priority cursor aligned.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config("qmix", buffer_size=8)
         scheme, groups, batch, buffer = make_data(args)
         batch["reward"][:] = torch.arange(6).reshape(6, 1, 1)
@@ -359,8 +450,12 @@ class TestReplayUtilities(unittest.TestCase):
         np.testing.assert_allclose(weights, expected, rtol=1e-6)
         self.assertEqual(sample.batch_size, 8)
 
-    def test_per_honors_burn_in(self):
-        """Verify per honors burn in."""
+    def test_per_honors_burn_in(self) -> None:
+        """Verify per honors burn in.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config("qmix", replay_burn_in_episodes=7)
         _, _, batch, buffer = make_data(args)
         self.assertFalse(buffer.can_sample(3))
@@ -372,16 +467,28 @@ class TestOffPolicyLearners(unittest.TestCase):
     """Check real off-policy updates with uniform and prioritized episode replay."""
 
     @classmethod
-    def setUpClass(cls):
-        """Limit PyTorch to one CPU thread for these component tests."""
+    def setUpClass(cls) -> None:
+        """Limit PyTorch to one CPU thread for these component tests.
+
+        Returns:
+            None: No value is returned.
+        """
         torch.set_num_threads(1)
 
-    def tearDown(self):
-        """Release per-test resources and reset mutable runtime state before the next test."""
+    def tearDown(self) -> None:
+        """Release per-test resources and reset mutable runtime state before the next test.
+
+        Returns:
+            None: No value is returned.
+        """
         pyro.clear_param_store()
 
-    def test_real_updates_with_per_and_regular_replay(self):
-        """Verify real updates with per and regular replay."""
+    def test_real_updates_with_per_and_regular_replay(self) -> None:
+        """Verify real updates with per and regular replay.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in OFF_POLICY + ["qtran"]:
             for prioritized in [False, True]:
                 with self.subTest(algorithm=name, prioritized=prioritized):
@@ -451,8 +558,12 @@ class TestOffPolicyLearners(unittest.TestCase):
                     )
                     self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
 
-    def test_emc_episodic_memory_updates_targets_and_priorities(self):
-        """Verify emc episodic memory updates targets and priorities."""
+    def test_emc_episodic_memory_updates_targets_and_priorities(self) -> None:
+        """Verify emc episodic memory updates targets and priorities.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for mixer in ["dmaq", "dmaq_qatten"]:
             with self.subTest(mixer=mixer):
                 pyro.set_rng_seed(12)
@@ -481,8 +592,12 @@ class TestOffPolicyLearners(unittest.TestCase):
                 self.assertTrue(np.isfinite(priorities).all())
                 buffer.update_priority(range(args.batch_size), priorities)
 
-    def test_zero_importance_weights_block_q_gradient_but_not_priorities(self):
-        """Verify zero importance weights block q gradient but not priorities."""
+    def test_zero_importance_weights_block_q_gradient_but_not_priorities(self) -> None:
+        """Verify zero importance weights block q gradient but not priorities.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         pyro.set_rng_seed(12)
         args = config("qmix")
         scheme, groups, batch, _ = make_data(args)
@@ -495,8 +610,12 @@ class TestOffPolicyLearners(unittest.TestCase):
         for actual, expected in zip(learner.params, before):
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
-    def test_unit_importance_weights_preserve_uniform_update(self):
-        """Verify unit importance weights preserve uniform update."""
+    def test_unit_importance_weights_preserve_uniform_update(self) -> None:
+        """Verify unit importance weights preserve uniform update.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ["qmix", "vdn", "iql", "updet", "maser", "maven", "maddpg"]:
             results = []
             for weights in [None, np.ones(3)]:

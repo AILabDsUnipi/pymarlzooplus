@@ -1,34 +1,70 @@
-"""Policy hooks and keyboard controls for interactive particle-world demonstrations."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict, Sequence, Union
 
 import numpy as np
 from pyglet.window import key
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+
+    from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import (
+        MultiAgentEnv as ParticleEnv,
+    )
 
 
 # individual agent policy
 class Policy(object):
     """Interface for policies selecting actions from particle-world observations."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Interface for policies selecting actions from particle-world observations.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         pass
 
-    def action(self, obs):
-        """Define an observation-to-action decision in a concrete policy."""
+    def action(self, obs: Union[ndarray, Sequence[ndarray], Dict[str, Any]]) -> ndarray:
+        """Define an observation-to-action decision in a concrete policy.
+
+        Args:
+            obs (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
+                representation supplied by the underlying environment or wrapper. Accepted for
+                interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            ndarray: Policy action vector in the particle environment action-space
+                representation.
+        """
         raise NotImplementedError()
 
 
 # interactive policy based on keyboard input
 # hard-coded to deal only with movement, not communication
 class InteractivePolicy(Policy):
-    """Keyboard-driven movement policy bound to one agent's viewer window."""
+    """Keyboard-driven movement policy bound to one agent's viewer window.
 
-    def __init__(self, env, agent_index):
+    Args:
+        env (ParticleEnv): Underlying environment whose transition state, spaces, and
+            rendering data are used by this wrapper or helper.
+        agent_index (int): Index of the player whose action or observation is selected.
+    """
+
+    def __init__(self, env: ParticleEnv, agent_index: int) -> None:
         """Initialize the state and configuration for this object.
 
         Keyboard-driven movement policy bound to one agent's viewer window.
+
+        Args:
+            env (ParticleEnv): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+            agent_index (int): Index of the player whose action or observation is selected.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(InteractivePolicy, self).__init__()
         self.env = env
@@ -39,8 +75,18 @@ class InteractivePolicy(Policy):
         env.viewers[agent_index].window.on_key_press = self.key_press
         env.viewers[agent_index].window.on_key_release = self.key_release
 
-    def action(self, obs):
-        """Convert currently pressed movement keys into physical controls with zero communication."""
+    def action(self, obs: Union[ndarray, Sequence[ndarray], Dict[str, Any]]) -> ndarray:
+        """Convert currently pressed movement keys into physical controls with zero communication.
+
+        Args:
+            obs (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
+                representation supplied by the underlying environment or wrapper. Accepted for
+                interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            ndarray: Policy action vector in the particle environment action-space
+                representation.
+        """
         # ignore observation and just act based on keyboard events
         if self.env.discrete_action_input:
             u = 0
@@ -67,8 +113,17 @@ class InteractivePolicy(Policy):
         return np.concatenate([u, np.zeros(self.env.world.dim_c)])
 
     # keyboard event callbacks
-    def key_press(self, k, mod):
-        """Record pressed movement keys and handle restart input."""
+    def key_press(self, k: int, mod: int) -> None:
+        """Record pressed movement keys and handle restart input.
+
+        Args:
+            k (int): Pyglet key symbol identifying the pressed or released movement key.
+            mod (int): Keyboard modifier bitmask supplied by the window event handler. Accepted
+                for interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
+        """
         if k == key.LEFT:
             self.move[0] = True
         if k == key.RIGHT:
@@ -78,8 +133,17 @@ class InteractivePolicy(Policy):
         if k == key.DOWN:
             self.move[3] = True
 
-    def key_release(self, k, mod):
-        """Clear a movement key when it is released."""
+    def key_release(self, k: int, mod: int) -> None:
+        """Clear a movement key when it is released.
+
+        Args:
+            k (int): Pyglet key symbol identifying the pressed or released movement key.
+            mod (int): Keyboard modifier bitmask supplied by the window event handler. Accepted
+                for interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
+        """
         if k == key.LEFT:
             self.move[0] = False
         if k == key.RIGHT:

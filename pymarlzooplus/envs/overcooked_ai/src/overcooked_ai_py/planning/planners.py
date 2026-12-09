@@ -1,13 +1,10 @@
-"""Cached low-level motion plans and medium-level interaction goals for Overcooked agents.
-
-Motion planners reason over positions/orientations; the action manager converts object pickup,
-cooking, and delivery objectives into reachable motion goals.
-"""
+from __future__ import annotations
 
 import itertools
 import os
 import pickle
 import time
+from typing import Any, Dict, Hashable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -16,7 +13,10 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.data.planners import 
     load_saved_action_manager,
     load_saved_motion_planner,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.actions import Action, Direction
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.actions import (
+    Action,
+    Direction,
+)
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     EVENT_TYPES,
     OvercookedGridworld,
@@ -27,7 +27,9 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.search impor
     Graph,
     NotConnectedError,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import manhattan_distance
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
+    manhattan_distance,
+)
 
 # Run planning logic with additional checks and
 # computation to prevent or identify possible minor errors
@@ -58,12 +60,24 @@ class MotionPlanner(object):
 
     Args:
         mdp (OvercookedGridworld): gridworld of interest
-        counter_goals (list): list of positions of counters we will consider
-                              as valid motion goals
+        counter_goals (Sequence[Tuple[int, int]]): list of positions of counters we will
+            consider as valid motion goals Defaults to ``()``.
     """
 
-    def __init__(self, mdp, counter_goals=()):
-        """Build the position/orientation graph, valid motion goals, and cached single-agent plans."""
+    def __init__(
+        self, mdp: OvercookedGridworld, counter_goals: Sequence[Tuple[int, int]] = ()
+    ) -> None:
+        """Build the position/orientation graph, valid motion goals, and cached single-agent plans.
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            counter_goals (Sequence[Tuple[int, int]]): Grid locations included in the candidate
+                interaction or counter set. Defaults to ``()``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.mdp = mdp
 
         # If positions facing counters should be
@@ -77,26 +91,59 @@ class MotionPlanner(object):
 
         self.all_plans = self._populate_all_plans()
 
-    def save_to_file(self, filename):
-        """Serialize this motion planner to the supplied pickle filename."""
+    def save_to_file(self, filename: str) -> None:
+        """Serialize this motion planner to the supplied pickle filename.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         with open(filename, "wb") as output:
             pickle.dump(self, output, pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
-    def from_file(filename):
-        """Load a saved motion planner from the bundled planner cache."""
+    def from_file(filename: str) -> MotionPlanner:
+        """Load a saved motion planner from the bundled planner cache.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            MotionPlanner: Reconstructed, loaded, or copied MotionPlanner instance with the
+                fields described above.
+        """
         return load_saved_motion_planner(filename)
 
     @staticmethod
     def from_pickle_or_compute(
-        mdp,
-        counter_goals,
-        custom_filename=None,
-        force_compute=False,
-        info=False,
-    ):
+        mdp: OvercookedGridworld,
+        counter_goals: Sequence[Tuple[int, int]],
+        custom_filename: Optional[str] = None,
+        force_compute: bool = False,
+        info: bool = False,
+    ) -> MotionPlanner:
         """Load a compatible cached planner or compute and save one when absent, incompatible, or
         explicitly forced.
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            counter_goals (Sequence[Tuple[int, int]]): Grid locations included in the candidate
+                interaction or counter set.
+            custom_filename (Optional[str]): Directory or file path used to load or save the
+                requested data. Defaults to ``None``.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``False``.
+
+        Returns:
+            MotionPlanner: Reconstructed, loaded, or copied MotionPlanner instance with the
+                fields described above.
         """
         assert isinstance(mdp, OvercookedGridworld)
 
@@ -130,8 +177,22 @@ class MotionPlanner(object):
         return mp
 
     @staticmethod
-    def compute_mp(filename, mdp, counter_goals):
-        """Construct a motion planner, save it in the planner directory, and return it."""
+    def compute_mp(
+        filename: str, mdp: OvercookedGridworld, counter_goals: Sequence[Tuple[int, int]]
+    ) -> MotionPlanner:
+        """Construct a motion planner, save it in the planner directory, and return it.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            counter_goals (Sequence[Tuple[int, int]]): Grid locations included in the candidate
+                interaction or counter set.
+
+        Returns:
+            MotionPlanner: Planner caching paths and costs between oriented grid positions.
+        """
         final_filepath = os.path.join(PLANNERS_DIR, filename)
         print("Computing MotionPlanner to be saved in {}".format(final_filepath))
         start_time = time.time()
@@ -140,23 +201,45 @@ class MotionPlanner(object):
         mp.save_to_file(final_filepath)
         return mp
 
-    def get_plan(self, start_pos_and_or, goal_pos_and_or):
-        """
-        Returns pre-computed plan from initial agent position
+    def get_plan(
+        self,
+        start_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+    ) -> Tuple[Any, Any, Any]:
+        """Returns pre-computed plan from initial agent position
         and orientation to a goal position and orientation.
 
         Args:
-            start_pos_and_or (tuple): starting (pos, or) tuple
-            goal_pos_and_or (tuple): goal (pos, or) tuple
+            start_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): starting (pos, or) tuple
+            goal_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): goal (pos, or) tuple
+
+        Returns:
+            Tuple[Any, Any, Any]: Tuple containing ``action_plan``, ``pos_and_or_path``,
+                ``plan_cost`` in that order.
         """
         plan_key = (start_pos_and_or, goal_pos_and_or)
         action_plan, pos_and_or_path, plan_cost = self.all_plans[plan_key]
         return action_plan, pos_and_or_path, plan_cost
 
-    def get_gridworld_distance(self, start_pos_and_or, goal_pos_and_or):
+    def get_gridworld_distance(
+        self,
+        start_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+    ) -> int:
         """Number of actions necessary to go from starting position
         and orientations to goal position and orientation (not including
-        interaction action)"""
+        interaction action)
+
+        Args:
+            start_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+            goal_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+
+        Returns:
+            int: Number of actions necessary to go from starting position and orientations to
+                goal position and orientation (not including interaction action)
+        """
         assert self.is_valid_motion_start_goal_pair(start_pos_and_or, goal_pos_and_or), (
             "Goal position and orientation were not a valid motion goal"
         )
@@ -164,10 +247,21 @@ class MotionPlanner(object):
         # Removing interaction cost
         return plan_cost - 1
 
-    def get_gridworld_pos_distance(self, pos1, pos2):
+    def get_gridworld_pos_distance(self, pos1: Tuple[int, int], pos2: Tuple[int, int]) -> int:
         """Minimum (over possible orientations) number of actions necessary
         to go from starting position to goal position (not including
-        interaction action)."""
+        interaction action).
+
+        Args:
+            pos1 (Tuple[int, int]): Grid coordinate in the ordering used by this environment;
+                movement and collision checks use the same ordering.
+            pos2 (Tuple[int, int]): Grid coordinate in the ordering used by this environment;
+                movement and collision checks use the same ordering.
+
+        Returns:
+            int: Minimum (over possible orientations) number of actions necessary to go from
+                starting position to goal position (not including interaction action).
+        """
         # NOTE: currently unused, pretty bad code. If used in future, clean up
         min_cost = np.inf
         for d1, d2 in itertools.product(Direction.ALL_DIRECTIONS, repeat=2):
@@ -179,8 +273,13 @@ class MotionPlanner(object):
                     min_cost = plan_cost
         return min_cost
 
-    def _populate_all_plans(self):
-        """Pre-computes all valid plans from any valid pos_or to any valid motion_goal"""
+    def _populate_all_plans(self) -> Dict[str, Any]:
+        """Pre-computes all valid plans from any valid pos_or to any valid motion_goal
+
+        Returns:
+            Dict[str, Any]: Pre-computes all valid plans from any valid pos_or to any valid
+                motion_goal
+        """
         all_plans = {}
         valid_pos_and_ors = self.mdp.get_valid_player_positions_and_orientations()
         valid_motion_goals = filter(self.is_valid_motion_goal, valid_pos_and_ors)
@@ -196,8 +295,23 @@ class MotionPlanner(object):
             all_plans[plan_key] = (action_plan, pos_and_or_path, plan_cost)
         return all_plans
 
-    def is_valid_motion_start_goal_pair(self, start_pos_and_or, goal_pos_and_or):
-        """Check that a motion goal is legal and reachable from the starting position/orientation."""
+    def is_valid_motion_start_goal_pair(
+        self,
+        start_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+    ) -> bool:
+        """Check that a motion goal is legal and reachable from the starting position/orientation.
+
+        Args:
+            start_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+            goal_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+
+        Returns:
+            bool: Check that a motion goal is legal and reachable from the starting
+                position/orientation.
+        """
         if not self.is_valid_motion_goal(goal_pos_and_or):
             return False
         # the valid motion start goal needs to be in the same connected component
@@ -205,9 +319,20 @@ class MotionPlanner(object):
             return False
         return True
 
-    def is_valid_motion_goal(self, goal_pos_and_or):
+    def is_valid_motion_goal(
+        self, goal_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]]
+    ) -> bool:
         """Checks that desired single-agent goal state (position and orientation)
-        is reachable and is facing a terrain feature"""
+        is reachable and is facing a terrain feature
+
+        Args:
+            goal_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+
+        Returns:
+            bool: Checks that desired single-agent goal state (position and orientation) is
+                reachable and is facing a terrain feature
+        """
         goal_position, goal_orientation = goal_pos_and_or
         if goal_position not in self.mdp.get_valid_player_positions():
             return False
@@ -221,12 +346,22 @@ class MotionPlanner(object):
             return False
         return True
 
-    def _compute_plan(self, start_motion_state, goal_motion_state):
+    def _compute_plan(
+        self,
+        start_motion_state: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_motion_state: Tuple[Tuple[int, int], Tuple[int, int]],
+    ) -> Tuple[List[Any], List[Any], int]:
         """Computes optimal action plan for single agent movement
 
         Args:
-            start_motion_state (tuple): starting positions and orientations
-            goal_motion_state (tuple): goal positions and orientations
+            start_motion_state (Tuple[Tuple[int, int], Tuple[int, int]]): starting positions and
+                orientations
+            goal_motion_state (Tuple[Tuple[int, int], Tuple[int, int]]): goal positions and
+                orientations
+
+        Returns:
+            Tuple[List[Any], List[Any], int]: Tuple containing ``action_plan``,
+                ``pos_and_or_path``, ``plan_length`` in that order.
         """
         assert self.is_valid_motion_start_goal_pair(start_motion_state, goal_motion_state)
         positions_plan = self._get_position_plan_from_graph(start_motion_state, goal_motion_state)
@@ -237,32 +372,64 @@ class MotionPlanner(object):
         ) = self.action_plan_from_positions(positions_plan, start_motion_state, goal_motion_state)
         return action_plan, pos_and_or_path, plan_length
 
-    def positions_are_connected(self, start_pos_and_or, goal_pos_and_or):
-        """Return whether the two position/orientation nodes lie in the same graph component."""
+    def positions_are_connected(
+        self,
+        start_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+    ) -> bool:
+        """Return whether the two position/orientation nodes lie in the same graph component.
+
+        Args:
+            start_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+            goal_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+
+        Returns:
+            bool: Whether the two motion states belong to the same connected graph component.
+        """
         return self.graph_problem.are_in_same_cc(start_pos_and_or, goal_pos_and_or)
 
-    def _get_position_plan_from_graph(self, start_node, end_node):
-        """Recovers positions to be reached by agent after the start node to reach the end node"""
+    def _get_position_plan_from_graph(self, start_node: Hashable, end_node: Hashable) -> List[Any]:
+        """Recovers positions to be reached by agent after the start node to reach the end node
+
+        Args:
+            start_node (Hashable): Hashable graph state identifying the start, goal, or endpoint
+                of a search query.
+            end_node (Hashable): Hashable graph state identifying the start, goal, or endpoint
+                of a search query.
+
+        Returns:
+            List[Any]: Recovers positions to be reached by agent after the start node to reach
+                the end node
+        """
         node_path = self.graph_problem.get_node_path(start_node, end_node)
         assert node_path[0] == start_node and node_path[-1] == end_node
         positions_plan = [state_node[0] for state_node in node_path[1:]]
         return positions_plan
 
-    def action_plan_from_positions(self, position_list, start_motion_state, goal_motion_state):
-        """
-        Recovers an action plan reaches the goal motion position and orientation, and executes
+    def action_plan_from_positions(
+        self,
+        position_list: Sequence[Tuple[int, int]],
+        start_motion_state: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_motion_state: Tuple[Tuple[int, int], Tuple[int, int]],
+    ) -> Tuple[List[Any], List[Any], int]:
+        """Recovers an action plan reaches the goal motion position and orientation, and executes
         and interact action.
 
         Args:
-            position_list (list): list of positions to be reached after the starting position
-                                  (does not include starting position, but includes ending position)
-            start_motion_state (tuple): starting position and orientation
-            goal_motion_state (tuple): goal position and orientation
+            position_list (Sequence[Tuple[int, int]]): list of positions to be reached after the
+                starting position (does not include starting position, but includes ending
+                position)
+            start_motion_state (Tuple[Tuple[int, int], Tuple[int, int]]): starting position and
+                orientation
+            goal_motion_state (Tuple[Tuple[int, int], Tuple[int, int]]): goal position and
+                orientation
 
         Returns:
-            action_plan (list): list of actions to reach goal state
-            pos_and_or_path (list): list of (pos, or) pairs visited during plan execution
-                                    (not including start, but including goal)
+            Tuple[List[Any], List[Any], int]: action_plan (list): list of actions to reach goal
+                state pos_and_or_path (list): list of (pos, or) pairs visited during plan
+                execution                         (not including start, but including goal)
         """
         goal_position, goal_orientation = goal_motion_state
         action_plan, pos_and_or_path = [], []
@@ -291,8 +458,13 @@ class MotionPlanner(object):
 
         return action_plan, pos_and_or_path, len(action_plan)
 
-    def _graph_from_grid(self):
-        """Creates a graph adjacency matrix from an Overcooked MDP class."""
+    def _graph_from_grid(self) -> Graph:
+        """Creates a graph adjacency matrix from an Overcooked MDP class.
+
+        Returns:
+            Graph: Weighted motion graph with encoders for the corresponding oriented player
+                states.
+        """
         state_decoder = {}
         for state_index, motion_state in enumerate(
             self.mdp.get_valid_player_positions_and_orientations()
@@ -316,13 +488,32 @@ class MotionPlanner(object):
         return Graph(adjacency_matrix, pos_encoder, state_decoder)
 
     @staticmethod
-    def _graph_action_cost(action):
-        """Returns cost of a single-agent action"""
+    def _graph_action_cost(action: Union[Tuple[int, int], str]) -> int:
+        """Returns cost of a single-agent action
+
+        Args:
+            action (Union[Tuple[int, int], str]): Movement vector or the interaction action in
+                the Overcooked action vocabulary.
+
+        Returns:
+            int: Returns cost of a single-agent action
+        """
         assert action in Action.ALL_ACTIONS
         return 1
 
-    def _get_valid_successor_motion_states(self, start_motion_state):
-        """Get valid motion states one action away from the starting motion state."""
+    def _get_valid_successor_motion_states(
+        self, start_motion_state: Tuple[Tuple[int, int], Tuple[int, int]]
+    ) -> List[Tuple[Any, Any]]:
+        """Get valid motion states one action away from the starting motion state.
+
+        Args:
+            start_motion_state (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state
+                consisting of a grid position and a cardinal orientation vector.
+
+        Returns:
+            List[Tuple[Any, Any]]: Get valid motion states one action away from the starting
+                motion state.
+        """
         start_position, start_orientation = start_motion_state
         return [
             (
@@ -332,10 +523,27 @@ class MotionPlanner(object):
             for action in Action.ALL_ACTIONS
         ]
 
-    def min_cost_between_features(self, pos_list1, pos_list2, manhattan_if_fail=False):
-        """
-        Determines the minimum number of timesteps necessary for a player to go from any
+    def min_cost_between_features(
+        self,
+        pos_list1: Sequence[Tuple[int, int]],
+        pos_list2: Sequence[Tuple[int, int]],
+        manhattan_if_fail: bool = False,
+    ) -> int:
+        """Determines the minimum number of timesteps necessary for a player to go from any
         terrain feature in list1 to any feature in list2 and perform an interact action
+
+        Args:
+            pos_list1 (Sequence[Tuple[int, int]]): Ordered collection of grid coordinates used
+                as starts, goals, or feature locations.
+            pos_list2 (Sequence[Tuple[int, int]]): Ordered collection of grid coordinates used
+                as starts, goals, or feature locations.
+            manhattan_if_fail (bool): Whether unreachable graph distances fall back to Manhattan
+                distance. Defaults to ``False``.
+
+        Returns:
+            int: Determines the minimum number of timesteps necessary for a player to go from
+                any terrain feature in list1 to any feature in list2 and perform an interact
+                action
         """
         min_dist = np.inf
         min_manhattan = np.inf
@@ -363,14 +571,29 @@ class MotionPlanner(object):
 
     def min_cost_to_feature(
         self,
-        start_pos_and_or,
-        feature_pos_list,
-        with_argmin=False,
-        debug=False,
-    ):
-        """
-        Determines the minimum number of timesteps necessary for a player to go from the starting
+        start_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+        feature_pos_list: Sequence[Tuple[int, int]],
+        with_argmin: bool = False,
+        debug: bool = False,
+    ) -> Union[Tuple[int, Tuple[int, int]], int]:
+        """Determines the minimum number of timesteps necessary for a player to go from the starting
         position and orientation to any feature in feature_pos_list and perform an interact action
+
+        Args:
+            start_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+            feature_pos_list (Sequence[Tuple[int, int]]): Ordered collection of grid coordinates
+                used as starts, goals, or feature locations.
+            with_argmin (bool): Whether to return the minimizing candidate along with its
+                minimum cost. Defaults to ``False``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``. Accepted for interface compatibility;
+                this implementation does not read it directly.
+
+        Returns:
+            Union[Tuple[int, Tuple[int, int]], int]: Determines the minimum number of timesteps
+                necessary for a player to go from the starting position and orientation to any
+                feature in feature_pos_list and perform an interact action
         """
         start_pos = start_pos_and_or[0]
         assert self.mdp.get_terrain_type_at_pos(start_pos) != "X"
@@ -391,9 +614,14 @@ class MotionPlanner(object):
             return min_cost, best_feature
         return min_cost
 
-    def _get_goal_dict(self):
+    def _get_goal_dict(self) -> Dict[str, Any]:
         """Creates a dictionary of all possible goal states for all possible
-        terrain features that the agent might want to interact with."""
+        terrain features that the agent might want to interact with.
+
+        Returns:
+            Dict[str, Any]: Creates a dictionary of all possible goal states for all possible
+                terrain features that the agent might want to interact with.
+        """
         terrain_feature_locations = []
         for terrain_type, pos_list in self.mdp.terrain_pos_dict.items():
             if terrain_type != " ":
@@ -403,9 +631,18 @@ class MotionPlanner(object):
             for feature_pos in terrain_feature_locations
         }
 
-    def _get_possible_motion_goals_for_feature(self, goal_pos):
+    def _get_possible_motion_goals_for_feature(self, goal_pos: Tuple[int, int]) -> List[Any]:
         """Returns a list of possible goal positions (and orientations)
-        that could be used for motion planning to get to goal_pos"""
+        that could be used for motion planning to get to goal_pos
+
+        Args:
+            goal_pos (Tuple[int, int]): Grid coordinate in the ordering used by this
+                environment; movement and collision checks use the same ordering.
+
+        Returns:
+            List[Any]: Returns a list of possible goal positions (and orientations) that could
+                be used for motion planning to get to goal_pos
+        """
         goals = []
         valid_positions = self.mdp.get_valid_player_positions()
         for d in Direction.ALL_DIRECTIONS:
@@ -423,11 +660,28 @@ class JointMotionPlanner(object):
 
     Args:
         mdp (OvercookedGridworld): gridworld of interest
+        params (Dict[str, Any]): Joint-planner settings controlling orientations, waiting,
+            counter goals, and shared goals.
+        debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``.
     """
 
-    def __init__(self, mdp, params, debug=False):
+    def __init__(
+        self, mdp: OvercookedGridworld, params: Dict[str, Any], debug: bool = False
+    ) -> None:
         """Configure joint-goal constraints and build single-agent and joint-position planning
         structures.
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            params (Dict[str, Any]): Joint-planner settings controlling orientations, waiting,
+                counter goals, and shared goals.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.mdp = mdp
 
@@ -448,21 +702,29 @@ class JointMotionPlanner(object):
         self.joint_graph_problem = self._joint_graph_from_grid()
         self.all_plans = self._populate_all_plans()
 
-    def get_low_level_action_plan(self, start_jm_state, goal_jm_state):
-        """
-        Returns pre-computed plan from initial joint motion state
+    def get_low_level_action_plan(
+        self,
+        start_jm_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        goal_jm_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> Tuple[
+        Optional[List[Tuple[Union[Tuple[int, int], str], ...]]],
+        Optional[Tuple[Any, ...]],
+        Sequence[float],
+    ]:
+        """Returns pre-computed plan from initial joint motion state
         to a goal joint motion state.
 
         Args:
-            start_jm_state (tuple): starting pos & orients ((pos1, or1), (pos2, or2))
-            goal_jm_state (tuple): goal pos & orients ((pos1, or1), (pos2, or2))
+            start_jm_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): starting pos &
+                orients ((pos1, or1), (pos2, or2))
+            goal_jm_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): goal pos &
+                orients ((pos1, or1), (pos2, or2))
 
         Returns:
-            joint_action_plan (list): joint actions to be executed to reach end_jm_state
-            end_jm_state (tuple): the pair of (pos, or) tuples corresponding
-                to the ending timestep (this will usually be different from
-                goal_jm_state, as one agent will end before other).
-            plan_lengths (tuple): lengths for each agent's plan
+            Tuple[Optional[List[Tuple[Union[Tuple[int, int], str], ...]]], Optional[Tuple[Any, ...]], Sequence[float]]: Joint
+                low-level action plan, reached joint motion state, and per-agent finishing
+                times. Failed/conflicting plans can use None for the plan or end state and
+                infinite finishing costs.
         """
         assert self.is_valid_joint_motion_pair(start_jm_state, goal_jm_state), (
             "start: {} \t end: {} was not a valid motion goal pair".format(
@@ -504,8 +766,12 @@ class JointMotionPlanner(object):
         joint_action_plan, end_jm_state, plan_lengths = self.all_plans[plan_key]
         return joint_action_plan, end_jm_state, plan_lengths
 
-    def _populate_all_plans(self):
-        """Pre-compute all valid plans"""
+    def _populate_all_plans(self) -> Dict[str, Any]:
+        """Pre-compute all valid plans
+
+        Returns:
+            Dict[str, Any]: Pre-compute all valid plans
+        """
         all_plans = {}
 
         # Joint states are valid if players are not in same location
@@ -551,15 +817,50 @@ class JointMotionPlanner(object):
             )
         return all_plans
 
-    def is_valid_jm_start_goal_pair(self, joint_start_state, joint_goal_state):
-        """Checks if the combination of joint start state and joint goal state is valid"""
+    def is_valid_jm_start_goal_pair(
+        self,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> bool:
+        """Checks if the combination of joint start state and joint goal state is valid
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+
+        Returns:
+            bool: Checks if the combination of joint start state and joint goal state is valid
+        """
         if not self.is_valid_joint_motion_goal(joint_goal_state):
             return False
         check_valid_fn = self.motion_planner.is_valid_motion_start_goal_pair
         return all([check_valid_fn(joint_start_state[i], joint_goal_state[i]) for i in range(2)])
 
-    def _obtain_plan(self, joint_start_state, joint_goal_state):
-        """Either use motion planner or actually compute a joint plan"""
+    def _obtain_plan(
+        self,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> Tuple[
+        Optional[List[Tuple[Union[Tuple[int, int], str], ...]]],
+        Optional[Tuple[Any, ...]],
+        Sequence[float],
+    ]:
+        """Either use motion planner or actually compute a joint plan
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+
+        Returns:
+            Tuple[Optional[List[Tuple[Union[Tuple[int, int], str], ...]]], Optional[Tuple[Any, ...]], Sequence[float]]: Joint
+                low-level action plan, reached joint motion state, and per-agent finishing
+                times. Failed/conflicting plans can use None for the plan or end state and
+                infinite finishing costs.
+        """
         # Try using MotionPlanner plans and join them together
         (
             action_plans,
@@ -604,10 +905,23 @@ class JointMotionPlanner(object):
         # If there is a conflict, and the agents have different goals, we can use solve the joint graph problem
         return self._compute_plan_from_joint_graph(joint_start_state, joint_goal_state)
 
-    def _get_plans_from_single_planner(self, joint_start_state, joint_goal_state):
-        """
-        Get individual action plans for each agent from the MotionPlanner to get each agent
+    def _get_plans_from_single_planner(
+        self,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> Tuple[List[Any], List[Any], Tuple[int, ...]]:
+        """Get individual action plans for each agent from the MotionPlanner to get each agent
         independently to their goal state. NOTE: these plans might conflict
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+
+        Returns:
+            Tuple[List[Any], List[Any], Tuple[int, ...]]: Tuple containing ``action_plans``,
+                ``pos_and_or_paths``, ``plan_lengths`` in that order.
         """
         single_agent_motion_plans = [
             self.motion_planner.get_plan(start, goal)
@@ -623,12 +937,26 @@ class JointMotionPlanner(object):
 
     def plans_have_conflict(
         self,
-        joint_start_state,
-        joint_goal_state,
-        pos_and_or_paths,
-        plan_lengths,
-    ):
-        """Check if the sequence of pos_and_or_paths for the two agents conflict"""
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        pos_and_or_paths: Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]],
+        plan_lengths: Sequence[int],
+    ) -> bool:
+        """Check if the sequence of pos_and_or_paths for the two agents conflict
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player. Accepted for
+                interface compatibility; this implementation does not read it directly.
+            pos_and_or_paths (Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]]): Per-player
+                oriented positions along the motion paths.
+            plan_lengths (Sequence[int]): Number of actions in each individual plan.
+
+        Returns:
+            bool: Check if the sequence of pos_and_or_paths for the two agents conflict
+        """
         min_length = min(plan_lengths)
         prev_positions = tuple(s[0] for s in joint_start_state)
         for t in range(min_length):
@@ -644,9 +972,32 @@ class JointMotionPlanner(object):
 
     @staticmethod
     def _join_single_agent_action_plans(
-        joint_start_state, action_plans, pos_and_or_paths, finishing_time
-    ):
-        """Returns the joint action plan and end joint state obtained by joining the individual action plans"""
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        action_plans: Sequence[Sequence[Union[Tuple[int, int], str]]],
+        pos_and_or_paths: Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]],
+        finishing_time: int,
+    ) -> Tuple[
+        List[Tuple[Any]],
+        Tuple[Tuple[Tuple[int, int], Tuple[int, int]], Tuple[Tuple[int, int], Tuple[int, int]]],
+    ]:
+        """Returns the joint action plan and end joint state obtained by joining the individual action plans
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+                Accepted for interface compatibility; this implementation does not read it
+                directly.
+            action_plans (Sequence[Sequence[Union[Tuple[int, int], str]]]): Per-player low-level
+                action sequences to align, combine, or check for conflicts.
+            pos_and_or_paths (Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]]): Per-player
+                oriented positions along the motion paths.
+            finishing_time (int): Step or episode counter used by the rollout, state, or
+                stopping rule.
+
+        Returns:
+            Tuple[List[Tuple[Any]], Tuple[Tuple[Tuple[int, int], Tuple[int, int]], Tuple[Tuple[int, int], Tuple[int, int]]]]: Tuple
+                containing ``joint_action_plan``, ``end_joint_state`` in that order.
+        """
         assert finishing_time > 0
         end_joint_state = (
             pos_and_or_paths[0][finishing_time - 1],
@@ -664,14 +1015,35 @@ class JointMotionPlanner(object):
 
     def _handle_path_conflict_with_same_goal(
         self,
-        joint_start_state,
-        joint_goal_state,
-        action_plans,
-        pos_and_or_paths,
-    ):
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        action_plans: Sequence[Sequence[Union[Tuple[int, int], str]]],
+        pos_and_or_paths: Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]],
+    ) -> Tuple[
+        Optional[List[Tuple[Union[Tuple[int, int], str], ...]]],
+        Optional[Tuple[Any, ...]],
+        Sequence[float],
+    ]:
         """Assumes that optimal path in case two agents have the same goal and their paths conflict
         is for one of the agents to wait. Checks resulting plans if either agent waits and selects the
-        shortest cost between the two."""
+        shortest cost between the two.
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+            action_plans (Sequence[Sequence[Union[Tuple[int, int], str]]]): Per-player low-level
+                action sequences to align, combine, or check for conflicts.
+            pos_and_or_paths (Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]]): Per-player
+                oriented positions along the motion paths.
+
+        Returns:
+            Tuple[Optional[List[Tuple[Union[Tuple[int, int], str], ...]]], Optional[Tuple[Any, ...]], Sequence[float]]: Assumes
+                that optimal path in case two agents have the same goal and their paths conflict
+                is for one of the agents to wait. Checks resulting plans if either agent waits
+                and selects the shortest cost between the two.
+        """
 
         (
             joint_plan0,
@@ -708,18 +1080,39 @@ class JointMotionPlanner(object):
 
     def _handle_conflict_with_same_goal_idx(
         self,
-        joint_start_state,
-        joint_goal_state,
-        action_plans,
-        pos_and_or_paths,
-        wait_agent_idx,
-    ):
-        """
-        Determines what is the best joint plan if whenever there is a conflict between the two agents' actions,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        action_plans: Sequence[Sequence[Union[Tuple[int, int], str]]],
+        pos_and_or_paths: Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]],
+        wait_agent_idx: int,
+    ) -> Tuple[
+        Optional[List[Tuple[Union[Tuple[int, int], str], ...]]],
+        Optional[Tuple[Any, ...]],
+        Sequence[float],
+    ]:
+        """Determines what is the best joint plan if whenever there is a conflict between the two agents' actions,
         the agent with index `wait_agent_idx` waits one turn.
 
         If the agent that is assigned to wait is "in front" of the non-waiting agent, this could result
         in an endless conflict. In this case, we return infinite finishing times.
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player. Accepted for
+                interface compatibility; this implementation does not read it directly.
+            action_plans (Sequence[Sequence[Union[Tuple[int, int], str]]]): Per-player low-level
+                action sequences to align, combine, or check for conflicts.
+            pos_and_or_paths (Sequence[Sequence[Tuple[Tuple[int, int], Tuple[int, int]]]]): Per-player
+                oriented positions along the motion paths.
+            wait_agent_idx (int): Index of the player whose action or observation is selected.
+
+        Returns:
+            Tuple[Optional[List[Tuple[Union[Tuple[int, int], str], ...]]], Optional[Tuple[Any, ...]], Sequence[float]]: Joint
+                low-level action plan, reached joint motion state, and per-agent finishing
+                times. Failed/conflicting plans can use None for the plan or end state and
+                infinite finishing costs.
         """
         idx0, idx1 = 0, 0
         prev_positions = [start_pos_and_or[0] for start_pos_and_or in joint_start_state]
@@ -780,8 +1173,18 @@ class JointMotionPlanner(object):
         finishing_times = (np.inf, idx1) if wait_agent_idx == 0 else (idx0, np.inf)
         return joint_plan, end_pos_and_or, finishing_times
 
-    def is_valid_joint_motion_goal(self, joint_goal_state):
-        """Checks whether the goal joint positions and orientations are a valid goal"""
+    def is_valid_joint_motion_goal(
+        self, joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]
+    ) -> bool:
+        """Checks whether the goal joint positions and orientations are a valid goal
+
+        Args:
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+
+        Returns:
+            bool: Checks whether the goal joint positions and orientations are a valid goal
+        """
         if not self.same_motion_goals and self._agents_are_in_same_position(joint_goal_state):
             return False
         multi_cc_map = len(self.motion_planner.graph_problem.connected_components) > 1
@@ -797,8 +1200,23 @@ class JointMotionPlanner(object):
             ]
         )
 
-    def is_valid_joint_motion_pair(self, joint_start_state, joint_goal_state):
-        """Validate the joint goal and each agent's individual start-to-goal connectivity."""
+    def is_valid_joint_motion_pair(
+        self,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> bool:
+        """Validate the joint goal and each agent's individual start-to-goal connectivity.
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+
+        Returns:
+            bool: Validate the joint goal and each agent's individual start-to-goal
+                connectivity.
+        """
         if not self.is_valid_joint_motion_goal(joint_goal_state):
             return False
         return all(
@@ -811,18 +1229,44 @@ class JointMotionPlanner(object):
         )
 
     @staticmethod
-    def _agents_are_in_same_position(joint_motion_state):
-        """Detect duplicate player positions in a joint motion state."""
+    def _agents_are_in_same_position(
+        joint_motion_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> bool:
+        """Detect duplicate player positions in a joint motion state.
+
+        Args:
+            joint_motion_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+
+        Returns:
+            bool: Detect duplicate player positions in a joint motion state.
+        """
         agent_positions = [player_pos_and_or[0] for player_pos_and_or in joint_motion_state]
         return len(agent_positions) != len(set(agent_positions))
 
-    def _compute_plan_from_joint_graph(self, joint_start_state, joint_goal_state):
+    def _compute_plan_from_joint_graph(
+        self,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> Union[
+        Tuple[List[Any], None, List[Any]],
+        Tuple[
+            List[Tuple[Any]], Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...], Tuple[int, ...]
+        ],
+    ]:
         """Compute joint action plan for two agents to achieve a
         certain position and orientation with the joint motion graph
 
         Args:
-            joint_start_state: pair of start (pos, or)
-            joint_goal_state: pair of goal (pos, or)
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): pair of
+                start (pos, or)
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): pair of goal
+                (pos, or)
+
+        Returns:
+            Union[Tuple[List[Any], None, List[Any]], Tuple[List[Tuple[Any]], Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...], Tuple[int, ...]]]: Tuple
+                containing ``joint_actions_list``, ``end_pos_and_orientations``,
+                ``finishing_times`` in that order.
         """
         assert self.is_valid_joint_motion_pair(joint_start_state, joint_goal_state), (
             joint_goal_state
@@ -848,16 +1292,28 @@ class JointMotionPlanner(object):
         return joint_actions_list, end_pos_and_orientations, finishing_times
 
     def joint_action_plan_from_positions(
-        self, joint_positions, joint_start_state, joint_goal_state
-    ):
-        """
-        Finds an action plan, and it's cost, such that at least one of the agent goal states is achieved
+        self,
+        joint_positions: Sequence[Tuple[Tuple[int, int], ...]],
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_goal_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+    ) -> Tuple[
+        List[Tuple[Any]], Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...], Tuple[int, ...]
+    ]:
+        """Finds an action plan, and it's cost, such that at least one of the agent goal states is achieved
 
         Args:
-            joint_positions (list): list of joint positions to be reached after the starting position
-                                    (does not include starting position, but includes ending position)
-            joint_start_state (tuple): pair of starting positions and orientations
-            joint_goal_state (tuple): pair of goal positions and orientations
+            joint_positions (Sequence[Tuple[Tuple[int, int], ...]]): list of joint positions to
+                be reached after the starting position (does not include starting position, but
+                includes ending position)
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): pair of
+                starting positions and orientations
+            joint_goal_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): pair of goal
+                positions and orientations
+
+        Returns:
+            Tuple[List[Tuple[Any]], Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...], Tuple[int, ...]]: Tuple
+                containing ``joint_action_plan``, ``end_pos_and_orientations``,
+                ``finishing_times`` in that order.
         """
         action_plans = []
         for i in range(2):
@@ -878,8 +1334,19 @@ class JointMotionPlanner(object):
         return joint_action_plan, end_pos_and_orientations, finishing_times
 
     @staticmethod
-    def _fix_plan_lengths(plans):
-        """Truncates the longer plan when the shorter plan ends"""
+    def _fix_plan_lengths(
+        plans: Sequence[Sequence[Union[Tuple[int, int], str]]],
+    ) -> List[Sequence[Union[Tuple[int, int], str]]]:
+        """Truncates the longer plan when the shorter plan ends
+
+        Args:
+            plans (Sequence[Sequence[Union[Tuple[int, int], str]]]): Per-player low-level action
+                sequences to align, combine, or check for conflicts.
+
+        Returns:
+            List[Sequence[Union[Tuple[int, int], str]]]: Per-player low-level action sequences
+                to align, combine, or check for conflicts.
+        """
         plans = list(plans)
         finishing_times = [len(p) for p in plans]
         delta_length = max(finishing_times) - min(finishing_times)
@@ -888,8 +1355,23 @@ class JointMotionPlanner(object):
             plans[index_long_plan] = plans[index_long_plan][: min(finishing_times)]
         return plans
 
-    def _rollout_end_pos_and_or(self, joint_start_state, joint_action_plan):
-        """Execute plan in environment to determine ending positions and orientations"""
+    def _rollout_end_pos_and_or(
+        self,
+        joint_start_state: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        joint_action_plan: Sequence[Tuple[Union[Tuple[int, int], str], ...]],
+    ) -> Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]:
+        """Execute plan in environment to determine ending positions and orientations
+
+        Args:
+            joint_start_state (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint
+                motion state containing one (position, orientation) pair for each player.
+            joint_action_plan (Sequence[Tuple[Union[Tuple[int, int], str], ...]]): Time-ordered
+                joint movement and interaction actions for all players.
+
+        Returns:
+            Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]: Final player
+                position/orientation pairs after executing the joint action plan.
+        """
         # Assumes that final pos and orientations only depend on initial ones
         # (not on objects and other aspects of state).
         # Also assumes can't deliver more than two orders in one motion goal
@@ -908,8 +1390,13 @@ class JointMotionPlanner(object):
         assert not is_done
         return successor_state.players_pos_and_or
 
-    def _joint_graph_from_grid(self):
-        """Creates a graph instance from the mdp instance. Each graph node encodes a pair of positions"""
+    def _joint_graph_from_grid(self) -> Graph:
+        """Creates a graph instance from the mdp instance. Each graph node encodes a pair of positions
+
+        Returns:
+            Graph: Weighted motion graph with encoders for the corresponding oriented player
+                states.
+        """
         state_decoder = {}
         # Valid positions pairs, not including ones with both players in the same spot
         valid_joint_positions = self.mdp.get_valid_joint_player_positions()
@@ -936,17 +1423,35 @@ class JointMotionPlanner(object):
         return Graph(adjacency_matrix, state_encoder, state_decoder)
 
     @staticmethod
-    def _graph_joint_action_cost(joint_action):
-        """The cost used in the graph shortest-path problem for a certain joint-action"""
+    def _graph_joint_action_cost(joint_action: Tuple[Union[Tuple[int, int], str], ...]) -> int:
+        """The cost used in the graph shortest-path problem for a certain joint-action
+
+        Args:
+            joint_action (Tuple[Union[Tuple[int, int], str], ...]): One movement vector or
+                interaction action per Overcooked player, in player-index order.
+
+        Returns:
+            int: The cost used in the graph shortest-path problem for a certain joint-action
+        """
         num_of_non_stay_actions = len([a for a in joint_action if a != Action.STAY])
         # NOTE: Removing the possibility of having 0 cost joint_actions
         if num_of_non_stay_actions == 0:
             return 1
         return num_of_non_stay_actions
 
-    def _get_valid_successor_joint_positions(self, starting_positions):
+    def _get_valid_successor_joint_positions(
+        self, starting_positions: Sequence[Tuple[int, int]]
+    ) -> Dict[str, Any]:
         """Get all joint positions that can be reached by a joint action.
         NOTE: this DOES NOT include joint positions with superimposed agents.
+
+        Args:
+            starting_positions (Sequence[Tuple[int, int]]): Ordered collection of grid
+                coordinates used as starts, goals, or feature locations.
+
+        Returns:
+            Dict[str, Any]: Get all joint positions that can be reached by a joint action. NOTE:
+                this DOES NOT include joint positions with superimposed agents.
         """
         successor_joint_positions = {}
         joint_motion_actions = itertools.product(Action.MOTION_ACTIONS, Action.MOTION_ACTIONS)
@@ -961,10 +1466,26 @@ class JointMotionPlanner(object):
             successor_joint_positions[joint_action] = new_positions
         return successor_joint_positions
 
-    def derive_state(self, start_state, end_pos_and_ors, action_plans):
-        """
-        Given a start state, end position and orientations, and an action plan, recovers
+    def derive_state(
+        self,
+        start_state: OvercookedState,
+        end_pos_and_ors: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
+        action_plans: Sequence[Sequence[Union[Tuple[int, int], str]]],
+    ) -> OvercookedState:
+        """Given a start state, end position and orientations, and an action plan, recovers
         the resulting state without executing the entire plan.
+
+        Args:
+            start_state (OvercookedState): Initial cooking state from which the rollout or plan
+                is executed.
+            end_pos_and_ors (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint motion
+                state containing one (position, orientation) pair for each player.
+            action_plans (Sequence[Sequence[Union[Tuple[int, int], str]]]): Per-player low-level
+                action sequences to align, combine, or check for conflicts.
+
+        Returns:
+            OvercookedState: Given a start state, end position and orientations, and an action
+                plan, recovers the resulting state without executing the entire plan.
         """
         if len(action_plans) == 0:
             return start_state
@@ -998,18 +1519,26 @@ class JointMotionPlanner(object):
 
 
 class MediumLevelActionManager(object):
-    """
-    Manager for medium level actions (specific joint motion goals).
+    """Manager for medium level actions (specific joint motion goals).
     Determines available medium level actions for each state.
 
     Args:
-        mdp (OvercookedGridWorld): gridworld of interest
-        mlam_params (dictionary): parameters for the medium level action manager
+        mdp (OvercookedGridworld): gridworld of interest
+        mlam_params (Dict[str, Any]): parameters for the medium level action manager
     """
 
-    def __init__(self, mdp, mlam_params):
+    def __init__(self, mdp: OvercookedGridworld, mlam_params: Dict[str, Any]) -> None:
         """Store pickup/drop/wait settings and construct the joint and single-agent motion
         planners.
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.mdp = mdp
 
@@ -1021,21 +1550,59 @@ class MediumLevelActionManager(object):
         self.joint_motion_planner = JointMotionPlanner(mdp, mlam_params)
         self.motion_planner = self.joint_motion_planner.motion_planner
 
-    def save_to_file(self, filename):
-        """Serialize the action manager and its planning structures to a pickle file."""
+    def save_to_file(self, filename: str) -> None:
+        """Serialize the action manager and its planning structures to a pickle file.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         with open(filename, "wb") as output:
             pickle.dump(self, output, pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
-    def from_file(filename):
-        """Load a saved action manager from the bundled planner cache."""
+    def from_file(filename: str) -> MediumLevelActionManager:
+        """Load a saved action manager from the bundled planner cache.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            MediumLevelActionManager: Reconstructed, loaded, or copied MediumLevelActionManager
+                instance with the fields described above.
+        """
         return load_saved_action_manager(filename)
 
     @staticmethod
     def from_pickle_or_compute(
-        mdp, mlam_params, custom_filename=None, force_compute=False, info=False
-    ):
-        """Reuse a compatible saved action manager or compute and persist a replacement."""
+        mdp: OvercookedGridworld,
+        mlam_params: Dict[str, Any],
+        custom_filename: Optional[str] = None,
+        force_compute: bool = False,
+        info: bool = False,
+    ) -> MediumLevelActionManager:
+        """Reuse a compatible saved action manager or compute and persist a replacement.
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs.
+            custom_filename (Optional[str]): Directory or file path used to load or save the
+                requested data. Defaults to ``None``.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``False``.
+
+        Returns:
+            MediumLevelActionManager: Reconstructed, loaded, or copied MediumLevelActionManager
+                instance with the fields described above.
+        """
         assert isinstance(mdp, OvercookedGridworld)
 
         filename = custom_filename if custom_filename is not None else mdp.layout_name + "_am.pkl"
@@ -1072,9 +1639,25 @@ class MediumLevelActionManager(object):
         return mlam
 
     @staticmethod
-    def compute_mlam(filename, mdp, mlam_params, info=False):
+    def compute_mlam(
+        filename: str, mdp: OvercookedGridworld, mlam_params: Dict[str, Any], info: bool = False
+    ) -> MediumLevelActionManager:
         """Construct an action manager for the MDP, save it in the planner directory, and return
         it.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs.
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``False``.
+
+        Returns:
+            MediumLevelActionManager: Construct an action manager for the MDP, save it in the
+                planner directory, and return it.
         """
         final_filepath = os.path.join(PLANNERS_DIR, filename)
         if info:
@@ -1086,8 +1669,16 @@ class MediumLevelActionManager(object):
         mlam.save_to_file(final_filepath)
         return mlam
 
-    def joint_ml_actions(self, state):
-        """Determine all possible joint medium level actions for a certain state"""
+    def joint_ml_actions(self, state: OvercookedState) -> List[Any]:
+        """Determine all possible joint medium level actions for a certain state
+
+        Args:
+            state (OvercookedState): Complete cooking state, including players, objects, orders,
+                and the current timestep.
+
+        Returns:
+            List[Any]: Determine all possible joint medium level actions for a certain state
+        """
         agent1_actions, agent2_actions = tuple(
             self.get_medium_level_actions(state, player) for player in state.players
         )
@@ -1121,26 +1712,40 @@ class MediumLevelActionManager(object):
                 )
         return valid_joint_ml_actions
 
-    def is_valid_ml_action(self, state, ml_action):
+    def is_valid_ml_action(
+        self, state: OvercookedState, ml_action: Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]
+    ) -> bool:
         """Check whether the requested medium-level joint goal is valid from the current player
         poses.
+
+        Args:
+            state (OvercookedState): Complete cooking state, including players, objects, orders,
+                and the current timestep.
+            ml_action (Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...]): Joint medium-level
+                interaction goal containing one oriented floor location per player.
+
+        Returns:
+            bool: Check whether the requested medium-level joint goal is valid from the current
+                player poses.
         """
         return self.joint_motion_planner.is_valid_jm_start_goal_pair(
             state.players_pos_and_or, ml_action
         )
 
-    def get_medium_level_actions(self, state, player, waiting_substitute=False):
-        """
-        Determine valid medium level actions for a player.
+    def get_medium_level_actions(
+        self, state: OvercookedState, player: PlayerState, waiting_substitute: bool = False
+    ) -> List[Any]:
+        """Determine valid medium level actions for a player.
 
         Args:
             state (OvercookedState): current state
             player (PlayerState): the player's current state
-            waiting_substitute (bool): add a substitute action that takes the place of
-                                       a waiting action (going to the closest feature)
+            waiting_substitute (bool): add a substitute action that takes the place of a waiting
+                action (going to the closest feature) Defaults to ``False``.
 
         Returns:
-            player_actions (list): possible motion goals (pairs of goal positions and orientations)
+            List[Any]: player_actions (list): possible motion goals (pairs of goal positions and
+                orientations)
         """
         player_actions = []
         counter_pickup_objects = self.mdp.get_counter_objects_dict(state, self.counter_pickup)
@@ -1195,64 +1800,156 @@ class MediumLevelActionManager(object):
         player_actions = list(filter(is_valid_goal_given_start, player_actions))
         return player_actions
 
-    def pickup_onion_actions(self, counter_objects, only_use_dispensers=False):
-        """If only_use_dispensers is True, then only take onions from the dispensers"""
+    def pickup_onion_actions(
+        self, counter_objects: Dict[str, Any], only_use_dispensers: bool = False
+    ) -> List[Any]:
+        """If only_use_dispensers is True, then only take onions from the dispensers
+
+        Args:
+            counter_objects (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+            only_use_dispensers (bool): Whether ingredient goals exclude loose counter objects.
+                Defaults to ``False``.
+
+        Returns:
+            List[Any]: If only_use_dispensers is True, then only take onions from the dispensers
+        """
         onion_pickup_locations = self.mdp.get_onion_dispenser_locations()
         if not only_use_dispensers:
             onion_pickup_locations += counter_objects["onion"]
         return self._get_ml_actions_for_positions(onion_pickup_locations)
 
-    def pickup_tomato_actions(self, counter_objects):
-        """Generate interaction poses for tomato dispensers and tomatoes already on counters."""
+    def pickup_tomato_actions(self, counter_objects: Dict[str, Any]) -> List[Any]:
+        """Generate interaction poses for tomato dispensers and tomatoes already on counters.
+
+        Args:
+            counter_objects (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+
+        Returns:
+            List[Any]: Generate interaction poses for tomato dispensers and tomatoes already on
+                counters.
+        """
         tomato_dispenser_locations = self.mdp.get_tomato_dispenser_locations()
         tomato_pickup_locations = tomato_dispenser_locations + counter_objects["tomato"]
         return self._get_ml_actions_for_positions(tomato_pickup_locations)
 
-    def pickup_dish_actions(self, counter_objects, only_use_dispensers=False):
-        """If only_use_dispensers is True, then only take dishes from the dispensers"""
+    def pickup_dish_actions(
+        self, counter_objects: Dict[str, Any], only_use_dispensers: bool = False
+    ) -> List[Any]:
+        """If only_use_dispensers is True, then only take dishes from the dispensers
+
+        Args:
+            counter_objects (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+            only_use_dispensers (bool): Whether ingredient goals exclude loose counter objects.
+                Defaults to ``False``.
+
+        Returns:
+            List[Any]: If only_use_dispensers is True, then only take dishes from the dispensers
+        """
         dish_pickup_locations = self.mdp.get_dish_dispenser_locations()
         if not only_use_dispensers:
             dish_pickup_locations += counter_objects["dish"]
         return self._get_ml_actions_for_positions(dish_pickup_locations)
 
-    def pickup_counter_soup_actions(self, counter_objects):
-        """Generate interaction poses for soups currently on counters."""
+    def pickup_counter_soup_actions(self, counter_objects: Dict[str, Any]) -> List[Any]:
+        """Generate interaction poses for soups currently on counters.
+
+        Args:
+            counter_objects (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+
+        Returns:
+            List[Any]: Generate interaction poses for soups currently on counters.
+        """
         soup_pickup_locations = counter_objects["soup"]
         return self._get_ml_actions_for_positions(soup_pickup_locations)
 
-    def start_cooking_actions(self, pot_states_dict):
-        """This is for start cooking a pot that is cookable"""
+    def start_cooking_actions(self, pot_states_dict: Dict[str, Any]) -> List[Any]:
+        """This is for start cooking a pot that is cookable
+
+        Args:
+            pot_states_dict (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+
+        Returns:
+            List[Any]: This is for start cooking a pot that is cookable
+        """
         cookable_pots_location = self.mdp.get_partially_full_pots(
             pot_states_dict
         ) + self.mdp.get_full_but_not_cooking_pots(pot_states_dict)
         return self._get_ml_actions_for_positions(cookable_pots_location)
 
-    def place_obj_on_counter_actions(self, state):
-        """Generate drop poses for allowed counter locations that are currently empty."""
+    def place_obj_on_counter_actions(self, state: OvercookedState) -> List[Any]:
+        """Generate drop poses for allowed counter locations that are currently empty.
+
+        Args:
+            state (OvercookedState): Complete cooking state, including players, objects, orders,
+                and the current timestep.
+
+        Returns:
+            List[Any]: Generate drop poses for allowed counter locations that are currently
+                empty.
+        """
         all_empty_counters = set(self.mdp.get_empty_counter_locations(state))
         valid_empty_counters = [c_pos for c_pos in self.counter_drop if c_pos in all_empty_counters]
         return self._get_ml_actions_for_positions(valid_empty_counters)
 
-    def deliver_soup_actions(self):
-        """Generate interaction poses at serving stations."""
+    def deliver_soup_actions(self) -> List[Any]:
+        """Generate interaction poses at serving stations.
+
+        Returns:
+            List[Any]: Generate interaction poses at serving stations.
+        """
         serving_locations = self.mdp.get_serving_locations()
         return self._get_ml_actions_for_positions(serving_locations)
 
-    def put_onion_in_pot_actions(self, pot_states_dict):
-        """Generate interaction poses at empty or partially filled pots for adding an onion."""
+    def put_onion_in_pot_actions(self, pot_states_dict: Dict[str, Any]) -> List[Any]:
+        """Generate interaction poses at empty or partially filled pots for adding an onion.
+
+        Args:
+            pot_states_dict (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+
+        Returns:
+            List[Any]: Generate interaction poses at empty or partially filled pots for adding
+                an onion.
+        """
         partially_full_onion_pots = self.mdp.get_partially_full_pots(pot_states_dict)
         fillable_pots = partially_full_onion_pots + pot_states_dict["empty"]
         return self._get_ml_actions_for_positions(fillable_pots)
 
-    def put_tomato_in_pot_actions(self, pot_states_dict):
-        """Generate interaction poses at empty or partially filled pots for adding a tomato."""
+    def put_tomato_in_pot_actions(self, pot_states_dict: Dict[str, Any]) -> List[Any]:
+        """Generate interaction poses at empty or partially filled pots for adding a tomato.
+
+        Args:
+            pot_states_dict (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+
+        Returns:
+            List[Any]: Generate interaction poses at empty or partially filled pots for adding a
+                tomato.
+        """
         partially_full_onion_pots = self.mdp.get_partially_full_pots(pot_states_dict)
         fillable_pots = partially_full_onion_pots + pot_states_dict["empty"]
         return self._get_ml_actions_for_positions(fillable_pots)
 
-    def pickup_soup_with_dish_actions(self, pot_states_dict, only_nearly_ready=False):
+    def pickup_soup_with_dish_actions(
+        self, pot_states_dict: Dict[str, Any], only_nearly_ready: bool = False
+    ) -> List[Any]:
         """Generate dish-to-pot interaction goals, optionally limiting them to ready or
         already-cooking pots.
+
+        Args:
+            pot_states_dict (Dict[str, Any]): Feature-location or object-state lookup used to
+                select feasible cooking and interaction goals.
+            only_nearly_ready (bool): Whether to restrict candidate soups to those close to
+                completing cooking. Defaults to ``False``.
+
+        Returns:
+            List[Any]: Generate dish-to-pot interaction goals, optionally limiting them to ready
+                or already-cooking pots.
         """
         ready_pot_locations = pot_states_dict["ready"]
         nearly_ready_pot_locations = pot_states_dict["cooking"]
@@ -1263,8 +1960,17 @@ class MediumLevelActionManager(object):
             )
         return self._get_ml_actions_for_positions(ready_pot_locations + nearly_ready_pot_locations)
 
-    def go_to_closest_feature_actions(self, player):
-        """Find the cheapest reachable relevant kitchen feature and return its interaction poses."""
+    def go_to_closest_feature_actions(self, player: PlayerState) -> List[Any]:
+        """Find the cheapest reachable relevant kitchen feature and return its interaction poses.
+
+        Args:
+            player (PlayerState): Selected player state, including position, orientation, and
+                any held object.
+
+        Returns:
+            List[Any]: Find the cheapest reachable relevant kitchen feature and return its
+                interaction poses.
+        """
         feature_locations = (
             self.mdp.get_onion_dispenser_locations()
             + self.mdp.get_tomato_dispenser_locations()
@@ -1276,10 +1982,23 @@ class MediumLevelActionManager(object):
         )[1]
         return self._get_ml_actions_for_positions([closest_feature_pos])
 
-    def go_to_closest_feature_or_counter_to_goal(self, goal_pos_and_or, goal_location):
-        """
-        Instead of going to goal_pos_and_or, go to the closest feature or counter to this goal,
+    def go_to_closest_feature_or_counter_to_goal(
+        self,
+        goal_pos_and_or: Tuple[Tuple[int, int], Tuple[int, int]],
+        goal_location: Tuple[int, int],
+    ) -> List[Any]:
+        """Instead of going to goal_pos_and_or, go to the closest feature or counter to this goal,
         that ISN'T the goal itself
+
+        Args:
+            goal_pos_and_or (Tuple[Tuple[int, int], Tuple[int, int]]): Motion state consisting
+                of a grid position and a cardinal orientation vector.
+            goal_location (Tuple[int, int]): Grid position used by movement, distance, or
+                feature-location calculations.
+
+        Returns:
+            List[Any]: Instead of going to goal_pos_and_or, go to the closest feature or counter
+                to this goal, that ISN'T the goal itself
         """
         valid_locations = (
             self.mdp.get_onion_dispenser_locations()
@@ -1295,16 +2014,29 @@ class MediumLevelActionManager(object):
         return self._get_ml_actions_for_positions([closest_non_goal_feature_pos])
 
     @staticmethod
-    def wait_actions(player):
-        """Represent waiting as the player's current position and orientation goal."""
+    def wait_actions(player: PlayerState) -> List[Tuple[Any, Any]]:
+        """Represent waiting as the player's current position and orientation goal.
+
+        Args:
+            player (PlayerState): Selected player state, including position, orientation, and
+                any held object.
+
+        Returns:
+            List[Tuple[Any, Any]]: Represent waiting as the player's current position and
+                orientation goal.
+        """
         waiting_motion_goal = (player.position, player.orientation)
         return [waiting_motion_goal]
 
-    def _get_ml_actions_for_positions(self, positions_list):
+    def _get_ml_actions_for_positions(self, positions_list: Sequence[Tuple[int, int]]) -> List[Any]:
         """Determine what are the ml actions (joint motion goals) for a list of positions
 
         Args:
-            positions_list (list): list of target terrain feature positions
+            positions_list (Sequence[Tuple[int, int]]): list of target terrain feature positions
+
+        Returns:
+            List[Any]: Determine what are the ml actions (joint motion goals) for a list of
+                positions
         """
         possible_motion_goals = []
         for pos in positions_list:

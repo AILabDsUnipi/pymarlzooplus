@@ -1,18 +1,22 @@
-"""2D rendering of the level-based foraging domain
+from __future__ import annotations
 
-Rendering primitives for the bundled Level-Based Foraging v2 environment.
-
-Simulation code owns world state; the viewer only converts that state to display geometry and
-optional RGB frames.
-"""
-
+import math
 import os
 import sys
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
-import math
 import six
 from gymnasium import error
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from pyglet.canvas import Display
+
+    from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.environment import (
+        ForagingEnv,
+    )
+
 
 if "Apple" in sys.version:
     if "DYLD_FALLBACK_LIBRARY_PATH" in os.environ:
@@ -56,10 +60,17 @@ _BACKGROUND_COLOR = _WHITE
 _GRID_COLOR = _BLACK
 
 
-def get_display(spec):
+def get_display(spec: Union[str, Display]) -> Optional[Display]:
     """Convert a display specification (such as :0) into an actual Display
     object.
     Pyglet only supports multiple Displays on Linux.
+
+    Args:
+        spec (Union[str, Display]): X11 display address or existing Pyglet display; None
+            uses the platform default display.
+
+    Returns:
+        Optional[Display]: Resolved Pyglet display, or None to request the default display.
     """
     if spec is None:
         return None
@@ -72,10 +83,21 @@ def get_display(spec):
 
 
 class Viewer(object):
-    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames.
 
-    def __init__(self, world_size):
-        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
+    Args:
+        world_size (int): Side length of the discrete world grid.
+    """
+
+    def __init__(self, world_size: int) -> None:
+        """Create the rendering window, pixel/world dimensions, and persistent draw state.
+
+        Args:
+            world_size (int): Side length of the discrete world grid.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         display = get_display(None)
         self.rows, self.cols = world_size
 
@@ -99,17 +121,39 @@ class Viewer(object):
         self.img_apple = pyglet.resource.image("apple.png")
         self.img_agent = pyglet.resource.image("agent.png")
 
-    def close(self):
-        """Close the viewer window and release its rendering resources."""
+    def close(self) -> None:
+        """Close the viewer window and release its rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         self.window.close()
 
-    def window_closed_by_user(self):
-        """Handle the window-close event and update the viewer's open state."""
+    def window_closed_by_user(self) -> None:
+        """Handle the window-close event and update the viewer's open state.
+
+        Returns:
+            None: No value is returned.
+        """
         self.isopen = False
         exit()
 
-    def set_bounds(self, left, right, bottom, top):
-        """Map the supplied world-coordinate rectangle onto the viewer's pixel dimensions."""
+    def set_bounds(self, left: float, right: float, bottom: float, top: float) -> None:
+        """Map the supplied world-coordinate rectangle onto the viewer's pixel dimensions.
+
+        Args:
+            left (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            right (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            bottom (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            top (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+
+        Returns:
+            None: No value is returned.
+        """
         assert right > left and top > bottom
         scalex = self.width / (right - left)
         scaley = self.height / (top - bottom)
@@ -117,10 +161,20 @@ class Viewer(object):
             translation=(-left * scalex, -bottom * scaley), scale=(scalex, scaley)
         )
 
-    def render(self, env, return_rgb_array=False):
+    def render(self, env: ForagingEnv, return_rgb_array: bool = False) -> Union[ndarray, bool]:
         """Draw the current frame and process window events.
 
         When return_rgb_array is true, read RGB pixels before swapping buffers.
+
+        Args:
+            env (ForagingEnv): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+            return_rgb_array (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Union[ndarray, bool]: RGB pixels when requested; otherwise None for the particle
+                renderer or the viewer open-state flag for the grid renderers.
         """
         glClearColor(*_WHITE, 0)
         self.window.clear()
@@ -142,8 +196,12 @@ class Viewer(object):
         self.window.flip()
         return arr if return_rgb_array else self.isopen
 
-    def _draw_grid(self):
-        """Draw the environment's cell boundaries using the configured world-to-pixel scale."""
+    def _draw_grid(self) -> None:
+        """Draw the environment's cell boundaries using the configured world-to-pixel scale.
+
+        Returns:
+            None: No value is returned.
+        """
         batch = pyglet.graphics.Batch()
         # vertical lines
         for r in range(self.rows + 1):
@@ -182,8 +240,16 @@ class Viewer(object):
             )
         batch.draw()
 
-    def _draw_food(self, env):
-        """Draw food locations and their level badges from the current foraging state."""
+    def _draw_food(self, env: ForagingEnv) -> None:
+        """Draw food locations and their level badges from the current foraging state.
+
+        Args:
+            env (ForagingEnv): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         idxes = list(zip(*env.field.nonzero()))
         apples = []
         batch = pyglet.graphics.Batch()
@@ -205,8 +271,16 @@ class Viewer(object):
         for row, col in idxes:
             self._draw_badge(row, col, env.field[row, col])
 
-    def _draw_players(self, env):
-        """Draw each player at its current grid position."""
+    def _draw_players(self, env: ForagingEnv) -> None:
+        """Draw each player at its current grid position.
+
+        Args:
+            env (ForagingEnv): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         players = []
         batch = pyglet.graphics.Batch()
 
@@ -226,8 +300,20 @@ class Viewer(object):
         for p in env.players:
             self._draw_badge(*p.position, p.level)
 
-    def _draw_badge(self, row, col, level):
-        """Draw a text badge at the selected grid cell."""
+    def _draw_badge(self, row: int, col: int, level: int) -> None:
+        """Draw a text badge at the selected grid cell.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            level (int): Foraging player strength, used to determine whether adjacent food can
+                be collected.
+
+        Returns:
+            None: No value is returned.
+        """
         resolution = 6
         radius = self.grid_size / 5
 

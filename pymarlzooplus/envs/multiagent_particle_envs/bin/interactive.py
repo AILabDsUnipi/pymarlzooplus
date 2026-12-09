@@ -3,9 +3,9 @@
 
 import argparse
 
+import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.policy import InteractivePolicy
-import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
 
 if __name__ == "__main__":
     # parse arguments

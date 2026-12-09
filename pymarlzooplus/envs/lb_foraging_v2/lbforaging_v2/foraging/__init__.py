@@ -4,4 +4,6 @@ Package initialization exposes the environment's public objects or registers its
 variants.
 """
 
-from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.environment import ForagingEnv
+from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.environment import (
+    ForagingEnv,
+)

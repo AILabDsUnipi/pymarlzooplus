@@ -1,18 +1,18 @@
 """Registry of critics used to construct algorithm components from configuration keys."""
 
-from .coma_critic import comaCritic
-from .centralV_critic import centralVCritic
-from .coma_ns_critic import comaNonSharedCritic
-from .centralV_ns_critic import centralVNonSharedCritic
-from .maddpg_critic import maddpgCritic
-from .maddpg_ns_critic import maddpgNonSharedCritic
-from .ac_critic import acCritic
-from .ac_ns_critic import acNonSharedCritic
-from .mat_critic import matCritic
-from .happo_critic import happoCritic
-from .commformer_critic import commformerCritic
-from .magic_critic import magicCritic
-from .ices_critic import icesCritic
+from pymarlzooplus.modules.critics.ac_critic import acCritic
+from pymarlzooplus.modules.critics.ac_ns_critic import acNonSharedCritic
+from pymarlzooplus.modules.critics.centralV_critic import centralVCritic
+from pymarlzooplus.modules.critics.centralV_ns_critic import centralVNonSharedCritic
+from pymarlzooplus.modules.critics.coma_critic import comaCritic
+from pymarlzooplus.modules.critics.coma_ns_critic import comaNonSharedCritic
+from pymarlzooplus.modules.critics.commformer_critic import commformerCritic
+from pymarlzooplus.modules.critics.happo_critic import happoCritic
+from pymarlzooplus.modules.critics.ices_critic import icesCritic
+from pymarlzooplus.modules.critics.maddpg_critic import maddpgCritic
+from pymarlzooplus.modules.critics.maddpg_ns_critic import maddpgNonSharedCritic
+from pymarlzooplus.modules.critics.magic_critic import magicCritic
+from pymarlzooplus.modules.critics.mat_critic import matCritic
 
 REGISTRY = {
     "coma_critic": comaCritic,

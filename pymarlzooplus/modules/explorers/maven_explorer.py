@@ -1,28 +1,76 @@
 # Code based on:
 # https://github.com/AnujMahajanOxf/MAVEN/blob/master/maven_code/src/modules/bandits/reinforce_hierarchial.py
 
-"""State-conditioned latent bandit selecting an exploration skill for each episode.
 
-Categorical latent policy mapping initial state features to skill probabilities.
-"""
+from __future__ import annotations
 
 from collections import deque
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Sequence, Union
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-import numpy as np
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 # Max entropy Z agent
 class mavenExplorer:
-    """State-conditioned latent bandit selecting an exploration skill for each episode."""
+    """State-conditioned latent bandit selecting an exploration skill for each episode.
 
-    def __init__(self, scheme, groups, args, episode_limit, logger):
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode. Accepted for interface compatibility; this implementation does not read
+            it directly.
+        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+            number of cooperating agents. Accepted for interface compatibility; this
+            implementation does not read it directly.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        episode_limit (int): Maximum number of environment transitions before the episode is
+            truncated. Accepted for interface compatibility; this implementation does not
+            read it directly.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+    """
+
+    def __init__(
+        self,
+        scheme: Dict[str, Dict[str, Any]],
+        groups: Dict[str, int],
+        args: SimpleNamespace,
+        episode_limit: int,
+        logger: Logger,
+    ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         State-conditioned latent bandit selecting an exploration skill for each episode.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode. Accepted for interface compatibility; this implementation does not read
+                it directly.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents. Accepted for interface compatibility; this
+                implementation does not read it directly.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            episode_limit (int): Maximum number of environment transitions before the episode is
+                truncated. Accepted for interface compatibility; this implementation does not
+                read it directly.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.lr = args.lr
@@ -36,20 +84,50 @@ class mavenExplorer:
         self.buffer = deque(maxlen=self.args.bandit_buffer_size)
         self.logger = logger
 
-    def sample(self, state):
+    def sample(self, state: Tensor) -> Tensor:
         """Sample one-hot episode latents from the state-conditioned categorical policy and return
         them on CPU.
+
+        Args:
+            state (Tensor): Global state features with batch axes preceding the final
+                state-feature dimension.
+
+        Returns:
+            Tensor: One-hot latent samples on the CPU, shaped (batch, latent_classes).
         """
         probs = self.policy(state)
         m = torch.distributions.one_hot_categorical.OneHotCategorical(probs)
         action = m.sample().cpu()
         return action
 
-    def train(self, states, actions, returns, t):
-        """Store completed episode returns and optimize the latent bandit on sampled history.
+    def train(
+        self, states: Tensor, actions: Tensor, returns: Union[Tensor, Sequence[float]], t: int
+    ) -> None:
+        r"""Store completed episode returns and optimize the latent bandit on sampled history.
 
         Policy log probabilities are weighted by episode returns; the configured entropy term
         encourages exploration across latent skills.
+
+        .. math::
+
+            L_z=-\sum_b R_b\log p_\theta(z_b\mid s_b)+c\sum_b\log p_\theta(z_b\mid s_b)
+
+        R is the episodic return and c is entropy_scaling. The second term is the sampled
+        log-probability expression used here; it is not an exact categorical-entropy
+        calculation. Exact entropy is computed separately for logging.
+
+        Args:
+            states (Tensor): Global state features with batch/time axes, used by centralized
+                critics or state-conditioned mixing networks.
+            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
+                time axes.
+            returns (Union[Tensor, Sequence[float]]): One episodic return per sampled latent,
+                used as the latent-policy training weight.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+
+        Returns:
+            None: No value is returned.
         """
 
         for s, a, r in zip(states, actions, returns):
@@ -76,17 +154,37 @@ class mavenExplorer:
         mean_entropy = m.entropy().mean()
         self.logger.log_stat("explorer_entropy", mean_entropy.item(), t)
 
-    def cuda(self):
-        """Move the explorer's networks to CUDA."""
+    def cuda(self) -> None:
+        """Move the explorer's networks to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.policy.cuda()
 
-    def save_models(self, path):
-        """Persist the explorer's model state and any associated checkpoint data."""
+    def save_models(self, path: str) -> None:
+        """Persist the explorer's model state and any associated checkpoint data.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         torch.save(self.policy.state_dict(), "{}/explorer_policy.th".format(path))
         torch.save(self.optimizer.state_dict(), "{}/explorer_optim.th".format(path))
 
-    def load_models(self, path):
-        """Restore the explorer's saved model state and associated checkpoint data."""
+    def load_models(self, path: str) -> None:
+        """Restore the explorer's saved model state and associated checkpoint data.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.policy.load_state_dict(
             torch.load(
                 "{}/explorer_policy.th".format(path), map_location=lambda storage, loc: storage
@@ -101,20 +199,41 @@ class mavenExplorer:
 
 # Categorical policy for discrete z
 class mavenLatentPolicy(nn.Module):
-    """Categorical latent policy mapping initial state features to skill probabilities."""
+    """Categorical latent policy mapping initial state features to skill probabilities.
 
-    def __init__(self, args):
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Categorical latent policy mapping initial state features to skill probabilities.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(mavenLatentPolicy, self).__init__()
         self.args = args
         self.affine1 = nn.Linear(args.state_shape, 128)
         self.affine2 = nn.Linear(128, args.num_latent_skills)
 
-    def forward(self, x):
-        """Return categorical probabilities over latent skills for each initial state."""
+    def forward(self, x: Tensor) -> Tensor:
+        """Return categorical probabilities over latent skills for each initial state.
+
+        Args:
+            x (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
+        """
         x = x.view(-1, self.args.state_shape)
         x = self.affine1(x)
         x = F.relu(x)

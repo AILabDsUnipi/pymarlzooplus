@@ -1,32 +1,71 @@
-"""Emergence-of-individuality explorer combining identity classification and intrinsic action
-values.
+from __future__ import annotations
 
-Observation classifier estimating the probability of each agent identity.
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Union
 
-Intrinsic action-value network conditioned on observation and agent identity.
-
-Optimizer for the EOI identity classifier and intrinsic value network.
-
-Adapter converting episode batches into per-agent EOI training transitions.
-"""
-
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-import numpy as np
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor, device
+    from torch.nn import Module
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class eoiExplorer(object):
     """Emergence-of-individuality explorer combining identity classification and intrinsic action
     values.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+            number of cooperating agents.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        episode_limit (int): Maximum number of environment transitions before the episode is
+            truncated.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages. Accepted for interface compatibility; this implementation does not
+            read it directly.
     """
 
-    def __init__(self, scheme, groups, args, episode_limit, logger):
+    def __init__(
+        self,
+        scheme: Dict[str, Dict[str, Any]],
+        groups: Dict[str, int],
+        args: SimpleNamespace,
+        episode_limit: int,
+        logger: Logger,
+    ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Emergence-of-individuality explorer combining identity classification and intrinsic
         action values.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            episode_limit (int): Maximum number of environment transitions before the episode is
+                truncated.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages. Accepted for interface compatibility; this implementation does not
+                read it directly.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         self.episode_ratio = args.eoi_exploration_episode_prob
@@ -74,15 +113,31 @@ class eoiExplorer(object):
 
         self.ivf_flag = [False]
 
-    def train(self, episode_sample):
-        """Convert a replay episode sample into batches for identity and intrinsic-value updates."""
+    def train(self, episode_sample: EpisodeBatch) -> None:
+        """Convert a replay episode sample into batches for identity and intrinsic-value updates.
+
+        Args:
+            episode_sample (EpisodeBatch): Collected episodes with leading batch and time axes,
+                including the final observation used for bootstrapping.
+
+        Returns:
+            None: No value is returned.
+        """
         self.trainer.train_batch(episode_sample)
 
-    def build_obs(self, obs):
+    def build_obs(self, obs: Union[List[ndarray], ndarray]) -> Tensor:
         """Append one-hot agent identities and convert observations to a float tensor on the
         explorer device.
 
         The supplied observation container is updated while features are assembled.
+
+        Args:
+            obs (Union[List[ndarray], ndarray]): Per-agent observations to which one-hot agent
+                identities are appended before tensor conversion.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
         """
         for i in range(self.n_agents):
             index = np.zeros(self.n_agents)
@@ -99,12 +154,28 @@ class eoiExplorer(object):
 
         return obs
 
-    def select_actions(self, actions, t, test_mode, data):
+    def select_actions(
+        self, actions: Tensor, t: int, test_mode: bool, data: Dict[str, Any]
+    ) -> Tensor:
         """Optionally replace one agent's action with its greedy intrinsic-value action.
 
         An episode-level flag and per-step probability gate exploration during training only.
         Availability masks exclude invalid replacements; actions are updated in place and
         returned.
+
+        Args:
+            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
+                time axes.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration.
+            data (Dict[str, Any]): Runner transition fields, including per-environment
+                observations and available actions.
+
+        Returns:
+            Tensor: Optionally replace one agent's action with its greedy intrinsic-value
+                action.
         """
 
         # batch_size
@@ -138,16 +209,32 @@ class eoiExplorer(object):
 
         return actions
 
-    def save_models(self, path):
-        """Persist the explorer's model state and any associated checkpoint data."""
+    def save_models(self, path: str) -> None:
+        """Persist the explorer's model state and any associated checkpoint data.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         torch.save(self.eoi_net.state_dict(), f"{path}/eoi_net.th")
         torch.save(self.ivf.state_dict(), f"{path}/ivf.th")
         torch.save(self.ivf_tar.state_dict(), f"{path}/ivf_tar.th")
         torch.save(self.trainer.eoi_trainer.optimizer_eoi.state_dict(), f"{path}/eoi_optimizer.th")
         torch.save(self.trainer.eoi_trainer.optimizer_ivf.state_dict(), f"{path}/ivf_optimizer.th")
 
-    def load_models(self, path):
-        """Restore the explorer's saved model state and associated checkpoint data."""
+    def load_models(self, path: str) -> None:
+        """Restore the explorer's saved model state and associated checkpoint data.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.eoi_net.load_state_dict(
             torch.load(f"{path}/eoi_net.th", map_location=lambda storage, loc: storage)
         )
@@ -166,20 +253,41 @@ class eoiExplorer(object):
 
 
 class eoiIdentityNetwork(nn.Module):
-    """Observation classifier estimating the probability of each agent identity."""
+    """Observation classifier estimating the probability of each agent identity.
 
-    def __init__(self, obs_len, n_agent):
+    Args:
+        obs_len (int): Number of scalar features in one agent observation.
+        n_agent (int): Number of agents represented by the joint input or environment.
+    """
+
+    def __init__(self, obs_len: int, n_agent: int) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Observation classifier estimating the probability of each agent identity.
+
+        Args:
+            obs_len (int): Number of scalar features in one agent observation.
+            n_agent (int): Number of agents represented by the joint input or environment.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(eoiIdentityNetwork, self).__init__()
         self.fc1 = nn.Linear(obs_len, 64)
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_agent)
 
-    def forward(self, x):
-        """Return agent-identity probabilities for observation features."""
+    def forward(self, x: Tensor) -> Tensor:
+        """Return agent-identity probabilities for observation features.
+
+        Args:
+            x (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
+        """
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = F.softmax(self.fc3(y), dim=1)
@@ -187,20 +295,41 @@ class eoiIdentityNetwork(nn.Module):
 
 
 class eoiIntrinsicValueNetwork(nn.Module):
-    """Intrinsic action-value network conditioned on observation and agent identity."""
+    """Intrinsic action-value network conditioned on observation and agent identity.
 
-    def __init__(self, obs_len, n_action):
+    Args:
+        obs_len (int): Number of scalar features in one agent observation.
+        n_action (int): Number of discrete actions available to each agent.
+    """
+
+    def __init__(self, obs_len: int, n_action: int) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Intrinsic action-value network conditioned on observation and agent identity.
+
+        Args:
+            obs_len (int): Number of scalar features in one agent observation.
+            n_action (int): Number of discrete actions available to each agent.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(eoiIntrinsicValueNetwork, self).__init__()
         self.fc1 = nn.Linear(obs_len, 64)
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_action)
 
-    def forward(self, x):
-        """Return intrinsic action values for observation-and-identity features."""
+    def forward(self, x: Tensor) -> Tensor:
+        """Return intrinsic action values for observation-and-identity features.
+
+        Args:
+            x (Tensor): Input features on the model device. Image-capable paths accept image
+                tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
+                sample axes retained; the final axis follows the corresponding model output.
+        """
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = self.fc3(y)
@@ -208,26 +337,72 @@ class eoiIntrinsicValueNetwork(nn.Module):
 
 
 class eoiTrainer(object):
-    """Optimizer for the EOI identity classifier and intrinsic value network."""
+    """Optimizer for the EOI identity classifier and intrinsic value network.
+
+    Args:
+        eoi_net (Module): Neural-network module participating in the operation; target
+            modules provide detached learning targets where used.
+        ivf (Module): Neural-network module participating in the operation; target modules
+            provide detached learning targets where used.
+        ivf_tar (Module): Neural-network module participating in the operation; target
+            modules provide detached learning targets where used.
+        n_agent (int): Number of agents represented by the joint input or environment.
+        n_feature (int): Number of scalar features in one agent observation.
+        ivf_gamma (float): Discount factor multiplying rewards or bootstrap values one
+            transition into the future.
+        ivf_tau (float): Interpolation coefficient for target updates or sampling
+            temperature, according to the containing method.
+        ivf_lr (float): Optimizer learning rate for the corresponding model parameters.
+        ivf_alpha_intrinsic_r (float): Coefficient weighting the EOI intrinsic reward in
+            intrinsic-value targets.
+        eoi_lr (float): Optimizer learning rate for the corresponding model parameters.
+        eoi_b2_reg (float): Coefficient of the EOI classifier regularization term.
+        device (Union[str, device]): Device on which tensors or model parameters are stored,
+            for example cpu or cuda:0.
+    """
 
     def __init__(
         self,
-        eoi_net,
-        ivf,
-        ivf_tar,
-        n_agent,
-        n_feature,
-        ivf_gamma,
-        ivf_tau,
-        ivf_lr,
-        ivf_alpha_intrinsic_r,
-        eoi_lr,
-        eoi_b2_reg,
-        device,
-    ):
+        eoi_net: Module,
+        ivf: Module,
+        ivf_tar: Module,
+        n_agent: int,
+        n_feature: int,
+        ivf_gamma: float,
+        ivf_tau: float,
+        ivf_lr: float,
+        ivf_alpha_intrinsic_r: float,
+        eoi_lr: float,
+        eoi_b2_reg: float,
+        device: Union[str, device],
+    ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Optimizer for the EOI identity classifier and intrinsic value network.
+
+        Args:
+            eoi_net (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            ivf (Module): Neural-network module participating in the operation; target modules
+                provide detached learning targets where used.
+            ivf_tar (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            n_agent (int): Number of agents represented by the joint input or environment.
+            n_feature (int): Number of scalar features in one agent observation.
+            ivf_gamma (float): Discount factor multiplying rewards or bootstrap values one
+                transition into the future.
+            ivf_tau (float): Interpolation coefficient for target updates or sampling
+                temperature, according to the containing method.
+            ivf_lr (float): Optimizer learning rate for the corresponding model parameters.
+            ivf_alpha_intrinsic_r (float): Coefficient weighting the EOI intrinsic reward in
+                intrinsic-value targets.
+            eoi_lr (float): Optimizer learning rate for the corresponding model parameters.
+            eoi_b2_reg (float): Coefficient of the EOI classifier regularization term.
+            device (Union[str, device]): Device on which tensors or model parameters are stored,
+                for example cpu or cuda:0.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         super(eoiTrainer, self).__init__()
@@ -252,11 +427,34 @@ class eoiTrainer(object):
         self.n_feature = n_feature
         self.device = device
 
-    def train(self, obs, obs_next, actions, episode_end):
-        """Update identity classification and intrinsic TD prediction on one transition minibatch.
+    def train(
+        self, obs: ndarray, obs_next: ndarray, actions: ndarray, episode_end: ndarray
+    ) -> None:
+        r"""Update identity classification and intrinsic TD prediction on one transition minibatch.
 
         Classifier probabilities supply intrinsic rewards; episode_end disables bootstrapping
         and the intrinsic target network is softly updated afterward.
+
+        .. math::
+
+            L_{id}=-\operatorname{mean}(y\log(p+10^{-8}))-c\operatorname{mean}(p\log(p+10^{-8}))
+
+        p is the predicted agent-identity distribution, y is the one-hot identity target, and c
+        is b2_reg. The means include the identity axis. A separate mean-squared Bellman error
+        trains the intrinsic-value network.
+
+        Args:
+            obs (ndarray): Sampled observations, action indices, or episode-end flags. The EOI
+                trainer converts these arrays to tensors on its model device.
+            obs_next (ndarray): Sampled observations, action indices, or episode-end flags. The
+                EOI trainer converts these arrays to tensors on its model device.
+            actions (ndarray): Sampled observations, action indices, or episode-end flags. The
+                EOI trainer converts these arrays to tensors on its model device.
+            episode_end (ndarray): Sampled observations, action indices, or episode-end flags.
+                The EOI trainer converts these arrays to tensors on its model device.
+
+        Returns:
+            None: No value is returned.
         """
 
         # numpy to tensor
@@ -309,12 +507,46 @@ class eoiTrainer(object):
 
 
 class eoiBatchTrainer(object):
-    """Adapter converting episode batches into per-agent EOI training transitions."""
+    """Adapter converting episode batches into per-agent EOI training transitions.
 
-    def __init__(self, eoi_trainer, n_agent, n_feature, max_step, batch_size, eoi_batch_size):
+    Args:
+        eoi_trainer (eoiTrainer): Trainer owning the observation classifier and its
+            optimization step.
+        n_agent (int): Number of agents represented by the joint input or environment.
+        n_feature (int): Number of scalar features in one agent observation.
+        max_step (int): Maximum number of environment transitions before the episode is
+            truncated.
+        batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+            batch.
+        eoi_batch_size (int): Number of transitions sampled for each EOI auxiliary update.
+    """
+
+    def __init__(
+        self,
+        eoi_trainer: eoiTrainer,
+        n_agent: int,
+        n_feature: int,
+        max_step: int,
+        batch_size: int,
+        eoi_batch_size: int,
+    ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         Adapter converting episode batches into per-agent EOI training transitions.
+
+        Args:
+            eoi_trainer (eoiTrainer): Trainer owning the observation classifier and its
+                optimization step.
+            n_agent (int): Number of agents represented by the joint input or environment.
+            n_feature (int): Number of scalar features in one agent observation.
+            max_step (int): Maximum number of environment transitions before the episode is
+                truncated.
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+            eoi_batch_size (int): Number of transitions sampled for each EOI auxiliary update.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(eoiBatchTrainer, self).__init__()
 
@@ -327,9 +559,16 @@ class eoiBatchTrainer(object):
         self.d_t = np.zeros((batch_size * n_agent * (max_step + 1), 1))
         self.eoi_trainer = eoi_trainer
 
-    def train_batch(self, episode_sample):
+    def train_batch(self, episode_sample: EpisodeBatch) -> None:
         """Extract consecutive per-agent transitions, append identity features, and train complete
         EOI minibatches.
+
+        Args:
+            episode_sample (EpisodeBatch): Collected episodes with leading batch and time axes,
+                including the final observation used for bootstrapping.
+
+        Returns:
+            None: No value is returned.
         """
         episode_obs = np.array(episode_sample["obs"])
         episode_actions = np.array(episode_sample["actions"])

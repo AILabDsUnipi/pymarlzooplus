@@ -1,29 +1,50 @@
-"""Adapt PettingZoo environments, observation encoders, and Atari frame synchronization.
-
-Cooperative tasks expose the scalar team-reward interface used in training. Non-cooperative API
-calls retain per-agent dictionaries. Raw images may be encoded here or centrally by
-ParallelRunner.
-"""
+from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
+import cv2
 import numpy as np
 import torch
 from gymnasium.utils import seeding
-import cv2
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.env_utils import pettingzoo_make
+from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+
+if TYPE_CHECKING:
+    from gymnasium.spaces import Space
+    from numpy import ndarray
+    from pettingzoo import ParallelEnv
 
 
 class TimeLimitPZ(object):
-    """PettingZoo step adapter handling time limits and synchronized Atari frames."""
+    """PettingZoo step adapter handling time limits and synchronized Atari frames.
 
-    def __init__(self, env, key, max_episode_steps):
+    Args:
+        env (ParallelEnv): Underlying environment whose transition state, spaces, and
+            rendering data are used by this wrapper or helper.
+        key (str): Registered environment identifier or HUD field name selected by this
+            operation.
+        max_episode_steps (int): Maximum number of environment transitions before the
+            episode is truncated.
+    """
+
+    def __init__(self, env: ParallelEnv, key: str, max_episode_steps: int) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         PettingZoo step adapter handling time limits and synchronized Atari frames.
+
+        Args:
+            env (ParallelEnv): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+            key (str): Registered environment identifier or HUD field name selected by this
+                operation.
+            max_episode_steps (int): Maximum number of environment transitions before the
+                episode is truncated.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         assert isinstance(max_episode_steps, int) and max_episode_steps > 0, (
@@ -38,12 +59,22 @@ class TimeLimitPZ(object):
         self._elapsed_steps = None
         self._obs_wrapper = None
 
-    def timelimit_step(self, actions):
+    def timelimit_step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Any, Any, Dict[str, Any], Any, Any]:
         """Advance a logical joint action, synchronizing multiple Atari frames when required.
 
         Entombed and Space Invaders need game-specific substeps to align agent actions and
         observations. Accumulate rewards across those substeps, stop on termination/truncation,
         and count each underlying step toward the time limit.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Any, Any, Dict[str, Any], Any, Any]: Tuple containing ``observations``,
+                ``rewards``, ``terminations``, ``truncations``, ``infos`` in that order.
         """
         assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
 
@@ -229,45 +260,110 @@ class TimeLimitPZ(object):
 
         return observations, rewards, terminations, truncations, infos
 
-    def reset(self, seed=None, options=None):
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Dict[str, ndarray], Dict[str, Any]]:
         """Clear the elapsed-step counter and forward reset seed and options to the wrapped
         environment.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Dict[str, ndarray], Dict[str, Any]]: Initial agent-keyed observations and
+                reset metadata from the wrapped parallel environment.
         """
         self._elapsed_steps = 0
         return self.env.reset(seed=seed, options=options)
 
-    def close(self):
-        """Release the underlying environment and any rendering resources."""
+    def close(self) -> None:
+        """Release the underlying environment and any rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         return self.env.close()
 
     @property
-    def action_space(self):
-        """Expose the wrapped environment's action-space accessor."""
+    def action_space(self) -> Space:
+        """Expose the wrapped environment's action-space accessor.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         return self.env.action_space
 
     @property
-    def observation_space(self):
-        """Expose the wrapped environment's observation-space accessor."""
+    def observation_space(self) -> Space:
+        """Expose the wrapped environment's observation-space accessor.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         return self.env.observation_space
 
 
 class ObservationPZ(object):
-    """Observation preprocessing and image-encoding adapter around a PettingZoo environment."""
+    """Observation preprocessing and image-encoding adapter around a PettingZoo environment.
+
+    Args:
+        env (ParallelEnv): Underlying environment whose transition state, spaces, and
+            rendering data are used by this wrapper or helper.
+        partial_observation (bool): Whether to expose an agent-specific view instead of the
+            combined environment image.
+        trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+            image-encoding path.
+        image_encoder (str): Image-encoder backend selected by the environment wrapper.
+        image_encoder_batch_size (int): Maximum number of images processed in one encoder
+            minibatch.
+        image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+            or CUDA image-encoding path.
+        centralized_image_encoding (bool): Whether to use the configured trainable,
+            centralized, or CUDA image-encoding path.
+        given_observation_space (Space): Gymnasium space defining the accepted observation
+            or action representation.
+    """
 
     def __init__(
         self,
-        env,
-        partial_observation,
-        trainable_cnn,
-        image_encoder,
-        image_encoder_batch_size,
-        image_encoder_use_cuda,
-        centralized_image_encoding,
-        given_observation_space,
-    ):
+        env: ParallelEnv,
+        partial_observation: bool,
+        trainable_cnn: bool,
+        image_encoder: str,
+        image_encoder_batch_size: int,
+        image_encoder_use_cuda: bool,
+        centralized_image_encoding: bool,
+        given_observation_space: Space,
+    ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         Observation preprocessing and image-encoding adapter around a PettingZoo environment.
+
+        Args:
+            env (ParallelEnv): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+            partial_observation (bool): Whether to expose an agent-specific view instead of the
+                combined environment image.
+            trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+                image-encoding path.
+            image_encoder (str): Image-encoder backend selected by the environment wrapper.
+            image_encoder_batch_size (int): Maximum number of images processed in one encoder
+                minibatch.
+            image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+                or CUDA image-encoding path.
+            centralized_image_encoding (bool): Whether to use the configured trainable,
+                centralized, or CUDA image-encoding path.
+            given_observation_space (Space): Gymnasium space defining the accepted observation
+                or action representation.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         # Keep the parent environment
@@ -310,9 +406,20 @@ class ObservationPZ(object):
         assert not (given_observation_space is None and centralized_image_encoding is True)
         assert not (given_observation_space is not None and centralized_image_encoding is False)
 
-    def step(self, actions):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Union[Dict[str, ndarray], ndarray, Sequence[ndarray]], Any, Any, Any, Any]:
         """Apply the time-limit adapter and encode observations while preserving rewards and
         termination dictionaries.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Union[Dict[str, ndarray], ndarray, Sequence[ndarray]], Any, Any, Any, Any]: Tuple
+                containing ``self.observation(observations)``, ``rewards``, ``terminations``,
+                ``truncations``, ``infos`` in that order.
         """
         if hasattr(self.timelimit_env, "timelimit_step"):
             observations, rewards, terminations, truncations, infos = (
@@ -323,20 +430,59 @@ class ObservationPZ(object):
             "The 'timelimit_step' method is not implemented in the 'ObservationPZ'"
         )
 
-    def observation(self, observations):
+    def observation(
+        self, observations: Union[ndarray, Sequence[ndarray], Dict[str, Any]]
+    ) -> Union[Dict[str, ndarray], ndarray, Sequence[ndarray]]:
         """Preprocess or encode the observations with the configured shared image-encoder
         interface.
+
+        Args:
+            observations (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
+                representation supplied by the underlying environment or wrapper.
+
+        Returns:
+            Union[Dict[str, ndarray], ndarray, Sequence[ndarray]]: Preprocessed or encoded agent
+                observations in the representation selected by the wrapper configuration.
         """
         return self.image_encoder.observation(observations)
 
-    def reset(self, seed=None, options=None):
-        """Reset the environment and apply the same observation preprocessing used after each step."""
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Union[Dict[str, ndarray], ndarray, Sequence[ndarray]], Any]:
+        """Reset the environment and apply the same observation preprocessing used after each step.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Union[Dict[str, ndarray], ndarray, Sequence[ndarray]], Any]: Tuple containing
+                ``self.observation(obs)``, ``info`` in that order.
+        """
         obs, info = self.env.reset(seed=seed, options=options)
         return self.observation(obs), info
 
     @staticmethod
-    def replace_color(image_, target_color, replacement_color):
-        """Replace matching RGB pixels with the requested color in the supplied image."""
+    def replace_color(
+        image_: ndarray, target_color: Tuple[int, ...], replacement_color: Tuple[int, ...]
+    ) -> ndarray:
+        """Replace matching RGB pixels with the requested color in the supplied image.
+
+        Args:
+            image_ (ndarray): Image array whose spatial axes and channels follow the environment
+                observation format.
+            target_color (Tuple[int, ...]): RGB or RGBA channel values used for pixel matching,
+                replacement, or surface fill.
+            replacement_color (Tuple[int, ...]): RGB or RGBA channel values used for pixel
+                matching, replacement, or surface fill.
+
+        Returns:
+            ndarray: Image array whose spatial axes and channels follow the environment
+                observation format.
+        """
         # Find all pixels matching the target color
         matches = np.all(image_ == target_color, axis=-1)
         # Replace these pixels with the replacement color
@@ -344,9 +490,23 @@ class ObservationPZ(object):
 
         return image_
 
-    def space_invaders_v2_get_combined_images(self, image_a, image_b, sensitivity=0):
+    def space_invaders_v2_get_combined_images(
+        self, image_a: ndarray, image_b: ndarray, sensitivity: int = 0
+    ) -> Dict[str, Any]:
         """Combine complementary Space Invaders frames to reduce flickering while preserving
         agent-specific views.
+
+        Args:
+            image_a (ndarray): Image array whose spatial axes and channels follow the
+                environment observation format.
+            image_b (ndarray): Image array whose spatial axes and channels follow the
+                environment observation format.
+            sensitivity (int): Maximum color difference tolerated when identifying flickering
+                image pixels. Defaults to ``0``.
+
+        Returns:
+            Dict[str, Any]: Combine complementary Space Invaders frames to reduce flickering
+                while preserving agent-specific views.
         """
         # We should remove the red ship, and the two agents from image A in order to get
         # just their final position from image B, otherwise artifacts will be created due
@@ -388,8 +548,21 @@ class ObservationPZ(object):
 
         return obs
 
-    def entombed_cooperative_v3_get_combined_images(self, image_a, image_b):
-        """Combine alternating Entombed frames into synchronized observations for both agents."""
+    def entombed_cooperative_v3_get_combined_images(
+        self, image_a: ndarray, image_b: ndarray
+    ) -> Dict[str, Any]:
+        """Combine alternating Entombed frames into synchronized observations for both agents.
+
+        Args:
+            image_a (ndarray): Image array whose spatial axes and channels follow the
+                environment observation format.
+            image_b (ndarray): Image array whose spatial axes and channels follow the
+                environment observation format.
+
+        Returns:
+            Dict[str, Any]: Combine alternating Entombed frames into synchronized observations
+                for both agents.
+        """
         # Define the RGB values of agent 1
         agent_1_rgb_values = np.array([232, 232, 74])
         # Define the RGB values of agent 2
@@ -422,38 +595,103 @@ class ObservationPZ(object):
 
         return obs
 
-    def close(self):
-        """Release the underlying environment and any rendering resources."""
+    def close(self) -> None:
+        """Release the underlying environment and any rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         return self.env.close()
 
     @property
-    def action_space(self):
-        """Expose the wrapped environment's action-space accessor."""
+    def action_space(self) -> Space:
+        """Expose the wrapped environment's action-space accessor.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         return self.env.action_space
 
 
 class _PettingZooWrapper(MultiAgentEnv):
-    """Public adapter preserving agent order across PettingZoo action and observation dictionaries."""
+    """Public adapter preserving agent order across PettingZoo action and observation dictionaries.
+
+    Args:
+        key (str): Registered environment identifier or HUD field name selected by this
+            operation.
+        time_limit (Optional[int]): Maximum number of environment transitions before the
+            episode is truncated. Defaults to ``None``.
+        seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+            selection to the underlying environment or generator. Defaults to ``1``.
+        render_mode (Optional[str]): Gymnasium rendering mode; None disables rendering
+            unless requested separately. Defaults to ``'rgb_array'``.
+        partial_observation (bool): Whether to expose an agent-specific view instead of the
+            combined environment image. Defaults to ``False``.
+        trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+            image-encoding path. Defaults to ``False``.
+        image_encoder (str): Image-encoder backend selected by the environment wrapper.
+            Defaults to ``'ResNet18'``.
+        image_encoder_batch_size (int): Maximum number of images processed in one encoder
+            minibatch. Defaults to ``1``.
+        image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+            or CUDA image-encoding path. Defaults to ``False``.
+        centralized_image_encoding (bool): Whether to use the configured trainable,
+            centralized, or CUDA image-encoding path. Defaults to ``False``.
+        kwargs (Dict[str, Any]): Named configuration values passed to the selected
+            component; supported keys depend on that component. Defaults to ``''``.
+        given_observation_space (Optional[Space]): Gymnasium space defining the accepted
+            observation or action representation. Defaults to ``None``.
+    """
 
     def __init__(
         self,
-        key,
-        time_limit=None,
-        seed=1,
-        render_mode="rgb_array",
-        partial_observation=False,
-        trainable_cnn=False,
-        image_encoder="ResNet18",
-        image_encoder_batch_size=1,
-        image_encoder_use_cuda=False,
-        centralized_image_encoding=False,
-        kwargs="",
-        given_observation_space=None,
-    ):
+        key: str,
+        time_limit: Optional[int] = None,
+        seed: Optional[int] = 1,
+        render_mode: Optional[str] = "rgb_array",
+        partial_observation: bool = False,
+        trainable_cnn: bool = False,
+        image_encoder: str = "ResNet18",
+        image_encoder_batch_size: int = 1,
+        image_encoder_use_cuda: bool = False,
+        centralized_image_encoding: bool = False,
+        kwargs: Dict[str, Any] = "",
+        given_observation_space: Optional[Space] = None,
+    ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         Public adapter preserving agent order across PettingZoo action and observation
         dictionaries.
+
+        Args:
+            key (str): Registered environment identifier or HUD field name selected by this
+                operation.
+            time_limit (Optional[int]): Maximum number of environment transitions before the
+                episode is truncated. Defaults to ``None``.
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``1``.
+            render_mode (Optional[str]): Gymnasium rendering mode; None disables rendering
+                unless requested separately. Defaults to ``'rgb_array'``.
+            partial_observation (bool): Whether to expose an agent-specific view instead of the
+                combined environment image. Defaults to ``False``.
+            trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+                image-encoding path. Defaults to ``False``.
+            image_encoder (str): Image-encoder backend selected by the environment wrapper.
+                Defaults to ``'ResNet18'``.
+            image_encoder_batch_size (int): Maximum number of images processed in one encoder
+                minibatch. Defaults to ``1``.
+            image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+                or CUDA image-encoding path. Defaults to ``False``.
+            centralized_image_encoding (bool): Whether to use the configured trainable,
+                centralized, or CUDA image-encoding path. Defaults to ``False``.
+            kwargs (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component. Defaults to ``''``.
+            given_observation_space (Optional[Space]): Gymnasium space defining the accepted
+                observation or action representation. Defaults to ``None``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         assert (partial_observation is False) or (
@@ -544,22 +782,48 @@ class _PettingZooWrapper(MultiAgentEnv):
 
     def set_environment(
         self,
-        key,
-        max_cycles,
-        render_mode,
-        partial_observation,
-        trainable_cnn,
-        image_encoder,
-        image_encoder_batch_size,
-        image_encoder_use_cuda,
-        centralized_image_encoding,
-        kwargs,
-        given_observation_space,
-    ):
+        key: str,
+        max_cycles: int,
+        render_mode: Optional[str],
+        partial_observation: bool,
+        trainable_cnn: bool,
+        image_encoder: str,
+        image_encoder_batch_size: int,
+        image_encoder_use_cuda: bool,
+        centralized_image_encoding: bool,
+        kwargs: Dict[str, Any],
+        given_observation_space: Space,
+    ) -> None:
         """Construct the selected PettingZoo task and attach its time-limit and observation
         adapters.
 
         Record observation/action spaces and choose the step function used by the public API.
+
+        Args:
+            key (str): Registered environment identifier or HUD field name selected by this
+                operation.
+            max_cycles (int): Maximum number of complete multi-agent action cycles before
+                truncation.
+            render_mode (Optional[str]): Gymnasium rendering mode; None disables rendering
+                unless requested separately.
+            partial_observation (bool): Whether to expose an agent-specific view instead of the
+                combined environment image.
+            trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+                image-encoding path.
+            image_encoder (str): Image-encoder backend selected by the environment wrapper.
+            image_encoder_batch_size (int): Maximum number of images processed in one encoder
+                minibatch.
+            image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+                or CUDA image-encoding path.
+            centralized_image_encoding (bool): Whether to use the configured trainable,
+                centralized, or CUDA image-encoding path.
+            kwargs (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            given_observation_space (Space): Gymnasium space defining the accepted observation
+                or action representation.
+
+        Returns:
+            None: No value is returned.
         """
 
         # Convert list of kwargs to dictionary
@@ -684,12 +948,21 @@ class _PettingZooWrapper(MultiAgentEnv):
         # Create the seed object to control the randomness of the environment reset()
         self.np_random, self._seed = seeding.np_random(self._seed)
 
-    def get_kwargs(self, max_cycles, render_mode):
+    def get_kwargs(self, max_cycles: int, render_mode: Optional[str]) -> None:
         """Normalize configured environment options and add supplied cycle-limit and render-mode
         settings.
 
         The existing string-expression format is evaluated here and therefore expects trusted
         configuration input.
+
+        Args:
+            max_cycles (int): Maximum number of complete multi-agent action cycles before
+                truncation.
+            render_mode (Optional[str]): Gymnasium rendering mode; None disables rendering
+                unless requested separately.
+
+        Returns:
+            None: No value is returned.
         """
         if isinstance(self.kwargs, (list, tuple)) or (
             isinstance(self.kwargs, str)
@@ -717,22 +990,39 @@ class _PettingZooWrapper(MultiAgentEnv):
         if render_mode is not None:
             self.kwargs["render_mode"] = render_mode
 
-    def common_observation_space(self):
-        """Return whether all agents share a common observation-space specification."""
+    def common_observation_space(self) -> bool:
+        """Return whether all agents share a common observation-space specification.
+
+        Returns:
+            bool: whether all agents share a common observation-space specification.
+        """
         return self._common_observation_space
 
-    def is_image(self):
-        """Return whether this task provides image observations."""
+    def is_image(self) -> bool:
+        """Return whether this task provides image observations.
+
+        Returns:
+            bool: whether this task provides image observations.
+        """
         return self._is_image
 
-    def get_agent_prefix(self):
+    def get_agent_prefix(self) -> List[Any]:
         """Return the ordered PettingZoo agent identifiers used to map joint actions and
         observations.
+
+        Returns:
+            List[Any]: the ordered PettingZoo agent identifiers used to map joint actions and
+                observations.
         """
         return self._agent_prefix
 
-    def get_print_info(self):
-        """Return the environment description used in experiment logging."""
+    def get_print_info(self) -> Optional[str]:
+        """Return the environment description used in experiment logging.
+
+        Returns:
+            Optional[str]: Pending environment diagnostic text, or None when no message is
+                queued. Reading clears the stored message.
+        """
         # Get print info from image encoder
         print_info = self._env.print_info
         self._env.print_info = None
@@ -748,12 +1038,23 @@ class _PettingZooWrapper(MultiAgentEnv):
         # Return all print info
         return print_info
 
-    def step(self, actions):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
         """Convert ordered joint actions into the environment's agent-keyed action dictionary.
 
         Cooperative mode sums rewards and ends on any termination or truncation. Non-cooperative
         mode retains reward/termination dictionaries and returns truncations and task
         information separately in info.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
+                reward and terminal flag in cooperative mode, or per-agent rewards/flags where
+                supported, followed by environment diagnostics.
         """
 
         # Fix the actions' type
@@ -821,16 +1122,34 @@ class _PettingZooWrapper(MultiAgentEnv):
                 },
             )
 
-    def get_obs(self):
-        """Return the current observations in the environment's agent order."""
+    def get_obs(self) -> Union[ndarray, Sequence[ndarray]]:
+        """Return the current observations in the environment's agent order.
+
+        Returns:
+            Union[ndarray, Sequence[ndarray]]: One observation per agent, in the ordering used
+                by EpisodeBatch.
+        """
         return self._obs
 
-    def get_obs_agent(self, agent_id):
-        """Return the current observation for the selected agent."""
+    def get_obs_agent(self, agent_id: int) -> ndarray:
+        """Return the current observation for the selected agent.
+
+        Args:
+            agent_id (int): Zero-based index identifying the selected agent or player.
+
+        Returns:
+            ndarray: Selected agent observation; adapters without this accessor raise
+                NotImplementedError.
+        """
         return self._obs[agent_id]
 
-    def get_obs_size(self):
-        """Return the observation feature dimension or image shape advertised to the runner."""
+    def get_obs_size(self) -> Union[int, Tuple[int, ...]]:
+        """Return the observation feature dimension or image shape advertised to the runner.
+
+        Returns:
+            Union[int, Tuple[int, ...]]: Flat observation width or image dimensions, excluding
+                the agent axis.
+        """
 
         # Image observations
         if self._is_image is True:
@@ -862,12 +1181,15 @@ class _PettingZooWrapper(MultiAgentEnv):
                 else:
                     raise NotImplementedError
 
-    def get_state(self):
+    def get_state(self) -> ndarray:
         """Build centralized state from the cached vector, encoded-image, or raw-image
         observations.
 
         Centralized image encoding returns None here because ParallelRunner's parent process
         encodes and assembles state after receiving worker observations.
+
+        Returns:
+            ndarray: Centralized state features or image channels used by critics and mixers.
         """
 
         # Image observations
@@ -923,8 +1245,13 @@ class _PettingZooWrapper(MultiAgentEnv):
                 else:
                     raise NotImplementedError
 
-    def get_state_size(self):
-        """Return the centralized state dimensions used when allocating episode batches."""
+    def get_state_size(self) -> Union[int, Tuple[int, ...]]:
+        """Return the centralized state dimensions used when allocating episode batches.
+
+        Returns:
+            Union[int, Tuple[int, ...]]: Centralized state width or image dimensions, excluding
+                the batch axis.
+        """
 
         # Image observations
         if self._is_image is True:
@@ -958,8 +1285,13 @@ class _PettingZooWrapper(MultiAgentEnv):
                 else:
                     raise NotImplementedError
 
-    def get_avail_actions(self):
-        """Return action-availability masks for all agents in their established order."""
+    def get_avail_actions(self) -> Sequence[Sequence[int]]:
+        """Return action-availability masks for all agents in their established order.
+
+        Returns:
+            Sequence[Sequence[int]]: Binary legal-action masks, with an outer entry for each
+                agent.
+        """
 
         if isinstance(self.action_space, int):
             avail_actions = []
@@ -971,22 +1303,37 @@ class _PettingZooWrapper(MultiAgentEnv):
         else:
             raise NotImplementedError
 
-    def get_avail_agent_actions(self, agent_id):
-        """Return a binary mask of actions supported by the selected agent."""
+    def get_avail_agent_actions(self, agent_id: int) -> Sequence[int]:
+        """Return a binary mask of actions supported by the selected agent.
+
+        Args:
+            agent_id (int): Zero-based index identifying the selected agent or player.
+
+        Returns:
+            Sequence[int]: Binary legal-action mask of length n_actions for the selected agent.
+        """
         if isinstance(self.action_space, int):
             return self._env.action_space(agent_id).n * [1]  # 1 indicates availability of actions
         else:
             raise NotImplementedError
 
-    def get_total_actions(self):
-        """Return the common action-space width exposed to the controller."""
+    def get_total_actions(self) -> int:
+        """Return the common action-space width exposed to the controller.
+
+        Returns:
+            int: Number of discrete action slots in the controller output.
+        """
         if isinstance(self.action_space, int):
             return self.action_space
         else:
             raise NotImplementedError
 
-    def sample_actions(self):
-        """Sample an action for each agent using this adapter's action representation."""
+    def sample_actions(self) -> Sequence[int]:
+        """Sample an action for each agent using this adapter's action representation.
+
+        Returns:
+            Sequence[int]: One sampled discrete action index per agent.
+        """
         sampled_actions = []
         for agent in self.original_env.agents:
             agent_sampled_action = self.original_env.action_space(agent).sample()
@@ -998,11 +1345,21 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         return sampled_actions
 
-    def reset(self, seed=None):
+    def reset(
+        self, seed: Optional[int] = None
+    ) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
         """Reset the underlying environment and refresh cached observations.
 
         Return (observations, centralized_state), applying the adapter's existing seed handling
         when seed is supplied.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+
+        Returns:
+            Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
+                and centralized state, in that order.
         """
 
         # Control seed
@@ -1061,8 +1418,12 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         return self.get_obs(), self.get_state()
 
-    def render(self):
-        """Render the current environment state through the underlying environment."""
+    def render(self) -> None:
+        """Render the current environment state through the underlying environment.
+
+        Returns:
+            None: No value is returned.
+        """
         if self.render_capable is True:
             try:
                 if self.render_mode != "human":  # otherwise it is already rendered
@@ -1082,29 +1443,55 @@ class _PettingZooWrapper(MultiAgentEnv):
                 )
                 self.render_capable = False
 
-    def get_info(self):
-        """Return information retained from the latest environment interaction."""
+    def get_info(self) -> Optional[Dict[str, Any]]:
+        """Return information retained from the latest environment interaction.
+
+        Returns:
+            Optional[Dict[str, Any]]: Most recent environment information dictionary, or None
+                before one has been recorded.
+        """
         return self._info
 
-    def get_n_agents(self):
-        """Return the number of agents exposed by this environment."""
+    def get_n_agents(self) -> int:
+        """Return the number of agents exposed by this environment.
+
+        Returns:
+            int: the number of agents exposed by this environment.
+        """
         return self.n_agents
 
-    def close(self):
-        """Release the underlying environment and any rendering resources."""
+    def close(self) -> None:
+        """Release the underlying environment and any rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         self._env.close()
 
-    def seed(self):
-        """Return the seed currently stored by this adapter."""
+    def seed(self) -> Optional[int]:
+        """Return the seed currently stored by this adapter.
+
+        Returns:
+            Optional[int]: Stored seed used for environment initialization; None permits random
+                seed selection.
+        """
         return self._seed
 
-    def save_replay(self):
-        """Satisfy the runner replay interface; this adapter does not write a replay."""
+    def save_replay(self) -> None:
+        """Satisfy the runner replay interface; this adapter does not write a replay.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         pass
 
     @staticmethod
-    def get_stats():
+    def get_stats() -> Dict[str, Any]:
         """Return environment-specific episode statistics; these adapters expose an empty
         dictionary.
+
+        Returns:
+            Dict[str, Any]: environment-specific episode statistics; these adapters expose an
+                empty dictionary.
         """
         return {}

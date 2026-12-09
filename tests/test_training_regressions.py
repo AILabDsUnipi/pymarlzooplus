@@ -1,8 +1,9 @@
-"""Regression checks for policy/value contracts, episode boundaries, and recurrent batching."""
+from __future__ import annotations
 
 import copy
 import unittest
 from types import SimpleNamespace
+from typing import Any, Dict, Tuple
 from unittest import mock
 
 import numpy as np
@@ -13,8 +14,21 @@ from tests.test_algorithm_configs import configured_args
 from tests.test_prioritized_replay import buffers, config, make_data, make_learner
 
 
-def rollout(name, count=2, **overrides):
-    """Construct real components and a small rollout with the extra on-policy statistics."""
+def rollout(name: str, count: int = 2, **overrides: Any) -> Tuple[Any, Any, Any, Any]:
+    """Construct real components and a small rollout with the extra on-policy statistics.
+
+    Args:
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        count (int): Number of entries or samples requested by the operation. Defaults to
+            ``2``.
+        overrides (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder.
+
+    Returns:
+        Tuple[Any, Any, Any, Any]: Tuple containing ``args``, ``mac``, ``learner``,
+            ``batch`` in that order.
+    """
     options = dict(ppo_epochs=1, use_popart=False, transformer_embed_dim=8, hidden_dim=8)
     options.update(overrides)
     args = configured_args(name, **options)
@@ -40,16 +54,28 @@ class TestTrainingRegressions(unittest.TestCase):
     """Exercise real learning paths with deliberately distinct values and episode lengths."""
 
     @classmethod
-    def setUpClass(cls):
-        """Keep the small CPU updates deterministic and inexpensive."""
+    def setUpClass(cls) -> None:
+        """Keep the small CPU updates deterministic and inexpensive.
+
+        Returns:
+            None: No value is returned.
+        """
         torch.set_num_threads(1)
 
-    def setUp(self):
-        """Reset random state before constructing each set of networks."""
+    def setUp(self) -> None:
+        """Reset random state before constructing each set of networks.
+
+        Returns:
+            None: No value is returned.
+        """
         torch.manual_seed(19)
 
-    def test_commformer_preserves_agent_output_meaning(self):
-        """Controller outputs must contain critic values and policy log probabilities in order."""
+    def test_commformer_preserves_agent_output_meaning(self) -> None:
+        """Controller outputs must contain critic values and policy log probabilities in order.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, mac, _, batch = rollout("commformer")
         inputs = mac._build_inputs(batch, 0).reshape(batch.batch_size, mac.n_agents, -1)
         expected_log, expected_value, expected_entropy = mac.agent.evaluate_actions(
@@ -60,8 +86,12 @@ class TestTrainingRegressions(unittest.TestCase):
         torch.testing.assert_close(log_prob, expected_log.reshape(-1, 1))
         torch.testing.assert_close(entropy, expected_entropy.mean())
 
-    def test_huber_penalizes_both_error_signs(self):
-        """Large negative errors must receive the same loss and opposite gradient as positives."""
+    def test_huber_penalizes_both_error_signs(self) -> None:
+        """Large negative errors must receive the same loss and opposite gradient as positives.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("mat_dec", "commformer", "happo"):
             with self.subTest(algorithm=name):
                 _, _, learner, _ = rollout(name)
@@ -80,8 +110,12 @@ class TestTrainingRegressions(unittest.TestCase):
                 self.assertEqual(errors.grad[0].item(), -10.0)
                 self.assertEqual(errors.grad[-1].item(), 10.0)
 
-    def test_transformer_value_queries_use_the_critic_batch_contract(self):
-        """Value-only queries support a full episode or one timestep and return only values."""
+    def test_transformer_value_queries_use_the_critic_batch_contract(self) -> None:
+        """Value-only queries support a full episode or one timestep and return only values.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("mat_dec", "commformer"):
             for step in (None, 0):
                 with self.subTest(algorithm=name, timestep=step):
@@ -97,8 +131,12 @@ class TestTrainingRegressions(unittest.TestCase):
                     )
                     torch.testing.assert_close(values, expected.reshape(-1, 1))
 
-    def test_gae_stops_at_terminal_but_bootstraps_time_limits(self):
-        """A true terminal yields reward only; a truncation includes exactly its final value."""
+    def test_gae_stops_at_terminal_but_bootstraps_time_limits(self) -> None:
+        """A true terminal yields reward only; a truncation includes exactly its final value.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("mat_dec", "commformer", "happo"):
             with self.subTest(algorithm=name):
                 _, _, learner, batch = rollout(name, gamma=0.9, gae_lambda=0.95)
@@ -118,8 +156,12 @@ class TestTrainingRegressions(unittest.TestCase):
                 torch.testing.assert_close(returns[0, 0], torch.full_like(returns[0, 0], 2))
                 torch.testing.assert_close(returns[1, 0], torch.full_like(returns[1, 0], 8.3))
 
-    def test_disabling_gradient_clipping_still_updates(self):
-        """Both transformer learners support the advertised unclipped-gradient option."""
+    def test_disabling_gradient_clipping_still_updates(self) -> None:
+        """Both transformer learners support the advertised unclipped-gradient option.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("mat_dec", "commformer"):
             with self.subTest(algorithm=name):
                 _, mac, learner, batch = rollout(name, use_grad_norm_clip=False)
@@ -130,8 +172,12 @@ class TestTrainingRegressions(unittest.TestCase):
                     any(not torch.equal(p, q) for p, q in zip(before, mac.parameters()))
                 )
 
-    def test_transformer_minibatches_exclude_padding_and_keep_remainder(self):
-        """Every valid transition is visited once, even with uneven or oversized minibatch counts."""
+    def test_transformer_minibatches_exclude_padding_and_keep_remainder(self) -> None:
+        """Every valid transition is visited once, even with uneven or oversized minibatch counts.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name in ("mat_dec", "commformer"):
             for num_batches in (3, 10):
                 with self.subTest(algorithm=name, minibatches=num_batches):
@@ -144,8 +190,28 @@ class TestTrainingRegressions(unittest.TestCase):
                             batch["state"][b, t, 0] = 10 * b + t
                     observed = []
 
-                    def collect(sample, stats, *args, **kwargs):
-                        """Record actual sampled transitions without replacing batch preparation."""
+                    def collect(
+                        sample: Dict[str, Any], stats: Dict[str, float], *args: Any, **kwargs: Any
+                    ) -> Dict[str, Any]:
+                        """Record actual sampled transitions without replacing batch preparation.
+
+                        Args:
+                            sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
+                                keep their agent and feature axes.
+                            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
+                                totals by the number of completed episodes when logging. Accepted for interface
+                                compatibility; this implementation does not read it directly.
+                            args (Any): Additional positional arguments forwarded to the wrapped implementation.
+                                Accepted for interface compatibility; this implementation does not read it
+                                directly.
+                            kwargs (Any): Additional named options forwarded to the wrapped implementation or
+                                configuration builder. Accepted for interface compatibility; this implementation
+                                does not read it directly.
+
+                        Returns:
+                            Dict[str, Any]: Record actual sampled transitions without replacing batch
+                                preparation.
+                        """
                         self.assertGreater(sample["batch_size"], 0)
                         self.assertTrue(sample["mask"].bool().all())
                         observed.extend(sample["state"][:, 0, 0].tolist())
@@ -155,8 +221,12 @@ class TestTrainingRegressions(unittest.TestCase):
                         learner.train(batch, 10, 0)
                     self.assertCountEqual(observed, [0, 10, 11, 12, 13])
 
-    def test_commformer_graph_optimizer_is_separate(self):
-        """Model updates must not update graph scores; scheduled graph updates must not update the model."""
+    def test_commformer_graph_optimizer_is_separate(self) -> None:
+        """Model updates must not update graph scores; scheduled graph updates must not update the model.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, mac, learner, batch = rollout("commformer", communication_graph_warmup_steps=0)
         model_ids = {id(p) for g in learner.optimizer.param_groups for p in g["params"]}
         edge_ids = {id(p) for g in learner.edge_optimizer.param_groups for p in g["params"]}
@@ -178,15 +248,23 @@ class TestTrainingRegressions(unittest.TestCase):
             self.assertEqual(model_changed, index == 0)
             self.assertEqual(edges_changed, index == 4)
 
-    def test_commformer_test_mode_does_not_sample_the_graph(self):
-        """Greedy evaluation must use a deterministic graph as well as deterministic actions."""
+    def test_commformer_test_mode_does_not_sample_the_graph(self) -> None:
+        """Greedy evaluation must use a deterministic graph as well as deterministic actions.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, mac, _, batch = rollout("commformer", n_agents=3)
         before = torch.random.get_rng_state().clone()
         mac.select_actions(batch, 0, 10, test_mode=True)
         self.assertTrue(torch.equal(before, torch.random.get_rng_state()))
 
-    def test_happo_chunks_keep_episode_time_and_hidden_state_aligned(self):
-        """Each recurrent chunk follows one episode and starts with its matching stored state."""
+    def test_happo_chunks_keep_episode_time_and_hidden_state_aligned(self) -> None:
+        """Each recurrent chunk follows one episode and starts with its matching stored state.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, _, learner, batch = rollout("happo", data_chunk_length=2)
         unit = learner.learners[0]
         for b in range(2):
@@ -200,8 +278,12 @@ class TestTrainingRegressions(unittest.TestCase):
         self.assertEqual(sample["hidden_states"][:, 0, 0].tolist(), [100, 110])
         self.assertEqual(sample["hidden_states_critic"][:, 0, 0].tolist(), [200, 210])
 
-    def test_happo_short_episodes_train_with_long_chunks(self):
-        """Single-step chunks, padded tails, and feed-forward minibatches produce finite updates."""
+    def test_happo_short_episodes_train_with_long_chunks(self) -> None:
+        """Single-step chunks, padded tails, and feed-forward minibatches produce finite updates.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for chunk, recurrent in ((1, True), (3, True), (10, True), (3, False)):
             with self.subTest(chunk_length=chunk, recurrent=recurrent):
                 _, _, learner, batch = rollout(
@@ -219,8 +301,12 @@ class TestTrainingRegressions(unittest.TestCase):
                     self.assertTrue(np.isfinite(unit.logger.stats["critic_loss"]))
                     self.assertTrue(np.isfinite(unit.logger.stats["pg_loss"]))
 
-    def test_happo_chunks_reproduce_collected_policy_and_values(self):
-        """Shuffled chunks initialized from rollout states reproduce step-by-step inference."""
+    def test_happo_chunks_reproduce_collected_policy_and_values(self) -> None:
+        """Shuffled chunks initialized from rollout states reproduce step-by-step inference.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, _, learner, batch = rollout("happo", data_chunk_length=2)
         batch["terminated"].zero_()
         learner.init_hidden(batch.batch_size)
@@ -254,8 +340,12 @@ class TestTrainingRegressions(unittest.TestCase):
             torch.testing.assert_close(log_prob, sample["log_probs"].squeeze(3))
             torch.testing.assert_close(values, sample["values"].reshape(-1, 1))
 
-    def test_happo_padding_does_not_change_critic_update_or_normalization(self):
-        """Changing only padded targets leaves real-transition losses, moments and updates equal."""
+    def test_happo_padding_does_not_change_critic_update_or_normalization(self) -> None:
+        """Changing only padded targets leaves real-transition losses, moments and updates equal.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         _, _, learner, batch = rollout("happo", count=1, data_chunk_length=10)
         unit = learner.learners[0]
         restored = copy.deepcopy(unit)
@@ -273,8 +363,12 @@ class TestTrainingRegressions(unittest.TestCase):
         for original, changed in zip(unit.critic.parameters(), restored.critic.parameters()):
             torch.testing.assert_close(original, changed)
 
-    def test_maddpg_learns_from_terminal_transitions_with_either_replay(self):
-        """The terminal reward is a training target with both uniform replay and unit PER weights."""
+    def test_maddpg_learns_from_terminal_transitions_with_either_replay(self) -> None:
+        """The terminal reward is a training target with both uniform replay and unit PER weights.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         losses = []
         for use_per in (False, True):
             torch.manual_seed(19)

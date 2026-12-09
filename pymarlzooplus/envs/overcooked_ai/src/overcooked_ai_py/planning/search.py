@@ -1,34 +1,74 @@
-"""A* search, shortest-path graphs, and priority queues used by Overcooked motion planning."""
+from __future__ import annotations
 
 import heapq
 import time
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    Iterable,
+    List,
+    Set,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 import scipy.sparse
 
+if TYPE_CHECKING:
+    from numpy import ndarray
+
 
 class SearchTree(object):
-    """
-    A class to help perform tree searches of various types. Once a goal state is found, returns a list of tuples
+    """A class to help perform tree searches of various types. Once a goal state is found, returns a list of tuples
     containing (action, state) pairs. This enables to recover the optimal action and state path.
 
     Args:
-        root (state): Initial state in our search
-        goal_fn (func): Takes in a state and returns whether it is a goal state
-        expand_fn (func): Takes in a state and returns a list of (action, successor, action_cost) tuples
-        heuristic_fn (func): Takes in a state and returns a heuristic value
+        root (Hashable): Initial state in our search
+        goal_fn (Callable[[Hashable], bool]): Takes in a state and returns whether it is a
+            goal state
+        expand_fn (Callable[[Hashable], Iterable[Tuple[Any, Hashable, float]]]): Takes in a
+            state and returns a list of (action, successor, action_cost) tuples
+        heuristic_fn (Callable[[Hashable], float]): Takes in a state and returns a heuristic
+            value
+        max_iter_count (Union[int, float]): Maximum search expansions; the bundled default
+            is a floating-point representation of an integer limit. Defaults to
+            ``10000000.0``.
+        debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``.
     """
 
     def __init__(
         self,
-        root,
-        goal_fn,
-        expand_fn,
-        heuristic_fn,
-        max_iter_count=10e6,
-        debug=False,
-    ):
-        """Store the search root, goal/expansion/heuristic callbacks, and expansion limit."""
+        root: Hashable,
+        goal_fn: Callable[[Hashable], bool],
+        expand_fn: Callable[[Hashable], Iterable[Tuple[Any, Hashable, float]]],
+        heuristic_fn: Callable[[Hashable], float],
+        max_iter_count: Union[int, float] = 10e6,
+        debug: bool = False,
+    ) -> None:
+        """Store the search root, goal/expansion/heuristic callbacks, and expansion limit.
+
+        Args:
+            root (Hashable): Hashable graph state identifying the start, goal, or endpoint of a
+                search query.
+            goal_fn (Callable[[Hashable], bool]): Predicate identifying a goal state.
+            expand_fn (Callable[[Hashable], Iterable[Tuple[Any, Hashable, float]]]): Callback
+                yielding action, successor state, and incremental edge cost for each expansion.
+            heuristic_fn (Callable[[Hashable], float]): Estimated remaining cost from a state to
+                a goal, added to the accumulated path cost.
+            max_iter_count (Union[int, float]): Maximum search expansions; the bundled default
+                is a floating-point representation of an integer limit. Defaults to
+                ``10000000.0``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.debug = debug
         self.root = root
         self.is_goal = goal_fn
@@ -36,9 +76,16 @@ class SearchTree(object):
         self.heuristic_fn = heuristic_fn
         self.max_iter_count = max_iter_count
 
-    def A_star_graph_search(self, info=False):
-        """
-        Performs an A* Graph Search to find a path to a goal state
+    def A_star_graph_search(self, info: bool = False) -> Tuple[Any, Any]:
+        """Performs an A* Graph Search to find a path to a goal state
+
+        Args:
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``False``.
+
+        Returns:
+            Tuple[Any, Any]: Tuple containing ``curr_node.get_path()``,
+                ``curr_node.backwards_cost`` in that order.
         """
         start_time = time.time()
         iter_count = 0
@@ -106,32 +153,62 @@ class SearchTree(object):
         print("Successors for last node expanded: ", self.expand(curr_state))
         raise TimeoutError("A* graph search was unable to find any goal state.")
 
-    def estimated_total_cost(self, node):
-        """
-        Calculates the estimated total cost of going from node to goal
+    def estimated_total_cost(self, node: SearchNode) -> float:
+        """Calculates the estimated total cost of going from node to goal
+
+        .. math::
+
+            f(n)=g(n)+h(n)
+
+        g is the accumulated backwards_cost and h is the caller-provided heuristic on the node
+        state. Search optimality depends on the costs and heuristic supplied by the caller.
 
         Args:
             node (SearchNode): node of the state we are interested in
 
         Returns:
-            float: h(s) + g(s), where g is the total backwards cost
+            float: Shortest-path distance or estimated total search cost; unreachable distances
+                may be infinite.
         """
         return node.backwards_cost + self.heuristic_fn(node.state)
 
 
 class SearchNode(object):
-    """
-    A helper class that stores a state, action, and parent tuple and enables to restore paths
+    """A helper class that stores a state, action, and parent tuple and enables to restore paths
 
     Args:
-        state (any): Game state corresponding to the node
-        action (any): Action that brought to the current state
+        state (Hashable): Game state corresponding to the node
+        action (Any): Action that brought to the current state
         parent (SearchNode): Parent SearchNode of the current SearchNode
-        action_cost: Additional cost to get to this node from the parent
+        action_cost (float): Additional cost to get to this node from the parent
+        debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``.
     """
 
-    def __init__(self, state, action, parent, action_cost, debug=False):
-        """Record the state, incoming action, parent, depth, and accumulated path cost."""
+    def __init__(
+        self,
+        state: Hashable,
+        action: Any,
+        parent: SearchNode,
+        action_cost: float,
+        debug: bool = False,
+    ) -> None:
+        """Record the state, incoming action, parent, depth, and accumulated path cost.
+
+        Args:
+            state (Hashable): Search state whose identity is used for visited-node and graph
+                bookkeeping.
+            action (Any): Action labeling the incoming search edge; the search caller defines
+                its representation.
+            parent (SearchNode): Search-tree node carrying state, predecessor, incoming action,
+                and accumulated cost.
+            action_cost (float): Incremental edge cost added to the predecessor path cost.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         assert state is not None
         self.state = state
         # Action that led to this state
@@ -147,17 +224,25 @@ class SearchNode(object):
             self.depth = 0
             self.backwards_cost = 0
 
-    def __lt__(self, other):
-        """Compare accumulated path costs when search nodes require ordering."""
-        return self.backwards_cost < other.backwards_cost
+    def __lt__(self, other: SearchNode) -> bool:
+        """Compare accumulated path costs when search nodes require ordering.
 
-    def get_path(self):
-        """
-        Returns the path leading from the earliest parent-less node to the current
+        Args:
+            other (SearchNode): Other instance whose stored state is compared with this
+                instance.
 
         Returns:
-            List of tuples (action, state) where action is the action that led to the state.
-            NOTE: The first entry will be (None, start_state).
+            bool: Compare accumulated path costs when search nodes require ordering.
+        """
+        return self.backwards_cost < other.backwards_cost
+
+    def get_path(self) -> Union[List[Tuple[Any, Any]], List[Any]]:
+        """Returns the path leading from the earliest parent-less node to the current
+
+        Returns:
+            Union[List[Tuple[Any, Any]], List[Any]]: List of tuples (action, state) where action
+                is the action that led to the state. NOTE: The first entry will be (None,
+                start_state).
         """
         path = []
         node = self
@@ -168,17 +253,40 @@ class SearchNode(object):
 
 
 class Graph(object):
-    """Sparse adjacency and all-pairs shortest-path wrapper with domain-node/index mappings."""
+    """Sparse adjacency and all-pairs shortest-path wrapper with domain-node/index mappings.
 
-    def __init__(self, dense_adjacency_matrix, encoder, decoder, debug=False):
-        """
-        Each graph node is distinguishable by a key, encoded by the encoder into
+    Args:
+        dense_adjacency_matrix (ndarray): Square matrix of edge weights indexed by encoded
+            graph node IDs.
+        encoder (Dict[Hashable, int]): Mapping from hashable graph states to
+            adjacency-matrix row indices.
+        decoder (Dict[int, Hashable]): Inverse mapping from graph indices to the original
+            state representation.
+        debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``.
+    """
+
+    def __init__(
+        self,
+        dense_adjacency_matrix: ndarray,
+        encoder: Dict[Hashable, int],
+        decoder: Dict[int, Hashable],
+        debug: bool = False,
+    ) -> None:
+        """Each graph node is distinguishable by a key, encoded by the encoder into
         an index that corresponds to that node in the adjacency matrix defining the graph.
 
-        Arguments:
-            dense_adjacency_matrix: 2D array with distances between nodes
-            encoder: Dictionary mapping each graph node key to the adj mtx index it corresponds to
-            decoder: Dictionary mapping each adj mtx index to a graph node key
+        Args:
+            dense_adjacency_matrix (ndarray): 2D array with distances between nodes
+            encoder (Dict[Hashable, int]): Dictionary mapping each graph node key to the adj mtx
+                index it corresponds to
+            decoder (Dict[int, Hashable]): Dictionary mapping each adj mtx index to a graph node
+                key
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.sparse_adjacency_matrix = scipy.sparse.csr_matrix(dense_adjacency_matrix)
         self.distance_matrix = self.shortest_paths(dense_adjacency_matrix)
@@ -190,8 +298,13 @@ class Graph(object):
         self._ccs = None
 
     @property
-    def connected_components(self):
-        """Lazily compute and cache connected components as sets of domain nodes."""
+    def connected_components(self) -> List[Set[Any]]:
+        """Lazily compute and cache connected components as sets of domain nodes.
+
+        Returns:
+            List[Set[Any]]: Lazily compute and cache connected components as sets of domain
+                nodes.
+        """
         if self._ccs is not None:
             return self._ccs
         else:
@@ -199,43 +312,80 @@ class Graph(object):
             return self._ccs
 
     @staticmethod
-    def shortest_paths(dense_adjacency_matrix):
-        """
-        Uses scipy's implementation of shortest paths to compute a distance
+    def shortest_paths(dense_adjacency_matrix: ndarray) -> ndarray:
+        """Uses scipy's implementation of shortest paths to compute a distance
         matrix between all elements of the graph
+
+        Args:
+            dense_adjacency_matrix (ndarray): Square matrix of edge weights indexed by encoded
+                graph node IDs.
+
+        Returns:
+            ndarray: Dense matrix of shortest-path distances between encoded graph nodes;
+                unreachable pairs have infinite distance.
         """
         csgraph = scipy.sparse.csgraph.csgraph_from_dense(dense_adjacency_matrix)
         return scipy.sparse.csgraph.shortest_path(csgraph)
 
-    def dist(self, node1, node2):
-        """
-        Returns the calculated shortest distance between two nodes of the graph.
+    def dist(self, node1: Hashable, node2: Hashable) -> float:
+        """Returns the calculated shortest distance between two nodes of the graph.
         Takes in as input the node keys.
+
+        Args:
+            node1 (Hashable): Hashable graph state identifying the start, goal, or endpoint of a
+                search query.
+            node2 (Hashable): Hashable graph state identifying the start, goal, or endpoint of a
+                search query.
+
+        Returns:
+            float: Shortest-path distance or estimated total search cost; unreachable distances
+                may be infinite.
         """
         idx1, idx2 = self._encoder[node1], self._encoder[node2]
         return self.distance_matrix[idx1][idx2]
 
-    def get_children(self, node):
-        """
-        Returns a list of children node keys, given a node key.
+    def get_children(self, node: SearchNode) -> List[Hashable]:
+        """Returns a list of children node keys, given a node key.
+
+        Args:
+            node (SearchNode): Search-tree node carrying state, predecessor, incoming action,
+                and accumulated cost.
+
+        Returns:
+            List[Hashable]: Returns a list of children node keys, given a node key.
         """
         edge_indx = self._get_children(self._encoder[node])
         nodes = [self._decoder[i] for i in edge_indx]
         return nodes
 
-    def _get_children(self, node_index):
-        """
-        Returns a list of children node indices, given a node index.
+    def _get_children(self, node_index: int) -> List[int]:
+        """Returns a list of children node indices, given a node index.
+
+        Args:
+            node_index (int): Zero-based entry or graph-node index in the corresponding
+                collection.
+
+        Returns:
+            List[int]: Adjacent encoded node indices with a finite outgoing edge.
         """
         assert node_index is not None
         # NOTE: Assuming successor costs are non-zero
         _, children_indices = self.sparse_adjacency_matrix.getrow(node_index).nonzero()
         return children_indices
 
-    def get_node_path(self, start_node, goal_node):
-        """
-        Given a start node key and a goal node key, returns a list of
+    def get_node_path(self, start_node: Hashable, goal_node: Hashable) -> List[Hashable]:
+        """Given a start node key and a goal node key, returns a list of
         node keys that trace the shortest path from start to goal.
+
+        Args:
+            start_node (Hashable): Hashable graph state identifying the start, goal, or endpoint
+                of a search query.
+            goal_node (Hashable): Hashable graph state identifying the start, goal, or endpoint
+                of a search query.
+
+        Returns:
+            List[Hashable]: Given a start node key and a goal node key, returns a list of node
+                keys that trace the shortest path from start to goal.
         """
         start_index, goal_index = (
             self._encoder[start_node],
@@ -245,10 +395,19 @@ class Graph(object):
         node_path = [self._decoder[i] for i in index_path]
         return node_path
 
-    def _get_node_index_path(self, start_index, goal_index):
-        """
-        Given a start node index and a goal node index, returns a list of
+    def _get_node_index_path(self, start_index: int, goal_index: int) -> List[int]:
+        """Given a start node index and a goal node index, returns a list of
         node indices that trace the shortest path from start to goal.
+
+        Args:
+            start_index (int): Zero-based entry or graph-node index in the corresponding
+                collection.
+            goal_index (int): Zero-based entry or graph-node index in the corresponding
+                collection.
+
+        Returns:
+            List[int]: Given a start node index and a goal node index, returns a list of node
+                indices that trace the shortest path from start to goal.
         """
         assert start_index is not None
 
@@ -284,8 +443,13 @@ class Graph(object):
 
         return [start_index] + self._get_node_index_path(best_index, goal_index)
 
-    def _get_connected_components(self):
-        """Compute sparse-graph component labels and map their indices back to domain nodes."""
+    def _get_connected_components(self) -> List[Set[Any]]:
+        """Compute sparse-graph component labels and map their indices back to domain nodes.
+
+        Returns:
+            List[Set[Any]]: Compute sparse-graph component labels and map their indices back to
+                domain nodes.
+        """
         num_ccs, cc_labels = scipy.sparse.csgraph.connected_components(self.sparse_adjacency_matrix)
         connected_components = [set() for _ in range(num_ccs)]
         for node_index, cc_index in enumerate(cc_labels):
@@ -293,9 +457,19 @@ class Graph(object):
             connected_components[cc_index].add(node)
         return connected_components
 
-    def are_in_same_cc(self, node1, node2):
+    def are_in_same_cc(self, node1: Hashable, node2: Hashable) -> bool:
         """Check that both nodes exist in exactly one component and compare their component
         indices.
+
+        Args:
+            node1 (Hashable): Hashable graph state identifying the start, goal, or endpoint of a
+                search query.
+            node2 (Hashable): Hashable graph state identifying the start, goal, or endpoint of a
+                search query.
+
+        Returns:
+            bool: Check that both nodes exist in exactly one component and compare their
+                component indices.
         """
         node1_cc_index = [i for i, cc in enumerate(self.connected_components) if node1 in cc]
         node2_cc_index = [i for i, cc in enumerate(self.connected_components) if node2 in cc]
@@ -321,21 +495,45 @@ class PriorityQueue:
 
     Note that this PriorityQueue does not allow you to change the priority
     of an item. However, you may insert the same item multiple times with
-    different priorities."""
+    different priorities.
+    """
 
-    def __init__(self):
-        """Initialize an empty heap of (priority, item) entries."""
+    def __init__(self) -> None:
+        """Initialize an empty heap of (priority, item) entries.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.heap = []
 
-    def push(self, item, priority):
-        """Insert an item with its search priority into the heap."""
+    def push(self, item: Any, priority: float) -> None:
+        """Insert an item with its search priority into the heap.
+
+        Args:
+            item (Any): Payload stored in the priority queue; ordering is determined by the
+                separate numeric priority.
+            priority (float): Nonnegative priority or stored discounted return associated with
+                the selected memory entry.
+
+        Returns:
+            None: No value is returned.
+        """
         heapq.heappush(self.heap, (priority, item))
 
-    def pop(self):
-        """Remove and return the lowest-priority item."""
+    def pop(self) -> Any:
+        """Remove and return the lowest-priority item.
+
+        Returns:
+            Any: Payload with the lowest queue priority; payload type is chosen by the search
+                caller.
+        """
         (priority, item) = heapq.heappop(self.heap)
         return item
 
-    def isEmpty(self):
-        """Return whether the priority heap contains no entries."""
+    def isEmpty(self) -> bool:
+        """Return whether the priority heap contains no entries.
+
+        Returns:
+            bool: whether the priority heap contains no entries.
+        """
         return len(self.heap) == 0

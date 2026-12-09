@@ -1,4 +1,7 @@
-"""Joint optimization of MAGIC communication policies and their value baseline."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Union
 
 import torch as th
 from torch.optim import RMSprop
@@ -7,15 +10,55 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
+
 
 class magicLearner:
-    """Joint optimization of MAGIC communication policies and their value baseline."""
+    """Joint optimization of MAGIC communication policies and their value baseline.
 
-    def __init__(self, mac, scheme, logger, args):
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.n_agents = args.n_agents
@@ -43,12 +86,24 @@ class magicLearner:
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Optimize the communication policy and critic using discounted returns and entropy
         regularization.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -134,9 +189,26 @@ class magicLearner:
             )
             self.log_stats_t = t_env
 
-    def _build_returns(self, rewards, terminated):
-        """Accumulate discounted rewards backward, cutting continuation after true terminal
+    def _build_returns(self, rewards: Tensor, terminated: Tensor) -> Tensor:
+        r"""Accumulate discounted rewards backward, cutting continuation after true terminal
         transitions.
+
+        .. math::
+
+            G_t=r_t+\gamma(1-d_t)G_{t+1},\quad G_T=0
+
+        Team rewards and terminal indicators are broadcast over the agent axis. This computes
+        discounted Monte Carlo returns over the stored reward sequence; it does not add a critic
+        bootstrap at the last observation.
+
+        Args:
+            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
+                axes support broadcasting across agents.
+            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
+                bootstrap values when the runner distinguishes them from terminals.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         batch_size, episode_len, _ = rewards.shape
         rewards = rewards.expand(batch_size, episode_len, self.n_agents)
@@ -150,19 +222,39 @@ class magicLearner:
             prev_return = returns[:, t].clone()
         return returns
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.cuda()
         self.critic.cuda()
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         th.save(self.critic.state_dict(), "{}/critic.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         self.critic.load_state_dict(
             th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)

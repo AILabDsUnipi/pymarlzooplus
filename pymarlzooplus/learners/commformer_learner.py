@@ -1,21 +1,65 @@
-"""CommFormer PPO updates with separate optimization of communication-edge parameters."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Union
 
 import torch as th
 import torch.nn as nn
-from pathlib import Path
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_mask,
+)
 from pymarlzooplus.learners.mat_learner import matLearner
+
+if TYPE_CHECKING:
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class commformerLearner(matLearner):
-    """CommFormer PPO updates with separate optimization of communication-edge parameters."""
+    """CommFormer PPO updates with separate optimization of communication-edge parameters.
 
-    def __init__(self, mac, scheme, logger, args):
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         super().__init__(mac, scheme, logger, args)
@@ -29,12 +73,44 @@ class commformerLearner(matLearner):
         self.post_stable = args.freeze_communication_graph
         self.post_ratio = args.communication_graph_freeze_fraction
 
-    def ppo_update(self, sample, train_stats, steps=0, index=0, total_step=0):
-        """Apply one clipped policy/value minibatch update and append its diagnostics to
+    def ppo_update(
+        self,
+        sample: Dict[str, Any],
+        train_stats: Dict[str, List[float]],
+        steps: int = 0,
+        index: int = 0,
+        total_step: int = 0,
+    ) -> Dict[str, List[float]]:
+        r"""Apply one clipped policy/value minibatch update and append its diagnostics to
         train_stats.
 
         Stored behavior log probabilities define the policy ratio; stored behavior values anchor
         optional value clipping.
+
+        .. math::
+
+            \rho=\exp(\log\pi_\theta(a)-\log\pi_{\mathrm{old}}(a)),\quad L_\pi=-\mathbb{E}[\min(\rho A,\operatorname{clip}(\rho,1-\epsilon,1+\epsilon)A)]
+
+        A is the fixed behavior-policy advantage and epsilon is the PPO clipping range. The
+        implementation applies its validity mask, entropy coefficient, and agent/minibatch
+        reductions around this surrogate. HAPPO additionally weights the surrogate by the
+        accumulated ratios of already-updated agents.
+
+        Args:
+            sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
+                keep their agent and feature axes.
+            train_stats (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
+                later averaging and logging.
+            steps (int): Current or total environment-step budget used to schedule
+                communication-graph learning. Defaults to ``0``.
+            index (int): Zero-based entry or graph-node index in the corresponding collection.
+                Defaults to ``0``.
+            total_step (int): Current or total environment-step budget used to schedule
+                communication-graph learning. Defaults to ``0``.
+
+        Returns:
+            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
+                and returned for subsequent averaging.
         """
         if train_stats is None:
             train_stats = {
@@ -91,12 +167,24 @@ class commformerLearner(matLearner):
 
         return train_stats
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Run PPO minibatch epochs with the configured alternating policy/value and
         communication-graph updates.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
         if not transition_mask(batch).any():
             return
@@ -126,13 +214,29 @@ class commformerLearner(matLearner):
 
         self.prep_rollout()
 
-    def save_models(self, path):
-        """Save the shared policy/value checkpoint and communication-edge optimizer moments."""
+    def save_models(self, path: str) -> None:
+        """Save the shared policy/value checkpoint and communication-edge optimizer moments.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         super().save_models(path)
         th.save(self.edge_optimizer.state_dict(), str(Path(path) / "edge_opt.th"))
 
-    def load_models(self, path):
-        """Restore the policy/value checkpoint and the separately optimized communication graph."""
+    def load_models(self, path: str) -> None:
+        """Restore the policy/value checkpoint and the separately optimized communication graph.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         super().load_models(path)
         self.edge_optimizer.load_state_dict(
             th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)

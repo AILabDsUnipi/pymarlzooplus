@@ -1,12 +1,15 @@
-"""Bundled robotic warehouse rware v1 package.
+from __future__ import annotations
 
-Package initialization exposes the environment's public objects or registers its supported
-variants.
-"""
+import itertools
 
 import gymnasium as gym
-from .warehouse import Warehouse, RewardType, Action, ObserationType
-import itertools
+
+from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
+    Action,
+    ObserationType,
+    RewardType,
+    Warehouse,
+)
 
 _sizes = {
     "tiny": (1, 3),
@@ -43,9 +46,12 @@ for size, diff, agents in _perms:
     )
 
 
-def image_registration():
+def image_registration() -> None:
     """Register image and image-dictionary warehouse variants with optional direction-relative
     observations.
+
+    Returns:
+        None: No value is returned.
     """
     _observation_type = {
         "": ObserationType.FLATTENED,
@@ -87,9 +93,12 @@ def image_registration():
         )
 
 
-def full_registration():
+def full_registration() -> None:
     """Register the expanded warehouse grid of layout sizes, sensor ranges, agent counts, and
     reward types.
+
+    Returns:
+        None: No value is returned.
     """
     _observation_type = {"": ObserationType.FLATTENED, "-img": ObserationType.IMAGE}
     _sensor_ranges = {f"-{sight}s": sight for sight in range(2, 6)}

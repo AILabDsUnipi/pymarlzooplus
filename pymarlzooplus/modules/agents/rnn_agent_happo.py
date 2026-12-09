@@ -1,7 +1,11 @@
 # code adapted from https://github.com/wendelinboehmer/dcg
 # and https://github.com/morning9393/HAPPO-HATRPO/tree/master
 
-"""HAPPO policy network with optional observation normalization and masked GRU recurrence."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -10,14 +14,34 @@ import torch.nn.functional as F
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init
 
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.nn import Module
+
 
 class happoRnnAgent(nn.Module):
-    """HAPPO policy network with optional observation normalization and masked GRU recurrence."""
+    """HAPPO policy network with optional observation normalization and masked GRU recurrence.
 
-    def __init__(self, input_shape, args):
+    Args:
+        input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+            and appended scalar-feature widths for the image-capable path.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         HAPPO policy network with optional observation normalization and masked GRU recurrence.
+
+        Args:
+            input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+                and appended scalar-feature widths for the image-capable path.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(happoRnnAgent, self).__init__()
         self.args = args
@@ -44,8 +68,16 @@ class happoRnnAgent(nn.Module):
             self.feature_norm = nn.LayerNorm(input_shape)
 
         # Layers initialization
-        def init_(m):
-            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions."""
+        def init_(m: Module) -> Module:
+            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
+
+            Args:
+                m (Module): Layer whose weight and bias tensors are initialized in place.
+
+            Returns:
+                Module: The same module instance, with its weight and bias tensors initialized in
+                    place.
+            """
             return init(
                 m,
                 [nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn],
@@ -74,9 +106,15 @@ class happoRnnAgent(nn.Module):
         # Output layer
         if self.use_orthogonal_init_rnn is True:
 
-            def init_(m):
+            def init_(m: Module) -> Module:
                 """Initialize a layer with the local orthogonal/Xavier and activation-gain
                 conventions.
+
+                Args:
+                    m (Module): Layer whose weight and bias tensors are initialized in place.
+
+                Returns:
+                    Module: The same neural layer after in-place parameter initialization.
                 """
                 return init(m, nn.init.orthogonal_, lambda x: nn.init.constant_(x, 0), 0.01)
 
@@ -91,9 +129,15 @@ class happoRnnAgent(nn.Module):
                     self.fc2 = init_(nn.Linear(args.hidden_dim, args.n_actions))
         else:
 
-            def init_(m):
+            def init_(m: Module) -> Module:
                 """Initialize a layer with the local orthogonal/Xavier and activation-gain
                 conventions.
+
+                Args:
+                    m (Module): Layer whose weight and bias tensors are initialized in place.
+
+                Returns:
+                    Module: The same neural layer after in-place parameter initialization.
                 """
                 return init(
                     m, nn.init.xavier_uniform_, lambda x: nn.init.constant_(x, 0), gain=0.01
@@ -104,16 +148,40 @@ class happoRnnAgent(nn.Module):
             else:
                 self.fc2 = init_(nn.Linear(args.hidden_dim, args.n_actions))
 
-    def init_hidden(self):
-        """Return zero recurrent state on the same device and dtype as the network parameters."""
+    def init_hidden(self) -> Tensor:
+        """Return zero recurrent state on the same device and dtype as the network parameters.
+
+        Returns:
+            Tensor: Zero initial recurrent state on the model device. Controllers expand its
+                leading axis to the rollout batch and agent count.
+        """
         return th.zeros((1, self.args.hidden_dim)).to(self.fc1[0].weight.device)
 
-    def forward(self, inputs, hidden_states, masks=None):
+    def forward(
+        self,
+        inputs: Union[Tensor, Sequence[Any]],
+        hidden_states: Tensor,
+        masks: Optional[Tensor] = None,
+    ) -> Tuple[Tensor, Tensor]:
         """Return action logits and the next recurrent state for a step or training sequence.
 
         Masks reset hidden state at episode boundaries. Sequence evaluation groups uninterrupted
         segments so each GRU call can process several timesteps without leaking history across a
         reset.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+            hidden_states (Tensor): Recurrent state at the beginning of the step or chunk. The
+                controller supplies batch/agent axes and the network uses hidden_dim features.
+            masks (Optional[Tensor]): Validity or recurrent-boundary indicators. Zero entries
+                suppress padded transitions or reset the corresponding hidden state. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Per-action outputs and updated recurrent hidden state. Action
+                outputs have a final n_actions axis; the hidden state has a final hidden_dim or
+                transformer embedding axis.
         """
 
         if self.is_image is True:

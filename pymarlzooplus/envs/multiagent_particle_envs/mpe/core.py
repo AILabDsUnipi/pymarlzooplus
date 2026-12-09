@@ -1,20 +1,24 @@
-"""Particle-world state and physics shared by movement and communication scenarios.
+from __future__ import annotations
 
-World.step gathers scripted and policy actions, accumulates control/contact forces, integrates
-positions, then updates communication state.
-"""
+from typing import TYPE_CHECKING, Any, List, Optional
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 # physical/external base state of all entitles
 class EntityState(object):
     """Physical position and velocity of an entity in the particle world."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Physical position and velocity of an entity in the particle world.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         # physical position
         self.p_pos = None
@@ -26,10 +30,13 @@ class EntityState(object):
 class AgentState(EntityState):
     """Physical entity state extended with the agent's communication vector."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Physical entity state extended with the agent's communication vector.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(AgentState, self).__init__()
         # communication utterance
@@ -40,10 +47,13 @@ class AgentState(EntityState):
 class Action(object):
     """Physical-control and communication signals selected for one agent."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Physical-control and communication signals selected for one agent.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         # physical action
         self.u = None
@@ -55,10 +65,13 @@ class Action(object):
 class Entity(object):
     """Physical world object with collision geometry, mass, motion limits, and state."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Physical world object with collision geometry, mass, motion limits, and state.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         # name
         self.name = ""
@@ -81,8 +94,12 @@ class Entity(object):
         self.initial_mass = 1.0
 
     @property
-    def mass(self):
-        """Return the entity's configured initial mass."""
+    def mass(self) -> float:
+        """Return the entity's configured initial mass.
+
+        Returns:
+            float: the entity's configured initial mass.
+        """
         return self.initial_mass
 
 
@@ -90,10 +107,13 @@ class Entity(object):
 class Landmark(Entity):
     """World entity used as a target, obstacle, or other scenario-defined location."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         World entity used as a target, obstacle, or other scenario-defined location.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(Landmark, self).__init__()
 
@@ -102,11 +122,14 @@ class Landmark(Entity):
 class Agent(Entity):
     """Controllable particle with physical/communication actions and an optional scripted policy."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Controllable particle with physical/communication actions and an optional scripted
         policy.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(Agent, self).__init__()
         # agents are movable by default
@@ -133,10 +156,13 @@ class Agent(Entity):
 class World(object):
     """Shared particle simulator integrating forces and communication for all entities."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the state and configuration for this object.
 
         Shared particle simulator integrating forces and communication for all entities.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         # list of agents and entities (can change at execution-time!)
         self.agents = []
@@ -157,34 +183,58 @@ class World(object):
 
         self.np_random = np.random.RandomState()
 
-    def seed(self, seed):
-        """Set the world's random-seed state using the supplied seed."""
+    def seed(self, seed: Optional[int]) -> None:
+        """Set the world's random-seed state using the supplied seed.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator.
+
+        Returns:
+            None: No value is returned.
+        """
         self.np_random = np.random.RandomState(seed)
 
     # return all entities in the world
     @property
-    def entities(self):
-        """Return agents followed by landmarks in the ordering used by force arrays."""
+    def entities(self) -> List[Any]:
+        """Return agents followed by landmarks in the ordering used by force arrays.
+
+        Returns:
+            List[Any]: agents followed by landmarks in the ordering used by force arrays.
+        """
         return self.agents + self.landmarks
 
     # return all agents controllable by external policies
     @property
-    def policy_agents(self):
-        """Return agents whose actions are supplied externally rather than by a scripted callback."""
+    def policy_agents(self) -> List[Any]:
+        """Return agents whose actions are supplied externally rather than by a scripted callback.
+
+        Returns:
+            List[Any]: agents whose actions are supplied externally rather than by a scripted
+                callback.
+        """
         return [agent for agent in self.agents if agent.action_callback is None]
 
     # return all agents controlled by world scripts
     @property
-    def scripted_agents(self):
-        """Return agents whose actions are generated by their action_callback."""
+    def scripted_agents(self) -> List[Any]:
+        """Return agents whose actions are generated by their action_callback.
+
+        Returns:
+            List[Any]: agents whose actions are generated by their action_callback.
+        """
         return [agent for agent in self.agents if agent.action_callback is not None]
 
     # update state of the world
-    def step(self):
+    def step(self) -> None:
         """Advance one physics timestep after resolving scripted actions.
 
         Accumulate control and contact forces before integration, then update each agent's
         communication state.
+
+        Returns:
+            None: No value is returned.
         """
         # set actions for scripted agents
         for agent in self.scripted_agents:
@@ -204,9 +254,17 @@ class World(object):
             self.update_agent_state(agent)
 
     # gather agent action forces
-    def apply_action_force(self, p_force):
+    def apply_action_force(self, p_force: List[Optional[ndarray]]) -> List[Optional[ndarray]]:
         """Write movable agents' physical controls and optional control noise into the entity-force
         list.
+
+        Args:
+            p_force (List[Optional[ndarray]]): Per-entity force vectors accumulated before
+                numerical integration; None means no applied force.
+
+        Returns:
+            List[Optional[ndarray]]: Write movable agents' physical controls and optional
+                control noise into the entity-force list.
         """
         # set applied forces
         for i, agent in enumerate(self.agents):
@@ -218,8 +276,17 @@ class World(object):
         return p_force
 
     # gather physical forces acting on entities
-    def apply_environment_force(self, p_force):
-        """Accumulate pairwise collision forces for all eligible entity pairs."""
+    def apply_environment_force(self, p_force: List[Optional[ndarray]]) -> List[Optional[ndarray]]:
+        """Accumulate pairwise collision forces for all eligible entity pairs.
+
+        Args:
+            p_force (List[Optional[ndarray]]): Per-entity force vectors accumulated before
+                numerical integration; None means no applied force.
+
+        Returns:
+            List[Optional[ndarray]]: Accumulate pairwise collision forces for all eligible
+                entity pairs.
+        """
         # simple (but inefficient) collision response
         for a, entity_a in enumerate(self.entities):
             for b, entity_b in enumerate(self.entities):
@@ -237,9 +304,23 @@ class World(object):
         return p_force
 
     # integrate physical state
-    def integrate_state(self, p_force):
-        """Apply damping, force/mass acceleration, optional speed clipping, and position
+    def integrate_state(self, p_force: List[Optional[ndarray]]) -> None:
+        r"""Apply damping, force/mass acceleration, optional speed clipping, and position
         integration.
+
+        .. math::
+
+            v_{new}=(1-d)v+\Delta t F/m,\qquad x_{new}=x+\Delta t v_{new}
+
+        d is damping, m is entity mass, and dt is the integration interval. The velocity is
+        clipped to max_speed before advancing position when a speed limit is configured.
+
+        Args:
+            p_force (List[Optional[ndarray]]): Per-entity force vectors accumulated before
+                numerical integration; None means no applied force.
+
+        Returns:
+            None: No value is returned.
         """
         for i, entity in enumerate(self.entities):
             if not entity.movable:
@@ -259,9 +340,16 @@ class World(object):
                     )
             entity.state.p_pos += entity.state.p_vel * self.dt
 
-    def update_agent_state(self, agent):
+    def update_agent_state(self, agent: Agent) -> None:
         """Set silent agents' communications to zero or apply the selected signal with optional
         noise.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+
+        Returns:
+            None: No value is returned.
         """
         # set communication state (directly for now)
         if agent.silent:
@@ -271,11 +359,28 @@ class World(object):
             agent.state.c = agent.action.c + noise
 
     # get collision forces for any contact between two entities
-    def get_collision_force(self, entity_a, entity_b):
-        """Return equal/opposite soft-contact forces for movable colliding entities.
+    def get_collision_force(self, entity_a: Entity, entity_b: Entity) -> List[Optional[ndarray]]:
+        r"""Return equal/opposite soft-contact forces for movable colliding entities.
 
         A smooth penetration term replaces a hard overlap threshold. Non-colliding or identical
         objects return no force.
+
+        .. math::
+
+            p=k\log(1+\exp((r_a+r_b-\|x_a-x_b\|)/k)),\quad F=c\,p\,\frac{x_a-x_b}{\|x_a-x_b\|}
+
+        k is contact_margin and c is contact_force. Opposite forces are returned for movable
+        entities; fixed, identical, or non-colliding entities receive no force.
+
+        Args:
+            entity_a (Entity): Physical world entity participating in motion or collision
+                calculations.
+            entity_b (Entity): Physical world entity participating in motion or collision
+                calculations.
+
+        Returns:
+            List[Optional[ndarray]]: Force vectors for entity_a and entity_b; None denotes an
+                immovable or non-colliding entity.
         """
         if (not entity_a.collide) or (not entity_b.collide):
             return [None, None]  # not a collider

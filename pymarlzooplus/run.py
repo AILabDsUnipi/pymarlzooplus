@@ -1,29 +1,20 @@
-"""Connect environment collection, replay, controllers, and learners.
-
-``run_sequential`` is the composition point for the PyMARL interfaces. The
-runner supplies environment dimensions; a scheme defines ``EpisodeBatch``
-storage; registries select the controller, learner, and optional explorer.
-Collection produces complete episodes, and learning consumes sampled batches.
-Algorithm-specific integrations are kept explicit at this boundary.
-"""
+from __future__ import annotations
 
 import datetime
+import logging
 import os
 import pprint
-import time
 import threading
-import torch as th
+import time
+from os.path import abspath, dirname
+from types import SimpleNamespace
 from types import SimpleNamespace as SN
-from pymarlzooplus.utils.logger_utils import Logger
-from pymarlzooplus.utils.time_utils import time_left, time_str
-from os.path import dirname, abspath
+from typing import TYPE_CHECKING, Any, Dict, Union
 
-from sacred.observers import FileStorageObserver  # This is for finding the results' path
-
-from pymarlzooplus.learners import REGISTRY as le_REGISTRY
-from pymarlzooplus.runners import REGISTRY as r_REGISTRY
-from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
-from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
+import torch as th
+from sacred.observers import (
+    FileStorageObserver,  # This is for finding the results' path
+)
 
 from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
 from pymarlzooplus.components.buffers.per_buffer import (
@@ -33,21 +24,34 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
 from pymarlzooplus.components.data_processing.transforms import OneHot
-
+from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
+from pymarlzooplus.learners import REGISTRY as le_REGISTRY
+from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
+from pymarlzooplus.runners import REGISTRY as r_REGISTRY
+from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
+from pymarlzooplus.utils.time_utils import time_left, time_str
+
+if TYPE_CHECKING:
+    from sacred.run import Run
+
+    from pymarlzooplus.runners.episode_runner import EpisodeRunner
+    from pymarlzooplus.runners.parallel_runner import ParallelRunner
 
 
-def run(_run, _config, _log):
+def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     """Prepare logging and device settings, run the experiment, and finalize outputs.
 
     Args:
-        _run: Sacred run with a FileStorageObserver for persistent results.
-        _config: Experiment settings, adjusted by ``args_sanity_check``.
-        _log: Console logger supplied by Sacred.
+        _run (Run): Sacred run with a FileStorageObserver for persistent results.
+        _config (Dict[str, Any]): Experiment settings, adjusted by ``args_sanity_check``.
+        _log (logging.Logger): Console logger supplied by Sacred. Training or evaluation is
+            delegated to ``run_sequential``. Afterwards this function generates result
+            plots, finishes the optional W&B run, and attempts to join outstanding non-main
+            threads.
 
-    Training or evaluation is delegated to ``run_sequential``. Afterwards this
-    function generates result plots, finishes the optional W&B run, and attempts
-    to join outstanding non-main threads.
+    Returns:
+        None: No value is returned.
     """
 
     # Find the file path where the results are stored in order to create the plots latter
@@ -123,11 +127,22 @@ def run(_run, _config, _log):
     _log.info("Exiting script")
 
 
-def evaluate_sequential(args, runner):
+def evaluate_sequential(
+    args: SimpleNamespace, runner: Union[EpisodeRunner, ParallelRunner]
+) -> None:
     """Collect evaluation episodes, optionally save a replay, and close the runner.
 
     The runner is invoked with ``test_mode=True`` so its evaluation statistics and
     action-selection settings are used. No learner update is performed here.
+
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        runner (Union[EpisodeRunner, ParallelRunner]): Episode collector owning the
+            environment instances, controller, and environment-step counter.
+
+    Returns:
+        None: No value is returned.
     """
 
     for _ in range(args.test_nepisode):
@@ -139,19 +154,22 @@ def evaluate_sequential(args, runner):
     runner.close_env()
 
 
-def run_sequential(args, logger):
+def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     """Assemble the PyMARL components and drive collection and optimization.
 
     Args:
-        args: Configuration namespace, augmented in place with environment sizes.
-        logger: Shared logger used by runners, learners, and explorers.
+        args (SimpleNamespace): Configuration namespace, augmented in place with environment
+            sizes.
+        logger (Logger): Shared logger used by runners, learners, and explorers. The buffer
+            scheme includes one extra timestep for the final observation. Controllers are
+            shared between the runner and learner: collection updates their recurrent state,
+            while learners initialize their own replay unrolls. PER-enabled learners receive
+            one importance weight per sampled episode and return replacement priorities. EMC
+            additionally receives episodic memory. Checkpoint-only evaluation exits before
+            the training loop.
 
-    The buffer scheme includes one extra timestep for the final observation.
-    Controllers are shared between the runner and learner: collection updates
-    their recurrent state, while learners initialize their own replay unrolls.
-    PER-enabled learners receive one importance weight per sampled episode and
-    return replacement priorities. EMC additionally receives episodic memory.
-    Checkpoint-only evaluation exits before the training loop.
+    Returns:
+        None: No value is returned.
     """
 
     validate_replay_config(args, le_REGISTRY[args.learner])
@@ -418,12 +436,22 @@ def run_sequential(args, logger):
     logger.console_logger.info("Finished Training")
 
 
-def args_sanity_check(config, _log):
+def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str, Any]:
     """Adjust unavailable devices and collection-dependent settings in place.
 
     Returns the same configuration mapping after enforcing compatible CUDA
     choices, disabling centralized image encoding for a single environment, and
     rounding the evaluation episode count to a multiple of the collection batch.
+
+    Args:
+        config (Dict[str, Any]): Named configuration values passed to the selected
+            component; supported keys depend on that component.
+        _log (logging.Logger): Sacred-provided standard logger for this experiment
+            invocation.
+
+    Returns:
+        Dict[str, Any]: Named configuration values passed to the selected component;
+            supported keys depend on that component.
     """
 
     # Set CUDA flags
