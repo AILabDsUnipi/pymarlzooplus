@@ -7,7 +7,7 @@ mac: "maddpg_mac"                # Multi-agent controller registered in controll
 agent: "rnn_ns"                  # Policy network; rnn shares parameters and rnn_ns uses separate agent networks; match the controller and sharing configuration. Options: rnn, rnn_ns
 agent_output_type: "pi_logits"   # Policy logits required by this actor-critic algorithm. Options: pi_logits
 learner: "maddpg_learner"        # Training implementation required by this algorithm configuration. Options: maddpg_learner
-critic_type: "maddpg_critic_ns"  # MADDPG joint-action critic; _ns uses separate agent networks and requires obs_agent_id=false. Options: maddpg_critic, maddpg_critic_ns
+critic_type: "maddpg_critic_ns"  # Joint-action critic required by this variant; select --config=maddpg or maddpg_ns to change sharing consistently. Options: maddpg_critic_ns
 
 # --- Episode collection and replay ---
 buffer_size: 50000  # Replay capacity in episodes

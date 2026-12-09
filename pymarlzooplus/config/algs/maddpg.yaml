@@ -6,7 +6,7 @@ runner: "episode"               # Episode collection backend; this controller cu
 mac: "maddpg_mac"               # Multi-agent controller registered in controllers/REGISTRY; must match this algorithm's other components. Options: maddpg_mac
 agent_output_type: "pi_logits"  # Policy logits required by this actor-critic algorithm. Options: pi_logits
 learner: "maddpg_learner"       # Training implementation required by this algorithm configuration. Options: maddpg_learner
-critic_type: "maddpg_critic"    # MADDPG joint-action critic; _ns uses separate agent networks and requires obs_agent_id=false. Options: maddpg_critic, maddpg_critic_ns
+critic_type: "maddpg_critic"    # Joint-action critic required by this variant; select --config=maddpg or maddpg_ns to change sharing consistently. Options: maddpg_critic
 
 # --- Episode collection and replay ---
 buffer_size: 50000  # Replay capacity in episodes
