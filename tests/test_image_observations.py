@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
+import sys
 import tempfile
 import unittest
+from types import ModuleType
 from typing import Any, Dict, Tuple
 from unittest import mock
 
@@ -411,6 +414,39 @@ class TestImageObservations(unittest.TestCase):
                 for p in mac.agent.critic.cnn.parameters()
             )
         )
+
+    def test_simulator_harness_reports_image_failures(self) -> None:
+        """Select mixed-case algorithm names and reject the obsolete image-assertion exemption.
+
+        Returns:
+            None: Assertions fail if CommFormer selects no cases or an image error is hidden.
+        """
+        entry_point = mock.Mock(side_effect=AssertionError("image regression"))
+        spec = importlib.util.spec_from_file_location(
+            "image_simulator_harness", ROOT / "tests/test_training_framework.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        package = ModuleType("pymarlzooplus")
+        package.pymarlzooplus = entry_point
+        with mock.patch.dict(sys.modules, {"pymarlzooplus": package}):
+            with mock.patch.object(
+                sys, "argv", ["test", "--algo", "CommFormer", "--env", "pettingzoo"]
+            ):
+                spec.loader.exec_module(module)
+        module.TestsTrainingFramework.setUpClass()
+        cases = module.TestsTrainingFramework.train_framework_params_dict
+        self.assertTrue(cases)
+        self.assertTrue(all("CommFormer" in name for name in cases))
+        name = "pettingzoo_pistonball_v6_CommFormer_raw"
+        self.assertEqual(cases[name]["env_args"]["kwargs"], "('n_pistons',4),")
+        case = module.TestsTrainingFramework("test_training_framework")
+        case.train_framework_params_dict = {name: cases[name]}
+        result = unittest.TestResult()
+        with mock.patch.object(module.time, "sleep"), mock.patch("builtins.print"):
+            case.run(result)
+        self.assertFalse(result.wasSuccessful())
+        self.assertGreater(len(result.failures), 0)
+        entry_point.assert_called_once()
 
     def test_eoi_target_interpolation_and_input_ownership(self) -> None:
         """EOI must preserve input pixels and update targets with a convex Polyak average.
