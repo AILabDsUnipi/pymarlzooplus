@@ -17,6 +17,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -86,7 +87,12 @@ class mavenLearner:
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
-        discrim_input = np.prod(self.args.state_shape) + self.args.n_agents * self.args.n_actions
+        state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if mac.is_image
+            else int(np.prod(args.state_shape))
+        )
+        discrim_input = state_dim + self.args.n_agents * self.args.n_actions
         self.rnn_agg = RNNAggregator(discrim_input, args)
         self.discrim = Discrim(
             args.trajectory_encoder_hidden_dim, self.args.num_latent_skills, args
@@ -191,6 +197,10 @@ class mavenLearner:
             q_softmax_actions.shape[0], q_softmax_actions.shape[1], -1
         )
         states = batch["state"][:, :-1]
+        if self.mac.is_image:
+            # The discriminator's CNN is optimized by its mutual-information objective
+            # and saved together with the recurrent trajectory aggregator.
+            states = self.rnn_agg.cnn(states).flatten(start_dim=-2)
         state_and_softactions = th.cat([q_softmax_agents, states], dim=2)
         h_to_use = th.zeros(size=(batch.batch_size, self.args.trajectory_encoder_hidden_dim)).to(
             states.device
@@ -423,6 +433,8 @@ class RNNAggregator(th.nn.Module):
 
         self.args = args
         self.input_size = input_size
+        if isinstance(args.state_shape, tuple) and len(args.state_shape) == 4:
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
         output_size = args.trajectory_encoder_hidden_dim
 
         self.rnn = th.nn.GRUCell(input_size, output_size)

@@ -287,7 +287,7 @@ class emcLearner:
             for j in range(1, batch.max_seq_length):
                 if not mask[i, j - 1]:
                     continue
-                z = np.dot(ec_buffer.random_projection, batch["state"][i][j].cpu())
+                z = np.dot(ec_buffer.random_projection, batch["state"][i][j].flatten().cpu())
                 q = ec_buffer.peek(z, None, modify=False)
                 if q is not None:
                     qec_tmp[j - 1] = self.args.gamma * q + rewards[i][j - 1]

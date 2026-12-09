@@ -11,7 +11,10 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 from pymarlzooplus.utils.torch_utils import init
 
 if TYPE_CHECKING:
@@ -56,8 +59,6 @@ class happoRnnAgent(nn.Module):
             self.cnn = TrainableImageEncoder(input_shape, args)
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
-
-        assert self.is_image is False, "HAPPO does not support image obs for the time being!"
 
         assert not (self.use_rnn is False and self.use_orthogonal_init_rnn is True), (
             f"'self.use_rnn' is {self.use_rnn} "
@@ -184,12 +185,8 @@ class happoRnnAgent(nn.Module):
                 transformer embedding axis.
         """
 
-        if self.is_image is True:
-            inputs[0] = self.cnn(inputs[0])
-            if len(inputs[1]) > 0:
-                inputs = th.concat(inputs, dim=1)
-            else:
-                inputs = inputs[0]
+        if self.is_image:
+            inputs = encode_image_inputs(self.cnn, inputs)
 
         if self.is_image is False and self.use_feature_normalization is True:
             inputs = self.feature_norm(inputs)

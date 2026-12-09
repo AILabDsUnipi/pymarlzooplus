@@ -10,6 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexAdvantageWeights
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -40,9 +41,16 @@ class qplexQattenMixer(nn.Module):
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
-        self.state_dim = int(np.prod(args.state_shape))
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
+        )
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim + 1
+        if self.is_image:
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
 
         self.attention_weight = qplexAttentionWeights(args)
         self.si_weight = (
@@ -174,6 +182,9 @@ class qplexQattenMixer(nn.Module):
             Tuple[Tensor, Tensor, List[Tensor]]: Joint value (batch, time, 1), scalar
                 attention-logit regularizer, and one entropy statistic per attention head.
         """
+        if self.is_image:
+            # Encode each agent image, then concatenate in the environment's state order.
+            states = self.cnn(states).flatten(start_dim=-2)
         bs = agent_qs.size(0)
 
         w_final, v, attend_mag_regs, head_entropies = self.attention_weight(
@@ -221,8 +232,13 @@ class qplexAttentionWeights(nn.Module):
         self.name = "qatten_weight"
         self.args = args
         self.n_agents = args.n_agents
-        self.state_dim = int(np.prod(args.state_shape))
-        self.unit_dim = args.unit_dim
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
+        )
+        self.unit_dim = args.cnn_features_dim if self.is_image else args.unit_dim
         self.n_actions = args.n_actions
         self.sa_dim = self.state_dim + self.n_agents * self.n_actions
         self.n_head = args.mixer_attention_heads  # attention head num
@@ -357,7 +373,7 @@ class qplexAttentionWeights(nn.Module):
             (logit**2).mean() for logit in head_attend_logits
         )
         head_entropies = [
-            (-((probs + 1e-8).log() * probs).squeeze().sum(1).mean())
+            (-((probs + 1e-8).log() * probs).squeeze(1).sum(dim=-1).mean())
             for probs in head_attend_weights
         ]
 
@@ -390,7 +406,12 @@ class qplexSimpleAdvantageWeights(nn.Module):
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
-        self.state_dim = int(np.prod(args.state_shape))
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
+        )
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim
 

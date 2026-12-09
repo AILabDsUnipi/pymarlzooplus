@@ -11,6 +11,8 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -40,7 +42,15 @@ class mavenMixer(nn.Module):
         self.args = args
         self.n_agents = args.n_agents
 
-        self.state_dim = int(np.prod(args.state_shape)) + args.num_latent_skills
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
+        )
+        if self.is_image:
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+        self.state_dim += args.num_latent_skills
         self.embed_dim = args.mixing_embed_dim
 
         self.hyper_w_1 = nn.Linear(self.state_dim, self.embed_dim * self.n_agents)
@@ -82,6 +92,8 @@ class mavenMixer(nn.Module):
                 vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
         bs = agent_qs.size(0)
+        if self.is_image:
+            states = self.cnn(states).flatten(start_dim=-2)
         states = th.cat([states, noise], dim=-1)
         states = states.reshape(-1, self.state_dim)
         agent_qs = agent_qs.view(-1, 1, self.n_agents)

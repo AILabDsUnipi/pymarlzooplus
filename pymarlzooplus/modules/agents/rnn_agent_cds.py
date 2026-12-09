@@ -11,7 +11,10 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -55,7 +58,6 @@ class cdsRnnAgent(nn.Module):
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
-        assert self.is_image is False, "CDS does not support image obs for the time being!"
         assert self.use_rnn is True, "CDS is implemented only to use RNN for the time being!"
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
@@ -88,77 +90,42 @@ class cdsRnnAgent(nn.Module):
     def forward(
         self, inputs: Union[Tensor, Sequence[Any]], hidden_state: Tensor
     ) -> Tuple[Tensor, Tensor, Tensor]:
-        """Evaluate shared and agent-specific value heads and return (combined Q, recurrent
-        features, local Q).
-
-        The rank of inputs selects one-step or batched sequence processing. Local heads preserve
-        the agent index when adding diversity-specific values to the shared prediction.
+        """Combine the shared Q head with the correct agent-specific residual head.
 
         Args:
-            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
-                Image-capable paths accept image tensors plus appended scalar features.
-            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
-                controller supplies batch/agent axes and the network uses hidden_dim features.
+            inputs (Union[Tensor, Sequence[Any]]): Rollout vectors ``(B*N, D)`` or
+                sequences ``(B, N, T, D)``. Image mode supplies the corresponding
+                ``(..., C, H, W)`` tensor and separate previous-action features.
+            hidden_state (Tensor): Initial recurrent features with ``B*N*hidden_dim`` values.
 
         Returns:
-            Tuple[Tensor, Tensor, Tensor]: Combined action values, recurrent output states, and
-                agent-specific local action values, in that order.
+            Tuple[Tensor, Tensor, Tensor]: Combined Q-values, recurrent features, and local
+                Q residuals. Rollout values have shape ``(B*N, A)``; sequence values have
+                shape ``(B, T, N, A)`` and recurrent features ``(B*N, T, hidden_dim)``.
         """
-
-        if self.is_image is True:
-            inputs[0] = self.cnn(inputs[0])
-            if len(inputs[1] > 0):
-                inputs = th.concat(inputs, dim=1)
-            else:
-                inputs = inputs[0]
-
-        if len(hidden_state.shape) == 2:
-            hidden_state = hidden_state.unsqueeze(0)
-
-        hidden_state = hidden_state.contiguous()
-        input_shape = inputs.shape
-
-        if len(input_shape) == 2:
-            x = F.relu(self.fc1(inputs))
-            x = x.unsqueeze(1)
-            gru_out, _ = self.rnn(x, hidden_state)
-            local_q = th.stack([mlp(gru_out[id, :, :]) for id, mlp in enumerate(self.mlp)], dim=1)
-            local_q = local_q.squeeze()
-
-            gru_out = gru_out.squeeze()
-            q = self.fc2(gru_out)
-
-        elif len(input_shape) == 4:
-            inputs = inputs.reshape(-1, inputs.shape[-2], inputs.shape[-1])
-            inputs = inputs.reshape(-1, inputs.shape[-1])
-            x = F.relu(self.fc1(inputs))
-            x = x.reshape(-1, input_shape[2], x.shape[-1])
-
-            gru_out, _ = self.rnn(x, hidden_state.to(x.device))
-            gru_out_c = gru_out.reshape(-1, gru_out.shape[-1])
-            q = self.fc2(gru_out_c)
-
-            q = q.reshape(-1, gru_out.shape[1], q.shape[-1])
-            q = q.reshape(-1, input_shape[1], q.shape[-2], q.shape[-1]).permute(0, 2, 1, 3)
-
-            gru_out_local = gru_out.reshape(
-                -1, input_shape[1], gru_out.shape[-2], gru_out.shape[-1]
-            )
-            local_q = th.stack(
-                [
-                    mlp(gru_out_local[:, id].reshape(-1, gru_out_local.shape[-1]))
-                    for id, mlp in enumerate(self.mlp)
-                ],
-                dim=1,
-            )
-            local_q = local_q.reshape(
-                -1, gru_out_local.shape[-2], local_q.shape[-2], local_q.shape[-1]
-            )
-
+        if self.is_image:
+            inputs = encode_image_inputs(self.cnn, inputs)
+        sequence = inputs.ndim == 4
+        if sequence:
+            bs, n_agents, steps, width = inputs.shape
+            if n_agents != self.n_agents:
+                raise ValueError("CDS input agent count does not match the configured heads.")
         else:
-            raise ValueError(f"'input_shape': {input_shape}")
-
-        # Combining global q values with local q values
-        q = q + local_q
-
-        return q, gru_out, local_q
+            bs, steps, width = inputs.shape[0] // self.n_agents, 1, inputs.shape[-1]
+        inputs = inputs.reshape(bs * self.n_agents, steps, width)
+        hidden_state = hidden_state.reshape(
+            1, bs * self.n_agents, self.args.hidden_dim
+        ).contiguous()
+        x = F.relu(self.fc1(inputs))
+        recurrent, next_hidden = self.rnn(x, hidden_state)
+        agent_features = recurrent.reshape(bs, self.n_agents, steps, self.args.hidden_dim)
+        local_q = th.stack([head(agent_features[:, i]) for i, head in enumerate(self.mlp)], dim=1)
+        shared_q = self.fc2(agent_features)
+        q = shared_q + local_q
+        if sequence:
+            return q.permute(0, 2, 1, 3), recurrent, local_q.permute(0, 2, 1, 3)
+        return (
+            q.reshape(bs * self.n_agents, -1),
+            next_hidden.squeeze(0),
+            local_q.reshape(bs * self.n_agents, -1),
+        )

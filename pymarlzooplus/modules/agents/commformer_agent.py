@@ -10,7 +10,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import (
+    TrainableImageEncoder,
+    encode_image_inputs,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -48,7 +51,6 @@ class commformerAgent(nn.Module):
 
         self.args = args
         self.n_agent = args.n_agents
-        self.input_shape = input_shape
 
         # Use CNN to encode image observations
         self.is_image = False
@@ -57,7 +59,7 @@ class commformerAgent(nn.Module):
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
-        assert self.is_image is False, "CommFormer does not support image obs for the time being!"
+        self.input_shape = input_shape
 
         self.action_dim = args.n_actions
         self.n_embd = args.transformer_embed_dim
@@ -79,6 +81,19 @@ class commformerAgent(nn.Module):
 
         self.critic = None
         self.device = None
+
+    def encode_inputs(self, inputs: Union[Tensor, List[Any]]) -> Tensor:
+        """Prepare observation features before the controller restores the agent axis.
+
+        Args:
+            inputs (Union[Tensor, List[Any]]): Controller inputs: a vector tensor or a
+                pair of channel-first images and optional action/identity features.
+
+        Returns:
+            Tensor: Features with final width ``input_shape``. In image mode, gradients
+                update this policy's NatureCNN through the policy loss.
+        """
+        return encode_image_inputs(self.cnn, inputs) if self.is_image else inputs
 
     def model_parameters(self) -> List[Tensor]:
         """Return model parameters for the policy/value optimizer.

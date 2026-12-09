@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import copy
+import tempfile
+import unittest
+from typing import Any, Dict, Tuple
+from unittest import mock
+
+import numpy as np
+import pyro
+import torch
+
+from tests import test_checkpoint_regressions as checkpoints
+from tests.test_algorithm_configs import configured_args
+from tests.test_ices_explorer import EXPLORERS
+from tests.test_prioritized_replay import (
+    ROOT,
+    EpisodicMemoryBuffer,
+    Logger,
+    OneHot,
+    buffers,
+    make_learner,
+)
+from tests.test_training_regressions import rollout
+
+
+def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]:
+    """Construct real algorithm components with small, non-square pixel observations.
+
+    Args:
+        name (str): Shipped algorithm configuration to exercise.
+        overrides (Any): Configuration values replacing the small CPU test defaults.
+
+    Returns:
+        Tuple[Any, Any, Any, Any, Any]: Arguments, controller, learner, episode batch,
+        and optional ICES explorer. The state stacks the two agents' RGB observations.
+    """
+    options = dict(
+        state_shape=(2, 3, 40, 44),
+        unit_dim=(3, 40, 44),
+        cnn_features_dim=8,
+        hidden_dim=8,
+        batch_size=2,
+        batch_size_run=2,
+        episode_limit=2,
+        transformer_embed_dim=8,
+        ppo_epochs=1,
+        use_popart=False,
+        mixing_embed_dim=8,
+        hypernet_hidden_dim=8,
+        observation_predictor_hidden_dim=8,
+        world_latent_dim=2,
+        world_action_embed_dim=2,
+        world_train_steps=1,
+        t_max=100,
+        prioritized_buffer=False,
+    )
+    options.update(overrides)
+    args = configured_args(name, **options)
+    scheme = {
+        "state": {"vshape": args.state_shape},
+        "obs": {"vshape": args.unit_dim, "group": "agents"},
+        "actions": {"vshape": (1,), "group": "agents", "dtype": torch.long},
+        "avail_actions": {"vshape": (args.n_actions,), "group": "agents", "dtype": torch.int},
+        "reward": {"vshape": (1,)},
+        "terminated": {"vshape": (1,), "dtype": torch.uint8},
+    }
+    if name in ("happo", "mat_dec", "commformer"):
+        scheme.update(
+            values={"vshape": (1,), "group": "agents"},
+            log_probs={"vshape": (1,), "group": "agents"},
+        )
+    if name == "happo":
+        for key in ("hidden_states", "hidden_states_critic"):
+            scheme[key] = {"vshape": (args.hidden_dim,), "group": "agents"}
+    if name == "maven":
+        scheme["noise"] = {"vshape": (args.num_latent_skills,)}
+    groups = {"agents": args.n_agents}
+    batch = buffers.EpisodeBatch(
+        scheme,
+        groups,
+        args.batch_size,
+        args.episode_limit + 1,
+        preprocess={"actions": ("actions_onehot", [OneHot(args.n_actions)])},
+    )
+    images = torch.randint(0, 256, batch["obs"].shape).float()
+    batch.update(
+        {
+            "state": images.clone(),
+            "obs": images,
+            "actions": torch.randint(args.n_actions, batch["actions"].shape),
+            "avail_actions": torch.ones_like(batch["avail_actions"]),
+            "reward": torch.randn_like(batch["reward"]),
+            "terminated": torch.zeros_like(batch["terminated"]),
+        }
+    )
+    batch["terminated"][:, -2] = 1
+    if name == "maven":
+        batch["noise"][..., 0] = 1
+    mac, learner, explorer = make_learner(args, batch.scheme, groups)
+    if args.has_explorer and explorer is None:
+        explorer = EXPLORERS[args.explorer](
+            batch.scheme, groups, args, args.episode_limit, Logger()
+        )
+    return args, mac, learner, batch, explorer
+
+
+def online_networks(mac: Any, learner: Any, explorer: Any) -> Dict[str, torch.nn.Module]:
+    """Collect the trained modules whose image parameters must survive a checkpoint.
+
+    Args:
+        mac (Any): Algorithm controller.
+        learner (Any): Main learner or HAPPO coordinator.
+        explorer (Any): Optional auxiliary explorer owned by the runner.
+
+    Returns:
+        Dict[str, torch.nn.Module]: Stable names mapped to online policy, value, and
+            auxiliary networks, excluding target copies refreshed from online parameters.
+    """
+    modules = {}
+    units = learner.learners if hasattr(learner, "learners") else [learner]
+    for i, unit in enumerate(units):
+        modules[f"{i}/policy"] = unit.mac.agent
+        if hasattr(unit.mac, "int_agent"):
+            modules[f"{i}/intrinsic_policy"] = unit.mac.int_agent
+        for name in ("critic", "int_critic", "mixer", "distance", "rnn_agg", "discrim"):
+            module = getattr(unit, name, None)
+            if isinstance(module, torch.nn.Module):
+                modules[f"{i}/{name}"] = module
+        if hasattr(unit, "explorer") and hasattr(unit.explorer, "eval_predict_with_id"):
+            modules["cds/with_id"] = unit.explorer.eval_predict_with_id
+            modules["cds/without_id"] = unit.explorer.eval_predict_without_id
+    if explorer is not None:
+        for name in ("policy", "eoi_net", "ivf", "ivf_tar", "world_model"):
+            module = getattr(explorer, name, None)
+            if isinstance(module, torch.nn.Module):
+                modules[f"explorer/{name}"] = module
+    return modules
+
+
+class TestImageObservations(unittest.TestCase):
+    """Exercise raw pixels through real rollout, learning, and encoder-gradient paths."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Limit tiny CPU convolutions to one thread.
+
+        Returns:
+            None: No value is returned.
+        """
+        torch.set_num_threads(1)
+
+    def setUp(self) -> None:
+        """Reset model and variational-model random state.
+
+        Returns:
+            None: No value is returned.
+        """
+        torch.manual_seed(17)
+        pyro.clear_param_store()
+
+    def test_pixel_rollout_and_learning(self) -> None:
+        """A collected pixel episode must update the policy's CNN with finite parameters.
+
+        Returns:
+            None: Assertions fail on unsupported shapes, detached CNNs, or unstable updates.
+        """
+        for config_path in sorted((ROOT / "pymarlzooplus/config/algs").glob("*.yaml")):
+            name = config_path.stem
+            with self.subTest(algorithm=name):
+                args, mac, learner, batch, explorer = image_rollout(name)
+                if name == "ices":
+                    with pyro.get_param_store().scope(explorer._param_store_state):
+                        explorer._train_world(batch, 10)
+                        explorer._train_world(batch, 10)
+                    self.assertTrue(torch.isfinite(explorer.get_intrinsic_rewards(batch)).all())
+                elif name == "eoi":
+                    explorer.train(batch)
+                elif name == "maven":
+                    states = batch["state"][:, 0]
+                    skills = explorer.sample(states)
+                    explorer.train(states, skills, [1.0, 2.0], 10)
+                mac.init_hidden(batch.batch_size)
+                with torch.no_grad():
+                    for t in range(batch.max_seq_length):
+                        actions, extras = mac.select_actions(batch, t, 10)
+                        self.assertEqual(actions.numel(), args.batch_size * args.n_agents)
+                        for key, value in extras.items():
+                            if key in batch.scheme:
+                                batch[key][:, t].copy_(value.reshape_as(batch[key][:, t]))
+                policies = (
+                    [unit.mac.agent for unit in learner.learners]
+                    if name == "happo"
+                    else [mac.agent]
+                )
+                parameters = [p for policy in policies for p in policy.parameters()]
+                before = [p.detach().clone() for p in parameters]
+                if name == "emc":
+                    memory = EpisodicMemoryBuffer(args, batch.scheme)
+                    memory.update_ec(batch)
+                    memory.update_kdtree()
+                    learner.train(batch, 10, 0, ec_buffer=memory)
+                else:
+                    learner.train(batch, 10, 0)
+                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, parameters)))
+                self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
+                cnn_parameters = [
+                    p
+                    for policy in policies
+                    for key, p in policy.named_parameters()
+                    if "cnn" in key and p.requires_grad
+                ]
+                self.assertTrue(cnn_parameters)
+                self.assertTrue(
+                    any(p.grad is not None and p.grad.abs().sum() > 0 for p in cnn_parameters)
+                )
+
+    def test_pixel_prediction_targets_and_gradients(self) -> None:
+        """CDS and ICES reconstruct normalized pixels, with gradients through real decoders.
+
+        Returns:
+            None: Assertions fail if targets become latent features or decoder gradients vanish.
+        """
+        args, _, learner, batch, _ = image_rollout("cds")
+        predictor = learner.explorer.eval_predict_without_id
+        conditions = torch.cat(
+            (
+                torch.zeros(args.n_agents, args.hidden_dim),
+                batch["obs"][0, 0].flatten(start_dim=1),
+                batch["actions_onehot"][0, 0],
+            ),
+            dim=-1,
+        )
+        targets = batch["obs"][0, 1].flatten(start_dim=1)
+        predictions = predictor(conditions)
+        self.assertEqual(predictions.shape, targets.shape)
+        expected = -(predictions - targets / 255.0).square().sum(dim=-1, keepdim=True)
+        torch.testing.assert_close(predictor.get_log_pi(conditions, targets), expected)
+        predictor.update(conditions, targets, torch.ones(args.n_agents, 1))
+        for module in (predictor.cnn, predictor.last_fc):
+            self.assertTrue(
+                any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
+            )
+
+        args, _, _, batch, explorer = image_rollout("ices")
+        with mock.patch.object(explorer.world_svi_global, "step", return_value=0.0) as svi:
+            explorer._train_world(batch, 10)
+        expected = (batch["state"][:, 1:] - batch["state"][:, :-1]).flatten(start_dim=2) / 255.0
+        torch.testing.assert_close(
+            svi.call_args.kwargs["s_prime"], expected.reshape(-1, expected.shape[-1])
+        )
+        mean, scale = explorer.world_model.generation_net(torch.randn(2, args.world_latent_dim))
+        self.assertEqual(mean.shape, (2, int(np.prod(args.state_shape))))
+        self.assertTrue((mean.abs() <= 1).all())
+        self.assertTrue((scale > 0).all())
+
+    def test_decoder_restores_full_resolution(self) -> None:
+        """NatureCNN's inverse must restore odd, rectangular, grayscale, and 224-pixel shapes.
+
+        Returns:
+            None: Assertions check spatial dimensions and differentiation to latent features.
+        """
+        args, _, _, _, explorer = image_rollout("ices")
+        decoder_type = type(explorer.world_bl_global.mlp[-1])
+        for shape in ((3, 224, 224), (1, 41, 45), (2, 3, 40, 44)):
+            with self.subTest(shape=shape):
+                decoder = decoder_type(8, shape, args)
+                features = torch.randn(2, 8, requires_grad=True)
+                pixels = decoder(features)
+                self.assertEqual(pixels.shape, (2, *shape))
+                pixels.square().mean().backward()
+                self.assertGreater(features.grad.abs().sum().item(), 0)
+
+    def test_image_networks_survive_checkpoint_roundtrip(self) -> None:
+        """Reload every newly supported algorithm's CNNs into freshly initialized components.
+
+        Returns:
+            None: Assertions fail on missing encoder, decoder, critic, or distance-model state.
+        """
+        for name in (
+            "mat_dec",
+            "commformer",
+            "happo",
+            "magic",
+            "updet",
+            "qplex",
+            "maven",
+            "emc",
+            "ices",
+            "cds",
+            "maser",
+            "eoi",
+        ):
+            with self.subTest(algorithm=name):
+                _, mac, learner, _, explorer = image_rollout(name)
+                models = online_networks(mac, learner, explorer)
+                with torch.no_grad():
+                    for model in models.values():
+                        for p in model.parameters():
+                            p.add_(0.03125)
+                expected = {key: copy.deepcopy(model.state_dict()) for key, model in models.items()}
+                _, restored_mac, restored, _, restored_explorer = image_rollout(name)
+                with tempfile.TemporaryDirectory() as directory:
+                    learner.save_models(directory)
+                    if explorer is not None:
+                        explorer.save_models(directory)
+                    restored.load_models(directory)
+                    if restored_explorer is not None:
+                        restored_explorer.load_models(directory)
+                actual = online_networks(restored_mac, restored, restored_explorer)
+                self.assertEqual(actual.keys(), expected.keys())
+                for key, model in actual.items():
+                    self.assertEqual(model.state_dict().keys(), expected[key].keys())
+                    for parameter, value in model.state_dict().items():
+                        torch.testing.assert_close(value, expected[key][parameter])
+
+    def test_image_prioritized_updates(self) -> None:
+        """Importance-weighted updates must return finite per-episode priorities for pixels.
+
+        Returns:
+            None: Assertions check the priorities returned by each affected off-policy learner.
+        """
+        for name in ("qplex", "maven", "emc", "ices", "cds", "maser", "updet"):
+            with self.subTest(algorithm=name):
+                args, _, learner, batch, _ = image_rollout(name, prioritized_buffer=True)
+                kwargs = {"per_weights": torch.tensor([0.25, 1.0])}
+                if name == "emc":
+                    kwargs["ec_buffer"] = EpisodicMemoryBuffer(args, batch.scheme)
+                priorities = learner.train(batch, 10, 0, **kwargs)
+                self.assertEqual(priorities.shape, (args.batch_size,))
+                self.assertTrue(np.isfinite(priorities).all())
+                self.assertTrue((priorities >= 0).all())
+
+    def test_auxiliary_optimizer_roundtrip(self) -> None:
+        """Resume the new image predictors and intrinsic networks with their optimizer moments.
+
+        Returns:
+            None: Assertions detect a checkpoint that restores weights but loses training state.
+        """
+        check = checkpoints.TestCheckpointRegressions()
+        for name in ("cds", "ices", "maser"):
+            with self.subTest(algorithm=name):
+                _, _, learner, _, _ = image_rollout(name)
+                _, _, restored, _, _ = image_rollout(name)
+                if name == "cds":
+                    before = [
+                        learner.explorer.eval_predict_with_id.optimizer,
+                        learner.explorer.eval_predict_without_id.optimizer,
+                    ]
+                    after = [
+                        restored.explorer.eval_predict_with_id.optimizer,
+                        restored.explorer.eval_predict_without_id.optimizer,
+                    ]
+                elif name == "ices":
+                    before = [learner.int_optimiser, learner.int_c_optimiser]
+                    after = [restored.int_optimiser, restored.int_c_optimiser]
+                else:
+                    before, after = [learner.optimiser], [restored.optimiser]
+                for optimizer in before:
+                    check.populate_optimizer(optimizer)
+                with tempfile.TemporaryDirectory() as directory:
+                    learner.save_models(directory)
+                    restored.load_models(directory)
+                for original, loaded in zip(before, after):
+                    check.assert_state_equal(loaded.state_dict(), original.state_dict())
+
+    def test_legacy_maser_optimizer_resume(self) -> None:
+        """Older MASER checkpoints retain policy/mixer moments while adding the distance model.
+
+        Returns:
+            None: Assertions fail on mismatched optimizer groups or lost existing moments.
+        """
+        check = checkpoints.TestCheckpointRegressions()
+        args, mac, learner, _ = rollout("maser")
+        parameters = list(mac.parameters()) + list(learner.mixer.parameters())
+        old_optimizer = torch.optim.RMSprop(
+            parameters, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
+        )
+        check.populate_optimizer(old_optimizer)
+        expected = copy.deepcopy(old_optimizer.state_dict())
+        _, _, restored, _ = rollout("maser")
+        with tempfile.TemporaryDirectory() as directory:
+            mac.save_models(directory)
+            torch.save(learner.mixer.state_dict(), f"{directory}/mixer.th")
+            torch.save(expected, f"{directory}/opt.th")
+            restored.load_models(directory)
+        check.assert_state_equal(restored.optimiser.state_dict()["state"], expected["state"])
+        self.assertEqual(
+            len(restored.optimiser.param_groups[0]["params"]),
+            len(parameters) + len(list(restored.distance.parameters())),
+        )
+
+    def test_mat_optional_local_observation(self) -> None:
+        """MAT's optional local-observation input also accepts pixels and trains the critic CNN.
+
+        Returns:
+            None: Assertions fail if the additional observation retains raw spatial axes.
+        """
+        _, mac, learner, batch, _ = image_rollout("mat_dec", obs_individual_obs=True)
+        mac.init_hidden(batch.batch_size)
+        with torch.no_grad():
+            for t in range(batch.max_seq_length):
+                _, extras = mac.select_actions(batch, t, 10)
+                for key, value in extras.items():
+                    if key in batch.scheme:
+                        batch[key][:, t].copy_(value.reshape_as(batch[key][:, t]))
+        learner.train(batch, 10, 0)
+        self.assertTrue(
+            any(
+                p.grad is not None and p.grad.abs().sum() > 0
+                for p in mac.agent.critic.cnn.parameters()
+            )
+        )
+
+    def test_eoi_target_interpolation_and_input_ownership(self) -> None:
+        """EOI must preserve input pixels and update targets with a convex Polyak average.
+
+        Returns:
+            None: Assertions check the complete CNN/value target update and unmodified images.
+        """
+        args, _, _, batch, explorer = image_rollout("eoi", eoi_batch_size=1000)
+        observations = batch["obs"][:, 0].numpy().copy()
+        original = observations.copy()
+        explorer.build_obs(observations[0])
+        np.testing.assert_array_equal(observations, original)
+        previous = [p.detach().clone() for p in explorer.ivf_tar.parameters()]
+        explorer.train(batch)
+        tau = args.ivf_target_update_coef
+        for before, current, target in zip(
+            previous, explorer.ivf.parameters(), explorer.ivf_tar.parameters()
+        ):
+            torch.testing.assert_close(target, (1 - tau) * before + tau * current)
+
+    def test_maser_distance_encoder_is_optimized(self) -> None:
+        """MASER's distance loss must own and update the distance CNN and prediction head.
+
+        Returns:
+            None: Assertions detect a distance model omitted from the optimizer.
+        """
+        _, _, learner, batch, _ = image_rollout("maser")
+        distance = list(learner.distance.parameters())
+        owned = {id(p) for group in learner.optimiser.param_groups for p in group["params"]}
+        self.assertTrue(all(id(p) in owned for p in distance))
+        before = [p.detach().clone() for p in distance]
+        learner.train(batch, 10, 0)
+        self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, distance)))
+
+    def test_single_episode_and_empty_auxiliary_inputs(self) -> None:
+        """Image recurrent paths must preserve axes with one sample and no appended features.
+
+        Returns:
+            None: Assertions cover empty action/identity features and one-transition episodes.
+        """
+        for name in ("qplex", "emc", "cds", "maven", "updet"):
+            with self.subTest(algorithm=name):
+                options = dict(batch_size=1, batch_size_run=1, episode_limit=1)
+                if name in ("maven", "updet"):
+                    options.update(obs_agent_id=False, obs_last_action=False)
+                args, mac, learner, batch, _ = image_rollout(name, **options)
+                mac.init_hidden(1)
+                actions, _ = mac.select_actions(batch, 0, 0)
+                self.assertEqual(actions.numel(), args.n_agents)
+                kwargs = (
+                    {"ec_buffer": EpisodicMemoryBuffer(args, batch.scheme)} if name == "emc" else {}
+                )
+                learner.train(batch, 10, 0, **kwargs)
+
+
+if __name__ == "__main__":
+    unittest.main()

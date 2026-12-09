@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -45,54 +48,42 @@ class eoiExplorer(object):
         episode_limit: int,
         logger: Logger,
     ) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Emergence-of-individuality explorer combining identity classification and intrinsic
-        action values.
+        """Construct the identity classifier and intrinsic value networks for EOI.
 
         Args:
-            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-                shape, dtype, optional agent group, and whether it is constant within an
-                episode.
-            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
-                number of cooperating agents.
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
-            episode_limit (int): Maximum number of environment transitions before the episode is
-                truncated.
-            logger (Logger): Experiment logger receiving scalar training statistics and console
-                messages. Accepted for interface compatibility; this implementation does not
-                read it directly.
+            scheme (Dict[str, Dict[str, Any]]): Replay schema containing observation/action shapes.
+            groups (Dict[str, int]): Number of agents in the ``agents`` group.
+            args (SimpleNamespace): Exploration probabilities, learning rates, and CNN settings.
+            episode_limit (int): Maximum episode length used by the vector minibatch storage.
+            logger (Logger): Experiment logger, retained for the explorer construction interface.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes trainable networks, their synchronized target, and minibatch trainer.
         """
-
         self.episode_ratio = args.eoi_exploration_episode_prob
         self.explore_ratio = args.eoi_action_override_prob
         self.n_agents = groups["agents"]
         self.device = args.device
-
-        assert not isinstance(scheme["obs"]["vshape"], tuple), (
-            "EOI does not support image obs for the time being!"
+        obs_shape = scheme["obs"]["vshape"]
+        image_shape = obs_shape if isinstance(obs_shape, tuple) else None
+        n_features = int(np.prod(obs_shape))
+        self.eoi_net = eoiIdentityNetwork(n_features, self.n_agents, image_shape, args).to(
+            self.device
         )
-
-        self.eoi_net = eoiIdentityNetwork(scheme["obs"]["vshape"], self.n_agents).to(self.device)
-
         self.ivf = eoiIntrinsicValueNetwork(
-            scheme["obs"]["vshape"] + self.n_agents, scheme["avail_actions"]["vshape"][0]
+            n_features + self.n_agents, scheme["avail_actions"]["vshape"][0], image_shape, args
         ).to(self.device)
-
-        self.ivf_tar = eoiIntrinsicValueNetwork(
-            scheme["obs"]["vshape"] + self.n_agents, scheme["avail_actions"]["vshape"][0]
-        ).to(self.device)
-
+        self.ivf_tar = copy.deepcopy(self.ivf)
+        for network in (self.eoi_net, self.ivf, self.ivf_tar):
+            for module in network.modules():
+                if isinstance(module, TrainableImageEncoder):
+                    module.to(args.device_cnn_modules)
         eoi_trainer = eoiTrainer(
             self.eoi_net,
             self.ivf,
             self.ivf_tar,
             self.n_agents,
-            scheme["obs"]["vshape"],
+            n_features,
             args.ivf_gamma,
             args.ivf_target_update_coef,
             args.ivf_lr,
@@ -101,16 +92,14 @@ class eoiExplorer(object):
             args.eoi_entropy_coef,
             self.device,
         )
-
         self.trainer = eoiBatchTrainer(
             eoi_trainer,
             self.n_agents,
-            scheme["obs"]["vshape"],
+            obs_shape,
             episode_limit,
             args.batch_size,
             args.eoi_batch_size,
         )
-
         self.ivf_flag = [False]
 
     def train(self, episode_sample: EpisodeBatch) -> None:
@@ -126,33 +115,21 @@ class eoiExplorer(object):
         self.trainer.train_batch(episode_sample)
 
     def build_obs(self, obs: Union[List[ndarray], ndarray]) -> Tensor:
-        """Append one-hot agent identities and convert observations to a float tensor on the
-        explorer device.
-
-        The supplied observation container is updated while features are assembled.
+        """Append agent identities without changing the environment's observation arrays.
 
         Args:
-            obs (Union[List[ndarray], ndarray]): Per-agent observations to which one-hot agent
-                identities are appended before tensor conversion.
+            obs (Union[List[ndarray], ndarray]): Agent observations, either vectors or
+                channel-first image arrays, in environment agent order.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: Flattened observations and one-hot identities with shape
+                ``(n_agents, observation_size + n_agents)`` on the learner device.
+                Image networks restore their spatial dimensions before convolution.
         """
-        for i in range(self.n_agents):
-            index = np.zeros(self.n_agents)
-            index[i] = 1
-            obs[i] = np.hstack((obs[i], index))
-
-        # List to numpy
-        if isinstance(obs, list):
-            obs = np.array(obs)
-        assert isinstance(obs, np.ndarray), f"obs type: {type(obs)}"
-
-        # Numpy to tensor
-        obs = torch.from_numpy(obs).to(torch.float32).to(self.device)
-
-        return obs
+        observations = torch.as_tensor(np.asarray(obs), dtype=torch.float32, device=self.device)
+        observations = observations.reshape(self.n_agents, -1)
+        identities = torch.eye(self.n_agents, device=self.device)
+        return torch.cat((observations, identities), dim=-1)
 
     def select_actions(
         self, actions: Tensor, t: int, test_mode: bool, data: Dict[str, Any]
@@ -256,23 +233,36 @@ class eoiIdentityNetwork(nn.Module):
     """Observation classifier estimating the probability of each agent identity.
 
     Args:
-        obs_len (int): Number of scalar features in one agent observation.
-        n_agent (int): Number of agents represented by the joint input or environment.
+        obs_len (int): Flattened input width, including any appended agent identity.
+        n_agent (int): Number of output agent identities.
+        image_shape (Optional[Tuple[int, int, int]]): Pixel dimensions, or ``None`` for vectors.
+        args (Optional[SimpleNamespace]): CNN widths/devices; required for image inputs.
     """
 
-    def __init__(self, obs_len: int, n_agent: int) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Observation classifier estimating the probability of each agent identity.
+    def __init__(
+        self,
+        obs_len: int,
+        n_agent: int,
+        image_shape: Optional[Tuple[int, int, int]] = None,
+        args: Optional[SimpleNamespace] = None,
+    ) -> None:
+        """Construct a vector head with an optional trainable image encoder.
 
         Args:
-            obs_len (int): Number of scalar features in one agent observation.
-            n_agent (int): Number of agents represented by the joint input or environment.
+            obs_len (int): Flattened input width, including any appended agent identity.
+            n_agent (int): Number of output agent identities.
+            image_shape (Optional[Tuple[int, int, int]]): Pixel dimensions, or ``None`` for vectors.
+            args (Optional[SimpleNamespace]): CNN widths/devices; required for image inputs.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes the network, including its CNN in image mode.
         """
-        super(eoiIdentityNetwork, self).__init__()
+        super().__init__()
+        self.image_shape = image_shape
+        if image_shape is not None:
+            self.pixel_width = int(np.prod(image_shape))
+            self.cnn = TrainableImageEncoder((image_shape, 0), args)
+            obs_len += args.cnn_features_dim - self.pixel_width
         self.fc1 = nn.Linear(obs_len, 64)
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_agent)
@@ -288,6 +278,10 @@ class eoiIdentityNetwork(nn.Module):
             Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
                 sample axes retained; the final axis follows the corresponding model output.
         """
+        if self.image_shape is not None:
+            pixels = x[:, : self.pixel_width].reshape(-1, *self.image_shape)
+            features = self.cnn(pixels)
+            x = torch.cat((features, x[:, self.pixel_width :]), dim=-1)
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = F.softmax(self.fc3(y), dim=1)
@@ -298,23 +292,36 @@ class eoiIntrinsicValueNetwork(nn.Module):
     """Intrinsic action-value network conditioned on observation and agent identity.
 
     Args:
-        obs_len (int): Number of scalar features in one agent observation.
-        n_action (int): Number of discrete actions available to each agent.
+        obs_len (int): Flattened input width, including any appended agent identity.
+        n_action (int): Number of output action values.
+        image_shape (Optional[Tuple[int, int, int]]): Pixel dimensions, or ``None`` for vectors.
+        args (Optional[SimpleNamespace]): CNN widths/devices; required for image inputs.
     """
 
-    def __init__(self, obs_len: int, n_action: int) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Intrinsic action-value network conditioned on observation and agent identity.
+    def __init__(
+        self,
+        obs_len: int,
+        n_action: int,
+        image_shape: Optional[Tuple[int, int, int]] = None,
+        args: Optional[SimpleNamespace] = None,
+    ) -> None:
+        """Construct a vector head with an optional trainable image encoder.
 
         Args:
-            obs_len (int): Number of scalar features in one agent observation.
-            n_action (int): Number of discrete actions available to each agent.
+            obs_len (int): Flattened input width, including any appended agent identity.
+            n_action (int): Number of output action values.
+            image_shape (Optional[Tuple[int, int, int]]): Pixel dimensions, or ``None`` for vectors.
+            args (Optional[SimpleNamespace]): CNN widths/devices; required for image inputs.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes the network, including its CNN in image mode.
         """
-        super(eoiIntrinsicValueNetwork, self).__init__()
+        super().__init__()
+        self.image_shape = image_shape
+        if image_shape is not None:
+            self.pixel_width = int(np.prod(image_shape))
+            self.cnn = TrainableImageEncoder((image_shape, 0), args)
+            obs_len += args.cnn_features_dim - self.pixel_width
         self.fc1 = nn.Linear(obs_len, 64)
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_action)
@@ -330,6 +337,10 @@ class eoiIntrinsicValueNetwork(nn.Module):
             Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
                 sample axes retained; the final axis follows the corresponding model output.
         """
+        if self.image_shape is not None:
+            pixels = x[:, : self.pixel_width].reshape(-1, *self.image_shape)
+            features = self.cnn(pixels)
+            x = torch.cat((features, x[:, self.pixel_width :]), dim=-1)
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = self.fc3(y)
@@ -492,7 +503,7 @@ class eoiTrainer(object):
         next_q_intrinsic = (self.alpha_intrinsic_r * intrinsic_r) + (
             self.gamma * (1 - episode_end) * next_q_intrinsic
         )
-        tar_q_intrinsic.scatter_(dim=-1, index=actions, src=next_q_intrinsic)
+        tar_q_intrinsic.scatter_(dim=-1, index=actions, src=next_q_intrinsic.detach())
         # IVF loss
         ivf_loss = (q_intrinsic - tar_q_intrinsic).pow(2).mean()
         self.optimizer_ivf.zero_grad()
@@ -502,7 +513,7 @@ class eoiTrainer(object):
         # Update target IVF net
         with torch.no_grad():
             for p, p_targ in zip(self.ivf.parameters(), self.ivf_tar.parameters()):
-                p_targ.data.mul_(self.tau)
+                p_targ.data.mul_(1.0 - self.tau)
                 p_targ.data.add_(self.tau * p.data)
 
 
@@ -513,7 +524,7 @@ class eoiBatchTrainer(object):
         eoi_trainer (eoiTrainer): Trainer owning the observation classifier and its
             optimization step.
         n_agent (int): Number of agents represented by the joint input or environment.
-        n_feature (int): Number of scalar features in one agent observation.
+        n_feature (Union[int, Tuple[int, int, int]]): Number of scalar features in one agent observation.
         max_step (int): Maximum number of environment transitions before the episode is
             truncated.
         batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
@@ -525,7 +536,7 @@ class eoiBatchTrainer(object):
         self,
         eoi_trainer: eoiTrainer,
         n_agent: int,
-        n_feature: int,
+        n_feature: Union[int, Tuple[int, int, int]],
         max_step: int,
         batch_size: int,
         eoi_batch_size: int,
@@ -538,7 +549,7 @@ class eoiBatchTrainer(object):
             eoi_trainer (eoiTrainer): Trainer owning the observation classifier and its
                 optimization step.
             n_agent (int): Number of agents represented by the joint input or environment.
-            n_feature (int): Number of scalar features in one agent observation.
+            n_feature (Union[int, Tuple[int, int, int]]): Number of scalar features in one agent observation.
             max_step (int): Maximum number of environment transitions before the episode is
                 truncated.
             batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
@@ -553,6 +564,11 @@ class eoiBatchTrainer(object):
         self.batch_size = batch_size
         self.eoi_batch_size = eoi_batch_size
         self.n_agent = n_agent
+        self.image_shape = n_feature if isinstance(n_feature, tuple) else None
+        if self.image_shape is not None:
+            # Pixel replay already owns these images; materialize only one predictor minibatch.
+            self.eoi_trainer = eoi_trainer
+            return
         self.o_t = np.zeros((batch_size * n_agent * (max_step + 1), n_feature + n_agent))
         self.next_o_t = np.zeros((batch_size * n_agent * (max_step + 1), n_feature + n_agent))
         self.a_t = np.zeros((batch_size * n_agent * (max_step + 1), 1), dtype=np.int32)
@@ -570,6 +586,36 @@ class eoiBatchTrainer(object):
         Returns:
             None: No value is returned.
         """
+        if self.image_shape is not None:
+            observations = episode_sample["obs"]
+            actions = episode_sample["actions"][:, :-1].reshape(-1, 1)
+            ends = episode_sample["terminated"][:, :-1]
+            mask = episode_sample["filled"][:, :-1].float().clone()
+            mask[:, 1:] *= 1 - ends[:, :-1].float()
+            mask = mask.expand(-1, -1, self.n_agent).reshape(-1)
+            indices = mask.nonzero(as_tuple=True)[0]
+            ends = ends.expand(-1, -1, self.n_agent).reshape(-1, 1)
+            for start in range(0, indices.numel(), self.eoi_batch_size):
+                rows = indices[start : start + self.eoi_batch_size]
+                # Index replay directly: reshaping the sliced pixel sequence would copy
+                # both complete observation batches before selecting a small minibatch.
+                agents = rows % self.n_agent
+                times = (rows // self.n_agent) % (observations.shape[1] - 1)
+                episodes = rows // (self.n_agent * (observations.shape[1] - 1))
+                ids = torch.nn.functional.one_hot(rows % self.n_agent, self.n_agent).float()
+                current = torch.cat(
+                    (observations[episodes, times, agents].flatten(start_dim=1), ids), dim=-1
+                )
+                following = torch.cat(
+                    (observations[episodes, times + 1, agents].flatten(start_dim=1), ids), dim=-1
+                )
+                self.eoi_trainer.train(
+                    current.detach().cpu().numpy(),
+                    following.detach().cpu().numpy(),
+                    actions[rows].cpu().numpy(),
+                    ends[rows].cpu().numpy(),
+                )
+            return
         episode_obs = np.array(episode_sample["obs"])
         episode_actions = np.array(episode_sample["actions"])
         episode_terminated = np.array(episode_sample["terminated"])

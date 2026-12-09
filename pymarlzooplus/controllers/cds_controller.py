@@ -53,8 +53,6 @@ class cdsController(basicController):
         """
         super().__init__(scheme, groups, args)
 
-        assert self.is_image is False, "CDS does not support image obs for the time being!"
-
     def forward(self, ep_batch: EpisodeBatch, t: int, test_mode: bool = False) -> Tensor:
         """Evaluate CDS action values, retain recurrent state, and discard the auxiliary local-Q
         output.

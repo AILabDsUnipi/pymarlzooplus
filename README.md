@@ -162,6 +162,20 @@ You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
 - In case of running experiment **as a package**, you can specify the algorithm arguments in the dictionary ```"algo_args"```.
 
+## Raw image training
+
+All 21 algorithms listed above support raw image observations, including ICES, as do the provided non-shared policy variants. Set `env_args.trainable_cnn=True` for an image environment and keep `env_args.centralized_image_encoding=False`. The environment supplies channel-first images; the policy, critic, mixer, and auxiliary networks encode them with trainable NatureCNN modules where needed.
+
+For example, start with a small replay configuration to check the setup before choosing larger training settings:
+
+```sh
+python pymarlzooplus/main.py --config=ices --env-config=pettingzoo with env_args.key=pistonball_v6 env_args.time_limit=25 env_args.kwargs="('n_pistons',4)," env_args.trainable_cnn=True env_args.centralized_image_encoding=False buffer_size=4 batch_size=2 batch_size_run=1
+```
+
+`cnn_features_dim` controls the CNN feature width. `use_cuda_cnn_modules` controls the CNN device independently when the rest of the learner runs on CPU. Image replay stores pixels, so batch size, episode length, and replay capacity should be chosen with their memory cost in mind.
+
+CDS predicts the next image and ICES predicts pixel-level state changes using convolutional decoders. These auxiliary prediction targets use pixels scaled to `[0, 1]`; ICES differences therefore lie in `[-1, 1]`. They do not replace prediction targets with learned feature vectors. EMC keeps its fixed random projection of the flattened image state for stable episodic-memory keys.
+
 ## LBF
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/lbf.gif" alt="lbf gif" align="center" width="40%"/>
@@ -827,19 +841,6 @@ Thank you for contributing to the project and helping us improve!
 
 
 # Future Work
-- [ ] Add support for raw image input in algorithms: 
-  - [CDS](https://proceedings.neurips.cc/paper/2021/hash/20aee3a5f4643755a79ee5f6a73050ac-Abstract.html)
-  - [MASER](https://proceedings.mlr.press/v162/jeon22a.html)
-  - [EMC](https://proceedings.nips.cc/paper_files/paper/2021/hash/1e8ca836c962598551882e689265c1c5-Abstract.html)
-  - [EOI](https://proceedings.mlr.press/v139/jiang21g.html)
-  - [MAT_DEC](https://arxiv.org/abs/2205.14953)
-  - [HAPPO](https://arxiv.org/abs/2109.11251)
-  - [QPLEX](https://arxiv.org/abs/2008.01062)
-  - [MAVEN](https://arxiv.org/abs/1910.07483)
-  - [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html)
-  - [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf)
-  - [UPDeT](https://arxiv.org/abs/2101.08001)
-- [ ] Docstrings for all code
 - [ ] Make the code to be more abstract and modular
 
 
@@ -873,3 +874,4 @@ series = {AAMAS '25}
 # License
 All the source code that has been taken from the EPyMARL and PyMARL repository was licensed (and remains so) under the Apache License v2.0 (included in `LICENSE` file).
 Any new code is also licensed under the Apache License v2.0
+

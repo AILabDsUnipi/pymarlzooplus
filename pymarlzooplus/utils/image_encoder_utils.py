@@ -214,17 +214,16 @@ class ImageEncoder(nn.Module):
 
     @staticmethod
     def make_pad_if_needed(
-        img_size: Tuple[int, int], border_mode: int, value: Tensor
+        img_size: int, border_mode: int, value: Tuple[int, int, int]
     ) -> PadIfNeeded:
         """Build square-image padding using the installed Albumentations parameter name for the
         fill color.
 
         Args:
-            img_size (Tuple[int, int]): Target spatial image dimensions after padding.
+            img_size (int): Target height and width after padding to a square.
             border_mode (int): OpenCV border mode controlling how image padding pixels are
                 generated.
-            value (Tensor): Query, key, value, or combined features projected along the final
-                embedding dimension.
+            value (Tuple[int, int, int]): RGB fill color used for constant border padding.
 
         Returns:
             PadIfNeeded: Configured Albumentations padding transform using the installed
@@ -475,18 +474,160 @@ class TrainableImageEncoder(nn.Module):
         )
 
     def forward(self, observations: torch.Tensor) -> torch.Tensor:
-        """Encode [batch, channels, height, width] images and return features on the learner
-        device.
+        """Encode images while preserving their batch, time, and agent dimensions.
 
         Device transfers remain differentiable so the learner can optimize the CNN end to end.
+        Only the final three dimensions describe an image; any leading dimensions are
+        flattened for convolution and restored after the feature projection.
 
         Args:
-            observations (torch.Tensor): Input image or image batch; preprocessing converts the
-                environment channel ordering into the encoder input ordering.
+            observations (torch.Tensor): Floating-point images of shape ``(..., C, H, W)``
+                in the same pixel scale as observations stored in replay.
 
         Returns:
-            torch.Tensor: Encode [batch, channels, height, width] images and return features on
-                the learner device.
+            torch.Tensor: Features of shape ``(..., cnn_features_dim)`` on the learner
+                device. Gradients propagate through the convolutional network.
         """
-        # Switch from CPU to GPU, if specified, according to 'self.device' and 'self.device_cnn_modules'
-        return self.linear(self.cnn(observations.to(self.device_cnn_modules))).to(self.device)
+        leading_shape = observations.shape[:-3]
+        images = observations.reshape(-1, *observations.shape[-3:])
+        features = self.linear(self.cnn(images.to(self.device_cnn_modules)))
+        return features.to(self.device).reshape(*leading_shape, self.features_dim)
+
+
+def encode_image_inputs(
+    encoder: TrainableImageEncoder,
+    inputs: Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]],
+) -> torch.Tensor:
+    """Join trainable image features with the controller's optional vector inputs.
+
+    Controllers keep pixels separate from previous actions and agent identifiers.
+    Encoding preserves all leading dimensions, so the same operation supports one
+    rollout step, a recurrent sequence, or a set of transformer tokens. The input
+    container is not modified and can be reused by another network.
+
+    Args:
+        encoder (TrainableImageEncoder): CNN owned and optimized by the consuming network.
+        inputs (Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]]): Pair containing
+            images with shape ``(..., C, H, W)`` and vector features with shape
+            ``(..., D)``. An empty sequence denotes no appended vector features.
+
+    Returns:
+        torch.Tensor: Concatenated features of shape ``(..., cnn_features_dim + D)``.
+    """
+    features = encoder(inputs[0])
+    if len(inputs[1]) > 0:
+        features = torch.cat((features, inputs[1].to(features.device)), dim=-1)
+    return features
+
+
+def encode_state_conditioned_images(
+    observation_encoder: TrainableImageEncoder,
+    state_encoder: TrainableImageEncoder,
+    inputs: Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]],
+) -> torch.Tensor:
+    """Encode local images and the global image state for ICES's intrinsic networks.
+
+    Each network owns both encoders so its optimizer receives its own gradients.
+    The global state is encoded once per environment, then its features are shared
+    across the agent axis without copying the raw images for every agent.
+
+    Args:
+        observation_encoder (TrainableImageEncoder): Encoder of each agent's observation.
+        state_encoder (TrainableImageEncoder): Encoder of the global state's agent images.
+        inputs (Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]]): Local images
+            ``(B, N, C, H, W)``, state images ``(B, S, C, H, W)``, and optional
+            vector features ``(B, N, D)`` in that order.
+
+    Returns:
+        torch.Tensor: Features of shape ``(B, N, F + S * F + D)`` ordered as
+            local observation, global state, and auxiliary vector inputs.
+    """
+    observations, states, extras = inputs
+    local_features = observation_encoder(observations)
+    state_features = state_encoder(states).flatten(start_dim=-2)
+    state_features = state_features.unsqueeze(1).expand(-1, observations.shape[1], -1)
+    features = [local_features, state_features]
+    if len(extras) > 0:
+        features.append(extras.to(local_features.device))
+    return torch.cat(features, dim=-1)
+
+
+class TrainableImageDecoder(nn.Module):
+    """Reconstruct image pixels with the transposed-convolution counterpart of NatureCNN.
+
+    A linear projection creates the final convolutional feature maps. Three transposed
+    convolutions restore the requested resolution, including non-square images. A state
+    containing several agent images uses one projection and shared convolutional weights.
+    The caller chooses the output activation and prediction loss.
+
+    Args:
+        input_dim (int): Width of the conditioning feature vector.
+        output_shape (Tuple[int, ...]): Output shape ending in ``(C, H, W)``. Optional
+            preceding dimensions identify images, such as ``(n_agents, C, H, W)``.
+        args (SimpleNamespace): Settings specifying ``device_cnn_modules`` and ``device``.
+    """
+
+    def __init__(
+        self, input_dim: int, output_shape: Tuple[int, ...], args: SimpleNamespace
+    ) -> None:
+        """Construct an image decoder with exact inverse spatial dimensions.
+
+        Args:
+            input_dim (int): Number of features supplied to each reconstruction.
+            output_shape (Tuple[int, ...]): Image or image-stack dimensions to reconstruct.
+            args (SimpleNamespace): CNN and learner device settings.
+
+        Returns:
+            None: Initializes the decoder and its trainable parameters.
+        """
+        super().__init__()
+        self.output_shape = tuple(output_shape)
+        self.device_cnn_modules = torch.device(args.device_cnn_modules)
+        self.device = torch.device(args.device)
+        channels, height, width = self.output_shape[-3:]
+        self.n_images = int(np.prod(self.output_shape[:-3]))
+        first = ((height - 8) // 4 + 1, (width - 8) // 4 + 1)
+        second = tuple((size - 4) // 2 + 1 for size in first)
+        self.spatial_shape = tuple(size - 2 for size in second)
+        if min(self.spatial_shape) < 1:
+            raise ValueError("Image dimensions are too small for the NatureCNN decoder.")
+        self.projection = nn.Linear(
+            input_dim, self.n_images * 64 * int(np.prod(self.spatial_shape))
+        ).to(self.device_cnn_modules)
+        self.deconvolution = nn.Sequential(
+            nn.ReLU(),
+            nn.ConvTranspose2d(64, 64, kernel_size=3),
+            nn.ReLU(),
+            nn.ConvTranspose2d(
+                64,
+                32,
+                kernel_size=4,
+                stride=2,
+                output_padding=tuple(a - ((b - 1) * 2 + 4) for a, b in zip(first, second)),
+            ),
+            nn.ReLU(),
+            nn.ConvTranspose2d(
+                32,
+                channels,
+                kernel_size=8,
+                stride=4,
+                output_padding=tuple(a - ((b - 1) * 4 + 8) for a, b in zip((height, width), first)),
+            ),
+        ).to(self.device_cnn_modules)
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        """Decode conditioning features into image pixels without detaching gradients.
+
+        Args:
+            features (torch.Tensor): Features with shape ``(..., input_dim)``.
+
+        Returns:
+            torch.Tensor: Reconstructed pixels with shape ``(..., *output_shape)``
+                on the learner device. Values are unbounded until the caller applies
+                its task-specific output activation.
+        """
+        leading_shape = features.shape[:-1]
+        maps = self.projection(features.to(self.device_cnn_modules))
+        maps = maps.reshape(-1, 64, *self.spatial_shape)
+        pixels = self.deconvolution(maps)
+        return pixels.to(self.device).reshape(*leading_shape, *self.output_shape)

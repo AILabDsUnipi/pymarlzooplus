@@ -8,6 +8,7 @@ import torch as th
 
 from pymarlzooplus.controllers.basic_controller import basicController
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
+from pymarlzooplus.modules.agents.rnn_ices_agent import icesRnnAgent
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -146,7 +147,8 @@ class icesController(basicController):
             self.agent.eval()
 
         agent_inputs = self._build_inputs(ep_batch, t)
-        agent_inputs = agent_inputs.reshape(ep_batch.batch_size * self.n_agents, -1)
+        if not self.is_image:
+            agent_inputs = agent_inputs.reshape(ep_batch.batch_size * self.n_agents, -1)
         agent_outs, self.hidden_states = self.agent(agent_inputs, self.hidden_states)
         self.hidden_states = self.hidden_states.reshape(ep_batch.batch_size, self.n_agents, -1)
 
@@ -175,7 +177,8 @@ class icesController(basicController):
             self.int_agent.eval()
 
         agent_inputs = self._build_int_inputs(ep_batch, t)
-        agent_inputs = agent_inputs.reshape(ep_batch.batch_size * self.n_agents, -1)
+        if not self.is_image:
+            agent_inputs = agent_inputs.reshape(ep_batch.batch_size * self.n_agents, -1)
         int_agent_outs, self.int_hidden_states = self.int_agent(
             agent_inputs, self.int_hidden_states
         )
@@ -284,9 +287,12 @@ class icesController(basicController):
             None: No value is returned.
         """
         self.agent = agent_REGISTRY[self.args.agent](input_shape, self.args)
-        self.int_agent = agent_REGISTRY[self.args.agent](
-            input_shape + int(np.prod(self.args.state_shape)), self.args
-        )
+        if self.is_image:
+            self.int_agent = icesRnnAgent(input_shape, self.args)
+        else:
+            self.int_agent = agent_REGISTRY[self.args.agent](
+                input_shape + int(np.prod(self.args.state_shape)), self.args
+            )
 
     def _build_int_inputs(
         self, batch: EpisodeBatch, t: int
@@ -306,6 +312,13 @@ class icesController(basicController):
                 separate auxiliary-feature tensor or empty list. Leading dimensions follow the
                 rollout or sequence-inference mode.
         """
+        if self.is_image:
+            images, extras = super()._build_inputs(batch, t)
+            images = images.reshape(batch.batch_size, self.n_agents, *images.shape[-3:])
+            if len(extras) > 0:
+                extras = extras.reshape(batch.batch_size, self.n_agents, -1)
+            return [images, batch["state"][:, t], extras]
+
         # Assumes homogenous agents with flat observations.
         # Other MACs might want to e.g. delegate building inputs to each agent
         bs = batch.batch_size
@@ -346,6 +359,9 @@ class icesController(basicController):
                 separate auxiliary-feature tensor or empty list. Leading dimensions follow the
                 rollout or sequence-inference mode.
         """
+
+        if self.is_image:
+            return super()._build_inputs(batch, t)
 
         bs = batch.batch_size
         inputs = []

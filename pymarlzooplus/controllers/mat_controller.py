@@ -171,7 +171,7 @@ class matController(basicController):
                 axis.
         """
 
-        obs = obs.reshape(-1, self.n_agents, self.input_shape)
+        obs = self.agent.encode_inputs(obs).reshape(-1, self.n_agents, self.input_shape)
         if available_actions is not None:
             available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)
 
@@ -225,7 +225,9 @@ class matController(basicController):
 
         actions = ep_batch["actions"][:, t]
         available_actions = ep_batch["avail_actions"][:, t]
-        agent_inputs = agent_inputs.reshape(-1, self.n_agents, self.input_shape)
+        agent_inputs = self.agent.encode_inputs(agent_inputs).reshape(
+            -1, self.n_agents, self.input_shape
+        )
         actions = actions.reshape(-1, self.n_agents, 1)
         if available_actions is not None:
             available_actions = available_actions.reshape(-1, self.n_agents, self.n_actions)

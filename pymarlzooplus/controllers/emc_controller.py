@@ -57,8 +57,6 @@ class emcController(basicController):
 
         self.use_individual_Q = self.args.use_individual_q_outputs
 
-        assert self.is_image is False, "EMC does not support image obs for the time being!"
-
     def select_actions(
         self,
         ep_batch: EpisodeBatch,
@@ -248,10 +246,10 @@ class emcController(basicController):
             else:
                 img_ch, img_h, img_w = inputs[0].shape[2:]
                 inputs = [
-                    inputs[0].reshape(bs * self.n_agents, img_ch, img_h, img_w),
+                    inputs[0].reshape(bs * self.n_agents, 1, img_ch, img_h, img_w),
                     []
                     if len(inputs) == 1
-                    else th.cat([x.reshape(bs * self.n_agents, -1) for x in inputs[1:]], dim=1),
+                    else th.cat([x.reshape(bs * self.n_agents, 1, -1) for x in inputs[1:]], dim=-1),
                 ]
         else:
             inputs = [batch["obs"][:, :t]]
@@ -267,8 +265,22 @@ class emcController(basicController):
                     .expand(bs, t, -1, -1)
                 )
 
-            inputs = th.cat(
-                [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs], dim=2
-            )
+            if self.is_image:
+                images = (
+                    inputs[0].transpose(1, 2).reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
+                )
+                extras = (
+                    []
+                    if len(inputs) == 1
+                    else th.cat(
+                        [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs[1:]],
+                        dim=-1,
+                    )
+                )
+                inputs = [images, extras]
+            else:
+                inputs = th.cat(
+                    [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs], dim=2
+                )
 
         return inputs

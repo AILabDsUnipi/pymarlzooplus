@@ -8,6 +8,8 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -38,13 +40,16 @@ class qplexMixer(nn.Module):
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
 
-        assert not isinstance(args.state_shape, tuple), (
-            f"{args.name} does not support image obs for the time being!"
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
         )
-
-        self.state_dim = int(np.prod(args.state_shape))
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim + 1
+        if self.is_image:
+            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
 
         self.embed_dim = args.mixing_embed_dim
 
@@ -187,6 +192,9 @@ class qplexMixer(nn.Module):
             Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
                 vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
+        if self.is_image:
+            # Encode each agent image, then concatenate in the environment's state order.
+            states = self.cnn(states).flatten(start_dim=-2)
         bs = agent_qs.size(0)
         states = states.reshape(-1, self.state_dim)
         agent_qs = agent_qs.view(-1, self.n_agents)
@@ -236,7 +244,12 @@ class qplexAdvantageWeights(nn.Module):
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
-        self.state_dim = int(np.prod(args.state_shape))
+        self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
+        self.state_dim = (
+            args.state_shape[0] * args.cnn_features_dim
+            if self.is_image
+            else int(np.prod(args.state_shape))
+        )
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
@@ -85,9 +86,10 @@ class icesLearner:
         self.int_params = list(mac.int_parameters())
 
         # Critic
-        self.int_critic = icesCritic(
-            mac._get_input_shape(scheme) + int(np.prod(self.args.state_shape)), args
-        )
+        intrinsic_input_shape = mac._get_input_shape(scheme)
+        if not mac.is_image:
+            intrinsic_input_shape += int(np.prod(self.args.state_shape))
+        self.int_critic = icesCritic(intrinsic_input_shape, args)
 
         # Optimisers
         self.optimiser = Adam(
@@ -372,6 +374,14 @@ class icesLearner:
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        th.save(
+            {
+                "critic": self.int_critic.state_dict(),
+                "actor_optimizer": self.int_optimiser.state_dict(),
+                "critic_optimizer": self.int_c_optimiser.state_dict(),
+            },
+            "{}/intrinsic.th".format(path),
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -397,6 +407,14 @@ class icesLearner:
         self.optimiser.load_state_dict(
             th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
         )
+        intrinsic_path = Path(path) / "intrinsic.th"
+        if intrinsic_path.exists():
+            intrinsic = th.load(intrinsic_path, map_location=self.args.device)
+            self.int_critic.load_state_dict(intrinsic["critic"])
+            self.int_optimiser.load_state_dict(intrinsic["actor_optimizer"])
+            self.int_c_optimiser.load_state_dict(intrinsic["critic_optimizer"])
+        elif self.mac.is_image:
+            raise FileNotFoundError(f"Image ICES checkpoint is missing {intrinsic_path}")
 
     def build_td_lambda_targets(
         self,

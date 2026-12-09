@@ -9,6 +9,7 @@ import torch.nn as nn
 from pymarlzooplus.modules.agents.commformer_agent import (
     commformerGraphTransformerLayer,
 )
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -49,6 +50,10 @@ class commformerCritic(nn.Module):
         self.n_agents = args.n_agents
         self.is_image = False  # Image input
         self.input_shape = self._get_input_shape(scheme)
+        if isinstance(self.input_shape, tuple):
+            self.cnn = TrainableImageEncoder((self.input_shape, 0), args)
+            self.input_shape = self.cnn.features_dim
+            self.is_image = True
         self.n_block = args.transformer_num_blocks
         self.n_embd = args.transformer_embed_dim
         self.n_head = args.transformer_num_heads
@@ -202,6 +207,9 @@ class commformerCritic(nn.Module):
         max_t = batch["max_seq_length"] if t is None else 1
         ts = slice(None) if t is None else slice(t, t + 1)
 
+        if self.is_image:
+            # Preserve B, T, and agent ordering before the graph transformer consumes tokens.
+            return self.cnn(batch["obs"][:, ts]), bs, max_t
         inputs = [batch["obs"][:, ts]]
 
         inputs = torch.cat([x.reshape(bs, max_t, self.n_agents, -1) for x in inputs], dim=-1)

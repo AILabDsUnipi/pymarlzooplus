@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
@@ -19,6 +20,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -79,8 +81,6 @@ class maserLearner:
         self.args = args
         self.mac = mac
 
-        assert self.mac.is_image is False, "MASER does not support image obs for the time being!"
-
         self.logger = logger
         self.n_agents = args.n_agents
         self.device = args.device
@@ -106,6 +106,18 @@ class maserLearner:
         self.params += list(self.mixer.parameters())
         self.target_mixer = copy.deepcopy(self.mixer)
 
+        # The distance objective must update both its head and, for pixels, its CNN.
+        distance_width = args.cnn_features_dim if mac.is_image else scheme["obs"]["vshape"]
+        self.distance = nn.Sequential(
+            nn.Linear(distance_width, self.distance_embed_dim),
+            nn.ReLU(),
+            nn.Linear(self.distance_embed_dim, args.n_actions),
+        ).to(self.device)
+        if mac.is_image:
+            self.distance = nn.Sequential(
+                TrainableImageEncoder((scheme["obs"]["vshape"], 0), args), self.distance
+            )
+        self.params += list(self.distance.parameters())
         self.optimiser = RMSprop(
             params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
         )
@@ -114,12 +126,6 @@ class maserLearner:
         self.target_mac = copy.deepcopy(mac)
 
         self.log_stats_t = -self.args.learner_log_interval - 1
-
-        self.distance = nn.Sequential(
-            nn.Linear(self.mac.scheme["obs"]["vshape"], self.distance_embed_dim),
-            nn.ReLU(),
-            nn.Linear(self.distance_embed_dim, args.n_actions),
-        ).to(device=self.device)
 
     def train(
         self,
@@ -289,7 +295,7 @@ class maserLearner:
 
         ddqn_up = th.stack(ddqn_up_list)
         ddqn_up = ddqn_up.unsqueeze(dim=1)
-        ddqn_up = ddqn_up.repeat(1, observation.shape[1], 1, 1)
+        ddqn_up = ddqn_up.repeat(1, observation.shape[1], *([1] * (observation.ndim - 2)))
 
         reward_ddqn_up = self.distance(observation) - self.distance(ddqn_up)
 
@@ -405,6 +411,7 @@ class maserLearner:
         Returns:
             None: No value is returned.
         """
+        self.distance.cuda()
         self.mac.cuda()
         self.target_mac.cuda()
         if self.mixer is not None:
@@ -422,6 +429,7 @@ class maserLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
+        th.save(self.distance.state_dict(), "{}/distance.th".format(path))
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
@@ -444,6 +452,19 @@ class maserLearner:
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
             self.target_mixer.load_state_dict(self.mixer.state_dict())
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
+        distance_path = Path(path) / "distance.th"
+        optimizer_state = th.load(
+            "{}/opt.th".format(path), map_location=lambda storage, loc: storage
         )
+        if distance_path.exists():
+            self.distance.load_state_dict(th.load(distance_path, map_location=self.device))
+        elif not self.mac.is_image:
+            # Older vector checkpoints omitted the distance model and its optimizer entries.
+            # Preserve the saved policy/mixer moments and start the missing distance moments fresh.
+            saved_ids = optimizer_state["param_groups"][0]["params"]
+            missing = len(self.optimiser.param_groups[0]["params"]) - len(saved_ids)
+            next_id = max(saved_ids, default=-1) + 1
+            saved_ids.extend(range(next_id, next_id + missing))
+        else:
+            raise FileNotFoundError(f"Image MASER checkpoint is missing {distance_path}")
+        self.optimiser.load_state_dict(optimizer_state)

@@ -302,9 +302,24 @@ class happoController(basicController):
                     .expand(bs, t, -1, -1)
                 )
 
-            inputs = th.cat(
-                [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs], dim=2
-            )
+            if self.is_image:
+                # Keep the sequence axis: each agent's CNN features feed its own recurrent history.
+                images = (
+                    inputs[0].transpose(1, 2).reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
+                )
+                extras = (
+                    []
+                    if len(inputs) == 1
+                    else th.cat(
+                        [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs[1:]],
+                        dim=-1,
+                    )
+                )
+                inputs = [images, extras]
+            else:
+                inputs = th.cat(
+                    [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs], dim=2
+                )
 
         return inputs
 
