@@ -1,24 +1,24 @@
 # MAVEN algorithm configuration.
 
 # --- Algorithm and components ---
-name: "maven"             # Algorithm identifier used for dispatch, logging, and result directories
-runner: "episode"         # Episode collection backend (single environment or parallel environments)
-mac: "maven_mac"          # Multi-agent controller registered in controllers/REGISTRY
-agent: "rnn_maven"        # Policy network registered in modules/agents/REGISTRY
-agent_output_type: "q"    # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "maven_learner"  # Training implementation registered in learners/REGISTRY
+name: "maven"             # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: maven
+runner: "episode"         # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+mac: "maven_mac"          # Multi-agent controller registered in controllers/REGISTRY; must match this algorithm's other components. Options: maven_mac
+agent: "rnn_maven"        # Policy network registered in modules/agents/REGISTRY; must match this algorithm's other components. Options: rnn_maven
+agent_output_type: "q"    # Action values required by this Q-learning algorithm. Options: q
+learner: "maven_learner"  # Training implementation required by this algorithm configuration. Options: maven_learner
 
 # --- Episode collection and replay ---
 buffer_size: 5000  # Replay capacity in episodes
 
 # --- Prioritized replay ---
-prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay. Options: true, false
 prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
 prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
 prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
 # --- Action selection and exploration ---
-action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector: "epsilon_greedy"                    # Choose actions from Q-values with epsilon-greedy exploration. Options: epsilon_greedy
 epsilon_start: 1.0                                   # Initial probability of selecting a random available action
 epsilon_finish: 0.05                                 # Final probability of selecting a random available action
 epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
@@ -32,16 +32,16 @@ optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
 optim_eps: 0.00001  # RMSProp numerical-stability epsilon
 
 # --- Returns, normalization, and target networks ---
-double_q: True                        # Select target actions with the online network and evaluate them with the target network
+double_q: True                        # Select target actions with the online network and evaluate them with the target network. Options: true, false
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
-mixer: "maven"        # Network combining per-agent action values into a joint value
+mixer: "maven"        # Latent-skill-conditioned joint-value mixer. Options: maven, null (no mixer)
 mixing_embed_dim: 32  # Hidden embedding width of the value mixer
 
 # --- Explorer component ---
-has_explorer: True  # Enable the registered auxiliary exploration component
-explorer: "maven"   # Exploration component registered in modules/explorers/REGISTRY
+has_explorer: True  # Enable the registered auxiliary exploration component; required by this algorithm. Options: true
+explorer: "maven"   # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: maven
 
 # --- MAVEN latent skills and bandit ---
 num_latent_skills: 16       # Number of discrete latent skills available to the MAVEN bandit

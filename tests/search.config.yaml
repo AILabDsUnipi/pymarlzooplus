@@ -1,17 +1,17 @@
 exclude: null
 grid-search:
 
-  "--config":
+  "--config":  # Algorithm configurations included in the search. Options: cds, coma, coma_ns, commformer, emc, eoi, happo, ia2c, ia2c_ns, ices, ippo, ippo_ns, iql, iql_ns, maa2c, maa2c_ns, maddpg, maddpg_ns, magic, mappo, mappo_ns, maser, mat_dec, maven, qmix, qmix_ns, qplex, updet, vdn, vdn_ns
     - "qplex"
     - "maa2c"
 
   lr:
     - 0.0001
 
-  standardise_rewards:
+  standardise_rewards:  # Reward-normalization choices in the search. Options: true, false
     - True
 
-  use_rnn:
+  use_rnn:  # Recurrent-policy choices in the search. Options: true, false
     - False
 
   hidden_dim:
@@ -27,7 +27,7 @@ grid-search:
     - 100
   save_model_interval:
     - 1000000
-  save_model:
+  save_model:  # Checkpoint-saving choices in the search. Options: true, false
     - false
   batch_size:
     1
@@ -36,11 +36,11 @@ grid-search:
     
 grid-search-groups:
   env0:
-    - "--env-config": "pettingzoo"
+    - "--env-config": "pettingzoo"  # Environment configuration used by this search group. Options: boxpushing, capturetarget, gymma, overcooked, pettingzoo, pressureplate
     - env_args.key: pistonball_v6
     - env_args.time_limit: 25
   env1:
-    - "--env-config": "pettingzoo"
+    - "--env-config": "pettingzoo"  # Environment configuration used by this search group. Options: boxpushing, capturetarget, gymma, overcooked, pettingzoo, pressureplate
     - env_args.key: cooperative_pong_v5
     - env_args.time_limit: 25
 
@@ -48,8 +48,8 @@ plotting:
   base_sacred_path: "./results/sacred"
   base_save_path: "./results/multiple-exps-plots"
   env_name: "pettingzoo"
-  plot_train: false
-  plot_legend_bool: true
+  plot_train: false  # Plot training statistics when true, evaluation statistics when false. Options: true, false
+  plot_legend_bool: true  # Display the plot legend. Options: true, false
   algorithm_legend_map:
     "qmix": "QMIX"
     "qmix_ns": "QMIX_ns"

@@ -1,12 +1,12 @@
 # ICES algorithm configuration.
 
 # --- Algorithm and components ---
-name: "ices"             # Algorithm identifier used for dispatch, logging, and result directories
-runner: "parallel"       # Episode collection backend (single environment or parallel environments)
-mac: "ices_mac"          # Multi-agent controller registered in controllers/REGISTRY
-agent: "rnn"             # Policy network registered in modules/agents/REGISTRY
-agent_output_type: "q"   # Network outputs: action values (q) or policy logits (pi_logits)
-learner: "ices_learner"  # Training implementation registered in learners/REGISTRY
+name: "ices"             # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: ices
+runner: "parallel"       # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+mac: "ices_mac"          # Multi-agent controller registered in controllers/REGISTRY; must match this algorithm's other components. Options: ices_mac
+agent: "rnn"             # Policy network registered in modules/agents/REGISTRY; must match this algorithm's other components. Options: rnn
+agent_output_type: "q"   # Action values required by this Q-learning algorithm. Options: q
+learner: "ices_learner"  # Training implementation required by this algorithm configuration. Options: ices_learner
 
 # --- Episode collection and replay ---
 batch_size_run: 8  # Number of environments collecting episodes concurrently
@@ -14,24 +14,24 @@ buffer_size: 5000  # Replay capacity in episodes
 batch_size: 128    # Number of episodes sampled for each learner update
 
 # --- Prioritized replay ---
-prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay
+prioritized_buffer: False            # Enable prioritized episode sampling instead of uniform replay. Options: true, false
 prioritized_buffer_alpha: 0.6        # Priority exponent (0 gives uniform replay)
 prioritized_buffer_beta: 0.4         # Initial importance-sampling correction exponent
 prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
 # --- Action selection and exploration ---
-action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
+action_selector: "epsilon_greedy"                    # Choose actions from Q-values with epsilon-greedy exploration. Options: epsilon_greedy
 epsilon_start: 1.0                                   # Initial probability of selecting a random available action
 epsilon_finish: 0.0                                  # Final probability of selecting a random available action
 epsilon_anneal_time: 100000                          # Environment steps over which epsilon decreases linearly
 
 # --- Observations ---
-obs_agent_id: True         # Append a one-hot agent identifier to network inputs
-obs_last_action: True      # Append the previous action as a one-hot input
+obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false
+obs_last_action: True      # Append the previous action as a one-hot input. Options: true, false
 
 # --- Policy and critic networks ---
 hidden_dim: 64  # Shared hidden width for policies, intrinsic critic, world models, and baselines
-use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer
+use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer. Options: true, false
 
 # --- Optimization ---
 lr: 0.001           # Learning rate for the main policy/learner optimizer
@@ -40,17 +40,17 @@ weight_decay: 0     # L2 weight decay used by the Adam optimizers
 
 # --- Returns, normalization, and target networks ---
 td_lambda: 0.6                        # Trace-decay coefficient for multi-step TD targets
-q_lambda: False                       # Use Q(lambda) targets instead of TD(lambda) targets
+q_lambda: False                       # Use Q(lambda) targets instead of TD(lambda) targets. Options: true, false
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
-mixer: "qmix"            # Network combining per-agent action values into a joint value
+mixer: "qmix"            # QMIX value decomposition built directly by the ICES learner. Options: qmix
 mixing_embed_dim: 32     # Hidden embedding width of the value mixer
 hypernet_hidden_dim: 64  # Hidden width of mixer weight-generating hypernetworks
 
 # --- Explorer component ---
-has_explorer: True  # Enable the registered auxiliary exploration component
-explorer: "ices"    # Exploration component registered in modules/explorers/REGISTRY
+has_explorer: True  # Enable the registered auxiliary exploration component; required by this algorithm. Options: true
+explorer: "ices"    # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: ices
 
 # --- ICES world models ---
 world_action_embed_dim: 4    # Action-embedding width in the world models and their baselines

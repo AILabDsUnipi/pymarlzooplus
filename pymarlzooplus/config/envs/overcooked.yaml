@@ -1,10 +1,10 @@
-env: "overcooked"
+env: "overcooked"  # Environment wrapper selected by this configuration; select other wrappers through --env-config. Options: overcooked
 
 env_args:
-  key: null
+  key: null  # Environment ID; replace the null placeholder before running. Options: random3, random0, unident, soup_coordination, small_corridor, simple_tomato, simple_o_t, simple_o, schelling_s, schelling, m_shaped_s, long_cook_time, large_room, forced_coordination_tomato, forced_coordination, cramped_room_tomato, cramped_room_o_3orders, cramped_room, cramped_corridor, counter_circuit_o_1order, counter_circuit, corridor, coordination_ring, centre_objects, centre_pots, asymmetric_advantages, asymmetric_advantages_tomato, bottleneck
   time_limit: 500  # Episode horizon, by default 500
-  reward_type: null  # Options: "shaped", "sparse"
-  render: False
+  reward_type: null  # Team reward variant; replace the null placeholder before running. Options: shaped, sparse
+  render: False  # Render the environment. Options: true, false
 
 test_nepisode: 100
 test_interval: 50000

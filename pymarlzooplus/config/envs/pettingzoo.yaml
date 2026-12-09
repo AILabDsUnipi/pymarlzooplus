@@ -1,15 +1,15 @@
-env: "pettingzoo"
+env: "pettingzoo"  # Environment wrapper selected by this configuration; select other wrappers through --env-config. Options: pettingzoo
 
 env_args:
-  key: null
+  key: null  # Environment ID; replace the null placeholder before running; these are the fully cooperative training tasks, while additional environment-API tasks are listed below. Options: pistonball_v6, cooperative_pong_v5, entombed_cooperative_v3, space_invaders_v2
   time_limit: null  # Episode horizon. Not used in "classic" environments except from: Rock Paper Scissors.
-  render_mode: "rgb_array" # Options: "human", "rgb_array
-  partial_observation: False # Choices: True or False. Only applicable to "Entombed Cooperative" and "Space Invaders"
-  trainable_cnn: False # True returns raw images for trainable NatureCNN modules; False uses the frozen pretrained 'image_encoder'.
-  image_encoder: "ResNet18" # Options: "ResNet18", "SlimSAM", "CLIP"
+  render_mode: "rgb_array" # Environment rendering mode; human requires a display. Options: human, rgb_array
+  partial_observation: False # Use agent-specific views; true is supported only for entombed_cooperative_v3 and space_invaders_v2. Options: true, false
+  trainable_cnn: False # True returns raw images for trainable NatureCNN modules; False uses the frozen pretrained 'image_encoder'. Options: true, false
+  image_encoder: "ResNet18" # Frozen pretrained image encoder used when trainable_cnn=false. Options: ResNet18, SlimSAM, CLIP
   image_encoder_batch_size: 1  # How many images to encode in a single pass.
-  image_encoder_use_cuda: True  # Whether to load image-encoder(s) in GPU or not.
-  centralized_image_encoding: True  # In the case of 'parallel_runner', when this argument is True, a single image encoder is used which receives the image-observations from all parallel threads. This reduces the RAM required.
+  image_encoder_use_cuda: True  # Whether to load image-encoder(s) in GPU or not. Options: true, false
+  centralized_image_encoding: True  # Share one pretrained image encoder across parallel workers; must be false with runner=episode. Options: true, false
   kwargs: "" # Use in terminal: env_args.kwargs="('arg1',arg1_value), ('arg2',arg2_value)"
 
 test_nepisode: 100

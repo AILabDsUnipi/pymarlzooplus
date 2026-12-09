@@ -1,9 +1,9 @@
-env: "gymma"
+env: "gymma"  # Environment wrapper selected by this configuration; select other wrappers through --env-config. Options: gymma
 
 env_args:
-  key: null
+  key: null  # Registered environment ID; replace null using a concrete ID from the examples below. Options: lbforaging:<registered LBF ID>, rware:<registered RWARE ID>, mpe:<registered MPE ID>
   time_limit: 100  # Episode horizon
-  render: False
+  render: False  # Render the environment. Options: true, false
 
 test_nepisode: 100
 test_interval: 50000
