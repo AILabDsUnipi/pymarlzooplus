@@ -1,4 +1,7 @@
-"""Reusable MLP value head supporting vectors or separately encoded image and auxiliary inputs."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -6,15 +9,38 @@ import torch.nn.functional as F
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
 
 class mlpCritic(nn.Module):
-    """Reusable MLP value head supporting vectors or separately encoded image and auxiliary inputs."""
+    """Reusable MLP value head supporting vectors or separately encoded image and auxiliary inputs.
 
-    def __init__(self, input_shape, args, output_dim):
+    Args:
+        input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+            and appended scalar-feature widths for the image-capable path.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        output_dim (int): Width of the output feature dimension.
+    """
+
+    def __init__(
+        self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace, output_dim: int
+    ) -> None:
         """Construct the layers and configuration for this network.
 
         Reusable MLP value head supporting vectors or separately encoded image and auxiliary
         inputs.
+
+        Args:
+            input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
+                and appended scalar-feature widths for the image-capable path.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            output_dim (int): Width of the output feature dimension.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(mlpCritic, self).__init__()
 
@@ -56,11 +82,20 @@ class mlpCritic(nn.Module):
         self.fc2 = nn.Linear(hidden_dim, hidden_dim)
         self.fc3 = nn.Linear(hidden_dim, output_dim)
 
-    def forward(self, inputs):
+    def forward(self, inputs: Union[Tensor, Sequence[Any]]) -> Tensor:
         """Encode optional images, concatenate auxiliary features, and apply the MLP value head.
 
         Copy the input containers or vector tensor before feature assembly so repeated critic
         evaluations can reuse the original inputs.
+
+        Args:
+            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
+                Image-capable paths accept image tensors plus appended scalar features.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
         """
 
         if self.is_image is True:

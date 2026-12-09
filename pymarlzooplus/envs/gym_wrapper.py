@@ -1,35 +1,65 @@
-"""Adapt tuple-based Gym multi-agent environments to the PyMARL observation/action interface."""
+from __future__ import annotations
 
-import random
-from typing import Any, Dict, Tuple
 import os
+import random
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple, Union
 
-import numpy as np
 import gymnasium as gym
+import numpy as np
 from gymnasium import ObservationWrapper, spaces
 from gymnasium.spaces import flatdim
-from gymnasium.wrappers import TimeLimit as GymTimeLimit
 from gymnasium.utils.step_api_compatibility import step_api_compatibility
+from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 
+if TYPE_CHECKING:
+    from gymnasium import Env
+    from numpy import ndarray
+
 
 class TimeLimit(GymTimeLimit):
-    """Time-limit adapter normalizing legacy Gym step results."""
+    """Time-limit adapter normalizing legacy Gym step results.
 
-    def __init__(self, env, max_episode_steps=None):
+    Args:
+        env (Env): Underlying environment whose transition state, spaces, and rendering data
+            are used by this wrapper or helper.
+        max_episode_steps (Optional[int]): Maximum number of environment transitions before
+            the episode is truncated. Defaults to ``None``.
+    """
+
+    def __init__(self, env: Env, max_episode_steps: Optional[int] = None) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         Time-limit adapter normalizing legacy Gym step results.
+
+        Args:
+            env (Env): Underlying environment whose transition state, spaces, and rendering data
+                are used by this wrapper or helper.
+            max_episode_steps (Optional[int]): Maximum number of environment transitions before
+                the episode is truncated. Defaults to ``None``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(env, max_episode_steps=max_episode_steps)
 
         self._max_episode_steps = max_episode_steps
         self._elapsed_steps = None
 
-    def timelimit_step(self, action) -> Tuple[Any, float, bool, Dict[str, Any]]:
+    def timelimit_step(
+        self, action: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Any, float, bool, Dict[str, Any]]:
         """Normalize a Gym step result and mark time-limit truncation when the configured horizon
         is reached.
+
+        Args:
+            action (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Any, float, bool, Dict[str, Any]]: Tuple containing ``observation``,
+                ``reward``, ``done``, ``info`` in that order.
         """
         assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
         observation, reward, done, info = step_api_compatibility(
@@ -49,12 +79,24 @@ class TimeLimit(GymTimeLimit):
 
 
 class FlattenObservation(ObservationWrapper):
-    """Flatten heterogeneous Gym observation spaces independently for each agent."""
+    """Flatten heterogeneous Gym observation spaces independently for each agent.
 
-    def __init__(self, env):
+    Args:
+        env (Env): Underlying environment whose transition state, spaces, and rendering data
+            are used by this wrapper or helper.
+    """
+
+    def __init__(self, env: Env) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         Flatten heterogeneous Gym observation spaces independently for each agent.
+
+        Args:
+            env (Env): Underlying environment whose transition state, spaces, and rendering data
+                are used by this wrapper or helper.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(FlattenObservation, self).__init__(env)
 
@@ -90,6 +132,14 @@ class FlattenObservation(ObservationWrapper):
     def observation(self, observation: tuple) -> tuple:
         """Flatten each observation with its corresponding Gym space and retain tuple agent
         ordering.
+
+        Args:
+            observation (tuple): Observation/state representation supplied by the underlying
+                environment or wrapper.
+
+        Returns:
+            tuple: Flatten each observation with its corresponding Gym space and retain tuple
+                agent ordering.
         """
 
         return tuple(
@@ -99,9 +149,19 @@ class FlattenObservation(ObservationWrapper):
             ]
         )
 
-    def step(self, action) -> Tuple[Any, float, bool, Dict[str, Any]]:
+    def step(
+        self, action: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Any, float, bool, Dict[str, Any]]:
         """Step through the time-limit adapter and flatten only the observation component of its
         result.
+
+        Args:
+            action (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Any, float, bool, Dict[str, Any]]: Tuple containing
+                ``self.observation(observation)``, ``reward``, ``done``, ``info`` in that order.
         """
 
         if hasattr(self.timelimit_env, "timelimit_step"):
@@ -114,13 +174,48 @@ class FlattenObservation(ObservationWrapper):
 
 
 class _GymmaWrapper(MultiAgentEnv):
-    """PyMARL adapter padding heterogeneous observations and action spaces to common dimensions."""
+    """PyMARL adapter padding heterogeneous observations and action spaces to common dimensions.
 
-    def __init__(self, key, time_limit=None, seed=1, render=False, **kwargs):
+    Args:
+        key (str): Registered environment identifier or HUD field name selected by this
+            operation.
+        time_limit (Optional[int]): Maximum number of environment transitions before the
+            episode is truncated. Defaults to ``None``.
+        seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+            selection to the underlying environment or generator. Defaults to ``1``.
+        render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``.
+        kwargs (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder.
+    """
+
+    def __init__(
+        self,
+        key: str,
+        time_limit: Optional[int] = None,
+        seed: Optional[int] = 1,
+        render: bool = False,
+        **kwargs: Any,
+    ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         PyMARL adapter padding heterogeneous observations and action spaces to common
         dimensions.
+
+        Args:
+            key (str): Registered environment identifier or HUD field name selected by this
+                operation.
+            time_limit (Optional[int]): Maximum number of environment transitions before the
+                episode is truncated. Defaults to ``None``.
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``1``.
+            render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            kwargs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         super().__init__()
@@ -209,8 +304,13 @@ class _GymmaWrapper(MultiAgentEnv):
         else:
             raise AttributeError(f"'seed' attribute not found in environment with key: {key}")
 
-    def get_print_info(self):
-        """Return the environment description used in experiment logging."""
+    def get_print_info(self) -> Optional[str]:
+        """Return the environment description used in experiment logging.
+
+        Returns:
+            Optional[str]: Pending environment diagnostic text, or None when no message is
+                queued. Reading clears the stored message.
+        """
         print_info = self.internal_print_info
 
         # Clear the internal print info
@@ -218,11 +318,22 @@ class _GymmaWrapper(MultiAgentEnv):
 
         return print_info
 
-    def step(self, actions):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
         """Apply joint actions and return (team_reward, done, info).
 
         Refresh cached observations for subsequent get_obs/get_state calls. Rewards are
         converted to the cooperative scalar interface expected by PyMARL runners.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
+                reward and terminal flag in cooperative mode, or per-agent rewards/flags where
+                supported, followed by environment diagnostics.
         """
 
         if self.render_bool is True:
@@ -254,12 +365,22 @@ class _GymmaWrapper(MultiAgentEnv):
 
         return float(reward), done, {}
 
-    def filter_actions(self, actions):
+    def filter_actions(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Union[int, Sequence[int], ndarray]:
         """Replace each unavailable action with that agent's first available action, mutating the
         supplied collection.
 
         A shared controller emits indices in the common action space; agents with smaller native
         spaces need this fallback before the environment step.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+
+        Returns:
+            Union[int, Sequence[int], ndarray]: Replace each unavailable action with that
+                agent's first available action, mutating the supplied collection.
         """
         for agent_idx in range(self.n_agents):
             agent_avail_actions = self.get_avail_agent_actions(agent_idx)
@@ -270,31 +391,63 @@ class _GymmaWrapper(MultiAgentEnv):
 
         return actions
 
-    def get_obs(self):
-        """Return the current observations in the environment's agent order."""
+    def get_obs(self) -> Union[ndarray, Sequence[ndarray]]:
+        """Return the current observations in the environment's agent order.
+
+        Returns:
+            Union[ndarray, Sequence[ndarray]]: One observation per agent, in the ordering used
+                by EpisodeBatch.
+        """
         return self._obs
 
-    def get_obs_agent(self, agent_id):
-        """Return the current observation for the selected agent."""
+    def get_obs_agent(self, agent_id: int) -> ndarray:
+        """Return the current observation for the selected agent.
+
+        Args:
+            agent_id (int): Zero-based index identifying the selected agent or player.
+
+        Returns:
+            ndarray: Selected agent observation; adapters without this accessor raise
+                NotImplementedError.
+        """
         raise self._obs[agent_id]
 
-    def get_obs_size(self):
-        """Return the observation feature dimension or image shape advertised to the runner."""
+    def get_obs_size(self) -> Union[int, Tuple[int, ...]]:
+        """Return the observation feature dimension or image shape advertised to the runner.
+
+        Returns:
+            Union[int, Tuple[int, ...]]: Flat observation width or image dimensions, excluding
+                the agent axis.
+        """
         return flatdim(self.longest_observation_space)
 
-    def get_state(self):
-        """Concatenate current agent observations into the centralized float32 state vector."""
+    def get_state(self) -> ndarray:
+        """Concatenate current agent observations into the centralized float32 state vector.
+
+        Returns:
+            ndarray: Centralized state features or image channels used by critics and mixers.
+        """
         return np.concatenate(self._obs, axis=0).astype(np.float32)
 
-    def get_state_size(self):
-        """Return the centralized state dimensions used when allocating episode batches."""
+    def get_state_size(self) -> Union[int, Tuple[int, ...]]:
+        """Return the centralized state dimensions used when allocating episode batches.
+
+        Returns:
+            Union[int, Tuple[int, ...]]: Centralized state width or image dimensions, excluding
+                the batch axis.
+        """
         if hasattr(self.original_env, "state_size"):
             return self.original_env.state_size
 
         return self.n_agents * flatdim(self.longest_observation_space)
 
-    def get_avail_actions(self):
-        """Return action-availability masks for all agents in their established order."""
+    def get_avail_actions(self) -> Sequence[Sequence[int]]:
+        """Return action-availability masks for all agents in their established order.
+
+        Returns:
+            Sequence[Sequence[int]]: Binary legal-action masks, with an outer entry for each
+                agent.
+        """
         avail_actions = []
         for agent_id in range(self.n_agents):
             avail_agent = self.get_avail_agent_actions(agent_id)
@@ -302,26 +455,51 @@ class _GymmaWrapper(MultiAgentEnv):
 
         return avail_actions
 
-    def get_avail_agent_actions(self, agent_id):
-        """Return a binary mask of actions supported by the selected agent."""
+    def get_avail_agent_actions(self, agent_id: int) -> Sequence[int]:
+        """Return a binary mask of actions supported by the selected agent.
+
+        Args:
+            agent_id (int): Zero-based index identifying the selected agent or player.
+
+        Returns:
+            Sequence[int]: Binary legal-action mask of length n_actions for the selected agent.
+        """
         valid = flatdim(self._env.action_space[agent_id]) * [1]
         invalid = [0] * (self.longest_action_space.n - len(valid))
 
         return valid + invalid
 
-    def get_total_actions(self):
-        """Return the common action-space width exposed to the controller."""
+    def get_total_actions(self) -> int:
+        """Return the common action-space width exposed to the controller.
+
+        Returns:
+            int: Number of discrete action slots in the controller output.
+        """
         return flatdim(self.longest_action_space)
 
-    def sample_actions(self):
-        """Sample an action for each agent using this adapter's action representation."""
+    def sample_actions(self) -> Sequence[int]:
+        """Sample an action for each agent using this adapter's action representation.
+
+        Returns:
+            Sequence[int]: One sampled discrete action index per agent.
+        """
         return random.choices(range(0, self.get_total_actions()), k=self.n_agents)
 
-    def reset(self, seed=None):
+    def reset(
+        self, seed: Optional[int] = None
+    ) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
         """Reset the underlying environment and refresh cached observations.
 
         Return (observations, centralized_state), applying the adapter's existing seed handling
         when seed is supplied.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+
+        Returns:
+            Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
+                and centralized state, in that order.
         """
 
         if seed is not None:
@@ -346,16 +524,29 @@ class _GymmaWrapper(MultiAgentEnv):
 
         return self.get_obs(), self.get_state()
 
-    def get_info(self):
-        """Return information retained from the latest environment interaction."""
+    def get_info(self) -> Optional[Dict[str, Any]]:
+        """Return information retained from the latest environment interaction.
+
+        Returns:
+            Optional[Dict[str, Any]]: Most recent environment information dictionary, or None
+                before one has been recorded.
+        """
         return self._info
 
-    def get_n_agents(self):
-        """Return the number of agents exposed by this environment."""
+    def get_n_agents(self) -> int:
+        """Return the number of agents exposed by this environment.
+
+        Returns:
+            int: the number of agents exposed by this environment.
+        """
         return self.n_agents
 
-    def render(self):
-        """Render the current environment state through the underlying environment."""
+    def render(self) -> None:
+        """Render the current environment state through the underlying environment.
+
+        Returns:
+            None: No value is returned.
+        """
         if self.render_capable is True:
             try:
                 self._env.render()
@@ -368,24 +559,41 @@ class _GymmaWrapper(MultiAgentEnv):
                 )
                 self.render_capable = False
 
-    def close(self):
-        """Release the underlying environment and any rendering resources."""
+    def close(self) -> None:
+        """Release the underlying environment and any rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         self._env.close()
 
-    def seed(self):
-        """Return the underlying environment's seed method, or raise if it is unavailable."""
+    def seed(self) -> Callable[..., Any]:
+        """Return the underlying environment's seed method, or raise if it is unavailable.
+
+        Returns:
+            Callable[..., Any]: The wrapped environment seed method itself; this adapter does
+                not invoke it.
+        """
         if hasattr(self._env.unwrapped, "seed"):
             return self._env.unwrapped.seed
         else:
             raise AttributeError(f"'seed' attribute not found in environment with key: {self.key}")
 
-    def save_replay(self):
-        """Satisfy the runner replay interface; this adapter does not write a replay."""
+    def save_replay(self) -> None:
+        """Satisfy the runner replay interface; this adapter does not write a replay.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         pass
 
     @staticmethod
-    def get_stats():
+    def get_stats() -> Dict[str, Any]:
         """Return environment-specific episode statistics; these adapters expose an empty
         dictionary.
+
+        Returns:
+            Dict[str, Any]: environment-specific episode statistics; these adapters expose an
+                empty dictionary.
         """
         return {}

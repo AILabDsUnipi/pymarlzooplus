@@ -1,8 +1,9 @@
-"""Abstract environment interface consumed by episode and parallel runners."""
+from __future__ import absolute_import, annotations, division, print_function
 
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
+from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 class MultiAgentEnv(object):
@@ -13,113 +14,189 @@ class MultiAgentEnv(object):
     EpisodeBatch tensors.
     """
 
-    def __init__(self):
-        """Initialize the abstract interface; concrete environments own their runtime state."""
+    def __init__(self) -> None:
+        """Initialize the abstract interface; concrete environments own their runtime state.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.episode_limit = None
         self.n_agents = None
 
-    def step(self, actions):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray]
+    ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
         """Advance one joint action and return (team_reward, terminated, info).
 
         The base interface raises NotImplementedError.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment. Accepted for interface
+                compatibility; this implementation does not read it directly.
+
+        Returns:
+            Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
+                reward and terminal flag in cooperative mode, or per-agent rewards/flags where
+                supported, followed by environment diagnostics.
         """
         raise NotImplementedError
 
-    def get_obs(self):
+    def get_obs(self) -> Union[ndarray, Sequence[ndarray]]:
         """Return the current observations in the environment's agent order.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            Union[ndarray, Sequence[ndarray]]: One observation per agent, in the ordering used
+                by EpisodeBatch.
         """
         raise NotImplementedError
 
-    def get_obs_agent(self, agent_id):
+    def get_obs_agent(self, agent_id: int) -> ndarray:
         """Return the current observation for the selected agent.
 
         The base interface raises NotImplementedError.
+
+        Args:
+            agent_id (int): Zero-based index identifying the selected agent or player. Accepted
+                for interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            ndarray: Selected agent observation; adapters without this accessor raise
+                NotImplementedError.
         """
         raise NotImplementedError
 
-    def get_obs_size(self):
+    def get_obs_size(self) -> Union[int, Tuple[int, ...]]:
         """Return the observation feature dimension or image shape advertised to the runner.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            Union[int, Tuple[int, ...]]: Flat observation width or image dimensions, excluding
+                the agent axis.
         """
         raise NotImplementedError
 
-    def get_state(self):
+    def get_state(self) -> ndarray:
         """Return the centralized state used by value mixers and centralized critics.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            ndarray: Centralized state features or image channels used by critics and mixers.
         """
         raise NotImplementedError
 
-    def get_state_size(self):
+    def get_state_size(self) -> Union[int, Tuple[int, ...]]:
         """Return the centralized state dimensions used when allocating episode batches.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            Union[int, Tuple[int, ...]]: Centralized state width or image dimensions, excluding
+                the batch axis.
         """
         raise NotImplementedError
 
-    def get_avail_actions(self):
+    def get_avail_actions(self) -> Sequence[Sequence[int]]:
         """Return action-availability masks for all agents in their established order.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            Sequence[Sequence[int]]: Binary legal-action masks, with an outer entry for each
+                agent.
         """
         raise NotImplementedError
 
-    def get_avail_agent_actions(self, agent_id):
+    def get_avail_agent_actions(self, agent_id: int) -> Sequence[int]:
         """Return a binary mask of actions supported by the selected agent.
 
         The base interface raises NotImplementedError.
+
+        Args:
+            agent_id (int): Zero-based index identifying the selected agent or player. Accepted
+                for interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            Sequence[int]: Binary legal-action mask of length n_actions for the selected agent.
         """
         raise NotImplementedError
 
-    def get_total_actions(self):
+    def get_total_actions(self) -> int:
         """Return the common action-space width exposed to the controller.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            int: Number of discrete action slots in the controller output.
         """
         # TODO: This is only suitable for a discrete 1 dimensional action space for each agent
         raise NotImplementedError
 
-    def reset(self):
+    def reset(self) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
         """Start a new episode and return initial observations and centralized state.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
+                and centralized state, in that order.
         """
         raise NotImplementedError
 
-    def render(self):
+    def render(self) -> None:
         """Render the current environment state through the underlying environment.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            None: The concrete environment performs the requested operation; the base interface
+                raises NotImplementedError.
         """
         raise NotImplementedError
 
-    def close(self):
+    def close(self) -> None:
         """Release the underlying environment and any rendering resources.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            None: The concrete environment performs the requested operation; the base interface
+                raises NotImplementedError.
         """
         raise NotImplementedError
 
-    def seed(self):
+    def seed(self) -> Any:
         """Provide the concrete environment's seeding interface.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            Any: Environment-defined seed result; the abstract base raises NotImplementedError.
         """
         raise NotImplementedError
 
-    def save_replay(self):
+    def save_replay(self) -> None:
         """Satisfy the runner replay interface; this adapter does not write a replay.
 
         The base interface raises NotImplementedError.
+
+        Returns:
+            None: The concrete environment performs the requested operation; the base interface
+                raises NotImplementedError.
         """
         raise NotImplementedError
 
-    def get_env_info(self):
+    def get_env_info(self) -> Dict[str, Any]:
         """Collect observation/state shapes, action count, agent count, and episode limit for batch
         setup.
+
+        Returns:
+            Dict[str, Any]: Agent/action counts, episode limit, and observation/state shapes for
+                batch allocation.
         """
         env_info = {
             "state_shape": self.get_state_size(),

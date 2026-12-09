@@ -1,7 +1,8 @@
 """Package metadata, dependencies, and console entry points for PyMARLZoo+."""
 
-from setuptools import find_packages, setup
 import os
+
+from setuptools import find_packages, setup
 
 with open("requirements.txt") as f:
     required = f.read().splitlines()

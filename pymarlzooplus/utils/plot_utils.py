@@ -1,16 +1,22 @@
-"""Read experiment metrics and plot individual runs, repeated runs, and benchmark summaries."""
+from __future__ import annotations
 
+import argparse
 import json
 import os
-import random
 import pickle
-import argparse
+import random
 import sys
-import yaml
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
+
 import matplotlib as mpl
-from matplotlib import pyplot as plt
 import numpy as np
 import pandas as pd
+import yaml
+from matplotlib import pyplot as plt
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 PREDEFINED_MAP_ALGO_COLORS = {
@@ -32,10 +38,12 @@ PREDEFINED_MAP_ALGO_COLORS = {
 }
 
 
-def _plot_custom_legend():
-    """
-    Helper function to create and plot the predefined horizontal MARL legend
+def _plot_custom_legend() -> None:
+    """Helper function to create and plot the predefined horizontal MARL legend
     below the current figure.
+
+    Returns:
+        None: No value is returned.
     """
     patches = [
         plt.Line2D(
@@ -62,9 +70,15 @@ def _plot_custom_legend():
     )
 
 
-def base_read_json(json_path):
-    """
-    json_path: The path to a .json file
+def base_read_json(json_path: str) -> Any:
+    """json_path: The path to a .json file
+
+    Args:
+        json_path (str): Filesystem path used to load or save the requested configuration,
+            model, image, or result data.
+
+    Returns:
+        Any: Decoded JSON payload; callers validate the expected metric schema.
     """
 
     assert os.path.exists(json_path), (
@@ -79,9 +93,16 @@ def base_read_json(json_path):
     return data
 
 
-def read_json(json_path):
-    """
-    json_path: The path to info.json file
+def read_json(json_path: str) -> Dict[str, Any]:
+    """json_path: The path to info.json file
+
+    Args:
+        json_path (str): Filesystem path used to load or save the requested configuration,
+            model, image, or result data.
+
+    Returns:
+        Dict[str, Any]: Structured value whose concrete fields or element types are
+            determined by the calling code.
     """
 
     assert os.path.basename(json_path) == "info.json", (
@@ -108,9 +129,38 @@ def read_json(json_path):
 
 
 def create_plot(
-    x_data, y_data_mean, y_data_std, path_to_save, x_label, y_label, plot_title, legend_labels=None
-):
-    """Write a metric plot with optional per-series uncertainty bands and legend labels."""
+    x_data: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    y_data_mean: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    y_data_std: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    path_to_save: str,
+    x_label: str,
+    y_label: str,
+    plot_title: str,
+    legend_labels: Optional[Sequence[str]] = None,
+) -> None:
+    """Write a metric plot with optional per-series uncertainty bands and legend labels.
+
+    Args:
+        x_data (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
+            aligned with the corresponding environment-step coordinates.
+        y_data_mean (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
+            samples aligned with the corresponding environment-step coordinates.
+        y_data_std (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
+            samples aligned with the corresponding environment-step coordinates.
+        path_to_save (str): Filesystem path used to load or save the requested
+            configuration, model, image, or result data.
+        x_label (str): Text displayed on the corresponding plot axis, figure title, or
+            image-slider control.
+        y_label (str): Text displayed on the corresponding plot axis, figure title, or
+            image-slider control.
+        plot_title (str): Text displayed on the corresponding plot axis, figure title, or
+            image-slider control.
+        legend_labels (Optional[Sequence[str]]): Names to display or aggregate, in the same
+            order as the supplied result series. Defaults to ``None``.
+
+    Returns:
+        None: No value is returned.
+    """
 
     assert len(x_data) == len(y_data_mean), (
         f"'len(x_data)': {len(x_data)}, 'len(y_data_mean)': {len(y_data_mean)}"
@@ -157,11 +207,19 @@ def create_plot(
     plt.close()
 
 
-def _extract_metric_values(metric_data):
+def _extract_metric_values(metric_data: Dict[str, Any]) -> Optional[ndarray]:
     """Decode plain or Sacred-serialized metric values into a NumPy array.
 
     Return None for empty metrics or entries without recorded values. Serialized dtype metadata
     is preserved when present; numeric zero remains a valid observation.
+
+    Args:
+        metric_data (Dict[str, Any]): Metric series or per-experiment summaries keyed by the
+            names used in the results files.
+
+    Returns:
+        Optional[ndarray]: Decode plain or Sacred-serialized metric values into a NumPy
+            array.
     """
     if metric_data is None or len(metric_data) == 0:
         return None
@@ -178,11 +236,23 @@ def _extract_metric_values(metric_data):
     return np.array(values, dtype=dtype)
 
 
-def get_mean_and_std_data(results_data, results_type):
+def get_mean_and_std_data(
+    results_data: Dict[str, Any], results_type: str
+) -> Union[Tuple[None, None, None], Tuple[Any, Optional[ndarray], None]]:
     """Return timestamps, decoded means, and an optional matching standard-deviation series.
 
     Missing means return three None values. Missing or length-mismatched deviations suppress
     only the uncertainty band, preserving the mean curve.
+
+    Args:
+        results_data (Dict[str, Any]): Metric series or per-experiment summaries keyed by
+            the names used in the results files.
+        results_type (str): Metric category selecting reward or success-rate series from the
+            result dictionary.
+
+    Returns:
+        Union[Tuple[None, None, None], Tuple[Any, Optional[ndarray], None]]: timestamps,
+            decoded means, and an optional matching standard-deviation series.
     """
 
     # Mean values
@@ -206,11 +276,25 @@ def get_mean_and_std_data(results_data, results_type):
     return x_data, mean_data, std_data
 
 
-def get_return_data(results_data):
+def get_return_data(
+    results_data: Dict[str, Any],
+) -> Tuple[Any, Any, Any, Any, Any, Any, ndarray, Optional[ndarray], ndarray, Optional[ndarray]]:
     """Extract training/evaluation returns and normalize them by mean episode length.
 
     Return both raw and normalized mean/deviation series with their timestamps. Missing standard
     deviations remain None instead of discarding valid mean returns.
+
+    Args:
+        results_data (Dict[str, Any]): Metric series or per-experiment summaries keyed by
+            the names used in the results files.
+
+    Returns:
+        Tuple[Any, Any, Any, Any, Any, Any, ndarray, Optional[ndarray], ndarray, Optional[ndarray]]: Tuple
+            containing ``x_return_data``, ``return_mean_data``, ``return_std_data``,
+            ``x_test_return_data``, ``test_return_mean_data``, ``test_return_std_data``,
+            ``normalized_return_mean_data``, ``normalized_return_std_data``,
+            ``test_normalized_return_mean_data``, ``test_normalized_return_std_data`` in
+            that order.
     """
 
     # Get "return" data for x and y axes
@@ -265,11 +349,21 @@ def get_return_data(results_data):
     )
 
 
-def plot_single_experiment_results(path_to_results, algo_name, env_name):
-    """
-    path_to_results: str, a single path where inside there is the "info.json" file.
+def plot_single_experiment_results(path_to_results: str, algo_name: str, env_name: str) -> None:
+    """path_to_results: str, a single path where inside there is the "info.json" file.
     algo_name: str, name of the algorithm, e.g., "qmix"
     env_name: str, name of the environment, e.g., "rware_v1:rware_v1-tiny-2ag-v1"
+
+    Args:
+        path_to_results (str): Filesystem path used to load or save the requested
+            configuration, model, image, or result data.
+        algo_name (str): Identifier selecting the environment, algorithm, component, or
+            named resource used by this operation.
+        env_name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+
+    Returns:
+        None: No value is returned.
     """
 
     assert os.path.exists(path_to_results), (
@@ -361,15 +455,45 @@ def plot_single_experiment_results(path_to_results, algo_name, env_name):
             )
 
 
-def calculate_mean_and_std_of_multiple_exps(x_data_list, mean_data_list):
+def calculate_mean_and_std_of_multiple_exps(
+    x_data_list: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    mean_data_list: Union[ndarray, Sequence[float], Sequence[ndarray]],
+) -> Tuple[Union[float, ndarray], Union[float, ndarray], ndarray, int]:
     """Aggregate repeated runs over their shared time horizon.
 
     Truncate to the earliest ending run, interpolate onto a common timeline, and return mean,
     standard deviation, timeline, and number of runs.
+
+    Args:
+        x_data_list (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
+            samples aligned with the corresponding environment-step coordinates.
+        mean_data_list (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
+            samples aligned with the corresponding environment-step coordinates.
+
+    Returns:
+        Tuple[Union[float, ndarray], Union[float, ndarray], ndarray, int]: Tuple containing
+            ``mean_data``, ``std_data``, ``common_timeline``, ``n_samples`` in that order.
     """
 
-    def truncate_data(x, y, max_time):
-        """Truncate data to minimum max_time"""
+    def truncate_data(
+        x: Union[ndarray, Sequence[float], Sequence[ndarray]],
+        y: Union[ndarray, Sequence[float], Sequence[ndarray]],
+        max_time: int,
+    ) -> Tuple[Any, Any]:
+        """Truncate data to minimum max_time
+
+        Args:
+            x (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
+                aligned with the corresponding environment-step coordinates.
+            y (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
+                aligned with the corresponding environment-step coordinates.
+            max_time (int): Largest environment-step coordinate retained when aligning
+                experiment curves.
+
+        Returns:
+            Tuple[Any, Any]: Tuple containing ``x[valid_indices]``, ``y[valid_indices]`` in that
+                order.
+        """
         valid_indices = x <= max_time
         return x[valid_indices], y[valid_indices]
 
@@ -397,16 +521,35 @@ def calculate_mean_and_std_of_multiple_exps(x_data_list, mean_data_list):
 
 
 def create_multiple_exps_plot(
-    all_results,
-    path_to_save,
-    plot_title,
-    legend_labels,  # Algorithm names
-    env_name,
-    plot_train=True,
-    plot_legend_bool=False,
-):
+    all_results: Dict[str, Any],
+    path_to_save: str,
+    plot_title: str,
+    legend_labels: Sequence[str],  # Algorithm names
+    env_name: str,
+    plot_train: bool = True,
+    plot_legend_bool: bool = False,
+) -> None:
     """Plot aggregate training and evaluation curves for multiple algorithms and save the
     comparison artifacts.
+
+    Args:
+        all_results (Dict[str, Any]): Metric series or per-experiment summaries keyed by the
+            names used in the results files.
+        path_to_save (str): Filesystem path used to load or save the requested
+            configuration, model, image, or result data.
+        plot_title (str): Text displayed on the corresponding plot axis, figure title, or
+            image-slider control.
+        legend_labels (Sequence[str]): Names to display or aggregate, in the same order as
+            the supplied result series.
+        env_name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        plot_train (bool): Whether to enable the named diagnostic, rendering, recomputation,
+            or plotting behavior. Defaults to ``True``.
+        plot_legend_bool (bool): Whether to enable the named diagnostic, rendering,
+            recomputation, or plotting behavior. Defaults to ``False``.
+
+    Returns:
+        None: No value is returned.
     """
     # Font size configuration
     title_fontsize = 18
@@ -602,29 +745,88 @@ def create_multiple_exps_plot(
 
 
 def calculate_mean_best_reward_over_multiple_experiments(
-    all_results, path_to_save, algo_names, env_name, n_last_values=50
-):
+    all_results: Dict[str, Any],
+    path_to_save: str,
+    algo_names: Sequence[str],
+    env_name: str,
+    n_last_values: int = 50,
+) -> None:
     """Summarize best normalized return statistics across repeated runs and save per-algorithm
     results.
 
     Compare full-history maxima and the final n_last_values window using the aligned run
     summaries.
+
+    Args:
+        all_results (Dict[str, Any]): Metric series or per-experiment summaries keyed by the
+            names used in the results files.
+        path_to_save (str): Filesystem path used to load or save the requested
+            configuration, model, image, or result data.
+        algo_names (Sequence[str]): Names to display or aggregate, in the same order as the
+            supplied result series.
+        env_name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        n_last_values (int): Number of final evaluation points included in the reported
+            terminal-performance mean. Defaults to ``50``. Accepted for interface
+            compatibility; this implementation does not read it directly.
+
+    Returns:
+        None: No value is returned.
     """
 
-    def truncate_data(y, max_time):
-        """Truncate data to minimum max_time"""
+    def truncate_data(
+        y: Union[ndarray, Sequence[float], Sequence[ndarray]], max_time: int
+    ) -> ndarray:
+        """Truncate data to minimum max_time
+
+        Args:
+            y (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
+                aligned with the corresponding environment-step coordinates.
+            max_time (int): Largest environment-step coordinate retained when aligning
+                experiment curves.
+
+        Returns:
+            ndarray: Truncate data to minimum max_time
+        """
         y = np.array([y_element[:max_time] for y_element in y])
         return y
 
-    def get_max_indices(_data):
-        """Locate best mean-return indices over the full series and the configured final window."""
+    def get_max_indices(
+        _data: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    ) -> Tuple[ndarray, ndarray]:
+        """Locate best mean-return indices over the full series and the configured final window.
+
+        Args:
+            _data (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
+                aligned with the corresponding environment-step coordinates.
+
+        Returns:
+            Tuple[ndarray, ndarray]: Tuple containing ``all_values_best_idx``,
+                ``last_values_best_idx`` in that order.
+        """
         all_values_best_idx = np.argmax(_data, axis=1)
         last_values_best_idx = np.argmax(np.array(_data)[:, -n_last_values:], axis=1)
         return all_values_best_idx, last_values_best_idx
 
-    def get_best_rewards(_data, all_values_best_idx, last_values_best_idx):
+    def get_best_rewards(
+        _data: Union[ndarray, Sequence[float], Sequence[ndarray]],
+        all_values_best_idx: Dict[str, Any],
+        last_values_best_idx: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """Collect mean and spread statistics at the selected full-history and final-window
         indices.
+
+        Args:
+            _data (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
+                aligned with the corresponding environment-step coordinates.
+            all_values_best_idx (Dict[str, Any]): Metric series or per-experiment summaries
+                keyed by the names used in the results files.
+            last_values_best_idx (Dict[str, Any]): Metric series or per-experiment summaries
+                keyed by the names used in the results files.
+
+        Returns:
+            Dict[str, Any]: Collect mean and spread statistics at the selected full-history and
+                final-window indices.
         """
 
         _best_rewards = {}
@@ -796,16 +998,37 @@ def calculate_mean_best_reward_over_multiple_experiments(
 
 
 def plot_multiple_experiment_results(
-    paths_to_results, algo_names, env_name, path_to_save, plot_train, plot_legend_bool
-):
-    """
-    path_to_results: list of str, all paths of the algorithms results for a specific environment.
+    paths_to_results: Sequence[Union[str, Path]],
+    algo_names: Sequence[str],
+    env_name: str,
+    path_to_save: str,
+    plot_train: bool,
+    plot_legend_bool: bool,
+) -> None:
+    """path_to_results: list of str, all paths of the algorithms results for a specific environment.
                      Each path should contain folders like: 1, 2, 3, e.t.c., where each one should have inside
                      a file "info.json". NOTE: The order of paths should be aligned with the other of "algo_names" list.
     algo_names: list of str, all the algorithm names, e.g., ["qmix", "qplex", "maa2c", ...]
     env_name: str, name of the environment, e.g., "rware_v1:rware_v1-tiny-2ag-v1" .
     path_to_save: str, path to save the plots.
     plot_train: bool, whether to plot the training returns or not.
+
+    Args:
+        paths_to_results (Sequence[Union[str, Path]]): Experiment result locations to load
+            and compare, in the requested display order.
+        algo_names (Sequence[str]): Names to display or aggregate, in the same order as the
+            supplied result series.
+        env_name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        path_to_save (str): Filesystem path used to load or save the requested
+            configuration, model, image, or result data.
+        plot_train (bool): Whether to enable the named diagnostic, rendering, recomputation,
+            or plotting behavior.
+        plot_legend_bool (bool): Whether to enable the named diagnostic, rendering,
+            recomputation, or plotting behavior.
+
+    Returns:
+        None: No value is returned.
     """
 
     assert len(paths_to_results) == len(algo_names), (
@@ -923,10 +1146,12 @@ def plot_multiple_experiment_results(
 
 
 def plot_average_per_algo_for_all_tasks_of_a_benchmark(
-    paths_to_pickle_results, plot_title, path_to_save, plot_legend_bool
-):
-    """
-    paths_to_pickle_results: are pickle files, each of which has 3 elements:
+    paths_to_pickle_results: Sequence[str],
+    plot_title: str,
+    path_to_save: str,
+    plot_legend_bool: bool,
+) -> None:
+    """paths_to_pickle_results: are pickle files, each of which has 3 elements:
         - all_results_list
         - algo_names
         - env_name
@@ -948,6 +1173,19 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
         12) normalized_return_mean_data_list
         13) test_return_mean_data_list
         14) test_normalized_return_mean_data_list
+
+    Args:
+        paths_to_pickle_results (Sequence[str]): Result-file paths grouped by algorithm for
+            the benchmark summary plot.
+        plot_title (str): Text displayed on the corresponding plot axis, figure title, or
+            image-slider control.
+        path_to_save (str): Filesystem path used to load or save the requested
+            configuration, model, image, or result data.
+        plot_legend_bool (bool): Whether to enable the named diagnostic, rendering,
+            recomputation, or plotting behavior.
+
+    Returns:
+        None: No value is returned.
     """
 
     all_results_dict = {}
@@ -1102,12 +1340,21 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     print(f"\nAverage plots created successfully! \nSaved at: {path_to_save_plot}")
 
 
-def plot_mode(mode: str, config_path: str, config_data: dict):
-    """
-    Run the appropriate plotting function based on the selected mode.
+def plot_mode(mode: str, config_path: str, config_data: dict) -> None:
+    """Run the appropriate plotting function based on the selected mode.
     mode: str, one of 'single', 'multiple', 'average'.
     config_path: str, path to the config file.
     config_data: dict, the loaded config data from the YAML file.
+
+    Args:
+        mode (str): Operation or rendering mode selected by the caller.
+        config_path (str): Filesystem path used to load or save the requested configuration,
+            model, image, or result data.
+        config_data (dict): Named configuration values passed to the selected component;
+            supported keys depend on that component.
+
+    Returns:
+        None: No value is returned.
     """
     try:
         if mode == "single":
@@ -1140,15 +1387,17 @@ def plot_mode(mode: str, config_path: str, config_data: dict):
         sys.exit(1)
 
 
-def main():
-    """
-    Main function to parse arguments and run the appropriate plotting function.
+def main() -> None:
+    """Main function to parse arguments and run the appropriate plotting function.
     Usage:
         python plot_utils.py <mode> --config <config_file.yaml>
     Modes:
         'single': Plot results for a single experiment run.
         'multiple': Plot aggregated results for multiple runs of multiple algorithms.
         'average': Plot average results across multiple tasks for a benchmark.
+
+    Returns:
+        None: No value is returned.
     """
     parser = argparse.ArgumentParser(description="Run plotting functions for MARL experiments.")
     parser.add_argument(

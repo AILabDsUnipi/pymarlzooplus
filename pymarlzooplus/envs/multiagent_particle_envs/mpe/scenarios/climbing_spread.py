@@ -1,20 +1,27 @@
-"""Two-agent coordination with unequal landmark coordination payoffs.
+from __future__ import annotations
 
-Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
-particle-world environment.
-"""
+from typing import TYPE_CHECKING, Tuple
 
 import numpy as np
-from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
+
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+
+    from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Entity
 
 
 class Scenario(BaseScenario):
     """Two-agent coordination with unequal landmark coordination payoffs."""
 
-    def make_world(self):
+    def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
         settings, then reset it.
+
+        Returns:
+            World: Initialized world with scenario-specific agents and landmarks.
         """
         world = World()
         # set any world properties first
@@ -39,9 +46,16 @@ class Scenario(BaseScenario):
         self.reset_world(world)
         return world
 
-    def reset_world(self, world):
+    def reset_world(self, world: World) -> None:
         """Initialize episode positions, velocities, communications, colors, and role-specific
         goals for this scenario.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            None: Resets positions, velocities, goals, and communications in the existing world.
         """
         # random properties for agents
         for i, agent in enumerate(world.agents):
@@ -58,8 +72,19 @@ class Scenario(BaseScenario):
             landmark.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             landmark.state.p_vel = np.zeros(world.dim_p)
 
-    def benchmark_data(self, agent, world):
-        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
+    def benchmark_data(self, agent: Agent, world: World) -> Tuple[int, int, int, int]:
+        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            Tuple[int, int, int, int]: task-specific reward, distance, or collision diagnostics
+                for evaluation.
+        """
         rew = 0
         collisions = 0
         occupied_landmarks = 0
@@ -80,15 +105,36 @@ class Scenario(BaseScenario):
         return rew, collisions, min_dists, occupied_landmarks
 
     @staticmethod
-    def is_collision(obj1, obj2):
-        """Return whether the entities' center distance is smaller than the sum of their radii."""
+    def is_collision(obj1: Entity, obj2: Entity) -> bool:
+        """Return whether the entities' center distance is smaller than the sum of their radii.
+
+        Args:
+            obj1 (Entity): Particle-world entities whose center distance and radii determine
+                collision.
+            obj2 (Entity): Particle-world entities whose center distance and radii determine
+                collision.
+
+        Returns:
+            bool: whether the entities' center distance is smaller than the sum of their radii.
+        """
         delta_pos = obj1.state.p_pos - obj2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
         dist_min = 2 * max(obj1.size, obj2.size)
         return True if dist < dist_min else False
 
-    def reward(self, agent, world):
-        """Apply the selected landmark's joint-occupancy payoff or unilateral-occupancy penalty."""
+    def reward(self, agent: Agent, world: World) -> float:
+        """Apply the selected landmark's joint-occupancy payoff or unilateral-occupancy penalty.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            float: Scenario reward computed from the current particle positions, goals,
+                communication, and collision rules.
+        """
         rew = 0
         other_agent = [a for a in world.agents if a is not agent][0]
 
@@ -111,8 +157,18 @@ class Scenario(BaseScenario):
         return rew
 
     @staticmethod
-    def observation(agent, world):
-        """Return own velocity/position, relative landmarks/agents, and communication features."""
+    def observation(agent: Agent, world: World) -> ndarray:
+        """Return own velocity/position, relative landmarks/agents, and communication features.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            ndarray: Flattened per-agent observation features in the scenario-defined ordering.
+        """
         # get positions of all entities in this agent's reference frame
         entity_pos = []
         for entity in world.landmarks:  # world.entities:

@@ -1,15 +1,15 @@
 """Registry of agents used to construct algorithm components from configuration keys."""
 
-from .rnn_agent import rnnAgent
-from .rnn_ns_agent import rnnNonSharedAgent
-from .mlp_mat_agent import matMlpAgent
-from .rnn_agent_happo import happoRnnAgent
-from .rnn_agent_emc import emcRnnAgent
-from .rnn_agent_cds import cdsRnnAgent
-from .rnn_maven_agent import mavenRnnAgent
-from .commformer_agent import commformerAgent
-from .magic_agent import magicAgent
-from .updet_agent import updetAgent
+from pymarlzooplus.modules.agents.commformer_agent import commformerAgent
+from pymarlzooplus.modules.agents.magic_agent import magicAgent
+from pymarlzooplus.modules.agents.mlp_mat_agent import matMlpAgent
+from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
+from pymarlzooplus.modules.agents.rnn_agent_cds import cdsRnnAgent
+from pymarlzooplus.modules.agents.rnn_agent_emc import emcRnnAgent
+from pymarlzooplus.modules.agents.rnn_agent_happo import happoRnnAgent
+from pymarlzooplus.modules.agents.rnn_maven_agent import mavenRnnAgent
+from pymarlzooplus.modules.agents.rnn_ns_agent import rnnNonSharedAgent
+from pymarlzooplus.modules.agents.updet_agent import updetAgent
 
 REGISTRY = {
     "rnn": rnnAgent,

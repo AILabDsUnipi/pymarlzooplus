@@ -1,24 +1,71 @@
-"""Sequential HAPPO policy updates coordinating an independent learner for each agent."""
+from __future__ import annotations
 
 import copy
 import os
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
+
 import numpy as np
 import torch as th
 from torch.optim import Adam
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
-from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_mask,
+)
 from pymarlzooplus.components.data_processing.normalization import PopArt
+from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class happoLearner:
-    """Sequential HAPPO policy updates coordinating an independent learner for each agent."""
+    """Sequential HAPPO policy updates coordinating an independent learner for each agent.
 
-    def __init__(self, mac, scheme, logger, args):
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.current_episode = 0
@@ -31,9 +78,32 @@ class happoLearner:
             for agent_id in range(self.n_agents)
         ]
 
-    def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False):
+    def select_actions(
+        self,
+        ep_batch: EpisodeBatch,
+        t_ep: int,
+        t_env: int,
+        bs: Union[int, slice, Sequence[int], ndarray, Tensor] = slice(None),
+        test_mode: bool = False,
+    ) -> Tuple[Tensor, Dict[str, Tensor]]:
         """Collect each agent's actions and combine detached behavior statistics into the runner's
         joint tensors.
+
+        Args:
+            ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
+                including the final observation used for bootstrapping.
+            t_ep (int): Zero-based timestep within the current episode.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            bs (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous slice, or
+                explicit index collection selecting batch/time entries. Defaults to
+                ``slice(None)``.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``.
+
+        Returns:
+            Tuple[Tensor, Dict[str, Tensor]]: Joint actions and detached behavior-policy
+                statistics/recurrent states, assembled in agent order.
         """
         actions = []
         extra_returns = {"log_probs": [], "values": []}
@@ -80,8 +150,16 @@ class happoLearner:
 
         return actions, extra_returns
 
-    def init_hidden(self, batch_size):
-        """Reset every per-agent actor and critic recurrent state for a new rollout batch."""
+    def init_hidden(self, batch_size: int) -> None:
+        """Reset every per-agent actor and critic recurrent state for a new rollout batch.
+
+        Args:
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+
+        Returns:
+            None: No value is returned.
+        """
 
         for agent_id in range(self.n_agents):
             assert self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
@@ -100,9 +178,13 @@ class happoLearner:
             if self.learners[agent_id].critic.use_rnn_critic is True:
                 self.learners[agent_id].critic.init_hidden(batch_size)
 
-    def get_hidden_states(self):
+    def get_hidden_states(self) -> Dict[str, Tensor]:
         """Combine current actor and critic recurrent states in the layout expected by
         ParallelRunner.
+
+        Returns:
+            Dict[str, Tensor]: Actor and critic hidden states concatenated across independent
+                HAPPO agents.
         """
         hidden_states_dict = {"hidden_states": [], "hidden_states_critic": []}
         for agent_id in range(self.n_agents):
@@ -132,11 +214,23 @@ class happoLearner:
 
         return hidden_states_dict
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Update agents in randomized order and accumulate their policy-ratio correction factor.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
 
         bs = batch.batch_size
@@ -152,16 +246,36 @@ class happoLearner:
             # the factor after each agent preserves the sequential HAPPO correction.
             factor = factor * th.prod(th.exp(log_pi_taken - old_log_pi_taken), dim=-1, keepdim=True)
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         [learner.cuda() for learner in self.learners]
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         [learner.save_models(path) for learner in self.learners]
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         [learner.load_models(path) for learner in self.learners]
 
 
@@ -170,13 +284,47 @@ class happoAgentLearner:
 
     The outer learner supplies a correction factor accounting for policies already updated in
     the current joint training pass.
+
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        agent_id (int): Zero-based index identifying the selected agent or player.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, mac, agent_id, scheme, logger, args):
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        agent_id: int,
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            agent_id (int): Zero-based index identifying the selected agent or player.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.agent_id = agent_id
@@ -216,11 +364,28 @@ class happoAgentLearner:
         self.num_mini_batch = args.ppo_num_minibatches
         self.value_loss_coef = args.value_loss_coef
 
-    def compute_returns(self, batch):
-        """Compute GAE returns from stored rewards and denormalized behavior values.
+    def compute_returns(self, batch: Union[EpisodeBatch, Dict[str, Any]]) -> Tensor:
+        r"""Compute GAE returns from stored rewards and denormalized behavior values.
 
         True terminals stop bootstrapping. Time-limit truncations retain their final value,
         while bootstrap-only observations and padding contribute no additional TD residual.
+
+        .. math::
+
+            \delta_t=r_t+\gamma c_t V_{t+1}-V_t,\quad A_t=m_t(\delta_t+\gamma\lambda c_t A_{t+1}),\quad R_t=m_t(A_t+V_t)
+
+        c_t is one minus the true-terminal flag and m_t is the valid-transition mask. Values are
+        denormalized before the recursion when value normalization is used. Padding contributes
+        neither a target nor a propagated advantage; time-limit truncations can retain their
+        bootstrap value.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
 
         bs = batch.batch_size
@@ -250,9 +415,21 @@ class happoAgentLearner:
 
         return returns
 
-    def compute_advantages(self, batch, returns):
+    def compute_advantages(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], returns: Tensor
+    ) -> Tensor:
         """Subtract denormalized behavior values from returns and normalize advantages over valid
         transitions.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
+                observations and padding are excluded from the training objective.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         mask = transition_mask(batch)
         values = batch["values"]
@@ -265,12 +442,25 @@ class happoAgentLearner:
 
         return advantages
 
-    def evaluate_actions(self, batch, during_training=False):
+    def evaluate_actions(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], during_training: bool = False
+    ) -> Tuple[Tensor, Tensor, Tensor]:
         """Evaluate the selected agent's recorded actions and return log probabilities, entropy,
         and policy probabilities.
 
         Full episodes use the initial stored recurrent state; training minibatches use stored
         chunk-start states and their boundary masks.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            during_training (bool): Whether the input is a prepared training minibatch rather
+                than a complete rollout batch. Defaults to ``False``.
+
+        Returns:
+            Tuple[Tensor, Tensor, Tensor]: Taken-action log probabilities, per-entry entropy,
+                and full action probabilities, in that order.
         """
 
         if during_training is False:
@@ -329,9 +519,21 @@ class happoAgentLearner:
 
         return log_pi_taken, entropy, pi
 
-    def train(self, batch, t_env, factor):
+    def train(self, batch: Union[EpisodeBatch, Dict[str, Any]], t_env: int, factor: Tensor) -> None:
         """Run per-agent PPO actor and critic updates with the current sequential-policy correction
         factor.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            factor (Tensor): HAPPO product of previous agents' policy ratios, correcting the
+                current agent's sequential update.
+
+        Returns:
+            None: No value is returned.
         """
 
         if not transition_mask(batch).any():
@@ -370,9 +572,31 @@ class happoAgentLearner:
                 self.logger.log_stat(key, sum(actor_train_stats[key]) / ts_logged, t_env)
             self.log_stats_t = t_env
 
-    def train_actor(self, batch, running_log):
-        """Apply the clipped, factor-corrected policy objective and entropy regularization to one
+    def train_actor(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], running_log: Dict[str, List[float]]
+    ) -> Dict[str, List[float]]:
+        r"""Apply the clipped, factor-corrected policy objective and entropy regularization to one
         actor minibatch.
+
+        .. math::
+
+            \rho=\exp(\log\pi_\theta(a)-\log\pi_{\mathrm{old}}(a)),\quad L_\pi=-\mathbb{E}[\min(\rho A,\operatorname{clip}(\rho,1-\epsilon,1+\epsilon)A)]
+
+        A is the fixed behavior-policy advantage and epsilon is the PPO clipping range. The
+        implementation applies its validity mask, entropy coefficient, and agent/minibatch
+        reductions around this surrogate. HAPPO additionally weights the surrogate by the
+        accumulated ratios of already-updated agents.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            running_log (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
+                later averaging and logging.
+
+        Returns:
+            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
+                and returned for subsequent averaging.
         """
 
         if running_log is None:
@@ -420,9 +644,22 @@ class happoAgentLearner:
 
         return running_log
 
-    def train_critic(self, batch, running_log):
+    def train_critic(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], running_log: Dict[str, List[float]]
+    ) -> Dict[str, List[float]]:
         """Fit normalized value targets for one minibatch using the configured clipping and
         regression loss.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            running_log (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
+                later averaging and logging.
+
+        Returns:
+            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
+                and returned for subsequent averaging.
         """
 
         if running_log is None:
@@ -483,18 +720,60 @@ class happoAgentLearner:
 
         return running_log
 
-    def huber_loss(self, e):
-        """Return elementwise Huber loss using the configured quadratic-to-linear threshold."""
+    def huber_loss(self, e: Tensor) -> Tensor:
+        r"""Return elementwise Huber loss using the configured quadratic-to-linear threshold.
+
+        .. math::
+
+            \ell_\delta(e)=\begin{cases}\tfrac12 e^2,&|e|\leq\delta\\\delta(|e|-\tfrac12\delta),&|e|>\delta\end{cases}
+
+        The threshold is d or the configured huber_delta. The expression is symmetric in
+        positive and negative errors and leaves reduction to the caller.
+
+        Args:
+            e (Tensor): Prediction error tensor; the loss is computed independently for every
+                element.
+
+        Returns:
+            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
+                the input device.
+        """
         a = (abs(e) <= self.huber_delta).float()
         b = (abs(e) > self.huber_delta).float()
         return a * e**2 / 2 + b * self.huber_delta * (abs(e) - self.huber_delta / 2)
 
-    def mse_loss(self, e):
-        """Return half the elementwise squared error."""
+    def mse_loss(self, e: Tensor) -> Tensor:
+        r"""Return half the elementwise squared error.
+
+        .. math::
+
+            \ell(e)=\tfrac12 e^2
+
+        The result retains the shape of the error tensor; valid-transition masking and averaging
+        are performed by the caller.
+
+        Args:
+            e (Tensor): Prediction error tensor; the loss is computed independently for every
+                element.
+
+        Returns:
+            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
+                the input device.
+        """
         return e**2 / 2
 
-    def minibatch_indices(self, batch):
-        """Shuffle valid transitions or within-episode chunks without dropping short tails."""
+    def minibatch_indices(self, batch: Union[EpisodeBatch, Dict[str, Any]]) -> List[ndarray]:
+        """Shuffle valid transitions or within-episode chunks without dropping short tails.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+
+        Returns:
+            List[ndarray]: Shuffled index partitions, including the final remainder; an empty
+                valid population returns an empty list.
+        """
         if self.num_mini_batch < 1 or self.data_chunk_length < 1:
             raise ValueError("Minibatch count and recurrent chunk length must be positive")
         mask = transition_mask(batch).squeeze(-1)
@@ -517,12 +796,40 @@ class happoAgentLearner:
         shuffled = np.asarray(valid)[th.randperm(len(valid)).numpy()]
         return np.array_split(shuffled, min(self.num_mini_batch, len(valid)))
 
-    def create_mini_batch(self, batch, returns, advantages, factor, indices, mini_batch_size):
+    def create_mini_batch(
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        returns: Tensor,
+        advantages: Tensor,
+        factor: Tensor,
+        indices: Union[Sequence[int], ndarray, Tensor],
+        mini_batch_size: int,
+    ) -> Dict[str, Any]:
         """Select agent transitions or contiguous chunks and their exact initial recurrent states.
 
         Chunk identifiers use episode-major order. Selected chunks are then stacked in time-major
         order for the GRU. A short final chunk is zero-padded and masked, never joined to another
         episode or silently dropped.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
+                observations and padding are excluded from the training objective.
+            advantages (Tensor): Advantage estimates aligned with the sampled actions; learners
+                normalize these over valid transitions when configured.
+            factor (Tensor): HAPPO product of previous agents' policy ratios, correcting the
+                current agent's sequential update.
+            indices (Union[Sequence[int], ndarray, Tensor]): Selected entry indices in the
+                ordering used by the buffer or minibatch sampler.
+            mini_batch_size (int): Number of episodes, samples, or recurrent chunks in the
+                selected batch. Accepted for interface compatibility; this implementation does
+                not read it directly.
+
+        Returns:
+            Dict[str, Any]: Named minibatch tensors and metadata. Recurrent batches preserve
+                chunk ordering and the hidden state at each chunk boundary.
         """
         max_ts = batch["max_seq_length"] - 1
         agent_slice = slice(self.agent_id, self.agent_id + 1)
@@ -573,13 +880,25 @@ class happoAgentLearner:
         mini_batch["batch_size"] = chunk_length * len(indices)
         return mini_batch
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.cuda()
         self.critic.cuda()
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         if not os.path.exists(path + "/agent_" + str(self.agent_id)):
             os.mkdir(path + "/agent_" + str(self.agent_id))
         self.mac.save_models(path + "/agent_" + str(self.agent_id))
@@ -597,8 +916,16 @@ class happoAgentLearner:
             "{}/agent_{}/value_normalizer.th".format(path, self.agent_id),
         )
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path + "/agent_" + str(self.agent_id))
         self.critic.load_state_dict(
             th.load(

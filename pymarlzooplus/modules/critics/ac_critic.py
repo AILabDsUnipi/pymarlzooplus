@@ -1,4 +1,7 @@
-"""Shared local value network using observations and agent identities."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -6,14 +9,37 @@ import torch.nn.functional as F
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+
 
 class acCritic(nn.Module):
-    """Shared local value network using observations and agent identities."""
+    """Shared local value network using observations and agent identities.
 
-    def __init__(self, scheme, args):
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         Shared local value network using observations and agent identities.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(acCritic, self).__init__()
 
@@ -40,11 +66,23 @@ class acCritic(nn.Module):
         self.fc2 = nn.Linear(args.hidden_dim, args.hidden_dim)
         self.fc3 = nn.Linear(args.hidden_dim, 1)
 
-    def forward(self, batch, t=None):
+    def forward(self, batch: EpisodeBatch, t: Optional[int] = None) -> Tensor:
         """Return per-agent scalar value estimates for one timestep or the full episode batch.
 
         A supplied t retains a singleton time dimension; t=None evaluates all stored timesteps,
         including the final bootstrap slot.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
         """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
 
@@ -73,11 +111,25 @@ class acCritic(nn.Module):
         q = self.fc3(x)
         return q
 
-    def _build_inputs(self, batch, t=None):
+    def _build_inputs(
+        self, batch: EpisodeBatch, t: Optional[int] = None
+    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
         """Assemble local observations for one timestep or the full episode.
 
         Keep batch and time axes and return (inputs, batch_size, selected_timesteps). Image
         features remain separate until the forward pass encodes them.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
+                number of selected time positions. Image inputs remain separate from appended
+                scalar features until encoding.
         """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
@@ -97,8 +149,18 @@ class acCritic(nn.Module):
 
         return inputs, bs, max_t
 
-    def _get_input_shape(self, scheme):
-        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
+    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+
+        Returns:
+            Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
+                auxiliary-feature widths for the image-capable path.
+        """
         # observations
         input_shape = scheme["obs"]["vshape"]
         if isinstance(input_shape, int):  # Vector input

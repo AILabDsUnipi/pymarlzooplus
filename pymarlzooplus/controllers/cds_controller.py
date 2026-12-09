@@ -1,7 +1,16 @@
-"""CDS controller exposing shared and agent-specific recurrent action values."""
+from __future__ import annotations
 
-from .basic_controller import basicController
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict
+
 import torch as th
+
+from pymarlzooplus.controllers.basic_controller import basicController
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 # This multi-agent controller shares parameters between agents
@@ -11,24 +20,60 @@ class cdsController(basicController):
     The runner calls select_actions during collection; learners call forward or evaluate_actions
     on stored batches. Controller state belongs to the current rollout or recurrent unroll and
     must be initialized at its start.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+            number of cooperating agents.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, scheme, groups, args):
+    def __init__(
+        self, scheme: Dict[str, Dict[str, Any]], groups: Dict[str, int], args: SimpleNamespace
+    ) -> None:
         """Build the controller from the batch scheme, agent groups, and merged configuration.
 
         The scheme describes stored tensor shapes; args selects the agent implementation and its
         action-selection behavior.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(scheme, groups, args)
 
         assert self.is_image is False, "CDS does not support image obs for the time being!"
 
-    def forward(self, ep_batch, t, test_mode=False):
+    def forward(self, ep_batch: EpisodeBatch, t: int, test_mode: bool = False) -> Tensor:
         """Evaluate CDS action values, retain recurrent state, and discard the auxiliary local-Q
         output.
 
         Policy-logit configurations additionally mask unavailable actions and apply the training
         epsilon floor.
+
+        Args:
+            ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
+                including the final observation used for bootstrapping.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``.
+
+        Returns:
+            Tensor: Per-agent action outputs of shape (batch, agents, actions), with an
+                additional time axis for sequence inference. Outputs are Q values, logits, or
+                probabilities according to agent_output_type.
         """
 
         agent_inputs = self._build_inputs(ep_batch, t)
@@ -63,8 +108,16 @@ class cdsController(basicController):
 
         return agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
 
-    def init_hidden(self, batch_size):
-        """Initialize recurrent state for a new batch of episodes before stepping through time."""
+    def init_hidden(self, batch_size: int) -> None:
+        """Initialize recurrent state for a new batch of episodes before stepping through time.
+
+        Args:
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+
+        Returns:
+            None: No value is returned.
+        """
         if self.args.agent == "rnn_cds":
             self.hidden_states = (
                 self.agent.init_hidden().unsqueeze(0).expand(batch_size, self.n_agents, -1)

@@ -1,13 +1,30 @@
-"""Gymnasium adapter converting particle-world scenario callbacks into a multi-agent step API."""
+from __future__ import annotations
 
-from typing import Tuple, List, Dict, Optional
 import copy
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import gymnasium as gym
-from gymnasium import spaces
-from gymnasium.utils import seeding
 import numpy as np
+from gymnasium import spaces
 from gymnasium.spaces import MultiDiscrete
+from gymnasium.utils import seeding
+
+if TYPE_CHECKING:
+    from gymnasium.spaces import Space
+    from numpy import ndarray
+
+    from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, World
+
 
 try:
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.rendering import Viewer
@@ -28,20 +45,36 @@ class MultiAgentEnv(gym.Env):
 
     The world owns physical state. This adapter maps discrete policy actions into
     physical/communication controls and collects per-agent results after one shared world step.
+
+    Args:
+        world (World): Particle-world state containing agents, landmarks, dynamics
+            constants, and communication channels.
+        reset_callback (Optional[Callable[[World], None]]): Scenario callback that resets
+            the particle world in place. Defaults to ``None``.
+        reward_callback (Optional[Callable[[Agent, World], float]]): Scenario callback
+            computing one agent reward from the current world. Defaults to ``None``.
+        observation_callback (Optional[Callable[[Agent, World], ndarray]]): Scenario
+            callback encoding one agent observation. Defaults to ``None``.
+        info_callback (Optional[Callable[[Agent, World], Dict[str, Any]]]): Scenario
+            callback returning per-agent diagnostic fields. Defaults to ``None``.
+        done_callback (Optional[Callable[[Agent, World], bool]]): Scenario callback testing
+            termination for the selected agent. Defaults to ``None``.
+        shared_viewer (bool): Whether every agent shares one rendering camera. Defaults to
+            ``True``.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"]}
 
     def __init__(
         self,
-        world,
-        reset_callback=None,
-        reward_callback=None,
-        observation_callback=None,
-        info_callback=None,
-        done_callback=None,
-        shared_viewer=True,
-    ):
+        world: World,
+        reset_callback: Optional[Callable[[World], None]] = None,
+        reward_callback: Optional[Callable[[Agent, World], float]] = None,
+        observation_callback: Optional[Callable[[Agent, World], ndarray]] = None,
+        info_callback: Optional[Callable[[Agent, World], Dict[str, Any]]] = None,
+        done_callback: Optional[Callable[[Agent, World], bool]] = None,
+        shared_viewer: bool = True,
+    ) -> None:
         """Initialize the state and configuration for this object.
 
         Gymnasium environment delegating rewards, observations, resets, and optional termination
@@ -50,6 +83,25 @@ class MultiAgentEnv(gym.Env):
         The world owns physical state. This adapter maps discrete policy actions into
         physical/communication controls and collects per-agent results after one shared world
         step.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+            reset_callback (Optional[Callable[[World], None]]): Scenario callback that resets
+                the particle world in place. Defaults to ``None``.
+            reward_callback (Optional[Callable[[Agent, World], float]]): Scenario callback
+                computing one agent reward from the current world. Defaults to ``None``.
+            observation_callback (Optional[Callable[[Agent, World], ndarray]]): Scenario
+                callback encoding one agent observation. Defaults to ``None``.
+            info_callback (Optional[Callable[[Agent, World], Dict[str, Any]]]): Scenario
+                callback returning per-agent diagnostic fields. Defaults to ``None``.
+            done_callback (Optional[Callable[[Agent, World], bool]]): Scenario callback testing
+                termination for the selected agent. Defaults to ``None``.
+            shared_viewer (bool): Whether every agent shares one rendering camera. Defaults to
+                ``True``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         world = copy.deepcopy(world)
@@ -133,21 +185,38 @@ class MultiAgentEnv(gym.Env):
             self.viewers: Optional[List[Viewer], List[None]] = [None] * self.n
         self._reset_render()
 
-    def seed(self, seed):
-        """Forward the seed to the particle world and initialize adapter randomness."""
+    def seed(self, seed: Optional[int]) -> None:
+        """Forward the seed to the particle world and initialize adapter randomness.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator.
+
+        Returns:
+            None: No value is returned.
+        """
         if seed is not None:
             self._np_random, seed = seeding.np_random(seed)
             self.world.seed(seed)
 
     def step(
         self, action_n: list
-    ) -> Tuple[List[np.ndarray], List[float], List[bool], List[bool], Dict]:
+    ) -> Tuple[List[ndarray], List[float], List[bool], List[bool], Dict[str, Any]]:
         """Convert discrete action indices to world controls, advance physics, and collect scenario
         outputs.
 
         Shared-reward scenarios repeat the sum of agent rewards for each agent. Return
         observations, rewards, termination flags, false truncation placeholders, and per-agent
         information.
+
+        Args:
+            action_n (list): One discrete or continuous action per particle agent, in
+                world-agent order.
+
+        Returns:
+            Tuple[List[ndarray], List[float], List[bool], List[bool], Dict[str, Any]]: Agent
+                observations, rewards, terminal flags, truncation flags, and scenario
+                diagnostics, in that order.
         """
 
         if hasattr(self.action_space, "spaces"):
@@ -194,9 +263,22 @@ class MultiAgentEnv(gym.Env):
 
         return obs_n, reward_n, done_n, truncated, info_n
 
-    def reset(self, seed=None, options=None):
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Tuple[ndarray, ...], Dict[str, Any]]:
         """Invoke the scenario reset callback, clear rendering caches, and return initial float32
         observations and info.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Tuple[ndarray, ...], Dict[str, Any]]: Initial agent observations and the reset
+                metadata dictionary.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -220,18 +302,34 @@ class MultiAgentEnv(gym.Env):
         return tuple(obs_n), {}
 
     # get info used for benchmarking
-    def _get_info(self, agent):
+    def _get_info(self, agent: Agent) -> Dict[str, Any]:
         """Return scenario diagnostics for an agent, or an empty dictionary when no callback is
         configured.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+
+        Returns:
+            Dict[str, Any]: scenario diagnostics for an agent, or an empty dictionary when no
+                callback is configured.
         """
         if self.info_callback is None:
             return {}
         return self.info_callback(agent, self.world)
 
     # get observation for a particular agent
-    def _get_obs(self, agent):
+    def _get_obs(self, agent: Agent) -> ndarray:
         """Return the agent's float32 scenario observation, or an empty vector when no callback is
         configured.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+
+        Returns:
+            ndarray: the agent's float32 scenario observation, or an empty vector when no
+                callback is configured.
         """
         if self.observation_callback is None:
             return np.zeros(0)
@@ -239,25 +337,61 @@ class MultiAgentEnv(gym.Env):
 
     # get dones for a particular agent
     # unused right now -- agents are allowed to go beyond the viewing screen
-    def _get_done(self, agent):
-        """Return the scenario termination flag, defaulting to false without a callback."""
+    def _get_done(self, agent: Agent) -> bool:
+        """Return the scenario termination flag, defaulting to false without a callback.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+
+        Returns:
+            bool: the scenario termination flag, defaulting to false without a callback.
+        """
         if self.done_callback is None:
             return False
         return self.done_callback(agent, self.world)
 
     # get reward for a particular agent
-    def _get_reward(self, agent):
-        """Return the scenario reward for an agent, defaulting to zero without a callback."""
+    def _get_reward(self, agent: Agent) -> float:
+        """Return the scenario reward for an agent, defaulting to zero without a callback.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+
+        Returns:
+            float: the scenario reward for an agent, defaulting to zero without a callback.
+        """
         if self.reward_callback is None:
             return 0.0
         return self.reward_callback(agent, self.world)
 
     # set env action for a particular agent
-    def _set_action(self, action, agent, action_space, time=None):
+    def _set_action(
+        self,
+        action: Union[int, ndarray, Sequence[float]],
+        agent: Agent,
+        action_space: Space,
+        time: Optional[int] = None,
+    ) -> None:
         """Decode physical and communication action components and store them on the agent.
 
         Discrete directions become signed force components scaled by acceleration; communication
         signals use the remaining action components.
+
+        Args:
+            action (Union[int, ndarray, Sequence[float]]): Discrete index or continuous action
+                vector supplied by the policy adapter.
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            action_space (Space): Gymnasium space defining the accepted observation or action
+                representation.
+            time (Optional[int]): Step or episode counter used by the rollout, state, or
+                stopping rule. Defaults to ``None``. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
         agent.action.u = np.zeros(self.world.dim_p)
         agent.action.c = np.zeros(self.world.dim_c)
@@ -313,15 +447,27 @@ class MultiAgentEnv(gym.Env):
         assert len(action) == 0
 
     # reset rendering assets
-    def _reset_render(self):
-        """Invalidate cached geometry after a reset so rendering reflects the new world."""
+    def _reset_render(self) -> None:
+        """Invalidate cached geometry after a reset so rendering reflects the new world.
+
+        Returns:
+            None: No value is returned.
+        """
         self.render_geoms = None
         self.render_geoms_xform = None
 
     # render environment
-    def render(self, mode="human"):
+    def render(self, mode: str = "human") -> List[Any]:
         """Render agents and landmarks in shared or per-agent views, optionally returning RGB
         frames.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``.
+
+        Returns:
+            List[Any]: Structured value whose concrete fields or element types are determined by
+                the calling code.
         """
         if mode == "human":
             alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -394,8 +540,12 @@ class MultiAgentEnv(gym.Env):
 
         return results
 
-    def close(self):
-        """Close every active viewer window."""
+    def close(self) -> None:
+        """Close every active viewer window.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         for viewer in self.viewers:
             if viewer:
                 viewer.close()

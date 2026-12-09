@@ -1,18 +1,34 @@
-"""Interactive/random-action driver for the bundled foraging environment."""
+from __future__ import annotations
 
 import argparse
 import logging
 import time
+from typing import TYPE_CHECKING
 
 import gymnasium as gym
 import numpy as np
+
+if TYPE_CHECKING:
+    from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.environment import (
+        ForagingEnv,
+    )
 
 
 logger = logging.getLogger(__name__)
 
 
-def _game_loop(env, render):
-    """Run one foraging episode with sampled legal actions and optional rendering."""
+def _game_loop(env: ForagingEnv, render: bool) -> None:
+    """Run one foraging episode with sampled legal actions and optional rendering.
+
+    Args:
+        env (ForagingEnv): Underlying environment whose transition state, spaces, and
+            rendering data are used by this wrapper or helper.
+        render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior.
+
+    Returns:
+        None: No value is returned.
+    """
     obs = env.reset()
     done = False
 
@@ -35,8 +51,18 @@ def _game_loop(env, render):
     # print(env.players[0].score, env.players[1].score)
 
 
-def main(game_count=1, render=False):
-    """Construct a demonstration environment and run the requested number of games."""
+def main(game_count: int = 1, render: bool = False) -> None:
+    """Construct a demonstration environment and run the requested number of games.
+
+    Args:
+        game_count (int): Step or episode counter used by the rollout, state, or stopping
+            rule. Defaults to ``1``.
+        render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``.
+
+    Returns:
+        None: No value is returned.
+    """
     env = gym.make("Foraging-8x8-2p-2f-v2")
     obs = env.reset()
 

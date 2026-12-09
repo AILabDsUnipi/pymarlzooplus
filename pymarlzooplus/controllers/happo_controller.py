@@ -1,7 +1,17 @@
-"""HAPPO controller routing per-agent policies through the sequential-update learner."""
+from __future__ import annotations
 
-from .basic_controller import basicController
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+
 import torch as th
+
+from pymarlzooplus.controllers.basic_controller import basicController
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
 # This multi-agent controller shares parameters between agents
@@ -11,21 +21,72 @@ class happoController(basicController):
     The runner calls select_actions during collection; learners call forward or evaluate_actions
     on stored batches. Controller state belongs to the current rollout or recurrent unroll and
     must be initialized at its start.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+            number of cooperating agents.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, scheme, groups, args):
+    def __init__(
+        self, scheme: Dict[str, Dict[str, Any]], groups: Dict[str, int], args: SimpleNamespace
+    ) -> None:
         """Build the controller from the batch scheme, agent groups, and merged configuration.
 
         The scheme describes stored tensor shapes; args selects the agent implementation and its
         action-selection behavior.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
+                number of cooperating agents.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super().__init__(scheme, groups, args)
 
-    def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False, agent_id=None):
+    def select_actions(
+        self,
+        ep_batch: Union[EpisodeBatch, Dict[str, Any]],
+        t_ep: int,
+        t_env: int,
+        bs: Union[int, slice, Sequence[int], ndarray, Tensor] = slice(None),
+        test_mode: bool = False,
+        agent_id: Optional[int] = None,
+    ) -> Tuple[Tensor, Dict[str, Any]]:
         """Delegate joint collection to the learner, or select actions for one agent.
 
         Per-agent collection also evaluates its critic and returns detached log probabilities,
         values, and enabled recurrent states for storage by ParallelRunner.
+
+        Args:
+            ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
+                on-policy minibatch with matching tensor fields and batch-size/time metadata.
+            t_ep (int): Zero-based timestep within the current episode.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            bs (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous slice, or
+                explicit index collection selecting batch/time entries. Defaults to
+                ``slice(None)``.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``.
+            agent_id (Optional[int]): Zero-based index identifying the selected agent or player.
+                Defaults to ``None``.
+
+        Returns:
+            Tuple[Tensor, Dict[str, Any]]: Chosen action indices of shape (selected_batch,
+                agents), possibly with a final singleton axis, and extra rollout fields or ICES
+                diagnostics. On-policy fields include behavior log probabilities and value
+                estimates.
         """
 
         extra_returns = {}
@@ -63,19 +124,43 @@ class happoController(basicController):
 
     def forward(
         self,
-        ep_batch,
-        t,
-        test_mode=False,
-        batch_inf=False,
-        masks=None,
-        agent_id=None,
-        hidden_states=None,
-    ):
+        ep_batch: Union[EpisodeBatch, Dict[str, Any]],
+        t: int,
+        test_mode: bool = False,
+        batch_inf: bool = False,
+        masks: Optional[Tensor] = None,
+        agent_id: Optional[int] = None,
+        hidden_states: Optional[Tensor] = None,
+    ) -> Tensor:
         """Evaluate a selected agent at one step or over a training sequence.
 
         Explicit hidden_states and masks let the learner initialize recurrent chunks from
         collection states and reset recurrence at episode boundaries. The resulting recurrent
         state is retained on the controller.
+
+        Args:
+            ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
+                on-policy minibatch with matching tensor fields and batch-size/time metadata.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+            test_mode (bool): Whether to use the configured evaluation policy instead of
+                training-time exploration. Defaults to ``False``. Accepted for interface
+                compatibility; this implementation does not read it directly.
+            batch_inf (bool): Whether to evaluate an episode sequence in one call instead of a
+                single timestep. Defaults to ``False``.
+            masks (Optional[Tensor]): Validity or recurrent-boundary indicators. Zero entries
+                suppress padded transitions or reset the corresponding hidden state. Defaults to
+                ``None``.
+            agent_id (Optional[int]): Zero-based index identifying the selected agent or player.
+                Defaults to ``None``.
+            hidden_states (Optional[Tensor]): Recurrent state at the beginning of the step or
+                chunk. The controller supplies batch/agent axes and the network uses hidden_dim
+                features. Defaults to ``None``.
+
+        Returns:
+            Tensor: Per-agent action outputs of shape (batch, agents, actions), with an
+                additional time axis for sequence inference. Outputs are Q values, logits, or
+                probabilities according to agent_output_type.
         """
 
         if batch_inf is True:
@@ -130,16 +215,42 @@ class happoController(basicController):
                 1, 2
             )
 
-    def init_hidden(self, batch_size):
-        """Ask the learner to initialize all per-agent actor and critic recurrent states."""
+    def init_hidden(self, batch_size: int) -> None:
+        """Ask the learner to initialize all per-agent actor and critic recurrent states.
+
+        Args:
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+
+        Returns:
+            None: No value is returned.
+        """
         self.learner.init_hidden(batch_size)
         return
 
-    def _build_inputs(self, batch, t, batch_inf, agent_id):
+    def _build_inputs(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: int, batch_inf: bool, agent_id: int
+    ) -> Union[Tensor, List[Union[Tensor, List[Any]]]]:
         """Select agent_id when provided and assemble one-step or time-sequence actor inputs.
 
         Sequence features are arranged as [batch * agents, time, features]; previous actions are
         shifted one step with zeros at the initial timestep.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+            batch_inf (bool): Whether to evaluate an episode sequence in one call instead of a
+                single timestep.
+            agent_id (int): Zero-based index identifying the selected agent or player.
+
+        Returns:
+            Union[Tensor, List[Union[Tensor, List[Any]]]]: Concatenated observation,
+                previous-action, and identity features; image paths return image tensors and a
+                separate auxiliary-feature tensor or empty list. Leading dimensions follow the
+                rollout or sequence-inference mode.
         """
 
         # Assumes homogenous agents.
@@ -197,6 +308,11 @@ class happoController(basicController):
 
         return inputs
 
-    def get_hidden_states(self):
-        """Return the learner's collection of actor and critic states for replay storage."""
+    def get_hidden_states(self) -> Dict[str, Tensor]:
+        """Return the learner's collection of actor and critic states for replay storage.
+
+        Returns:
+            Dict[str, Tensor]: Actor and critic recurrent states keyed by their rollout-buffer
+                field names.
+        """
         return self.learner.get_hidden_states()

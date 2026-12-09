@@ -2,10 +2,10 @@
 
 REGISTRY = {}
 
-from .episode_runner import EpisodeRunner
+from pymarlzooplus.runners.episode_runner import EpisodeRunner
 
 REGISTRY["episode"] = EpisodeRunner
 
-from .parallel_runner import ParallelRunner
+from pymarlzooplus.runners.parallel_runner import ParallelRunner
 
 REGISTRY["parallel"] = ParallelRunner

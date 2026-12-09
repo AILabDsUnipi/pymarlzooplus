@@ -1,31 +1,80 @@
-"""EMC value learning combining curiosity rewards, QPLEX mixing, and episodic-memory targets."""
+from __future__ import annotations
 
 import copy
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
+import numpy as np
 import torch as th
 from torch.optim import RMSprop
-import numpy as np
 
+from pymarlzooplus.components.buffers.per_buffer import (
+    episode_priorities,
+    weight_episodes,
+)
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
+from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.learners.vdn_learner import vdnLearner
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexMixer
 from pymarlzooplus.modules.mixers.qplex_qatten_mixer import qplexQattenMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
-from .vdn_learner import vdnLearner
-from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+    from torch.nn import Module
+    from torch.optim import Optimizer
+
+    from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class emcLearner:
-    """EMC value learning combining curiosity rewards, QPLEX mixing, and episodic-memory targets."""
+    """EMC value learning combining curiosity rewards, QPLEX mixing, and episodic-memory targets.
+
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
 
     supports_per = True
 
-    def __init__(self, mac, scheme, logger, args):
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.mac = mac
@@ -67,19 +116,46 @@ class emcLearner:
         batch: EpisodeBatch,
         t_env: int,
         episode_num: int,
-        mac,
-        mixer,
-        optimiser,
-        params,
-        intrinsic_rewards,
-        ec_buffer,
-        per_weights=None,
-    ):
+        mac: Union[basicController, nonSharedController, maddpgController],
+        mixer: Module,
+        optimiser: Optimizer,
+        params: Iterable[Tensor],
+        intrinsic_rewards: Tensor,
+        ec_buffer: EpisodicMemoryBuffer,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> ndarray:
         """Train the main EMC value model against Bellman and episodic-memory targets.
 
         Intrinsic rewards come from the auxiliary curiosity learner; ec_buffer supplies
         previously observed returns for projected states. Replay weights scale both supervised
         losses, while returned priorities use the ordinary masked TD error.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            mixer (Module): Neural-network module participating in the operation; target modules
+                provide detached learning targets where used.
+            optimiser (Optimizer): Optimizer that owns the parameters updated by this operation.
+            params (Iterable[Tensor]): Model parameters whose gradients or target values are
+                inspected or updated.
+            intrinsic_rewards (Tensor): Rewards aligned with the sampled transitions; singleton
+                trailing axes support broadcasting across agents.
+            ec_buffer (EpisodicMemoryBuffer): EMC episodic return memory queried or refreshed
+                alongside the ordinary replay buffer.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            ndarray: One detached, unweighted replay priority per sampled episode, in batch
+                order. The runner uses these values to update PER sampling mass.
         """
 
         # Get the relevant quantities
@@ -306,7 +382,14 @@ class emcLearner:
             # losses back into the replay sampling distribution.
             return episode_priorities(td_error, mask)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, ec_buffer, per_weights=None):
+    def train(
+        self,
+        batch: EpisodeBatch,
+        t_env: int,
+        episode_num: int,
+        ec_buffer: EpisodicMemoryBuffer,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> ndarray:
         """Update the curiosity learner and train the main policy with intrinsic rewards and
         episodic-memory supervision.
 
@@ -316,6 +399,23 @@ class emcLearner:
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
         and are independent of importance weights.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules.
+            ec_buffer (EpisodicMemoryBuffer): EMC episodic return memory queried or refreshed
+                alongside the ordinary replay buffer.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            ndarray: One detached, unweighted replay priority per sampled episode, in batch
+                order. The runner uses these values to update PER sampling mass.
         """
 
         intrinsic_rewards = self.vdn_learner.train(
@@ -342,16 +442,28 @@ class emcLearner:
 
         return priorities
 
-    def _update_targets(self, ec_buffer):
-        """Refresh target networks and rebuild the episodic-memory nearest-neighbor index."""
+    def _update_targets(self, ec_buffer: EpisodicMemoryBuffer) -> None:
+        """Refresh target networks and rebuild the episodic-memory nearest-neighbor index.
+
+        Args:
+            ec_buffer (EpisodicMemoryBuffer): EMC episodic return memory queried or refreshed
+                alongside the ordinary replay buffer.
+
+        Returns:
+            None: No value is returned.
+        """
         ec_buffer.update_kdtree()
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         self.logger.console_logger.info("Updated target network")
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         to_cuda(self.mac, self.args.device)
         to_cuda(self.target_mac, self.args.device)
         self.vdn_learner.cuda()
@@ -359,8 +471,16 @@ class emcLearner:
             to_cuda(self.mixer, self.args.device)
             to_cuda(self.target_mixer, self.args.device)
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
@@ -370,8 +490,16 @@ class emcLearner:
         curiosity_path.mkdir(parents=True, exist_ok=True)
         self.vdn_learner.save_models(str(curiosity_path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)

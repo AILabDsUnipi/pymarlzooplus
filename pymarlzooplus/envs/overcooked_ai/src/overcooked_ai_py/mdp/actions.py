@@ -1,15 +1,17 @@
-"""Discrete Overcooked movement/interact actions and probability-distribution helpers."""
+from __future__ import annotations
 
 import copy
 import itertools
+from typing import TYPE_CHECKING, Any, List, Sequence, Tuple, Union
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from numpy import ndarray
+
 
 class Direction(object):
-    """
-    The four possible directions a player can be facing.
-    """
+    """The four possible directions a player can be facing."""
 
     NORTH = (0, -1)
     SOUTH = (0, 1)
@@ -23,10 +25,17 @@ class Direction(object):
     }
 
     @staticmethod
-    def get_adjacent_directions(direction):
+    def get_adjacent_directions(direction: Tuple[int, int]) -> List[Any]:
         """Returns the directions within 90 degrees of the given direction.
 
         direction: One of the Directions, except not Direction.STAY.
+
+        Args:
+            direction (Tuple[int, int]): Cardinal orientation vector indicating the direction
+                the player faces.
+
+        Returns:
+            List[Any]: Returns the directions within 90 degrees of the given direction.
         """
         if direction in [Direction.NORTH, Direction.SOUTH]:
             return [Direction.EAST, Direction.WEST]
@@ -36,8 +45,7 @@ class Direction(object):
 
 
 class Action(object):
-    """
-    The six actions available in the OvercookedGridworld.
+    """The six actions available in the OvercookedGridworld.
 
     Includes definitions of the actions as well as utility functions for
     manipulating them or applying them.
@@ -65,12 +73,20 @@ class Action(object):
     NUM_ACTIONS = len(ALL_ACTIONS)
 
     @staticmethod
-    def move_in_direction(point, direction):
-        """
-        Takes a step in the given direction and returns the new point.
+    def move_in_direction(point: Tuple[int, int], direction: Tuple[int, int]) -> Tuple[int, int]:
+        """Takes a step in the given direction and returns the new point.
 
         point: Tuple (x, y) representing a point in the x-y plane.
         direction: One of the Directions.
+
+        Args:
+            point (Tuple[int, int]): Grid position used by movement, distance, or
+                feature-location calculations.
+            direction (Tuple[int, int]): Cardinal orientation vector indicating the direction
+                the player faces.
+
+        Returns:
+            Tuple[int, int]: Tuple containing ``x + dx``, ``y + dy`` in that order.
         """
         assert direction in Action.MOTION_ACTIONS
         x, y = point
@@ -78,8 +94,21 @@ class Action(object):
         return x + dx, y + dy
 
     @staticmethod
-    def determine_action_for_change_in_pos(old_pos, new_pos):
-        """Determines an action that will enable the intended transition"""
+    def determine_action_for_change_in_pos(
+        old_pos: Tuple[int, int], new_pos: Tuple[int, int]
+    ) -> Union[Tuple[int, int], str]:
+        """Determines an action that will enable the intended transition
+
+        Args:
+            old_pos (Tuple[int, int]): Grid position used by movement, distance, or
+                feature-location calculations.
+            new_pos (Tuple[int, int]): Grid coordinate in the ordering used by this environment;
+                movement and collision checks use the same ordering.
+
+        Returns:
+            Union[Tuple[int, int], str]: Selected action: a cardinal/STAY displacement tuple or
+                the interaction string.
+        """
         if old_pos == new_pos:
             return Action.STAY
         new_x, new_y = new_pos
@@ -89,20 +118,52 @@ class Action(object):
         return direction
 
     @staticmethod
-    def sample(action_probs):
-        """Sample an action object from probabilities ordered by ALL_ACTIONS."""
+    def sample(action_probs: ndarray) -> Union[Tuple[int, int], str]:
+        """Sample an action object from probabilities ordered by ALL_ACTIONS.
+
+        Args:
+            action_probs (ndarray): Categorical probabilities in the environment action
+                ordering; entries must sum to one.
+
+        Returns:
+            Union[Tuple[int, int], str]: Selected action: a cardinal/STAY displacement tuple or
+                the interaction string.
+        """
         return np.random.choice(np.array(Action.ALL_ACTIONS, dtype=object), p=action_probs)
 
     @staticmethod
-    def argmax(action_probs):
-        """Return the action with maximum probability, using NumPy's first-maximum tie convention."""
+    def argmax(action_probs: ndarray) -> Union[Tuple[int, int], str]:
+        """Return the action with maximum probability, using NumPy's first-maximum tie convention.
+
+        Args:
+            action_probs (ndarray): Categorical probabilities in the environment action
+                ordering; entries must sum to one.
+
+        Returns:
+            Union[Tuple[int, int], str]: Selected action: a cardinal/STAY displacement tuple or
+                the interaction string.
+        """
         action_idx = np.argmax(action_probs)
         return Action.INDEX_TO_ACTION[action_idx]
 
     @staticmethod
-    def remove_indices_and_renormalize(probs, indices, eps=0.0):
+    def remove_indices_and_renormalize(
+        probs: ndarray, indices: Sequence[int], eps: float = 0.0
+    ) -> ndarray:
         """Copy probabilities, replace selected entries with eps, and renormalize the remaining
         mass.
+
+        Args:
+            probs (ndarray): Categorical action probabilities, ordered according to the
+                environment action list.
+            indices (Sequence[int]): Indices selecting entries in the corresponding trajectory,
+                action, or value collection.
+            eps (float): Small numerical stabilizer or exploration probability, as used in the
+                expression below. Defaults to ``0.0``.
+
+        Returns:
+            ndarray: Copy probabilities, replace selected entries with eps, and renormalize the
+                remaining mass.
         """
         probs = copy.deepcopy(probs)
         if len(np.array(probs).shape) > 1:
@@ -118,19 +179,41 @@ class Action(object):
             return probs / sum(probs)
 
     @staticmethod
-    def to_char(action):
-        """Map a valid action to its display character."""
+    def to_char(action: Union[Tuple[int, int], str]) -> str:
+        """Map a valid action to its display character.
+
+        Args:
+            action (Union[Tuple[int, int], str]): Movement vector or the interaction action in
+                the Overcooked action vocabulary.
+
+        Returns:
+            str: Display character associated with the selected action.
+        """
         assert action in Action.ALL_ACTIONS
         return Action.ACTION_TO_CHAR[action]
 
     @staticmethod
-    def joint_action_to_char(joint_action):
-        """Convert each player's action into a tuple of display characters."""
+    def joint_action_to_char(
+        joint_action: Tuple[Union[Tuple[int, int], str], ...],
+    ) -> Tuple[Any, ...]:
+        """Convert each player's action into a tuple of display characters.
+
+        Args:
+            joint_action (Tuple[Union[Tuple[int, int], str], ...]): One movement vector or
+                interaction action per Overcooked player, in player-index order.
+
+        Returns:
+            Tuple[Any, ...]: Convert each player's action into a tuple of display characters.
+        """
         assert all([a in Action.ALL_ACTIONS for a in joint_action])
         return tuple(Action.to_char(a) for a in joint_action)
 
     @staticmethod
-    def uniform_probs_over_actions():
-        """Return a uniform probability vector over all supported actions."""
+    def uniform_probs_over_actions() -> ndarray:
+        """Return a uniform probability vector over all supported actions.
+
+        Returns:
+            ndarray: a uniform probability vector over all supported actions.
+        """
         num_acts = len(Action.ALL_ACTIONS)
         return np.ones(num_acts) / num_acts

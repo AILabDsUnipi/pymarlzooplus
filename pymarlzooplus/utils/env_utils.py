@@ -1,34 +1,66 @@
-"""Lazy environment construction and optional-dependency diagnostics."""
+from __future__ import annotations
 
 import importlib.util
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
 from pymarlzooplus.envs import REGISTRY_availability as env_REGISTRY_availability
 
+if TYPE_CHECKING:
+    from pettingzoo import ParallelEnv
 
-def import_error_pt_butterfly():
-    """Raise an installation error explaining the optional PettingZoo butterfly dependencies."""
+    from pymarlzooplus.utils.logger_utils import Logger
+
+
+def import_error_pt_butterfly() -> NoReturn:
+    """Raise an installation error explaining the optional PettingZoo butterfly dependencies.
+
+    Returns:
+        NoReturn: This implementation raises; subclasses or callers must provide the
+            supported operation.
+    """
     raise ImportError(
         "pettingzoo[butterfly] is not installed! "
         "\nInstall it running: \npip install 'pettingzoo[butterfly]'"
     )
 
 
-def import_error_pt_atari():
-    """Raise an installation error explaining the optional PettingZoo atari dependencies."""
+def import_error_pt_atari() -> NoReturn:
+    """Raise an installation error explaining the optional PettingZoo atari dependencies.
+
+    Returns:
+        NoReturn: This implementation raises; subclasses or callers must provide the
+            supported operation.
+    """
     raise ImportError(
         "pettingzoo[atari] is not installed! "
         "\nInstall it running: \npip install 'pettingzoo[atari]'"
     )
 
 
-def is_package_installed(package_name):
-    """Return whether Python can locate the requested import package without importing it."""
+def is_package_installed(package_name: str) -> bool:
+    """Return whether Python can locate the requested import package without importing it.
+
+    Args:
+        package_name (str): Identifier selecting the environment, algorithm, component, or
+            named resource used by this operation.
+
+    Returns:
+        bool: whether Python can locate the requested import package without importing it.
+    """
     package_spec = importlib.util.find_spec(package_name)
     return package_spec is not None
 
 
-def atari_rom_error(e):
-    """Raise the environment error with guidance for missing Atari ROM assets."""
+def atari_rom_error(e: Exception) -> None:
+    """Raise the environment error with guidance for missing Atari ROM assets.
+
+    Args:
+        e (Exception): Environment initialization error re-raised with missing-ROM
+            installation guidance.
+
+    Returns:
+        None: No value is returned.
+    """
     # Check if the error message is about the ROM not being installed
     if "Please install roms using AutoROM tool" in str(e):
         if is_package_installed("AutoROM") is False:
@@ -48,34 +80,59 @@ def atari_rom_error(e):
         raise e
 
 
-def import_error_pt_classic():
-    """Raise an installation error explaining the optional PettingZoo classic dependencies."""
+def import_error_pt_classic() -> NoReturn:
+    """Raise an installation error explaining the optional PettingZoo classic dependencies.
+
+    Returns:
+        NoReturn: This implementation raises; subclasses or callers must provide the
+            supported operation.
+    """
     raise ImportError(
         "pettingzoo[classic] is not installed! "
         "\nInstall it running: \npip install 'pettingzoo[classic]'"
     )
 
 
-def import_error_pt_mpe():
-    """Raise an installation error explaining the optional PettingZoo mpe dependencies."""
+def import_error_pt_mpe() -> NoReturn:
+    """Raise an installation error explaining the optional PettingZoo mpe dependencies.
+
+    Returns:
+        NoReturn: This implementation raises; subclasses or callers must provide the
+            supported operation.
+    """
     raise ImportError(
         "pettingzoo[mpe] is not installed! \nInstall it running: \npip install 'pettingzoo[mpe]'"
     )
 
 
-def import_error_pt_sisl():
-    """Raise an installation error explaining the optional PettingZoo sisl dependencies."""
+def import_error_pt_sisl() -> NoReturn:
+    """Raise an installation error explaining the optional PettingZoo sisl dependencies.
+
+    Returns:
+        NoReturn: This implementation raises; subclasses or callers must provide the
+            supported operation.
+    """
     raise ImportError(
         "pettingzoo[sisl] is not installed! \nInstall it running: \npip install 'pettingzoo[sisl]'"
     )
 
 
-def pettingzoo_make(env_name, kwargs):
+def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelEnv]:
     """Import and construct the selected supported PettingZoo environment.
 
     Use the parallel API for simultaneous-action tasks and the environment API for classic
     turn-based games. Missing optional dependencies produce family-specific installation
     guidance.
+
+    Args:
+        env_name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        kwargs (Dict[str, Any]): Named configuration values passed to the selected
+            component; supported keys depend on that component.
+
+    Returns:
+        Optional[ParallelEnv]: Constructed parallel PettingZoo environment; unsupported
+            names have no construction branch.
     """
 
     #### Butterfly environments ####
@@ -804,9 +861,20 @@ def pettingzoo_make(env_name, kwargs):
         raise ValueError(f"Environment '{env_name}' is not supported.")
 
 
-def check_env_installation(env_name, env_registry, logger):
+def check_env_installation(env_name: str, env_registry: Dict[str, str], logger: Logger) -> None:
     """Check whether the requested environment is registered and report missing optional packages
     through the logger.
+
+    Args:
+        env_name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        env_registry (Dict[str, str]): Environment availability messages indexed by registry
+            name; an empty message indicates successful import.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+
+    Returns:
+        None: No value is returned.
     """
 
     if env_name not in list(env_registry.keys()):

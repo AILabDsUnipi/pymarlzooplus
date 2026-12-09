@@ -1,13 +1,14 @@
-"""Code adapted by:
-https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
+# Code adapted by:
+# https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
 
-Cooperative box-pushing dynamics, local front-cell observations, rewards, and rendering.
-"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import gymnasium as gym
-from gymnasium.utils import seeding
-from gymnasium import spaces
 import numpy as np
+from gymnasium import spaces
+from gymnasium.utils import seeding
 
 try:
     from pymarlzooplus.envs.box_pushing.src.box_pushing_ai_py import rendering
@@ -19,23 +20,68 @@ except Exception as e:
         "\n#####################################################################################\n"
     )
 from pymarlzooplus.envs.box_pushing.src.box_pushing_ai_py.assets import (
-    Agent,
-    Box,
     ACTIONS,
     DIRECTION,
+    Agent,
+    Box,
 )
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 class BoxPushing(gym.Env):
-    """Cooperative task where two agents push small boxes independently or a large box together."""
+    """Cooperative task where two agents push small boxes independently or a large box together.
+
+    Args:
+        n_agent (int): Number of agents represented by the joint input or environment.
+        grid_dim (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+            ordering used by this operation.
+        terminate_step (int): Step or episode counter used by the rollout, state, or
+            stopping rule. Defaults to ``60``.
+        random_init (bool): Whether to randomize the corresponding initial layout or player
+            state. Defaults to ``True``.
+        args (Any): Additional positional arguments forwarded to the wrapped implementation.
+            Accepted for interface compatibility; this implementation does not read it
+            directly.
+        kwargs (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder. Accepted for interface compatibility; this implementation
+            does not read it directly.
+    """
 
     metadata = {"render.modes": ["human", "rgb_array"], "video.frames_per_second": 50}
 
-    def __init__(self, n_agent, grid_dim, terminate_step=60, random_init=True, *args, **kwargs):
+    def __init__(
+        self,
+        n_agent: int,
+        grid_dim: Tuple[int, int],
+        terminate_step: int = 60,
+        random_init: bool = True,
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
         """Initialize the configured object state and dimensions.
 
         Cooperative task where two agents push small boxes independently or a large box
         together.
+
+        Args:
+            n_agent (int): Number of agents represented by the joint input or environment.
+            grid_dim (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+                ordering used by this operation.
+            terminate_step (int): Step or episode counter used by the rollout, state, or
+                stopping rule. Defaults to ``60``.
+            random_init (bool): Whether to randomize the corresponding initial layout or player
+                state. Defaults to ``True``.
+            args (Any): Additional positional arguments forwarded to the wrapped implementation.
+                Accepted for interface compatibility; this implementation does not read it
+                directly.
+            kwargs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder. Accepted for interface compatibility; this implementation
+                does not read it directly.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         self.n_agent = n_agent
@@ -64,34 +110,65 @@ class BoxPushing(gym.Env):
         self._seed = 1  # Default seed
         self.np_random, self._seed = seeding.np_random(self._seed)
 
-    def seed(self, seed=None):
-        """Initialize the environment's random generator from the optional seed."""
+    def seed(self, seed: Optional[int] = None) -> Optional[int]:
+        """Initialize the environment's random generator from the optional seed.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+
+        Returns:
+            Optional[int]: Stored seed used for environment initialization; None permits random
+                seed selection.
+        """
         if seed is not None:
             self.np_random, self._seed = seeding.np_random(seed)
         return self._seed
 
     @property
-    def obs_size(self):
-        """Return the local observation width for the two agents."""
+    def obs_size(self) -> List[Any]:
+        """Return the local observation width for the two agents.
+
+        Returns:
+            List[Any]: the local observation width for the two agents.
+        """
         return [self.observation_space.n] * 2
 
     @property
-    def n_action(self):
-        """Return the action count for each agent."""
+    def n_action(self) -> List[Any]:
+        """Return the action count for each agent.
+
+        Returns:
+            List[Any]: the action count for each agent.
+        """
         return [a.n for a in self.action_spaces]
 
-    def action_space_sample(self, i):
-        """Sample a discrete action index for agent i using NumPy's global generator."""
+    def action_space_sample(self, i: int) -> ndarray:
+        """Sample a discrete action index for agent i using NumPy's global generator.
+
+        Args:
+            i (int): Zero-based agent index selecting its discrete action space.
+
+        Returns:
+            ndarray: Sample a discrete action index for agent i using NumPy's global generator.
+        """
         return np.random.randint(self.action_spaces[i].n)
 
     @property
-    def action_spaces(self):
-        """Return the shared action space once for each of the two agents."""
+    def action_spaces(self) -> List[Any]:
+        """Return the shared action space once for each of the two agents.
+
+        Returns:
+            List[Any]: the shared action space once for each of the two agents.
+        """
         return [self.action_space] * 2
 
-    def create_agents(self):
+    def create_agents(self) -> None:
         """Initialize agent positions and orientations according to the layout/random-start
         setting.
+
+        Returns:
+            None: No value is returned.
         """
         if self.random_init:
             init_ori = np.random.randint(4, size=2)
@@ -112,8 +189,12 @@ class BoxPushing(gym.Env):
 
         self.agents = [A0, A1]
 
-    def create_boxes(self):
-        """Place the small and large boxes at their configured initial coordinates."""
+    def create_boxes(self) -> None:
+        """Place the small and large boxes at their configured initial coordinates.
+
+        Returns:
+            None: No value is returned.
+        """
         if self.ylen >= 8.0:
             SB_0 = Box(0, 1.5, self.ylen / 2 + 0.5, 1.0, 1.0)
             SB_1 = Box(1, self.ylen - 1.5, self.ylen / 2 + 0.5, 1.0, 1.0)
@@ -129,9 +210,27 @@ class BoxPushing(gym.Env):
 
         self.boxes = [SB_0, SB_1, BB_2]
 
-    def reset(self, seed=None, options=None, debug=False):
+    def reset(
+        self,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+        debug: bool = False,
+    ) -> Tuple[ndarray, Dict[str, Any]]:
         """Reset counters, agents, and boxes and return initial local observations with an empty
         info dictionary.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Tuple[ndarray, Dict[str, Any]]: Tuple containing ``self._getobs()``, ``{}`` in that
+                order.
         """
 
         assert options is None
@@ -151,13 +250,27 @@ class BoxPushing(gym.Env):
         # Dictionary returned for compatibility with gymnasium
         return self._getobs(), {}
 
-    def step(self, actions, debug=False):
+    def step(
+        self, actions: Union[int, Sequence[int], ndarray], debug: bool = False
+    ) -> Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]:
         """Apply the joint action and return observations, repeated team rewards, completion,
         truncation placeholders, and info.
 
         The large box moves only when both agents push from its designated rear positions.
         Reaching the goal row awards the corresponding box reward and ends the episode; the
         configured step limit also ends it.
+
+        Args:
+            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
+                action ordering exposed by this environment.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]: Tuple containing
+                ``observations``, ``[rewards] * self.n_agent``, ``int(terminate or
+                self.count_step == self.terminate_step)``, ``[False] * self.n_agent``, ``{}`` in
+                that order.
         """
 
         rewards = -0.1
@@ -240,12 +353,20 @@ class BoxPushing(gym.Env):
             {},
         )
 
-    def _getobs(self, debug=False):
+    def _getobs(self, debug: bool = False) -> ndarray:
         """Encode the cell directly ahead of each agent as small box, large box, empty, wall, or
         teammate.
 
         The first observation after reset is the implementation's fixed empty-front indicator;
         later observations reflect the current positions and orientations.
+
+        Args:
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            ndarray: Encode the cell directly ahead of each agent as small box, large box,
+                empty, wall, or teammate.
         """
 
         if self.t == 0:
@@ -319,8 +440,17 @@ class BoxPushing(gym.Env):
 
         return observations
 
-    def render(self, mode="human"):
-        """Lazily create the viewer and render the current world, optionally returning RGB pixels."""
+    def render(self, mode: str = "human") -> Union[ndarray, bool]:
+        """Lazily create the viewer and render the current world, optionally returning RGB pixels.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``.
+
+        Returns:
+            Union[ndarray, bool]: RGB image array in rgb_array mode; otherwise the viewer
+                open-state flag after drawing the frame.
+        """
 
         screen_width = 8 * 100
         screen_height = 8 * 100

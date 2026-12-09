@@ -1,8 +1,7 @@
-"""COMA counterfactual critic predicting values for every action of each focal agent.
+from __future__ import annotations
 
-The focal agent's current action is masked from the input; other agents' actions remain
-available to condition the counterfactual estimates.
-"""
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -10,18 +9,40 @@ import torch.nn.functional as F
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+
 
 class comaCritic(nn.Module):
     """COMA counterfactual critic predicting values for every action of each focal agent.
 
     The focal agent's current action is masked from the input; other agents' actions remain
     available to condition the counterfactual estimates.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, scheme, args):
+    def __init__(self, scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         COMA counterfactual critic predicting values for every action of each focal agent.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(comaCritic, self).__init__()
 
@@ -50,11 +71,23 @@ class comaCritic(nn.Module):
         self.fc2 = nn.Linear(args.hidden_dim, args.hidden_dim)
         self.fc3 = nn.Linear(args.hidden_dim, self.n_actions)
 
-    def forward(self, batch, t=None):
+    def forward(self, batch: EpisodeBatch, t: Optional[int] = None) -> Tensor:
         """Return [batch, time, agents, actions] counterfactual action values.
 
         Each agent's output enumerates its possible actions while conditioning on the other
         agents' recorded actions.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
+                agent axes; the final axis is one for V or the action count for
+                action-conditioned heads.
         """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
 
@@ -102,11 +135,25 @@ class comaCritic(nn.Module):
         q = self.fc3(x)
         return q
 
-    def _build_inputs(self, batch, t=None):
+    def _build_inputs(
+        self, batch: EpisodeBatch, t: Optional[int] = None
+    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
         """Build centralized counterfactual inputs with each focal agent's own action removed.
 
         Optional observations, previous joint actions, and identity features follow the
         configured input scheme. Previous actions are zero at the episode start.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
+                number of selected time positions. Image inputs remain separate from appended
+                scalar features until encoding.
         """
         bs = batch.batch_size
         max_t = batch.max_seq_length if t is None else 1
@@ -178,8 +225,18 @@ class comaCritic(nn.Module):
 
         return inputs, bs, max_t
 
-    def _get_input_shape(self, scheme):
-        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
+    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+
+        Returns:
+            Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
+                auxiliary-feature widths for the image-capable path.
+        """
         # state
         input_shape = scheme["state"]["vshape"]
         if isinstance(input_shape, int):

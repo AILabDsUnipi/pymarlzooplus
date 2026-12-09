@@ -1,6 +1,17 @@
-"""Evaluate Overcooked agent pairs and validate, transform, and persist their trajectories."""
+from __future__ import annotations
 
 import copy
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 
@@ -12,7 +23,9 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import (
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.layout_generator import (
     LayoutGenerator,
 )
-from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import OvercookedEnv
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+    OvercookedEnv,
+)
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     Action,
     OvercookedGridworld,
@@ -36,31 +49,61 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
     take_indexes_from_dict,
 )
 
+if TYPE_CHECKING:
+    from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import Agent
+
 
 class AgentEvaluator(object):
-    """
-    Class used to get rollouts and evaluate performance of various types of agents.
+    """Class used to get rollouts and evaluate performance of various types of agents.
 
     TODO: This class currently only fully supports fixed mdps, or variable mdps that can be created with the LayoutGenerator class,
     but might break with other types of variable mdps. Some methods currently assume that the AgentEvaluator can be reconstructed
     from loaded params (which must be pickleable). However, some custom start_state_fns or mdp_generating_fns will not be easily
     pickleable. We should think about possible improvements/what makes most sense to do here.
+
+    Args:
+        env_params (Dict[str, Any]): Named configuration values passed to the selected
+            component; supported keys depend on that component.
+        mdp_fn (Callable[..., Any]): Callback implementing the named state-generation,
+            search, metadata, or feature operation.
+        force_compute (bool): Whether to enable the named diagnostic, rendering,
+            recomputation, or plotting behavior. Defaults to ``False``.
+        mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+            valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+        debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+            plotting behavior. Defaults to ``False``. Accepted for interface compatibility;
+            this implementation does not read it directly.
     """
 
     def __init__(
         self,
-        env_params,
-        mdp_fn,
-        force_compute=False,
-        mlam_params=NO_COUNTERS_PARAMS,
-        debug=False,
-    ):
-        """
-        env_params (dict): params for creation of an OvercookedEnv
+        env_params: Dict[str, Any],
+        mdp_fn: Callable[..., Any],
+        force_compute: bool = False,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        debug: bool = False,
+    ) -> None:
+        """env_params (dict): params for creation of an OvercookedEnv
         mdp_fn (callable function): a function that can be used to create mdp
         force_compute (bool): whether should re-compute MediumLevelActionManager although matching file is found
         mlam_params (dict): the parameters for mlam, the MediumLevelActionManager
         debug (bool): whether to display debugging information on init
+
+        Args:
+            env_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            mdp_fn (Callable[..., Any]): Callback implementing the named state-generation,
+                search, metadata, or feature operation.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``. Accepted for interface compatibility;
+                this implementation does not read it directly.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         assert callable(mdp_fn), "mdp generating function must be a callable function"
         env_params["mlam_params"] = mlam_params
@@ -70,21 +113,41 @@ class AgentEvaluator(object):
 
     @staticmethod
     def from_mdp_params_infinite(
-        mdp_params,
-        env_params,
-        outer_shape=None,
-        mdp_params_schedule_fn=None,
-        force_compute=False,
-        mlam_params=NO_COUNTERS_PARAMS,
-        debug=False,
-    ):
-        """
-        mdp_params (dict): params for creation of an OvercookedGridworld instance through the `from_layout_name` method
+        mdp_params: Dict[str, Any],
+        env_params: Dict[str, Any],
+        outer_shape: Optional[Tuple[int, int]] = None,
+        mdp_params_schedule_fn: Optional[Callable[..., Any]] = None,
+        force_compute: bool = False,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        debug: bool = False,
+    ) -> AgentEvaluator:
+        """mdp_params (dict): params for creation of an OvercookedGridworld instance through the `from_layout_name` method
         outer_shape: the outer shape of environment
         mdp_params_schedule_fn: the schedule for varying mdp params
         Information for the rest of params please refer to the __init__ method above
 
         Infinitely generate mdp using the naive mdp_fn
+
+        Args:
+            mdp_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            env_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            outer_shape (Optional[Tuple[int, int]]): Two-dimensional grid or image extent in the
+                coordinate ordering used by this operation. Defaults to ``None``.
+            mdp_params_schedule_fn (Optional[Callable[..., Any]]): Callback implementing the
+                named state-generation, search, metadata, or feature operation. Defaults to
+                ``None``.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            AgentEvaluator: Evaluator configured with the supplied gridworld generator and
+                rollout parameters.
         """
         assert outer_shape is not None, "outer_shape needs to be defined for variable mdp"
         assert "num_mdp" in env_params and np.isinf(env_params["num_mdp"]), (
@@ -97,22 +160,42 @@ class AgentEvaluator(object):
 
     @staticmethod
     def from_mdp_params_finite(
-        mdp_params,
-        env_params,
-        outer_shape=None,
-        mdp_params_schedule_fn=None,
-        force_compute=False,
-        mlam_params=NO_COUNTERS_PARAMS,
-        debug=False,
-    ):
-        """
-        mdp_params (dict): params for creation of an OvercookedGridworld instance through the `from_layout_name` method
+        mdp_params: Dict[str, Any],
+        env_params: Dict[str, Any],
+        outer_shape: Optional[Tuple[int, int]] = None,
+        mdp_params_schedule_fn: Optional[Callable[..., Any]] = None,
+        force_compute: bool = False,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        debug: bool = False,
+    ) -> AgentEvaluator:
+        """mdp_params (dict): params for creation of an OvercookedGridworld instance through the `from_layout_name` method
         outer_shape: the outer shape of environment
         mdp_params_schedule_fn: the schedule for varying mdp params
         Information for the rest of params please refer to the __init__ method above
 
         Generate a finite list of mdp (mdp_lst) using the naive mdp_fn, and then use the from_mdp_lst to generate
         the AgentEvaluator
+
+        Args:
+            mdp_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            env_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            outer_shape (Optional[Tuple[int, int]]): Two-dimensional grid or image extent in the
+                coordinate ordering used by this operation. Defaults to ``None``.
+            mdp_params_schedule_fn (Optional[Callable[..., Any]]): Callback implementing the
+                named state-generation, search, metadata, or feature operation. Defaults to
+                ``None``.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            AgentEvaluator: Evaluator configured with the supplied gridworld generator and
+                rollout parameters.
         """
         assert outer_shape is not None, "outer_shape needs to be defined for variable mdp"
         assert "num_mdp" in env_params and not np.isinf(env_params["num_mdp"]), (
@@ -135,15 +218,30 @@ class AgentEvaluator(object):
 
     @staticmethod
     def from_mdp(
-        mdp,
-        env_params,
-        force_compute=False,
-        mlam_params=NO_COUNTERS_PARAMS,
-        debug=False,
-    ):
-        """
-        mdp (OvercookedGridworld): the mdp that we want the AgentEvaluator to always generate
+        mdp: OvercookedGridworld,
+        env_params: Dict[str, Any],
+        force_compute: bool = False,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        debug: bool = False,
+    ) -> AgentEvaluator:
+        """mdp (OvercookedGridworld): the mdp that we want the AgentEvaluator to always generate
         Information for the rest of params please refer to the __init__ method above
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            env_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            AgentEvaluator: Evaluator configured with the supplied gridworld generator and
+                rollout parameters.
         """
         assert type(mdp) == OvercookedGridworld, "mdp must be a OvercookedGridworld object"
         mdp_fn = lambda _ignored: mdp
@@ -151,15 +249,30 @@ class AgentEvaluator(object):
 
     @staticmethod
     def from_layout_name(
-        mdp_params,
-        env_params,
-        force_compute=False,
-        mlam_params=NO_COUNTERS_PARAMS,
-        debug=False,
-    ):
-        """
-        mdp_params (dict): params for creation of an OvercookedGridworld instance through the `from_layout_name` method
+        mdp_params: Dict[str, Any],
+        env_params: Dict[str, Any],
+        force_compute: bool = False,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        debug: bool = False,
+    ) -> AgentEvaluator:
+        """mdp_params (dict): params for creation of an OvercookedGridworld instance through the `from_layout_name` method
         Information for the rest of params please refer to the __init__ method above
+
+        Args:
+            mdp_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            env_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            AgentEvaluator: Evaluator configured with the supplied gridworld generator and
+                rollout parameters.
         """
         assert type(mdp_params) is dict and "layout_name" in mdp_params
         mdp = OvercookedGridworld.from_layout_name(**mdp_params)
@@ -167,17 +280,34 @@ class AgentEvaluator(object):
 
     @staticmethod
     def from_mdp_lst(
-        mdp_lst,
-        env_params,
-        sampling_freq=None,
-        force_compute=False,
-        mlam_params=NO_COUNTERS_PARAMS,
-        debug=False,
-    ):
-        """
-        mdp_lst (list): a list of mdp (OvercookedGridworld) we would like to
+        mdp_lst: Sequence[OvercookedGridworld],
+        env_params: Dict[str, Any],
+        sampling_freq: Optional[Sequence[float]] = None,
+        force_compute: bool = False,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        debug: bool = False,
+    ) -> AgentEvaluator:
+        """mdp_lst (list): a list of mdp (OvercookedGridworld) we would like to
         sampling_freq (list): a list of number that signify the sampling frequency of each mdp in the mdp_lst
         Information for the rest of params please refer to the __init__ method above
+
+        Args:
+            mdp_lst (Sequence[OvercookedGridworld]): Gridworld instances from which the
+                evaluator selects episode layouts.
+            env_params (Dict[str, Any]): Named configuration values passed to the selected
+                component; supported keys depend on that component.
+            sampling_freq (Optional[Sequence[float]]): Nonnegative sampling weights for the
+                available gridworld instances. Defaults to ``None``.
+            force_compute (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            AgentEvaluator: Evaluator configured with the supplied gridworld generator and
+                rollout parameters.
         """
         assert is_iterable(mdp_lst), "mdp_lst must be a list"
         assert all([type(mdp) == OvercookedGridworld for mdp in mdp_lst]), (
@@ -190,8 +320,29 @@ class AgentEvaluator(object):
         mdp_fn = lambda _ignored: np.random.choice(mdp_lst, p=sampling_freq)
         return AgentEvaluator(env_params, mdp_fn, force_compute, mlam_params, debug)
 
-    def evaluate_random_pair(self, num_games=1, all_actions=True, display=False, native_eval=False):
-        """Create two random agents and evaluate them using the standard agent-pair rollout path."""
+    def evaluate_random_pair(
+        self,
+        num_games: int = 1,
+        all_actions: bool = True,
+        display: bool = False,
+        native_eval: bool = False,
+    ) -> Dict[str, Any]:
+        """Create two random agents and evaluate them using the standard agent-pair rollout path.
+
+        Args:
+            num_games (int): Number of complete episodes collected for the evaluation. Defaults
+                to ``1``.
+            all_actions (bool): Whether random policies sample the full action vocabulary,
+                including interaction. Defaults to ``True``.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            native_eval (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
+        """
         agent_pair = AgentPair(
             RandomAgent(all_actions=all_actions),
             RandomAgent(all_actions=all_actions),
@@ -203,9 +354,23 @@ class AgentEvaluator(object):
             native_eval=native_eval,
         )
 
-    def evaluate_human_model_pair(self, num_games=1, display=False, native_eval=False):
+    def evaluate_human_model_pair(
+        self, num_games: int = 1, display: bool = False, native_eval: bool = False
+    ) -> Dict[str, Any]:
         """Create two greedy human-model agents sharing the environment planner and evaluate their
         rollouts.
+
+        Args:
+            num_games (int): Number of complete episodes collected for the evaluation. Defaults
+                to ``1``.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            native_eval (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
         """
         a0 = GreedyHumanModel(self.env.mlam)
         a1 = GreedyHumanModel(self.env.mlam)
@@ -219,23 +384,50 @@ class AgentEvaluator(object):
 
     def evaluate_agent_pair(
         self,
-        agent_pair,
-        num_games,
-        game_length=None,
-        start_state_fn=None,
-        metadata_fn=None,
-        metadata_info_fn=None,
-        display=False,
-        dir=None,
-        display_phi=False,
-        info=True,
-        native_eval=False,
-    ):
+        agent_pair: AgentPair,
+        num_games: int,
+        game_length: Optional[int] = None,
+        start_state_fn: Optional[Callable[..., Any]] = None,
+        metadata_fn: Optional[Callable[..., Any]] = None,
+        metadata_info_fn: Optional[Callable[..., Any]] = None,
+        display: bool = False,
+        dir: Optional[str] = None,
+        display_phi: bool = False,
+        info: bool = True,
+        native_eval: bool = False,
+    ) -> Dict[str, Any]:
         """Collect trajectories for an agent pair with optional horizon, start-state, display, and
         metadata overrides.
 
         Native evaluation reuses the current environment; otherwise a horizon-configured
         environment is constructed for evaluation.
+
+        Args:
+            agent_pair (AgentPair): Two policies combined into a joint-action interface for the
+                rollout.
+            num_games (int): Number of complete episodes collected for the evaluation.
+            game_length (Optional[int]): Maximum number of environment transitions recorded for
+                one evaluated game. Defaults to ``None``.
+            start_state_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            metadata_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            metadata_info_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            dir (Optional[str]): Directory or file path used to load or save the requested data.
+                Defaults to ``None``.
+            display_phi (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``True``.
+            native_eval (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
         """
         # this index has to be 0 because the Agent_Evaluator only has 1 env initiated
         # if you would like to evaluate on a different env using rllib, please modifiy
@@ -275,15 +467,35 @@ class AgentEvaluator(object):
 
     def get_agent_pair_trajs(
         self,
-        a0,
-        a1=None,
-        num_games=100,
-        game_length=None,
-        start_state_fn=None,
-        display=False,
-        info=True,
-    ):
-        """Evaluate agent pair on both indices, and return trajectories by index"""
+        a0: Agent,
+        a1: Optional[Agent] = None,
+        num_games: int = 100,
+        game_length: Optional[int] = None,
+        start_state_fn: Optional[Callable[..., Any]] = None,
+        display: bool = False,
+        info: bool = True,
+    ) -> Dict[str, Any]:
+        """Evaluate agent pair on both indices, and return trajectories by index
+
+        Args:
+            a0 (Agent): Policy controlling player zero or player one in the evaluated pair.
+            a1 (Optional[Agent]): Policy controlling player zero or player one in the evaluated
+                pair. Defaults to ``None``.
+            num_games (int): Number of complete episodes collected for the evaluation. Defaults
+                to ``100``.
+            game_length (Optional[int]): Maximum number of environment transitions recorded for
+                one evaluated game. Defaults to ``None``.
+            start_state_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``True``.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
+        """
         if a1 is None:
             ap = AgentPair(a0, a0, allow_duplicate_agents=True)
             trajs_0 = trajs_1 = self.evaluate_agent_pair(
@@ -314,10 +526,23 @@ class AgentEvaluator(object):
         return trajs_0, trajs_1
 
     @staticmethod
-    def check_trajectories(trajectories, from_json=False, **kwargs):
-        """
-        Checks that of trajectories are in standard format and are consistent with the dynamics of mdp.
+    def check_trajectories(
+        trajectories: Dict[str, Any], from_json: bool = False, **kwargs: Any
+    ) -> None:
+        """Checks that of trajectories are in standard format and are consistent with the dynamics of mdp.
         If the trajectories were saved as JSON, do not check that they have standard traj keys.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+            from_json (bool): Whether trajectory objects must be reconstructed from their JSON
+                representation. Defaults to ``False``.
+            kwargs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder. Accepted for interface compatibility; this implementation
+                does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
         if not from_json:
             AgentEvaluator._check_standard_traj_keys(set(trajectories.keys()))
@@ -327,8 +552,16 @@ class AgentEvaluator(object):
         # TODO: Check shapes?
 
     @staticmethod
-    def _check_standard_traj_keys(traj_keys_set):
-        """Assert that a trajectory dictionary has exactly the canonical field names."""
+    def _check_standard_traj_keys(traj_keys_set: Set[str]) -> None:
+        """Assert that a trajectory dictionary has exactly the canonical field names.
+
+        Args:
+            traj_keys_set (Set[str]): Required trajectory dictionary keys checked before replay
+                or aggregation.
+
+        Returns:
+            None: No value is returned.
+        """
         default_traj_keys = DEFAULT_TRAJ_KEYS
         assert traj_keys_set == set(default_traj_keys), (
             "Keys of traj dict did not match standard form.\nMissing keys: {}\nAdditional keys: {}".format(
@@ -338,8 +571,16 @@ class AgentEvaluator(object):
         )
 
     @staticmethod
-    def _check_right_types(trajectories):
-        """Validate stored state, joint-action, MDP-parameter, and environment-parameter types."""
+    def _check_right_types(trajectories: Dict[str, Any]) -> None:
+        """Validate stored state, joint-action, MDP-parameter, and environment-parameter types.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+
+        Returns:
+            None: No value is returned.
+        """
         for idx in range(len(trajectories["ep_states"])):
             states, actions, rewards = (
                 trajectories["ep_states"][idx],
@@ -357,11 +598,20 @@ class AgentEvaluator(object):
             # TODO: check that are all lists
 
     @staticmethod
-    def _check_trajectories_dynamics(trajectories, verbose=True):
+    def _check_trajectories_dynamics(trajectories: Dict[str, Any], verbose: bool = True) -> None:
         """Replay fixed-MDP trajectories and verify their transitions and rewards.
 
         Variable-MDP trajectories are skipped because this consistency check does not support
         them.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+            verbose (bool): Whether to print progress and detailed validation diagnostics.
+                Defaults to ``True``.
+
+        Returns:
+            None: No value is returned.
         """
         if any(env_params["num_mdp"] > 1 for env_params in trajectories["env_params"]):
             if verbose:
@@ -404,8 +654,18 @@ class AgentEvaluator(object):
                 assert rewards[i] == reward, "{} \t {}".format(rewards[i], reward)
 
     @staticmethod
-    def get_mdps_and_envs_from_trajectories(trajectories):
-        """Reconstruct an MDP and environment from the saved parameters for each episode."""
+    def get_mdps_and_envs_from_trajectories(
+        trajectories: Dict[str, Any],
+    ) -> Tuple[List[Any], List[Any]]:
+        """Reconstruct an MDP and environment from the saved parameters for each episode.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+
+        Returns:
+            Tuple[List[Any], List[Any]]: Tuple containing ``mdps``, ``envs`` in that order.
+        """
         mdps, envs = [], []
         for idx in range(len(trajectories["ep_lengths"])):
             mdp_params = copy.deepcopy(trajectories["mdp_params"][idx])
@@ -419,8 +679,18 @@ class AgentEvaluator(object):
     ### I/O METHODS ###
 
     @staticmethod
-    def save_trajectories(trajectories, filename):
-        """Validate trajectories and serialize them to a pickle file."""
+    def save_trajectories(trajectories: Dict[str, Any], filename: str) -> None:
+        """Validate trajectories and serialize them to a pickle file.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         AgentEvaluator.check_trajectories(trajectories)
         if any(t["env_params"]["start_state_fn"] is not None for t in trajectories):
             print(
@@ -430,15 +700,34 @@ class AgentEvaluator(object):
         save_pickle(trajectories, filename)
 
     @staticmethod
-    def load_trajectories(filename):
-        """Load pickled trajectories and validate their format and dynamics."""
+    def load_trajectories(filename: str) -> Dict[str, Any]:
+        """Load pickled trajectories and validate their format and dynamics.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
+        """
         trajs = load_pickle(filename)
         AgentEvaluator.check_trajectories(trajs)
         return trajs
 
     @staticmethod
-    def save_traj_as_json(trajectory, filename):
-        """Saves the `idx`th trajectory as a list of state action pairs"""
+    def save_traj_as_json(trajectory: Dict[str, Any], filename: str) -> None:
+        """Saves the `idx`th trajectory as a list of state action pairs
+
+        Args:
+            trajectory (Dict[str, Any]): Aligned trajectory fields containing recorded states,
+                actions, rewards, and metadata.
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         assert set(DEFAULT_TRAJ_KEYS) == set(trajectory.keys()), "{} vs\n{}".format(
             DEFAULT_TRAJ_KEYS, trajectory.keys()
         )
@@ -447,10 +736,17 @@ class AgentEvaluator(object):
         save_as_json(trajectory, filename)
 
     @staticmethod
-    def make_trajectories_json_serializable(trajectories):
-        """
-        Cannot convert np.Arrays or special types of ints to JSON.
+    def make_trajectories_json_serializable(trajectories: Dict[str, Any]) -> Dict[str, Any]:
+        """Cannot convert np.Arrays or special types of ints to JSON.
         This method converts all components of a trajectory to standard types.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+
+        Returns:
+            Dict[str, Any]: Cannot convert np.Arrays or special types of ints to JSON. This
+                method converts all components of a trajectory to standard types.
         """
         dict_traj = copy.deepcopy(trajectories)
         dict_traj["ep_states"] = [
@@ -470,8 +766,17 @@ class AgentEvaluator(object):
         return dict_traj
 
     @staticmethod
-    def load_traj_from_json(filename):
-        """Load JSON trajectories and reconstruct Overcooked states and tuple-valued joint actions."""
+    def load_traj_from_json(filename: str) -> Dict[str, Any]:
+        """Load JSON trajectories and reconstruct Overcooked states and tuple-valued joint actions.
+
+        Args:
+            filename (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
+        """
         traj_dict = load_from_json(filename)
         traj_dict["ep_states"] = [
             [OvercookedState.from_dict(ob) for ob in curr_ep_obs]
@@ -489,11 +794,18 @@ class AgentEvaluator(object):
     # TODO: add more documentation!
 
     @staticmethod
-    def merge_trajs(trajs_n):
-        """
-        Takes in multiple trajectory objects and appends all the information into one trajectory object
+    def merge_trajs(trajs_n: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Takes in multiple trajectory objects and appends all the information into one trajectory object
 
         [trajs0, trajs1] -> trajs
+
+        Args:
+            trajs_n (Sequence[Dict[str, Any]]): Trajectory dictionaries to concatenate along
+                their episode axis.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
         """
         metadatas_merged = merge_dictionaries([trajs["metadatas"] for trajs in trajs_n])
         merged_trajs = merge_dictionaries(trajs_n)
@@ -501,9 +813,18 @@ class AgentEvaluator(object):
         return merged_trajs
 
     @staticmethod
-    def remove_traj_idx(trajs, idx):
+    def remove_traj_idx(trajs: Dict[str, Any], idx: int) -> Dict[str, Any]:
         """Remove an episode from trajectory fields and metadata in place, returning the removed
         records.
+
+        Args:
+            trajs (Dict[str, Any]): Trajectory dictionary containing aligned state, action,
+                reward, length, and metadata collections.
+            idx (int): Zero-based entry or graph-node index in the corresponding collection.
+
+        Returns:
+            Dict[str, Any]: Removed episode fields; the supplied trajectory dictionary is also
+                updated in place.
         """
         # NOTE: MUTATING METHOD for trajs, returns the POPPED IDX
         metadatas = trajs["metadatas"]
@@ -515,8 +836,19 @@ class AgentEvaluator(object):
         return removed_idx_d
 
     @staticmethod
-    def take_traj_indices(trajs, indices):
-        """Return an episode subset with aligned metadata without removing records from the input."""
+    def take_traj_indices(trajs: Dict[str, Any], indices: Sequence[int]) -> Dict[str, Any]:
+        """Return an episode subset with aligned metadata without removing records from the input.
+
+        Args:
+            trajs (Dict[str, Any]): Trajectory dictionary containing aligned state, action,
+                reward, length, and metadata collections.
+            indices (Sequence[int]): Indices selecting entries in the corresponding trajectory,
+                action, or value collection.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
+        """
         # NOTE: non mutating method
         subset_trajs = take_indexes_from_dict(trajs, indices, keys_to_ignore=["metadatas"])
         # TODO: Make metadatas field into additional keys for trajs, rather than having a metadatas field?
@@ -524,10 +856,23 @@ class AgentEvaluator(object):
         return subset_trajs
 
     @staticmethod
-    def add_metadata_to_traj(trajs, metadata_fn, input_keys):
-        """
-        Add an additional metadata entry to the trajectory, based on manipulating
+    def add_metadata_to_traj(
+        trajs: Dict[str, Any], metadata_fn: Callable[..., Any], input_keys: Sequence[str]
+    ) -> Dict[str, Any]:
+        """Add an additional metadata entry to the trajectory, based on manipulating
         the trajectory `input_keys` values
+
+        Args:
+            trajs (Dict[str, Any]): Trajectory dictionary containing aligned state, action,
+                reward, length, and metadata collections.
+            metadata_fn (Callable[..., Any]): Callback implementing the named state-generation,
+                search, metadata, or feature operation.
+            input_keys (Sequence[str]): Dictionary field names to select, validate, or exclude
+                from the operation.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary containing aligned state, action, reward,
+                length, and metadata collections.
         """
         metadata_fn_input = [trajs[k] for k in input_keys]
         metadata_key, metadata_data = metadata_fn(metadata_fn_input)
@@ -536,12 +881,34 @@ class AgentEvaluator(object):
         return trajs
 
     @staticmethod
-    def add_observations_to_trajs_in_metadata(trajs, encoding_fn):
-        """Adds processed observations (for both agent indices) in the metadatas"""
+    def add_observations_to_trajs_in_metadata(
+        trajs: Dict[str, Any], encoding_fn: Callable[..., Any]
+    ) -> Dict[str, Any]:
+        """Adds processed observations (for both agent indices) in the metadatas
 
-        def metadata_fn(data):
+        Args:
+            trajs (Dict[str, Any]): Trajectory dictionary containing aligned state, action,
+                reward, length, and metadata collections.
+            encoding_fn (Callable[..., Any]): Callback implementing the named state-generation,
+                search, metadata, or feature operation. Accepted for interface compatibility;
+                this implementation does not read it directly.
+
+        Returns:
+            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
+                rewards, lengths, and metadata.
+        """
+
+        def metadata_fn(data: Any) -> Tuple[str, List[Any]]:
             """Encode every recorded state and return the metadata key and per-episode observation
             sequences.
+
+            Args:
+                data (Any): Serialized payload, image data, or trajectory mapping accepted by this
+                    utility; the caller determines its concrete schema.
+
+            Returns:
+                Tuple[str, List[Any]]: Tuple containing ``'ep_obs_for_both_agents'``,
+                    ``obs_metadata`` in that order.
             """
             traj_ep_states = data[0]
             obs_metadata = []
@@ -554,7 +921,18 @@ class AgentEvaluator(object):
     # EVENTS VISUALIZATION METHODS #
 
     @staticmethod
-    def events_visualization(trajs, traj_index):
-        """Reserve the event-visualization extension hook; it currently performs no work."""
+    def events_visualization(trajs: Dict[str, Any], traj_index: int) -> None:
+        """Reserve the event-visualization extension hook; it currently performs no work.
+
+        Args:
+            trajs (Dict[str, Any]): Trajectory dictionary containing aligned state, action,
+                reward, length, and metadata collections. Accepted for interface compatibility;
+                this implementation does not read it directly.
+            traj_index (int): Index of the recorded episode to inspect or render. Accepted for
+                interface compatibility; this implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
+        """
         # TODO
         pass

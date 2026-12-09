@@ -1,33 +1,68 @@
-"""Image preprocessing, frozen feature extraction, and trainable CNN encoders."""
+from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Sequence, Tuple, Union
 
 import numpy as np
 import torch
 from torch import nn
 
+if TYPE_CHECKING:
+    from albumentations import PadIfNeeded
+    from numpy import ndarray
+    from torch import Tensor
+
 
 class ImageEncoder(nn.Module):
-    """
-    Observation wrapper for converting images to vectors (using a pretrained image encoder) or
+    """Observation wrapper for converting images to vectors (using a pretrained image encoder) or
     for preparing images to be fed to a CNN.
+
+    Args:
+        called_from (str): Identifier selecting the environment, algorithm, component, or
+            named resource used by this operation.
+        centralized_image_encoding (bool): Whether to use the configured trainable,
+            centralized, or CUDA image-encoding path.
+        trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+            image-encoding path.
+        image_encoder (str): Image-encoder backend selected by the environment wrapper.
+        image_encoder_batch_size (int): Maximum number of images processed in one encoder
+            minibatch.
+        image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+            or CUDA image-encoding path.
     """
 
     def __init__(
         self,
-        called_from,  # Valid options: "env", "parallel_runner"
-        centralized_image_encoding,
-        trainable_cnn,
-        image_encoder,
-        image_encoder_batch_size,
-        image_encoder_use_cuda,
-    ):
+        called_from: str,  # Valid options: "env", "parallel_runner"
+        centralized_image_encoding: bool,
+        trainable_cnn: bool,
+        image_encoder: str,
+        image_encoder_batch_size: int,
+        image_encoder_use_cuda: bool,
+    ) -> None:
         """Configure frozen image representations or preprocessing for a trainable CNN.
 
         called_from distinguishes environment workers from the parent parallel runner. With
         centralized encoding, workers pass raw observations and the parent owns the frozen
         encoder. The selected encoder determines preprocessing, batching, device, and
         feature-space metadata.
+
+        Args:
+            called_from (str): Identifier selecting the environment, algorithm, component, or
+                named resource used by this operation.
+            centralized_image_encoding (bool): Whether to use the configured trainable,
+                centralized, or CUDA image-encoding path.
+            trainable_cnn (bool): Whether to use the configured trainable, centralized, or CUDA
+                image-encoding path.
+            image_encoder (str): Image-encoder backend selected by the environment wrapper.
+            image_encoder_batch_size (int): Maximum number of images processed in one encoder
+                minibatch.
+            image_encoder_use_cuda (bool): Whether to use the configured trainable, centralized,
+                or CUDA image-encoding path.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         super(ImageEncoder, self).__init__()
@@ -178,9 +213,22 @@ class ImageEncoder(nn.Module):
                 raise NotImplementedError()
 
     @staticmethod
-    def make_pad_if_needed(img_size, border_mode, value):
+    def make_pad_if_needed(
+        img_size: Tuple[int, int], border_mode: int, value: Tensor
+    ) -> PadIfNeeded:
         """Build square-image padding using the installed Albumentations parameter name for the
         fill color.
+
+        Args:
+            img_size (Tuple[int, int]): Target spatial image dimensions after padding.
+            border_mode (int): OpenCV border mode controlling how image padding pixels are
+                generated.
+            value (Tensor): Query, key, value, or combined features projected along the final
+                embedding dimension.
+
+        Returns:
+            PadIfNeeded: Configured Albumentations padding transform using the installed
+                constructor parameter names.
         """
 
         import albumentations as A
@@ -198,9 +246,16 @@ class ImageEncoder(nn.Module):
 
         return A.PadIfNeeded(**kwargs)
 
-    def resnet18_predict(self, observation):
-        """
-        observation: np.array of shape [batch_size, height, width, 3]
+    def resnet18_predict(self, observation: Union[ndarray, Sequence[ndarray]]) -> ndarray:
+        """observation: np.array of shape [batch_size, height, width, 3]
+
+        Args:
+            observation (Union[ndarray, Sequence[ndarray]]): Input image or image batch;
+                preprocessing converts the environment channel ordering into the encoder input
+                ordering.
+
+        Returns:
+            ndarray: observation: np.array of shape [batch_size, height, width, 3]
         """
 
         assert isinstance(observation, np.ndarray), (
@@ -219,9 +274,19 @@ class ImageEncoder(nn.Module):
 
         return observation
 
-    def sam_predict(self, observation):
-        """
-        observation: np.array of shape [batch_size, height, width, 3]
+    def sam_predict(
+        self, observation: Union[ndarray, Sequence[ndarray]]
+    ) -> Union[ndarray, Sequence[ndarray]]:
+        """observation: np.array of shape [batch_size, height, width, 3]
+
+        Args:
+            observation (Union[ndarray, Sequence[ndarray]]): Input image or image batch;
+                preprocessing converts the environment channel ordering into the encoder input
+                ordering.
+
+        Returns:
+            Union[ndarray, Sequence[ndarray]]: observation: np.array of shape [batch_size,
+                height, width, 3]
         """
 
         assert isinstance(observation, np.ndarray), (
@@ -241,9 +306,19 @@ class ImageEncoder(nn.Module):
 
         return observation
 
-    def clip_predict(self, observation):
-        """
-        observation: np.array of shape [batch_size, height, width, 3]
+    def clip_predict(
+        self, observation: Union[ndarray, Sequence[ndarray]]
+    ) -> Union[ndarray, Sequence[ndarray]]:
+        """observation: np.array of shape [batch_size, height, width, 3]
+
+        Args:
+            observation (Union[ndarray, Sequence[ndarray]]): Input image or image batch;
+                preprocessing converts the environment channel ordering into the encoder input
+                ordering.
+
+        Returns:
+            Union[ndarray, Sequence[ndarray]]: observation: np.array of shape [batch_size,
+                height, width, 3]
         """
 
         assert isinstance(observation, np.ndarray), (
@@ -260,12 +335,23 @@ class ImageEncoder(nn.Module):
 
         return observation
 
-    def observation(self, observations):
+    def observation(
+        self, observations: Union[ndarray, Sequence[ndarray]]
+    ) -> Tuple[Union[ndarray, Sequence[ndarray]], ...]:
         """Convert agent-keyed image observations to the configured representation.
 
         Frozen encoders process images in batches; trainable CNN mode returns preprocessed
         images. With centralized encoding in a worker, return raw observations for the parent
         runner. Output uses tuple ordering matching the input agent dictionary.
+
+        Args:
+            observations (Union[ndarray, Sequence[ndarray]]): Input image or image batch;
+                preprocessing converts the environment channel ordering into the encoder input
+                ordering.
+
+        Returns:
+            Tuple[Union[ndarray, Sequence[ndarray]], ...]: Convert agent-keyed image
+                observations to the configured representation.
         """
 
         if isinstance(observations, tuple):
@@ -321,21 +407,41 @@ class ImageEncoder(nn.Module):
 
 
 class TrainableImageEncoder(nn.Module):
-    """
-    NatureCNN network, or in other words,
+    """NatureCNN network, or in other words,
     CNN from DQN Nature paper:
         Mnih, Volodymyr, et al.
         "Human-level control through deep reinforcement learning."
         Nature 518.7540 (2015): 529-533.
     Code adopted from:
     https://github.com/DLR-RM/stable-baselines3/blob/master/stable_baselines3/common/torch_layers.py
+
+    Args:
+        input_shape (Union[int, Tuple[int, ...], Tuple[Tuple[int, ...], int]]): Input
+            feature width, or image dimensions together with the width of appended non-image
+            features.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, input_shape, args):
+    def __init__(
+        self,
+        input_shape: Union[int, Tuple[int, ...], Tuple[Tuple[int, ...], int]],
+        args: SimpleNamespace,
+    ) -> None:
         """Construct a Nature-style CNN and projection to cnn_features_dim.
 
         A dummy forward pass determines the flattened width. CNN parameters may reside on a
         separate configured device from the rest of the learner.
+
+        Args:
+            input_shape (Union[int, Tuple[int, ...], Tuple[Tuple[int, ...], int]]): Input
+                feature width, or image dimensions together with the width of appended non-image
+                features.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(TrainableImageEncoder, self).__init__()
         self.args = args
@@ -373,6 +479,14 @@ class TrainableImageEncoder(nn.Module):
         device.
 
         Device transfers remain differentiable so the learner can optimize the CNN end to end.
+
+        Args:
+            observations (torch.Tensor): Input image or image batch; preprocessing converts the
+                environment channel ordering into the encoder input ordering.
+
+        Returns:
+            torch.Tensor: Encode [batch, channels, height, width] images and return features on
+                the learner device.
         """
         # Switch from CPU to GPU, if specified, according to 'self.device' and 'self.device_cnn_modules'
         return self.linear(self.cnn(observations.to(self.device_cnn_modules))).to(self.device)

@@ -1,19 +1,13 @@
-"""2D rendering framework
+# Code adapted dy:
+# https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/rendering.py
 
-Code adapted dy:
-https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/rendering.py
+from __future__ import annotations, division
 
-Rendering primitives for the bundled Capture Target environment.
-
-Simulation code owns world state; the viewer only converts that state to display geometry and
-optional RGB frames.
-"""
-
-from __future__ import division
 import os
-import six
 import sys
+from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
+import six
 from gymnasium import error
 
 if "Apple" in sys.version:
@@ -41,16 +35,29 @@ except ImportError as e:
     )
 
 import math
+
 import numpy as np
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from pyglet.canvas import Display
+
 
 RAD2DEG = 57.29577951308232
 
 
-def get_display(spec):
+def get_display(spec: Union[str, Display]) -> Optional[Display]:
     """Convert a display specification (such as, 0) into an actual Display
     object.
 
     Pyglet only supports multiple Displays on Linux.
+
+    Args:
+        spec (Union[str, Display]): X11 display address or existing Pyglet display; None
+            uses the platform default display.
+
+    Returns:
+        Optional[Display]: Resolved Pyglet display, or None to request the default display.
     """
     if spec is None:
         return None
@@ -63,10 +70,31 @@ def get_display(spec):
 
 
 class Viewer(object):
-    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames.
 
-    def __init__(self, width, height, display=None):
-        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
+    Args:
+        width (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+        height (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+        display (Optional[bool]): Whether to enable the named diagnostic, rendering,
+            recomputation, or plotting behavior. Defaults to ``None``.
+    """
+
+    def __init__(self, width: float, height: float, display: Optional[bool] = None) -> None:
+        """Create the rendering window, pixel/world dimensions, and persistent draw state.
+
+        Args:
+            width (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            height (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            display (Optional[bool]): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``None``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         display = get_display(display)
 
         self.width = width
@@ -81,16 +109,38 @@ class Viewer(object):
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
 
-    def close(self):
-        """Close the viewer window and release its rendering resources."""
+    def close(self) -> None:
+        """Close the viewer window and release its rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         self.window.close()
 
-    def window_closed_by_user(self):
-        """Handle the window-close event and update the viewer's open state."""
+    def window_closed_by_user(self) -> None:
+        """Handle the window-close event and update the viewer's open state.
+
+        Returns:
+            None: No value is returned.
+        """
         self.isopen = False
 
-    def set_bounds(self, left, right, bottom, top):
-        """Map the supplied world-coordinate rectangle onto the viewer's pixel dimensions."""
+    def set_bounds(self, left: float, right: float, bottom: float, top: float) -> None:
+        """Map the supplied world-coordinate rectangle onto the viewer's pixel dimensions.
+
+        Args:
+            left (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            right (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            bottom (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            top (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+
+        Returns:
+            None: No value is returned.
+        """
         assert right > left and top > bottom
         scalex = self.width / (right - left)
         scaley = self.height / (top - bottom)
@@ -98,24 +148,55 @@ class Viewer(object):
             translation=(-left * scalex, -bottom * scaley), scale=(scalex, scaley)
         )
 
-    def add_geom(self, geom):
-        """Append geometry that persists across rendered frames."""
+    def add_geom(self, geom: Geom) -> None:
+        """Append geometry that persists across rendered frames.
+
+        Args:
+            geom (Geom): Geometry object to add to the scene or render with the supplied
+                attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         self.geoms.append(geom)
 
-    def pop_geom(self, idx):
-        """Remove the persistent geometry at the requested index."""
+    def pop_geom(self, idx: int) -> None:
+        """Remove the persistent geometry at the requested index.
+
+        Args:
+            idx (int): Zero-based entry or graph-node index in the corresponding collection.
+
+        Returns:
+            None: No value is returned.
+        """
         self.geoms.pop(idx)
 
-    def add_onetime(self, geom):
-        """Append geometry drawn for the next frame only."""
+    def add_onetime(self, geom: Geom) -> None:
+        """Append geometry drawn for the next frame only.
+
+        Args:
+            geom (Geom): Geometry object to add to the scene or render with the supplied
+                attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         self.onetime_geoms.append(geom)
 
-    def render(self, return_rgb_array=False):
+    def render(self, return_rgb_array: bool = False) -> Union[ndarray, bool]:
         """Draw the current frame and process window events.
 
         When return_rgb_array is true, read RGB pixels before swapping buffers. One-frame
         geometry is cleared after display; persistent geometry remains available for the next
         frame.
+
+        Args:
+            return_rgb_array (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Union[ndarray, bool]: RGB pixels when requested; otherwise None for the particle
+                renderer or the viewer open-state flag for the grid renderers.
         """
         glClearColor(1, 1, 1, 1)
         self.window.clear()
@@ -147,36 +228,93 @@ class Viewer(object):
         return arr if return_rgb_array else self.isopen
 
     # Convenience
-    def draw_circle(self, radius=10, res=30, filled=True, **attrs):
-        """Create a circle, apply its attributes, and queue it for one frame."""
+    def draw_circle(
+        self, radius: float = 10, res: int = 30, filled: bool = True, **attrs: Any
+    ) -> Union[FilledPolygon, PolyLine]:
+        """Create a circle, apply its attributes, and queue it for one frame.
+
+        Args:
+            radius (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer. Defaults to ``10``.
+            res (int): Number of polygon vertices used to approximate the circle. Defaults to
+                ``30``.
+            filled (bool): Whether geometry is filled or its final vertex connects back to the
+                first vertex. Defaults to ``True``.
+            attrs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder.
+
+        Returns:
+            Union[FilledPolygon, PolyLine]: Create a circle, apply its attributes, and queue it
+                for one frame.
+        """
         geom = make_circle(radius=radius, res=res, filled=filled)
         _add_attrs(geom, attrs)
         self.add_onetime(geom)
         return geom
 
-    def draw_polygon(self, v, filled=True, **attrs):
-        """Create a polygon, apply its attributes, and queue it for one frame."""
+    def draw_polygon(
+        self, v: Sequence[Tuple[float, float]], filled: bool = True, **attrs: Any
+    ) -> Union[FilledPolygon, PolyLine]:
+        """Create a polygon, apply its attributes, and queue it for one frame.
+
+        Args:
+            v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+                defining the polygon or polyline.
+            filled (bool): Whether geometry is filled or its final vertex connects back to the
+                first vertex. Defaults to ``True``.
+            attrs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder.
+
+        Returns:
+            Union[FilledPolygon, PolyLine]: Create a polygon, apply its attributes, and queue it
+                for one frame.
+        """
         geom = make_polygon(v=v, filled=filled)
         _add_attrs(geom, attrs)
         self.add_onetime(geom)
         return geom
 
-    def draw_polyline(self, v, **attrs):
-        """Create a polyline, apply its attributes, and queue it for one frame."""
+    def draw_polyline(self, v: Sequence[Tuple[float, float]], **attrs: Any) -> PolyLine:
+        """Create a polyline, apply its attributes, and queue it for one frame.
+
+        Args:
+            v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+                defining the polygon or polyline.
+            attrs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder.
+
+        Returns:
+            PolyLine: Create a polyline, apply its attributes, and queue it for one frame.
+        """
         geom = make_polyline(v=v)
         _add_attrs(geom, attrs)
         self.add_onetime(geom)
         return geom
 
-    def draw_line(self, start, end, **attrs):
-        """Create a line, apply its attributes, and queue it for one frame."""
+    def draw_line(self, start: Tuple[float, float], end: Tuple[float, float], **attrs: Any) -> Line:
+        """Create a line, apply its attributes, and queue it for one frame.
+
+        Args:
+            start (Tuple[float, float]): Line endpoint in the viewer coordinate system.
+            end (Tuple[float, float]): Line endpoint in the viewer coordinate system.
+            attrs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder.
+
+        Returns:
+            Line: Create a line, apply its attributes, and queue it for one frame.
+        """
         geom = Line(start, end)
         _add_attrs(geom, attrs)
         self.add_onetime(geom)
         return geom
 
-    def get_array(self):
-        """Read the color buffer as an RGB array, flipping OpenGL's vertical pixel order."""
+    def get_array(self) -> ndarray:
+        """Read the color buffer as an RGB array, flipping OpenGL's vertical pixel order.
+
+        Returns:
+            ndarray: Read the color buffer as an RGB array, flipping OpenGL's vertical pixel
+                order.
+        """
         self.window.flip()
         image_data = pyglet.image.get_buffer_manager().get_color_buffer().get_image_data()
         self.window.flip()
@@ -184,13 +322,27 @@ class Viewer(object):
         arr = arr.reshape(self.height, self.width, 4)
         return arr[::-1, :, 0:3]
 
-    def __del__(self):
-        """Close any remaining viewer window when the object is finalized."""
+    def __del__(self) -> None:
+        """Close any remaining viewer window when the object is finalized.
+
+        Returns:
+            None: No value is returned.
+        """
         self.close()
 
 
-def _add_attrs(geom, attrs):
-    """Apply supported color and line-width keyword attributes to a geometry."""
+def _add_attrs(geom: Geom, attrs: Sequence[Attr]) -> None:
+    """Apply supported color and line-width keyword attributes to a geometry.
+
+    Args:
+        geom (Geom): Geometry object to add to the scene or render with the supplied
+            attributes.
+        attrs (Sequence[Attr]): Rendering attributes or child geometries applied in their
+            supplied order.
+
+    Returns:
+        None: No value is returned.
+    """
     if "color" in attrs:
         geom.set_color(*attrs["color"])
     if "linewidth" in attrs:
@@ -200,142 +352,319 @@ def _add_attrs(geom, attrs):
 class Geom(object):
     """Drawable geometry with a stack of rendering attributes."""
 
-    def __init__(self):
-        """Initialize the default color and rendering-attribute list."""
+    def __init__(self) -> None:
+        """Initialize the default color and rendering-attribute list.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self._color = Color((0, 0, 0, 1.0))
         self.attrs = [self._color]
 
-    def render(self):
-        """Enable attributes, draw the geometry, and unwind the rendering state afterward."""
+    def render(self) -> None:
+        """Enable attributes, draw the geometry, and unwind the rendering state afterward.
+
+        Returns:
+            None: No value is returned.
+        """
         for attr in reversed(self.attrs):
             attr.enable()
         self.render1()
         for attr in self.attrs:
             attr.disable()
 
-    def render1(self):
-        """Define the primitive draw operation in a concrete geometry subclass."""
+    def render1(self) -> None:
+        """Define the primitive draw operation in a concrete geometry subclass.
+
+        Returns:
+            None: Concrete subclasses perform the OpenGL operation; the abstract base raises
+                NotImplementedError.
+        """
         raise NotImplementedError
 
-    def add_attr(self, attr):
-        """Append a rendering-state attribute to this geometry."""
+    def add_attr(self, attr: Attr) -> None:
+        """Append a rendering-state attribute to this geometry.
+
+        Args:
+            attr (Attr): Rendering-state attribute to bind before drawing this geometry.
+
+        Returns:
+            None: No value is returned.
+        """
         self.attrs.append(attr)
 
-    def set_color(self, r, g, b):
-        """Update the geometry's color attribute."""
+    def set_color(self, r: float, g: float, b: float) -> None:
+        """Update the geometry's color attribute.
+
+        Args:
+            r (float): Color-channel intensity in the OpenGL range from zero to one.
+            g (float): Color-channel intensity in the OpenGL range from zero to one.
+            b (float): Color-channel intensity in the OpenGL range from zero to one.
+
+        Returns:
+            None: No value is returned.
+        """
         self._color.vec4 = (r, g, b, 1)
 
 
 class Attr(object):
     """Rendering-state attribute applied around a geometry draw call."""
 
-    def enable(self):
-        """Define how a concrete attribute enters its rendering state."""
+    def enable(self) -> None:
+        """Define how a concrete attribute enters its rendering state.
+
+        Returns:
+            None: Concrete subclasses perform the OpenGL operation; the abstract base raises
+                NotImplementedError.
+        """
         raise NotImplementedError
 
-    def disable(self):
-        """Leave rendering state unchanged unless a concrete attribute overrides this hook."""
+    def disable(self) -> None:
+        """Leave rendering state unchanged unless a concrete attribute overrides this hook.
+
+        Returns:
+            None: No value is returned.
+        """
         pass
 
 
 class Transform(Attr):
-    """Translation, rotation, and scale applied through the OpenGL matrix stack."""
+    """Translation, rotation, and scale applied through the OpenGL matrix stack.
 
-    def __init__(self, translation=(0.0, 0.0), rotation=0.0, scale=(1, 1)):
-        """Initialize translation, rotation in radians, and axis scale factors."""
+    Args:
+        translation (Tuple[float, float]): Horizontal and vertical translation or scale
+            factors. Defaults to ``(0.0, 0.0)``.
+        rotation (float): Geometric size, coordinate, or scale in the coordinate system of
+            the current renderer. Defaults to ``0.0``.
+        scale (Tuple[float, float]): Horizontal and vertical translation or scale factors.
+            Defaults to ``(1, 1)``.
+    """
+
+    def __init__(
+        self,
+        translation: Tuple[float, float] = (0.0, 0.0),
+        rotation: float = 0.0,
+        scale: Tuple[float, float] = (1, 1),
+    ) -> None:
+        """Initialize translation, rotation in radians, and axis scale factors.
+
+        Args:
+            translation (Tuple[float, float]): Horizontal and vertical translation or scale
+                factors. Defaults to ``(0.0, 0.0)``.
+            rotation (float): Geometric size, coordinate, or scale in the coordinate system of
+                the current renderer. Defaults to ``0.0``.
+            scale (Tuple[float, float]): Horizontal and vertical translation or scale factors.
+                Defaults to ``(1, 1)``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.set_translation(*translation)
         self.set_rotation(rotation)
         self.set_scale(*scale)
 
-    def enable(self):
-        """Push the matrix stack and apply translation, rotation, and scale."""
+    def enable(self) -> None:
+        """Push the matrix stack and apply translation, rotation, and scale.
+
+        Returns:
+            None: No value is returned.
+        """
         glPushMatrix()
         glTranslatef(self.translation[0], self.translation[1], 0)  # translate to GL loc ppint
         glRotatef(RAD2DEG * self.rotation, 0, 0, 1.0)
         glScalef(self.scale[0], self.scale[1], 1)
 
-    def disable(self):
-        """Pop the matrix stack to restore the previous coordinate transform."""
+    def disable(self) -> None:
+        """Pop the matrix stack to restore the previous coordinate transform.
+
+        Returns:
+            None: No value is returned.
+        """
         glPopMatrix()
 
-    def set_translation(self, newx, newy):
-        """Set the horizontal and vertical translation in world coordinates."""
+    def set_translation(self, newx: int, newy: int) -> None:
+        """Set the horizontal and vertical translation in world coordinates.
+
+        Args:
+            newx (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            newy (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+
+        Returns:
+            None: No value is returned.
+        """
         self.translation = (float(newx), float(newy))
 
-    def set_rotation(self, new):
-        """Set the rotation angle in radians."""
+    def set_rotation(self, new: float) -> None:
+        """Set the rotation angle in radians.
+
+        Args:
+            new (float): Replacement rotation angle in radians.
+
+        Returns:
+            None: No value is returned.
+        """
         self.rotation = float(new)
 
-    def set_scale(self, newx, newy):
-        """Set independent horizontal and vertical scale factors."""
+    def set_scale(self, newx: int, newy: int) -> None:
+        """Set independent horizontal and vertical scale factors.
+
+        Args:
+            newx (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            newy (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+
+        Returns:
+            None: No value is returned.
+        """
         self.scale = (float(newx), float(newy))
 
 
 class Color(Attr):
-    """RGBA color attribute for geometry rendering."""
+    """RGBA color attribute for geometry rendering.
 
-    def __init__(self, vec4):
-        """Store the RGBA color used when enabling this attribute."""
+    Args:
+        vec4 (Tuple[float, float, float, float]): Red, green, blue, and alpha channels for
+            the rendering color.
+    """
+
+    def __init__(self, vec4: Tuple[float, float, float, float]) -> None:
+        """Store the RGBA color used when enabling this attribute.
+
+        Args:
+            vec4 (Tuple[float, float, float, float]): Red, green, blue, and alpha channels for
+                the rendering color.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.vec4 = vec4
 
-    def enable(self):
-        """Set the active OpenGL color."""
+    def enable(self) -> None:
+        """Set the active OpenGL color.
+
+        Returns:
+            None: No value is returned.
+        """
         glColor4f(*self.vec4)
 
 
 class LineStyle(Attr):
-    """OpenGL stipple-pattern attribute for line rendering."""
+    """OpenGL stipple-pattern attribute for line rendering.
 
-    def __init__(self, style):
-        """Store the line-stipple pattern."""
+    Args:
+        style (str): Rendering or plotting style selected for the current figure.
+    """
+
+    def __init__(self, style: str) -> None:
+        """Store the line-stipple pattern.
+
+        Args:
+            style (str): Rendering or plotting style selected for the current figure.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.style = style
 
-    def enable(self):
-        """Enable the stored line-stipple pattern."""
+    def enable(self) -> None:
+        """Enable the stored line-stipple pattern.
+
+        Returns:
+            None: No value is returned.
+        """
         glEnable(GL_LINE_STIPPLE)
         glLineStipple(1, self.style)
 
-    def disable(self):
-        """Disable line stippling after rendering the associated geometry."""
+    def disable(self) -> None:
+        """Disable line stippling after rendering the associated geometry.
+
+        Returns:
+            None: No value is returned.
+        """
         glDisable(GL_LINE_STIPPLE)
 
 
 class LineWidth(Attr):
-    """Stroke-width attribute applied before line rendering."""
+    """Stroke-width attribute applied before line rendering.
 
-    def __init__(self, stroke):
-        """Store the requested stroke width."""
+    Args:
+        stroke (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+    """
+
+    def __init__(self, stroke: float) -> None:
+        """Store the requested stroke width.
+
+        Args:
+            stroke (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.stroke = stroke
 
-    def enable(self):
-        """Set the active OpenGL stroke width."""
+    def enable(self) -> None:
+        """Set the active OpenGL stroke width.
+
+        Returns:
+            None: No value is returned.
+        """
         glLineWidth(self.stroke)
 
 
 class Point(Geom):
     """Single point at the local coordinate origin."""
 
-    def __init__(self):
-        """Initialize the point's inherited rendering attributes."""
+    def __init__(self) -> None:
+        """Initialize the point's inherited rendering attributes.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         Geom.__init__(self)
 
-    def render1(self):
-        """Draw the local origin point using the active rendering attributes."""
+    def render1(self) -> None:
+        """Draw the local origin point using the active rendering attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         glBegin(GL_POINTS)  # draw point
         glVertex3f(0.0, 0.0, 0.0)
         glEnd()
 
 
 class FilledPolygon(Geom):
-    """Filled polygon with an outlined boundary."""
+    """Filled polygon with an outlined boundary.
 
-    def __init__(self, v):
-        """Store polygon vertices and initialize shared rendering attributes."""
+    Args:
+        v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+            defining the polygon or polyline.
+    """
+
+    def __init__(self, v: Sequence[Tuple[float, float]]) -> None:
+        """Store polygon vertices and initialize shared rendering attributes.
+
+        Args:
+            v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+                defining the polygon or polyline.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         Geom.__init__(self)
         self.v = v
 
-    def render1(self):
-        """Draw the polygon interior and boundary using the active rendering attributes."""
+    def render1(self) -> None:
+        """Draw the polygon interior and boundary using the active rendering attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         if len(self.v) == 4:
             glBegin(GL_QUADS)
         elif len(self.v) > 4:
@@ -347,8 +676,23 @@ class FilledPolygon(Geom):
         glEnd()
 
 
-def make_circle(radius=10, res=30, filled=True):
-    """Approximate a circle with res vertices and return filled or outlined geometry."""
+def make_circle(
+    radius: float = 10, res: int = 30, filled: bool = True
+) -> Union[FilledPolygon, PolyLine]:
+    """Approximate a circle with res vertices and return filled or outlined geometry.
+
+    Args:
+        radius (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer. Defaults to ``10``.
+        res (int): Number of polygon vertices used to approximate the circle. Defaults to
+            ``30``.
+        filled (bool): Whether geometry is filled or its final vertex connects back to the
+            first vertex. Defaults to ``True``.
+
+    Returns:
+        Union[FilledPolygon, PolyLine]: Approximate a circle with res vertices and return
+            filled or outlined geometry.
+    """
     points = []
     for i in range(res):
         ang = 2 * math.pi * i / res
@@ -359,21 +703,52 @@ def make_circle(radius=10, res=30, filled=True):
         return PolyLine(points, True)
 
 
-def make_polygon(v, filled=True):
-    """Return a filled polygon or closed outline from the supplied vertices."""
+def make_polygon(
+    v: Sequence[Tuple[float, float]], filled: bool = True
+) -> Union[FilledPolygon, PolyLine]:
+    """Return a filled polygon or closed outline from the supplied vertices.
+
+    Args:
+        v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+            defining the polygon or polyline.
+        filled (bool): Whether geometry is filled or its final vertex connects back to the
+            first vertex. Defaults to ``True``.
+
+    Returns:
+        Union[FilledPolygon, PolyLine]: a filled polygon or closed outline from the supplied
+            vertices.
+    """
     if filled:
         return FilledPolygon(v)
     else:
         return PolyLine(v, True)
 
 
-def make_polyline(v):
-    """Return an open line strip joining the supplied vertices."""
+def make_polyline(v: Sequence[Tuple[float, float]]) -> PolyLine:
+    """Return an open line strip joining the supplied vertices.
+
+    Args:
+        v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+            defining the polygon or polyline.
+
+    Returns:
+        PolyLine: an open line strip joining the supplied vertices.
+    """
     return PolyLine(v, False)
 
 
-def make_capsule(length, width):
-    """Build a capsule from a rectangle and two circular end caps."""
+def make_capsule(length: float, width: float) -> Compound:
+    """Build a capsule from a rectangle and two circular end caps.
+
+    Args:
+        length (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+        width (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+
+    Returns:
+        Compound: Build a capsule from a rectangle and two circular end caps.
+    """
     l, r, t, b = 0, length, width / 2, -width / 2
     box = make_polygon([(l, b), (l, t), (r, t), (r, b)])
     circ0 = make_circle(width / 2)
@@ -384,59 +759,126 @@ def make_capsule(length, width):
 
 
 class Compound(Geom):
-    """Collection of geometries rendered under shared color and transform attributes."""
+    """Collection of geometries rendered under shared color and transform attributes.
 
-    def __init__(self, gs):
+    Args:
+        gs (Sequence[Geom]): Rendering attributes or child geometries applied in their
+            supplied order.
+    """
+
+    def __init__(self, gs: Sequence[Geom]) -> None:
         """Store child geometries and remove their individual colors so the compound color is
         shared.
+
+        Args:
+            gs (Sequence[Geom]): Rendering attributes or child geometries applied in their
+                supplied order.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         Geom.__init__(self)
         self.gs = gs
         for g in self.gs:
             g.attrs = [a for a in g.attrs if not isinstance(a, Color)]
 
-    def render1(self):
-        """Draw the child geometries using the active rendering attributes."""
+    def render1(self) -> None:
+        """Draw the child geometries using the active rendering attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         for g in self.gs:
             g.render()
 
 
 class PolyLine(Geom):
-    """Connected line vertices rendered as an open strip or closed loop."""
+    """Connected line vertices rendered as an open strip or closed loop.
 
-    def __init__(self, v, close):
-        """Store vertices, closed/open behavior, and the line-width attribute."""
+    Args:
+        v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+            defining the polygon or polyline.
+        close (bool): Whether geometry is filled or its final vertex connects back to the
+            first vertex.
+    """
+
+    def __init__(self, v: Sequence[Tuple[float, float]], close: bool) -> None:
+        """Store vertices, closed/open behavior, and the line-width attribute.
+
+        Args:
+            v (Sequence[Tuple[float, float]]): Ordered vertices in renderer coordinates,
+                defining the polygon or polyline.
+            close (bool): Whether geometry is filled or its final vertex connects back to the
+                first vertex.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         Geom.__init__(self)
         self.v = v
         self.close = close
         self.linewidth = LineWidth(2)
         self.add_attr(self.linewidth)
 
-    def render1(self):
-        """Draw the connected vertices using the active rendering attributes."""
+    def render1(self) -> None:
+        """Draw the connected vertices using the active rendering attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         glBegin(GL_LINE_LOOP if self.close else GL_LINE_STRIP)
         for p in self.v:
             glVertex3f(p[0], p[1], 0)  # draw each vertex
         glEnd()
 
-    def set_linewidth(self, x):
-        """Set the stroke width used when rendering this polyline."""
+    def set_linewidth(self, x: float) -> None:
+        """Set the stroke width used when rendering this polyline.
+
+        Args:
+            x (float): Coordinate in the renderer's local coordinate system.
+
+        Returns:
+            None: No value is returned.
+        """
         self.linewidth.stroke = x
 
 
 class Line(Geom):
-    """Single line segment between two local-coordinate endpoints."""
+    """Single line segment between two local-coordinate endpoints.
 
-    def __init__(self, start=(0.0, 0.0), end=(0.0, 0.0)):
-        """Store endpoints and initialize the line's rendering attributes."""
+    Args:
+        start (Tuple[float, float]): Line endpoint in the viewer coordinate system. Defaults
+            to ``(0.0, 0.0)``.
+        end (Tuple[float, float]): Line endpoint in the viewer coordinate system. Defaults
+            to ``(0.0, 0.0)``.
+    """
+
+    def __init__(
+        self, start: Tuple[float, float] = (0.0, 0.0), end: Tuple[float, float] = (0.0, 0.0)
+    ) -> None:
+        """Store endpoints and initialize the line's rendering attributes.
+
+        Args:
+            start (Tuple[float, float]): Line endpoint in the viewer coordinate system. Defaults
+                to ``(0.0, 0.0)``.
+            end (Tuple[float, float]): Line endpoint in the viewer coordinate system. Defaults
+                to ``(0.0, 0.0)``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         Geom.__init__(self)
         self.start = start
         self.end = end
         self.linewidth = LineWidth(1)
         self.add_attr(self.linewidth)
 
-    def render1(self):
-        """Draw the endpoint segment using the active rendering attributes."""
+    def render1(self) -> None:
+        """Draw the endpoint segment using the active rendering attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         glBegin(GL_LINES)
         glVertex2f(*self.start)
         glVertex2f(*self.end)
@@ -444,10 +886,31 @@ class Line(Geom):
 
 
 class Image(Geom):
-    """Image sprite centered at the local origin with a configured display size."""
+    """Image sprite centered at the local origin with a configured display size.
 
-    def __init__(self, fname, width, height):
-        """Load the image and retain its target display dimensions."""
+    Args:
+        fname (str): Filesystem path used to load or save the requested configuration,
+            model, image, or result data.
+        width (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+        height (float): Geometric size, coordinate, or scale in the coordinate system of the
+            current renderer.
+    """
+
+    def __init__(self, fname: str, width: float, height: float) -> None:
+        """Load the image and retain its target display dimensions.
+
+        Args:
+            fname (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+            width (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+            height (float): Geometric size, coordinate, or scale in the coordinate system of the
+                current renderer.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         Geom.__init__(self)
         self.width = width
         self.height = height
@@ -455,8 +918,12 @@ class Image(Geom):
         self.img = img
         self.flip = False
 
-    def render1(self):
-        """Draw the centered image sprite using the active rendering attributes."""
+    def render1(self) -> None:
+        """Draw the centered image sprite using the active rendering attributes.
+
+        Returns:
+            None: No value is returned.
+        """
         self.img.blit(-self.width / 2, -self.height / 2, width=self.width, height=self.height)
 
 
@@ -464,18 +931,41 @@ class Image(Geom):
 
 
 class SimpleImageViewer(object):
-    """Minimal window displaying successive RGB NumPy arrays."""
+    """Minimal window displaying successive RGB NumPy arrays.
 
-    def __init__(self, display=None, maxwidth=500):
-        """Initialize lazy window creation and display configuration."""
+    Args:
+        display (Optional[bool]): Whether to enable the named diagnostic, rendering,
+            recomputation, or plotting behavior. Defaults to ``None``.
+        maxwidth (int): Minimum collection size or maximum rendered width allowed by the
+            operation. Defaults to ``500``.
+    """
+
+    def __init__(self, display: Optional[bool] = None, maxwidth: int = 500) -> None:
+        """Initialize lazy window creation and display configuration.
+
+        Args:
+            display (Optional[bool]): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``None``.
+            maxwidth (int): Minimum collection size or maximum rendered width allowed by the
+                operation. Defaults to ``500``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.window = None
         self.isopen = False
         self.display = display
         self.maxwidth = maxwidth
 
-    def imshow(self, arr):
+    def imshow(self, arr: ndarray) -> None:
         """Display an RGB array, creating the window on the first frame and processing window
         events.
+
+        Args:
+            arr (ndarray): Image pixel array with height, width, and RGB channel axes.
+
+        Returns:
+            None: No value is returned.
         """
         if self.window is None:
             height, width, _channels = arr.shape
@@ -491,14 +981,28 @@ class SimpleImageViewer(object):
             self.isopen = True
 
             @self.window.event
-            def on_resize(width, height):
-                """Record the new window dimensions for subsequent image blits."""
+            def on_resize(width: float, height: float) -> None:
+                """Record the new window dimensions for subsequent image blits.
+
+                Args:
+                    width (float): Geometric size, coordinate, or scale in the coordinate system of the
+                        current renderer.
+                    height (float): Geometric size, coordinate, or scale in the coordinate system of the
+                        current renderer.
+
+                Returns:
+                    None: No value is returned.
+                """
                 self.width = width
                 self.height = height
 
             @self.window.event
-            def on_close():
-                """Mark the image viewer as closed when the window receives a close event."""
+            def on_close() -> None:
+                """Mark the image viewer as closed when the window receives a close event.
+
+                Returns:
+                    None: No value is returned.
+                """
                 self.isopen = False
 
         assert len(arr.shape) == 3, "You passed in an image with the wrong number shape"
@@ -515,12 +1019,20 @@ class SimpleImageViewer(object):
         texture.blit(0, 0)  # draw
         self.window.flip()
 
-    def close(self):
-        """Close the viewer window and release its rendering resources."""
+    def close(self) -> None:
+        """Close the viewer window and release its rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         if self.isopen:
             self.window.close()
             self.isopen = False
 
-    def __del__(self):
-        """Close any remaining viewer window when the object is finalized."""
+    def __del__(self) -> None:
+        """Close any remaining viewer window when the object is finalized.
+
+        Returns:
+            None: No value is returned.
+        """
         self.close()

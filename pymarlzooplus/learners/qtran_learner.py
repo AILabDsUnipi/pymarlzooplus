@@ -1,23 +1,73 @@
-"""QTRAN joint-value learning with optimality and non-optimality constraints."""
+from __future__ import annotations
 
 import copy
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.components.buffers.per_buffer import episode_priorities, weight_episodes
-from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
+
 import torch as th
-from torch.optim import RMSprop, Adam
+from torch.optim import Adam, RMSprop
+
+from pymarlzooplus.components.buffers.per_buffer import (
+    episode_priorities,
+    weight_episodes,
+)
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class qtranLearner:
-    """QTRAN joint-value learning with optimality and non-optimality constraints."""
+    """QTRAN joint-value learning with optimality and non-optimality constraints.
+
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode. Accepted for interface compatibility; this implementation does not read
+            it directly.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
 
     supports_per = True
 
-    def __init__(self, mac, scheme, logger, args):
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode. Accepted for interface compatibility; this implementation does not read
+                it directly.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.mac = mac
@@ -45,7 +95,13 @@ class qtranLearner:
 
         self.log_stats_t = -self.args.learner_log_interval - 1
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int, per_weights=None):
+    def train(
+        self,
+        batch: EpisodeBatch,
+        t_env: int,
+        episode_num: int,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> ndarray:
         """Optimize TD regression together with QTRAN optimality and non-optimality constraints.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
@@ -54,6 +110,21 @@ class qtranLearner:
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
         and are independent of importance weights.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            ndarray: One detached, unweighted replay priority per sampled episode, in batch
+                order. The runner uses these values to update PER sampling mass.
         """
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
@@ -256,29 +327,53 @@ class qtranLearner:
             # losses back into the replay sampling distribution.
             return episode_priorities(td_error.reshape(batch.batch_size, -1, 1), mask)
 
-    def _update_targets(self):
-        """Refresh the target networks from their live counterparts and log the synchronization."""
+    def _update_targets(self) -> None:
+        """Refresh the target networks from their live counterparts and log the synchronization.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.cuda()
         self.target_mac.cuda()
         if self.mixer is not None:
             self.mixer.cuda()
             self.target_mixer.cuda()
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         # Not quite right but I don't want to save target networks
         self.target_mac.load_models(path)

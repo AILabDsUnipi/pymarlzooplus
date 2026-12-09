@@ -1,7 +1,18 @@
-"""Episode management and Gym/PettingZoo adapters around the Overcooked gridworld MDP."""
+from __future__ import annotations
 
 import copy
 import time
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import cv2
 import gymnasium as gym
@@ -34,14 +45,23 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.visualization.state_v
     StateVisualizer,
 )
 
+if TYPE_CHECKING:
+    from gymnasium.spaces import Space
+    from numpy import ndarray
+
+    from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import Agent
+    from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
+        OvercookedState,
+    )
+
+
 DEFAULT_ENV_PARAMS = {"horizon": 400}
 
 MAX_HORIZON = 1e10
 
 
 class OvercookedEnv(object):
-    """
-    An environment wrapper for the OvercookedGridworld Markov Decision Process.
+    """An environment wrapper for the OvercookedGridworld Markov Decision Process.
 
     The environment keeps track of the current state of the agent, updates
     it as the agent takes actions, and provides rewards to the agent.
@@ -49,6 +69,22 @@ class OvercookedEnv(object):
     E.g., of how to instantiate OvercookedEnv:
     > mdp = OvercookedGridworld(...)
     > env = OvercookedEnv.from_mdp(mdp, horizon=400)
+
+    Args:
+        mdp_generator_fn (Callable[..., Any]): Callback implementing the named
+            state-generation, search, metadata, or feature operation.
+        start_state_fn (Optional[Callable[..., Any]]): Callback implementing the named
+            state-generation, search, metadata, or feature operation. Defaults to ``None``.
+        horizon (int): Maximum number of environment transitions before the episode is
+            truncated. Defaults to ``MAX_HORIZON``.
+        mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+            valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+        info_level (int): Verbosity level controlling rollout diagnostics and metadata
+            collection. Defaults to ``0``.
+        num_mdp (int): Number of gridworld instances to generate for the evaluation set.
+            Defaults to ``1``.
+        initial_info (Dict[str, Any]): Named environment diagnostics or action metadata
+            carried alongside the transition. Defaults to ``{}``.
     """
 
     #########################
@@ -57,16 +93,15 @@ class OvercookedEnv(object):
 
     def __init__(
         self,
-        mdp_generator_fn,
-        start_state_fn=None,
-        horizon=MAX_HORIZON,
-        mlam_params=NO_COUNTERS_PARAMS,
-        info_level=0,
-        num_mdp=1,
-        initial_info={},
-    ):
-        """
-        mdp_generator_fn (callable):    A no-argument function that returns a OvercookedGridworld instance
+        mdp_generator_fn: Callable[..., Any],
+        start_state_fn: Optional[Callable[..., Any]] = None,
+        horizon: int = MAX_HORIZON,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        info_level: int = 0,
+        num_mdp: int = 1,
+        initial_info: Dict[str, Any] = {},
+    ) -> None:
+        """mdp_generator_fn (callable):    A no-argument function that returns a OvercookedGridworld instance
         start_state_fn (callable):      Function that returns start state for the MDP, called at each environment reset
         horizon (int):                  Number of steps before the environment returns done=True
         mlam_params (dict):             params for MediumLevelActionManager
@@ -76,6 +111,25 @@ class OvercookedEnv(object):
 
         TODO: Potentially make changes based on this discussion
         https://github.com/HumanCompatibleAI/overcooked_ai/pull/22#discussion_r416786847
+
+        Args:
+            mdp_generator_fn (Callable[..., Any]): Callback implementing the named
+                state-generation, search, metadata, or feature operation.
+            start_state_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            horizon (int): Maximum number of environment transitions before the episode is
+                truncated. Defaults to ``MAX_HORIZON``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            info_level (int): Verbosity level controlling rollout diagnostics and metadata
+                collection. Defaults to ``0``.
+            num_mdp (int): Number of gridworld instances to generate for the evaluation set.
+                Defaults to ``1``.
+            initial_info (Dict[str, Any]): Named environment diagnostics or action metadata
+                carried alongside the transition. Defaults to ``{}``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         assert callable(mdp_generator_fn), (
             "OvercookedEnv takes in a OvercookedGridworld generator function. "
@@ -99,8 +153,13 @@ class OvercookedEnv(object):
             )
 
     @property
-    def mlam(self):
-        """Lazily load or compute the medium-level action manager for this MDP."""
+    def mlam(self) -> MediumLevelActionManager:
+        """Lazily load or compute the medium-level action manager for this MDP.
+
+        Returns:
+            MediumLevelActionManager: Lazily loaded or constructed medium-level action manager
+                for this gridworld.
+        """
         if self._mlam is None:
             self._mlam = MediumLevelActionManager.from_pickle_or_compute(
                 self.mdp, self.mlam_params, force_compute=False
@@ -108,8 +167,12 @@ class OvercookedEnv(object):
         return self._mlam
 
     @property
-    def mp(self):
-        """Reuse the action manager's motion planner or lazily load/compute one independently."""
+    def mp(self) -> MotionPlanner:
+        """Reuse the action manager's motion planner or lazily load/compute one independently.
+
+        Returns:
+            MotionPlanner: Lazily loaded or constructed single-player motion planner.
+        """
         if self._mp is None:
             if self._mlam is not None:
                 self._mp = self.mlam.motion_planner
@@ -125,16 +188,33 @@ class OvercookedEnv(object):
 
     @staticmethod
     def from_mdp(
-        mdp,
-        start_state_fn=None,
-        horizon=MAX_HORIZON,
-        mlam_params=NO_COUNTERS_PARAMS,
-        info_level=1,
-        num_mdp=None,
-    ):
-        """
-        Create an OvercookedEnv directly from an OvercookedGridworld mdp
+        mdp: OvercookedGridworld,
+        start_state_fn: Optional[Callable[..., Any]] = None,
+        horizon: int = MAX_HORIZON,
+        mlam_params: Dict[str, Any] = NO_COUNTERS_PARAMS,
+        info_level: int = 1,
+        num_mdp: Optional[int] = None,
+    ) -> OvercookedEnv:
+        """Create an OvercookedEnv directly from an OvercookedGridworld mdp
         rather than a mdp generating function.
+
+        Args:
+            mdp (OvercookedGridworld): Gridworld transition model defining terrain,
+                interactions, and rewards.
+            start_state_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            horizon (int): Maximum number of environment transitions before the episode is
+                truncated. Defaults to ``MAX_HORIZON``.
+            mlam_params (Dict[str, Any]): Planner or potential-function settings controlling
+                valid goals and heuristic costs. Defaults to ``NO_COUNTERS_PARAMS``.
+            info_level (int): Verbosity level controlling rollout diagnostics and metadata
+                collection. Defaults to ``1``.
+            num_mdp (Optional[int]): Number of gridworld instances to generate for the
+                evaluation set. Defaults to ``None``.
+
+        Returns:
+            OvercookedEnv: Create an OvercookedEnv directly from an OvercookedGridworld mdp
+                rather than a mdp generating function.
         """
         assert isinstance(mdp, OvercookedGridworld)
         if num_mdp is not None:
@@ -154,11 +234,16 @@ class OvercookedEnv(object):
     #####################
 
     @property
-    def env_params(self):
-        """
-        Env params should be thought of as all the params of an env WITHOUT the mdp.
+    def env_params(self) -> Dict[str, Any]:
+        """Env params should be thought of as all the params of an env WITHOUT the mdp.
         Alone, env_params is not sufficient to recreate a copy of the Env instance, but it is
         together with mdp_params (which is sufficient to build a copy of the Mdp instance).
+
+        Returns:
+            Dict[str, Any]: Env params should be thought of as all the params of an env WITHOUT
+                the mdp. Alone, env_params is not sufficient to recreate a copy of the Env
+                instance, but it is together with mdp_params (which is sufficient to build a
+                copy of the Mdp instance).
         """
         return {
             "start_state_fn": self.start_state_fn,
@@ -167,9 +252,13 @@ class OvercookedEnv(object):
             "num_mdp": self.num_mdp,
         }
 
-    def copy(self):
+    def copy(self) -> OvercookedEnv:
         """Construct a fresh environment with the same MDP factory, start-state factory, and
         rollout settings.
+
+        Returns:
+            OvercookedEnv: Reconstructed, loaded, or copied OvercookedEnv instance with the
+                fields described above.
         """
         # TODO: Add testing for checking that these util methods are up to date?
         return OvercookedEnv(
@@ -184,24 +273,56 @@ class OvercookedEnv(object):
     # ENV VISUALIZATION METHODS #
     #############################
 
-    def __repr__(self):
-        """
-        The standard way to view the state of an environment programatically
+    def __repr__(self) -> str:
+        """The standard way to view the state of an environment programatically
         is just to print the Env object
+
+        Returns:
+            str: The standard way to view the state of an environment programatically is just to
+                print the Env object
         """
         return self.mdp.state_string(self.state)
 
-    def display_states(self, *states):
-        """Temporarily display supplied states, then restore the environment's original state."""
+    def display_states(self, *states: Any) -> None:
+        """Temporarily display supplied states, then restore the environment's original state.
+
+        Args:
+            states (Any): Additional positional arguments forwarded to the wrapped
+                implementation.
+
+        Returns:
+            None: No value is returned.
+        """
         old_state = self.state
         for s in states:
             self.state = s
             print(self)
         self.state = old_state
 
-    def print_state_transition(self, a_t, r_t, env_info, fname=None, display_phi=False):
-        """
-        Terminal graphics visualization of a state transition.
+    def print_state_transition(
+        self,
+        a_t: Tuple[Union[Tuple[int, int], str], ...],
+        r_t: float,
+        env_info: Dict[str, Any],
+        fname: Optional[str] = None,
+        display_phi: bool = False,
+    ) -> None:
+        """Terminal graphics visualization of a state transition.
+
+        Args:
+            a_t (Tuple[Union[Tuple[int, int], str], ...]): Joint action executed at the recorded
+                timestep, in player order.
+            r_t (float): Reward accumulated at the current rollout step or intermediate plan
+                segment.
+            env_info (Dict[str, Any]): Named environment diagnostics or action metadata carried
+                alongside the transition.
+            fname (Optional[str]): Filesystem path used to load or save the requested
+                configuration, model, image, or result data. Defaults to ``None``.
+            display_phi (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            None: No value is returned.
         """
         # TODO: turn this into a "formatting action probs" function and add action symbols too
         action_probs = [
@@ -244,7 +365,12 @@ class OvercookedEnv(object):
     # BASIC ENV LOGIC #
     ###################
 
-    def step(self, joint_action, joint_agent_action_info=None, display_phi=False):
+    def step(
+        self,
+        joint_action: Tuple[Union[Tuple[int, int], str], ...],
+        joint_agent_action_info: Optional[Dict[str, Any]] = None,
+        display_phi: bool = False,
+    ) -> Tuple[OvercookedState, float, bool, bool, Dict[str, Any]]:
         """Performs a joint action, updating the environment state
         and providing a reward.
 
@@ -252,6 +378,18 @@ class OvercookedEnv(object):
             ep_sparse_r: the environment sparse reward, given only at soup delivery
             ep_shaped_r: the component of the reward that is due to reward shaped (excluding sparse rewards)
             ep_length: length of rollout
+
+        Args:
+            joint_action (Tuple[Union[Tuple[int, int], str], ...]): One movement vector or
+                interaction action per Overcooked player, in player-index order.
+            joint_agent_action_info (Optional[Dict[str, Any]]): Named environment diagnostics or
+                action metadata carried alongside the transition. Defaults to ``None``.
+            display_phi (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Tuple[OvercookedState, float, bool, bool, Dict[str, Any]]: Successor state, sparse
+                team reward, terminal flag, truncation flag, and reward/event diagnostics.
         """
         assert not self.is_done()
         if joint_agent_action_info is None:
@@ -279,28 +417,49 @@ class OvercookedEnv(object):
 
         return next_state, timestep_sparse_reward, done, truncated, env_info
 
-    def lossless_state_encoding_mdp(self, state):
-        """
-        Wrapper of the mdp's lossless_encoding
+    def lossless_state_encoding_mdp(self, state: OvercookedState) -> Tuple[ndarray, ...]:
+        """Wrapper of the mdp's lossless_encoding
+
+        Args:
+            state (OvercookedState): Complete cooking state, including players, objects, orders,
+                and the current timestep.
+
+        Returns:
+            Tuple[ndarray, ...]: One encoded observation array per player, in stable player
+                order.
         """
         return self.mdp.lossless_state_encoding(state, self.horizon)
 
-    def featurize_state_mdp(self, state, num_pots=2):
-        """
-        Wrapper of the mdp's featurize_state
+    def featurize_state_mdp(self, state: OvercookedState, num_pots: int = 2) -> Tuple[ndarray, ...]:
+        """Wrapper of the mdp's featurize_state
+
+        Args:
+            state (OvercookedState): Complete cooking state, including players, objects, orders,
+                and the current timestep.
+            num_pots (int): Number of pot feature slots represented in the engineered cooking
+                observation. Defaults to ``2``.
+
+        Returns:
+            Tuple[ndarray, ...]: One encoded observation array per player, in stable player
+                order.
         """
         return self.mdp.featurize_state(state, self.mlam, num_pots=num_pots)
 
-    def reset(self, regen_mdp=True, outside_info={}):
-        """
-        Resets the environment. Does NOT reset the agent.
+    def reset(self, regen_mdp: bool = True, outside_info: Dict[str, Any] = {}) -> None:
+        """Resets the environment. Does NOT reset the agent.
+
         Args:
-            regen_mdp (bool): gives the option of not re-generating mdp on the reset,
-                                which is particularly helpful with reproducing results on variable mdp
-            outside_info (dict): the outside information that will be fed into the scheduling_fn (if used), which will
-                                 in turn generate a new set of mdp_params that is used to regenerate mdp.
-                                 Please note that, if you intend to use this arguments throughout the run,
-                                 you need to have a "initial_info" dictionary with the same keys in the "env_params"
+            regen_mdp (bool): gives the option of not re-generating mdp on the reset, which is
+                particularly helpful with reproducing results on variable mdp Defaults to
+                ``True``.
+            outside_info (Dict[str, Any]): the outside information that will be fed into the
+                scheduling_fn (if used), which will in turn generate a new set of mdp_params
+                that is used to regenerate mdp. Please note that, if you intend to use this
+                arguments throughout the run, you need to have a "initial_info" dictionary with
+                the same keys in the "env_params" Defaults to ``{}``.
+
+        Returns:
+            None: No value is returned.
         """
 
         if regen_mdp:
@@ -319,26 +478,58 @@ class OvercookedEnv(object):
         }
         self.game_stats = {**events_dict, **rewards_dict}
 
-    def is_done(self):
-        """Whether the episode is over."""
+    def is_done(self) -> bool:
+        """Whether the episode is over.
+
+        Returns:
+            bool: Whether the episode is over.
+        """
         return self.state.timestep >= self.horizon or self.mdp.is_terminal(self.state)
 
-    def potential(self, mlam, state=None, gamma=0.99):
-        """
-        Return the potential of the environment's current state, if no state is provided
+    def potential(
+        self,
+        mlam: MediumLevelActionManager,
+        state: Optional[OvercookedState] = None,
+        gamma: float = 0.99,
+    ) -> float:
+        """Return the potential of the environment's current state, if no state is provided
         Otherwise return the potential of `state`
         args:
             mlam (MediumLevelActionManager): the mlam of self.mdp
             state (OvercookedState): the current state we are evaluating the potential on
             gamma (float): discount rate
+
+        Args:
+            mlam (MediumLevelActionManager): Precomputed manager mapping cooking tasks to
+                feasible motion goals. Accepted for interface compatibility; this implementation
+                does not read it directly.
+            state (Optional[OvercookedState]): Complete cooking state, including players,
+                objects, orders, and the current timestep. Defaults to ``None``.
+            gamma (float): Discount factor multiplying rewards or bootstrap values one
+                transition into the future. Defaults to ``0.99``.
+
+        Returns:
+            float: Heuristic cooking potential computed from the current state and motion
+                planner.
         """
         state = state if state else self.state
         return self.mdp.potential_function(state, mp=self.mp, gamma=gamma)
 
-    def _prepare_info_dict(self, joint_agent_action_info, mdp_infos):
-        """
-        The normal timestep info dict will contain infos specifc to each agent's action taken,
+    def _prepare_info_dict(
+        self, joint_agent_action_info: Dict[str, Any], mdp_infos: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """The normal timestep info dict will contain infos specifc to each agent's action taken,
         and reward shaping information.
+
+        Args:
+            joint_agent_action_info (Dict[str, Any]): Named environment diagnostics or action
+                metadata carried alongside the transition.
+            mdp_infos (Dict[str, Any]): Named environment diagnostics or action metadata carried
+                alongside the transition.
+
+        Returns:
+            Dict[str, Any]: Named environment diagnostics or action metadata carried alongside
+                the transition.
         """
         # Get the agent action info, that could contain info about action probs, or other
         # custom user defined information
@@ -354,9 +545,17 @@ class OvercookedEnv(object):
         env_info["phi_s_prime"] = mdp_infos["phi_s_prime"] if "phi_s_prime" in mdp_infos else None
         return env_info
 
-    def _add_episode_info(self, env_info):
+    def _add_episode_info(self, env_info: Dict[str, Any]) -> Dict[str, Any]:
         """Attach cumulative sparse/shaped rewards, per-agent totals, and episode length to
         env_info.
+
+        Args:
+            env_info (Dict[str, Any]): Named environment diagnostics or action metadata carried
+                alongside the transition.
+
+        Returns:
+            Dict[str, Any]: Named environment diagnostics or action metadata carried alongside
+                the transition.
         """
         env_info["episode"] = {
             "ep_game_stats": self.game_stats,
@@ -368,10 +567,16 @@ class OvercookedEnv(object):
         }
         return env_info
 
-    def _update_game_stats(self, infos):
-        """
-        Update the game stats dict based on the events of the current step
+    def _update_game_stats(self, infos: Dict[str, Any]) -> None:
+        """Update the game stats dict based on the events of the current step
         NOTE: the timer ticks after events are logged, so there can be events from time 0 to time self.horizon - 1
+
+        Args:
+            infos (Dict[str, Any]): Named environment diagnostics or action metadata carried
+                alongside the transition.
+
+        Returns:
+            None: No value is returned.
         """
         self.game_stats["cumulative_sparse_rewards_by_agent"] += np.array(
             infos["sparse_reward_by_agent"]
@@ -391,9 +596,27 @@ class OvercookedEnv(object):
     # TRAJECTORY LOGIC #
     ####################
 
-    def execute_plan(self, start_state, joint_action_plan, display=False):
+    def execute_plan(
+        self,
+        start_state: OvercookedState,
+        joint_action_plan: Sequence[Tuple[Union[Tuple[int, int], str], ...]],
+        display: bool = False,
+    ) -> Tuple[OvercookedState, bool]:
         """Executes action_plan (a list of joint actions) from a start
-        state in the mdp and returns the resulting state."""
+        state in the mdp and returns the resulting state.
+
+        Args:
+            start_state (OvercookedState): Initial cooking state from which the rollout or plan
+                is executed.
+            joint_action_plan (Sequence[Tuple[Union[Tuple[int, int], str], ...]]): Time-ordered
+                joint movement and interaction actions for all players.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Tuple[OvercookedState, bool]: Tuple containing ``successor_state``, ``done`` in that
+                order.
+        """
         self.state = start_state
         done = False
         if display:
@@ -411,15 +634,33 @@ class OvercookedEnv(object):
 
     def run_agents(
         self,
-        agent_pair,
-        include_final_state=False,
-        display=False,
-        dir=None,
-        display_phi=False,
-        display_until=np.inf,
-    ):
-        """
-        Trajectory returned will a list of state-action pairs (s_t, joint_a_t, r_t, done_t, info_t).
+        agent_pair: AgentPair,
+        include_final_state: bool = False,
+        display: bool = False,
+        dir: Optional[str] = None,
+        display_phi: bool = False,
+        display_until: float = np.inf,
+    ) -> Tuple[ndarray, Any, Any, Any]:
+        """Trajectory returned will a list of state-action pairs (s_t, joint_a_t, r_t, done_t, info_t).
+
+        Args:
+            agent_pair (AgentPair): Two policies combined into a joint-action interface for the
+                rollout.
+            include_final_state (bool): Whether the recorded trajectory includes the observation
+                after its final action. Defaults to ``False``.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            dir (Optional[str]): Directory or file path used to load or save the requested data.
+                Defaults to ``None``.
+            display_phi (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            display_until (float): Last displayed timestep; positive infinity renders the full
+                rollout. Defaults to ``np.inf``.
+
+        Returns:
+            Tuple[ndarray, Any, Any, Any]: Tuple containing ``np.array(trajectory,
+                dtype=object)``, ``self.state.timestep``, ``total_sparse``, ``total_shaped`` in
+                that order.
         """
         assert self.state.timestep == 0, "Did not reset environment before running agents"
         trajectory = []
@@ -465,19 +706,18 @@ class OvercookedEnv(object):
 
     def get_rollouts(
         self,
-        agent_pair,
-        num_games,
-        display=False,
-        dir=None,
-        final_state=False,
-        display_phi=False,
-        display_until=np.inf,
-        metadata_fn=None,
-        metadata_info_fn=None,
-        info=True,
-    ):
-        """
-        Simulate `num_games` number rollouts with the current agent_pair and returns processed
+        agent_pair: AgentPair,
+        num_games: int,
+        display: bool = False,
+        dir: Optional[str] = None,
+        final_state: bool = False,
+        display_phi: bool = False,
+        display_until: float = np.inf,
+        metadata_fn: Optional[Callable[..., Any]] = None,
+        metadata_info_fn: Optional[Callable[..., Any]] = None,
+        info: bool = True,
+    ) -> Dict[str, Any]:
+        """Simulate `num_games` number rollouts with the current agent_pair and returns processed
         trajectories.
 
         Returning excessive information to be able to convert trajectories to any required format
@@ -487,6 +727,31 @@ class OvercookedEnv(object):
         some of the trajectory data.
 
         NOTE: this is the standard trajectories format used throughout the codebase
+
+        Args:
+            agent_pair (AgentPair): Two policies combined into a joint-action interface for the
+                rollout.
+            num_games (int): Number of complete episodes collected for the evaluation.
+            display (bool): Whether to enable the named diagnostic, rendering, recomputation, or
+                plotting behavior. Defaults to ``False``.
+            dir (Optional[str]): Directory or file path used to load or save the requested data.
+                Defaults to ``None``.
+            final_state (bool): Whether to append the final state after the last recorded
+                action. Defaults to ``False``.
+            display_phi (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+            display_until (float): Last displayed timestep; positive infinity renders the full
+                rollout. Defaults to ``np.inf``.
+            metadata_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            metadata_info_fn (Optional[Callable[..., Any]]): Callback implementing the named
+                state-generation, search, metadata, or feature operation. Defaults to ``None``.
+            info (bool): Whether to print planner, search, or rollout progress diagnostics.
+                Defaults to ``True``.
+
+        Returns:
+            Dict[str, Any]: Trajectory collections with one entry per evaluated game and aligned
+                metadata.
         """
         trajectories = {k: [] for k in DEFAULT_TRAJ_KEYS}
         metadata_fn = (lambda x: {}) if metadata_fn is None else metadata_fn
@@ -564,15 +829,41 @@ class OvercookedEnv(object):
     ####################
 
     @staticmethod
-    def get_discounted_rewards(trajectories, gamma):
-        """Return each trajectory's discounted reward sum over its recorded horizon."""
+    def get_discounted_rewards(trajectories: Dict[str, Any], gamma: float) -> ndarray:
+        """Return each trajectory's discounted reward sum over its recorded horizon.
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+            gamma (float): Discount factor multiplying rewards or bootstrap values one
+                transition into the future.
+
+        Returns:
+            ndarray: Discounted episodic rewards over the requested horizon, retaining the
+                leading trajectory axes.
+        """
         rews = trajectories["ep_rewards"]
         horizon = rews.shape[1]
         return OvercookedEnv._get_discounted_rewards_with_horizon(rews, gamma, horizon)
 
     @staticmethod
-    def _get_discounted_rewards_with_horizon(rewards_matrix, gamma, horizon):
-        """Discount reward-matrix columns by gamma and sum the requested horizon for each episode."""
+    def _get_discounted_rewards_with_horizon(
+        rewards_matrix: ndarray, gamma: float, horizon: int
+    ) -> Union[float, ndarray]:
+        """Discount reward-matrix columns by gamma and sum the requested horizon for each episode.
+
+        Args:
+            rewards_matrix (ndarray): Pairwise policy-evaluation rewards indexed by the two
+                agent populations.
+            gamma (float): Discount factor multiplying rewards or bootstrap values one
+                transition into the future.
+            horizon (int): Maximum number of environment transitions before the episode is
+                truncated.
+
+        Returns:
+            Union[float, ndarray]: Discount reward-matrix columns by gamma and sum the requested
+                horizon for each episode.
+        """
         rewards_matrix = np.array(rewards_matrix)
         discount_array = [gamma**i for i in range(horizon)]
         rewards_matrix = rewards_matrix[:, :horizon]
@@ -580,9 +871,10 @@ class OvercookedEnv(object):
         return discounted_rews
 
     @staticmethod
-    def get_agent_infos_for_trajectories(trajectories, agent_idx):
-        """
-        Returns a dictionary of the form
+    def get_agent_infos_for_trajectories(
+        trajectories: Dict[str, Any], agent_idx: int
+    ) -> Dict[str, Any]:
+        """Returns a dictionary of the form
         {
             "[agent_info_0]": [ [episode_values], [], ... ],
             "[agent_info_1]": [ [], [], ... ],
@@ -591,6 +883,16 @@ class OvercookedEnv(object):
         with as keys the keys returned by the agent in it's agent_info dictionary
 
         NOTE: deprecated
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+            agent_idx (int): Zero-based index identifying the selected agent or player.
+
+        Returns:
+            Dict[str, Any]: Returns a dictionary of the form {     "[agent_info_0]": [
+                [episode_values], [], ... ],     "[agent_info_1]": [ [], [], ... ],     ... }
+                with as keys the keys returned by the agent in it's agent_info dictionary
         """
         agent_infos = []
         for traj_idx in range(len(trajectories["ep_lengths"])):
@@ -607,12 +909,24 @@ class OvercookedEnv(object):
         return agent_infos
 
     @staticmethod
-    def proportion_stuck_time(trajectories, agent_idx, stuck_time=3):
-        """
-        Simple util for calculating a guess for the proportion of time in the trajectories
+    def proportion_stuck_time(
+        trajectories: Dict[str, Any], agent_idx: int, stuck_time: int = 3
+    ) -> List[Any]:
+        """Simple util for calculating a guess for the proportion of time in the trajectories
         during which the agent with the desired agent index was stuck.
 
         NOTE: deprecated
+
+        Args:
+            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
+                action, reward, length, and metadata collections.
+            agent_idx (int): Zero-based index identifying the selected agent or player.
+            stuck_time (int): Step or episode counter used by the rollout, state, or stopping
+                rule. Defaults to ``3``.
+
+        Returns:
+            List[Any]: Simple util for calculating a guess for the proportion of time in the
+                trajectories during which the agent with the desired agent index was stuck.
         """
         stuck_matrix = []
         for traj_idx in range(len(trajectories["ep_lengths"])):
@@ -636,11 +950,17 @@ class OvercookedEnv(object):
 
 
 class OvercookedEnvPettingZoo(ParallelEnv):
-    """PettingZoo adapter mapping named agents to Overcooked actions and featurized observations."""
+    """PettingZoo adapter mapping named agents to Overcooked actions and featurized observations.
 
-    def __init__(self, base_env, agents):
-        """
-        base_env: OvercookedEnv
+    Args:
+        base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
+            rewards, and episode control.
+        agents (Sequence[Agent]): Policy objects in player order, combined or sampled by the
+            group.
+    """
+
+    def __init__(self, base_env: OvercookedEnv, agents: Sequence[Agent]) -> None:
+        """base_env: OvercookedEnv
         agents: AgentPair
 
         Example creating a PettingZoo env from a base_env:
@@ -650,6 +970,14 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         agent_pair = load_agent_pair("path/to/checkpoint", "ppo", "ppo")
         env = OvercookedEnvPettingZoo(base_env, agent_pair)
 
+        Args:
+            base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
+                rewards, and episode control.
+            agents (Sequence[Agent]): Policy objects in player order, combined or sampled by the
+                group.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         # we need agent-dependent observation space, and the best way to do it is just to include an agentPair
         assert isinstance(agents, AgentPair), "agents must be an AgentPair object"
@@ -669,8 +997,17 @@ class OvercookedEnvPettingZoo(ParallelEnv):
 
     # we want to return the same space object every time
     @functools.lru_cache(maxsize=2)
-    def observation_space(self, agent):
-        """Construct the selected agent's feature space from a standard starting state."""
+    def observation_space(self, agent: Agent) -> Space:
+        """Construct the selected agent's feature space from a standard starting state.
+
+        Args:
+            agent (Agent): Policy object that maps a cooking state to an action and optional
+                policy metadata.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         # the observation can be different for each agent
         agent = self.agent_map[agent]
         dummy_mdp = self.base_env.mdp
@@ -682,17 +1019,37 @@ class OvercookedEnvPettingZoo(ParallelEnv):
 
     # we want to return the same space object every time
     @functools.lru_cache(maxsize=1)
-    def action_space(self, agent):
-        """Return the common discrete action space for an Overcooked player."""
+    def action_space(self, agent: Agent) -> Space:
+        """Return the common discrete action space for an Overcooked player.
+
+        Args:
+            agent (Agent): Policy object that maps a cooking state to an action and optional
+                policy metadata. Accepted for interface compatibility; this implementation does
+                not read it directly.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         # the action space is the same for each agent
         return gym.spaces.Discrete(len(Action.ALL_ACTIONS))
 
-    def step(self, joint_action):
+    def step(
+        self, joint_action: Tuple[Union[Tuple[int, int], str], ...]
+    ) -> Tuple[Any, Any, bool, Any, Any]:
         """Translate named-agent action indices, step the base environment, and return per-agent
         result dictionaries.
 
         There is no early task termination; the base horizon supplies truncation. Clear the
         active-agent list when the episode is done.
+
+        Args:
+            joint_action (Tuple[Union[Tuple[int, int], str], ...]): One movement vector or
+                interaction action per Overcooked player, in player-index order.
+
+        Returns:
+            Tuple[Any, Any, bool, Any, Any]: Tuple containing ``obs``, ``reward``,
+                ``terminated``, ``truncated``, ``info`` in that order.
         """
         joint_action = [Action.ALL_ACTIONS[joint_action[agent]] for agent in joint_action]
         obs, reward, done, truncated, info = self.base_env.step(joint_action)
@@ -702,15 +1059,27 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         # Therefore, the terminated is always False.
         terminated = False
 
-        def create_dict(value):
-            """
-            Each agent should have the same reward, terminated, truncated, info
+        def create_dict(value: Any) -> Dict[str, Any]:
+            """Each agent should have the same reward, terminated, truncated, info
+
+            Args:
+                value (Any): Value copied to each player dictionary entry, or scalar fill value for
+                    the encoded feature layer.
+
+            Returns:
+                Dict[str, Any]: Each agent should have the same reward, terminated, truncated, info
             """
             return {agent: value for agent in self.agents}
 
-        def create_obs_dict(_obs):
-            """
-            Observation is potentially different for each agent
+        def create_obs_dict(_obs: Sequence[ndarray]) -> Dict[str, Any]:
+            """Observation is potentially different for each agent
+
+            Args:
+                _obs (Sequence[ndarray]): One observation array per player, converted to a
+                    player-keyed dictionary.
+
+            Returns:
+                Dict[str, Any]: Observation is potentially different for each agent
             """
             return {agent: self.agent_map[agent].featurize(_obs) for agent in self.agents}
 
@@ -723,9 +1092,23 @@ class OvercookedEnvPettingZoo(ParallelEnv):
             self.agents = []
         return obs, reward, terminated, truncated, info
 
-    def reset(self, seed=None, options=None):
-        """
-        Reset the embedded OvercookedEnv environment to the starting state
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Reset the embedded OvercookedEnv environment to the starting state
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+                Accepted for interface compatibility; this implementation does not read it
+                directly.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Dict[str, Any], Dict[str, Any]]: Tuple containing ``obs_dict``, ``{}`` in that
+                order.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -741,14 +1124,25 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         obs_dict = {agent: self.agent_map[agent].featurize(dummy_state)[0] for agent in self.agents}
         return obs_dict, {}
 
-    def render(self, mode="human", close=False):
-        """Provide the PettingZoo rendering hook; this adapter currently performs no rendering."""
+    def render(self, mode: str = "human", close: bool = False) -> None:
+        """Provide the PettingZoo rendering hook; this adapter currently performs no rendering.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``. Accepted for interface compatibility; this implementation does not
+                read it directly.
+            close (bool): Whether geometry is filled or its final vertex connects back to the
+                first vertex. Defaults to ``False``. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
+        """
         pass
 
 
 class Overcooked(gym.Env):
-    """
-    Wrapper for the Env class above that is SOMEWHAT compatible with the standard gymnasium API.
+    """Wrapper for the Env class above that is SOMEWHAT compatible with the standard gymnasium API.
     Why only somewhat? Because we need to flatten a multi-agent env to be a single-agent env (as gymnasium requires).
 
     NOTE: Observations returned are in a dictionary format with various information that is
@@ -764,6 +1158,14 @@ class Overcooked(gym.Env):
     Then in the runner.py loop in OpenAI Baselines, we will get the lossless encodings of the state,
     and the true Overcooked state. When we encode the true state to feed to A1, we also need to know
     what agent index it has in the environment (as encodings will be index-dependent).
+
+    Args:
+        base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
+            rewards, and episode control.
+        featurize_fn (Callable[..., Any]): Callback implementing the named state-generation,
+            search, metadata, or feature operation.
+        baselines_reproducible (bool): Whether to use the compatibility behavior required by
+            the baseline rollout interface. Defaults to ``False``.
     """
 
     env_name = "Overcooked-v0"
@@ -771,9 +1173,13 @@ class Overcooked(gym.Env):
     # gym checks for the action space and obs space while initializing the env and throws an error if none exists
     # custom_init after __init__ no longer works
     # might as well move all the initialization into the actual __init__
-    def __init__(self, base_env, featurize_fn, baselines_reproducible=False):
-        """
-        base_env: OvercookedEnv
+    def __init__(
+        self,
+        base_env: OvercookedEnv,
+        featurize_fn: Callable[..., Any],
+        baselines_reproducible: bool = False,
+    ) -> None:
+        """base_env: OvercookedEnv
         featurize_fn(mdp, state): fn used to featurize states returned in the 'both_agent_obs' field
 
         Example creating a gym env:
@@ -781,6 +1187,17 @@ class Overcooked(gym.Env):
         mdp = OvercookedGridworld.from_layout_name("asymmetric_advantages")
         base_env = OvercookedEnv.from_mdp(mdp, horizon=500)
         env = gym.make("Overcooked-v0",base_env = base_env, featurize_fn =base_env.featurize_state_mdp)
+
+        Args:
+            base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
+                rewards, and episode control.
+            featurize_fn (Callable[..., Any]): Callback implementing the named state-generation,
+                search, metadata, or feature operation.
+            baselines_reproducible (bool): Whether to use the compatibility behavior required by
+                the baseline rollout interface. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         if baselines_reproducible:
             # NOTE:
@@ -804,8 +1221,13 @@ class Overcooked(gym.Env):
         self.mdp = None
         self.agent_idx = None
 
-    def _setup_observation_space(self):
-        """Infer the feature space from the configured featurizer on a standard start state."""
+    def _setup_observation_space(self) -> Space:
+        """Infer the feature space from the configured featurizer on a standard start state.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         dummy_mdp = self.base_env.mdp
         dummy_state = dummy_mdp.get_standard_start_state()
         obs_shape = self.featurize_fn(dummy_state)[0].shape
@@ -813,14 +1235,23 @@ class Overcooked(gym.Env):
         low = np.zeros(obs_shape)
         return gym.spaces.Box(low, high, dtype=np.float32)
 
-    def step(self, action):
-        """
-        action:
+    def step(
+        self, action: Union[Tuple[int, int], str]
+    ) -> Tuple[Dict[str, Any], Any, Any, Any, Any]:
+        """action:
             (agent with index self.agent_idx action, other agent action)
             is a tuple with the joint action of the primary and secondary agents in index format
 
         returns:
             observation: formatted to be standard input for self.agent_idx's policy
+
+        Args:
+            action (Union[Tuple[int, int], str]): Movement vector or the interaction action in
+                the Overcooked action vocabulary.
+
+        Returns:
+            Tuple[Dict[str, Any], Any, Any, Any, Any]: Tuple containing ``obs``, ``reward``,
+                ``done``, ``truncated``, ``env_info`` in that order.
         """
         assert all(self.action_space.contains(a) for a in action), "%r (%s) invalid" % (
             action,
@@ -853,14 +1284,28 @@ class Overcooked(gym.Env):
 
         return obs, reward, done, truncated, env_info
 
-    def reset(self, seed=None, options=None):
-        """
-        When training on individual maps, we want to randomize which agent is assigned to which
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """When training on individual maps, we want to randomize which agent is assigned to which
         starting location, in order to make sure that the agents are trained to be able to
         complete the task starting at either of the hardcoded positions.
 
         NOTE: a nicer way to do this would be to just randomize starting positions, and not
         have to deal with randomizing indices.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+                Accepted for interface compatibility; this implementation does not read it
+                directly.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Dict[str, Any], Dict[str, Any]]: Tuple containing ``computed value``, ``{}``
+                in that order.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -882,8 +1327,23 @@ class Overcooked(gym.Env):
             "other_agent_env_idx": 1 - self.agent_idx,
         }, {}  # Dictionary returned just for compatibility with gymnasium
 
-    def render(self, mode="human", **kwargs):  # Use **kwargs just for support with gym
-        """Render the current state and reward HUD, then return the oriented/resized RGB image."""
+    def render(
+        self, mode: str = "human", **kwargs: Any
+    ) -> ndarray:  # Use **kwargs just for support with gym
+        """Render the current state and reward HUD, then return the oriented/resized RGB image.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``. Accepted for interface compatibility; this implementation does not
+                read it directly.
+            kwargs (Any): Additional named options forwarded to the wrapped implementation or
+                configuration builder. Accepted for interface compatibility; this implementation
+                does not read it directly.
+
+        Returns:
+            ndarray: Render the current state and reward HUD, then return the oriented/resized
+                RGB image.
+        """
         rewards_dict = {}  # dictionary of details you want rendered in the UI
         for key, value in self.base_env.game_stats.items():
             if key in [

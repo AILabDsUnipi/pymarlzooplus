@@ -1,13 +1,17 @@
-"""Training smoke tests spanning configured algorithms and environment families."""
+from __future__ import annotations
 
+import argparse
+import sys
 import time
 import traceback
 import unittest
-import argparse
-import sys
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
 
-from tests.config import algorithms
 from pymarlzooplus import pymarlzooplus
+from tests.config import algorithms
+
+if TYPE_CHECKING:
+    from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import Warehouse
 
 
 parser = argparse.ArgumentParser(add_help=False)
@@ -34,9 +38,31 @@ ALGO_RAW_IMGS_NOT_SUPPORTED = [
 ]
 
 
-def generate_training_configs(env_type, keys, common_args, algo_names, variants=None):
+def generate_training_configs(
+    env_type: Warehouse,
+    keys: Sequence[str],
+    common_args: Dict[str, Any],
+    algo_names: Sequence[str],
+    variants: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Expand environment keys, algorithms, and optional variants into training smoke-test
     configurations.
+
+    Args:
+        env_type (Warehouse): Warehouse fixture initialized with the agent count and layout
+            required by this test.
+        keys (Sequence[str]): Dictionary field names to select, validate, or exclude from
+            the operation.
+        common_args (Dict[str, Any]): Shared test configuration or per-algorithm overrides
+            used to construct training cases.
+        algo_names (Sequence[str]): Names selecting algorithms, environments, output files,
+            or labels in the supplied order.
+        variants (Optional[Dict[str, Any]]): Shared test configuration or per-algorithm
+            overrides used to construct training cases. Defaults to ``None``.
+
+    Returns:
+        Dict[str, Any]: Expand environment keys, algorithms, and optional variants into
+            training smoke-test configurations.
     """
     if variants is None:
         variants = {"": {}}
@@ -63,8 +89,12 @@ class TestsTrainingFramework(unittest.TestCase):
     """
 
     @classmethod
-    def setUpClass(self):
-        """Build algorithm/environment combinations for training smoke tests."""
+    def setUpClass(self) -> None:
+        """Build algorithm/environment combinations for training smoke tests.
+
+        Returns:
+            None: No value is returned.
+        """
         self.train_framework_params_dict = {}
 
         all_algos = list(algorithms.keys())
@@ -198,8 +228,12 @@ class TestsTrainingFramework(unittest.TestCase):
                 if name.split("_", 1)[0] in FILTER_ENVS
             }
 
-    def test_training_framework(self):
-        """Verify training framework."""
+    def test_training_framework(self) -> None:
+        """Verify training framework.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         completed = []
         failed = {}
         print(f"Number of tests to run: {len(self.train_framework_params_dict)}")

@@ -1,25 +1,30 @@
-"""Integration coverage for cooperative, non-cooperative, and turn-based environment APIs."""
+from __future__ import annotations
 
 import time
-import unittest
 import traceback
+import unittest
+from typing import TYPE_CHECKING, Sequence, Union
+
 import numpy as np
 
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from tests.config import (
-    pettingzoo_fully_coop_env_keys,
-    overcooked_env_keys,
-    pressureplate_env_keys,
-    lbf_env_keys,
-    rware_env_keys,
-    mpe_env_keys,
-    capturetarget_env_keys,
     boxpushing_env_keys,
+    capturetarget_env_keys,
+    lbf_env_keys,
+    mpe_env_keys,
+    overcooked_env_keys,
     pettingzoo_classic_keys,
+    pettingzoo_fully_coop_env_keys,
     pettingzoo_fully_coop_partial_obs_env_keys,
-    pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys,
     pettingzoo_non_fully_coop_env_atari_keys,
+    pettingzoo_non_fully_coop_env_butterfly_mpe_sisl_keys,
+    pressureplate_env_keys,
+    rware_env_keys,
 )
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 class TestEnvironmentsAPI(unittest.TestCase):
@@ -30,8 +35,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
     # noinspection PyUnresolvedReferences
     # noinspection PyDictCreation
     @classmethod
-    def setUpClass(cls):
-        """Build cooperative and non-cooperative environment configurations for API checks."""
+    def setUpClass(cls) -> None:
+        """Build cooperative and non-cooperative environment configurations for API checks.
+
+        Returns:
+            None: No value is returned.
+        """
         # Set up parameters
         cls.env_api_fully_coop_params_dict = {}
         cls.env_api_non_fully_coop_params_dict = {}
@@ -247,8 +256,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 },
             }
 
-    def test_env_api_fully_coop(self):
-        """Verify env api fully coop."""
+    def test_env_api_fully_coop(self) -> None:
+        """Verify env api fully coop.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         completed = []
         failed = {}
 
@@ -347,8 +360,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 msg += f"\n=== {name} ===\n{tb_str}\n"
             self.fail(msg)
 
-    def test_env_api_non_fully_coop(self):
-        """Verify env api non fully coop."""
+    def test_env_api_non_fully_coop(self) -> None:
+        """Verify env api non fully coop.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         completed = []
         failed = {}
 
@@ -381,9 +398,21 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     # Reset the environment
                     _obs, _state = env.reset()
 
-                    def check_obs_state(obs, state):
+                    def check_obs_state(
+                        obs: Union[ndarray, Sequence[ndarray]],
+                        state: Union[ndarray, Sequence[ndarray]],
+                    ) -> None:
                         """Assert that non-cooperative observations and state match the
                         environment's advertised shapes.
+
+                        Args:
+                            obs (Union[ndarray, Sequence[ndarray]]): Environment observation or centralized
+                                state checked against its declared dimensions.
+                            state (Union[ndarray, Sequence[ndarray]]): Environment observation or centralized
+                                state checked against its declared dimensions.
+
+                        Returns:
+                            None: No value is returned.
                         """
                         # Check the type of obs, its shape and
                         # (in case of common observation space) if all agents have the same observation space
@@ -519,8 +548,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 msg += f"\n=== {name} ===\n{tb_str}\n"
             self.fail(msg)
 
-    def test_env_api_pz_classic(self):
-        """Verify env api pz classic."""
+    def test_env_api_pz_classic(self) -> None:
+        """Verify env api pz classic.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         completed = []
         failed = {}
 

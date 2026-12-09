@@ -1,4 +1,4 @@
-"""CPU regression checks for the ICES controller, explorer, and learner."""
+from __future__ import annotations
 
 import ast
 import copy
@@ -11,6 +11,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Dict, Sequence, Tuple, Union
 from unittest import mock
 
 import numpy as np
@@ -18,12 +19,23 @@ import pyro
 import torch
 import yaml
 
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.nn import Module
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_units():
-    """Load the real components under test while stubbing unrelated package dependencies."""
+def load_units() -> Tuple[Any, Any, Any, Any, Any, Any, Any]:
+    """Load the real components under test while stubbing unrelated package dependencies.
+
+    Returns:
+        Tuple[Any, Any, Any, Any, Any, Any, Any]: Tuple containing
+            ``explorer.icesExplorer``, ``learner.icesLearner``, ``buffers``,
+            ``per_buffers``, ``registry.REGISTRY``, ``controller.icesController``,
+            ``transforms.OneHot`` in that order.
+    """
     # Avoid importing optional environment dependencies through the package entry point.
     packages = {}
     for suffix in [
@@ -75,18 +87,43 @@ icesExplorer, icesLearner, buffers, per_buffers, EXPLORERS, icesController, OneH
 class Logger:
     """Minimal test logger recording statistics without external logging backends."""
 
-    def __init__(self):
-        """Initialize the in-memory statistics recorded by the test logger."""
+    def __init__(self) -> None:
+        """Initialize the in-memory statistics recorded by the test logger.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.stats = []
         self.console_logger = SimpleNamespace(info=lambda message: None)
 
-    def log_stat(self, name, value, t_env):
-        """Record a statistic for assertions without invoking external logging services."""
+    def log_stat(self, name: str, value: Union[float, Tensor], t_env: int) -> None:
+        """Record a statistic for assertions without invoking external logging services.
+
+        Args:
+            name (str): Identifier selecting the environment, algorithm, component, or named
+                resource used by this operation.
+            value (Union[float, Tensor]): Scalar training statistic captured by the test logger,
+                including scalar tensors before conversion.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+
+        Returns:
+            None: No value is returned.
+        """
         self.stats.append((name, value, t_env))
 
 
-def config(**overrides):
-    """Build a minimal training configuration and apply the requested test overrides."""
+def config(**overrides: Any) -> SimpleNamespace:
+    """Build a minimal training configuration and apply the requested test overrides.
+
+    Args:
+        overrides (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder.
+
+    Returns:
+        SimpleNamespace: Build a minimal training configuration and apply the requested test
+            overrides.
+    """
     with (ROOT / "pymarlzooplus/config/default.yaml").open() as stream:
         values = yaml.safe_load(stream)
     with (ROOT / "pymarlzooplus/config/algs/ices.yaml").open() as stream:
@@ -111,8 +148,17 @@ def config(**overrides):
     return SimpleNamespace(**values)
 
 
-def sample_data(args):
-    """Construct a small episode batch and replay buffer with valid observation/action fields."""
+def sample_data(args: SimpleNamespace) -> Tuple[Any, Dict[str, Any], Any, Any]:
+    """Construct a small episode batch and replay buffer with valid observation/action fields.
+
+    Args:
+        args (SimpleNamespace): Merged algorithm settings used to construct the components
+            in this regression fixture.
+
+    Returns:
+        Tuple[Any, Dict[str, Any], Any, Any]: Tuple containing ``buffer.scheme``,
+            ``groups``, ``batch``, ``buffer`` in that order.
+    """
     scheme = {
         "state": {"vshape": args.state_shape},
         "obs": {"vshape": 3, "group": "agents"},
@@ -159,19 +205,50 @@ def sample_data(args):
     return buffer.scheme, groups, batch, buffer
 
 
-def snapshot(module):
-    """Clone network state tensors so later optimization cannot mutate the reference snapshot."""
+def snapshot(module: Module) -> Dict[str, Any]:
+    """Clone network state tensors so later optimization cannot mutate the reference snapshot.
+
+    Args:
+        module (Module): Neural-network module participating in the operation; target
+            modules provide detached learning targets where used.
+
+    Returns:
+        Dict[str, Any]: Clone network state tensors so later optimization cannot mutate the
+            reference snapshot.
+    """
     return {name: value.detach().clone() for name, value in module.state_dict().items()}
 
 
-def changed(before, module):
-    """Return whether any network state tensor differs from the saved snapshot."""
+def changed(before: Sequence[Tensor], module: Module) -> bool:
+    """Return whether any network state tensor differs from the saved snapshot.
+
+    Args:
+        before (Sequence[Tensor]): Detached copies of parameters before the update, used to
+            detect learning changes.
+        module (Module): Neural-network module participating in the operation; target
+            modules provide detached learning targets where used.
+
+    Returns:
+        bool: whether any network state tensor differs from the saved snapshot.
+    """
     return any(not torch.equal(before[name], value) for name, value in module.state_dict().items())
 
 
-def compile_block(name, parameters, body):
+def compile_block(name: str, parameters: str, body: Sequence[ast.stmt]) -> Callable[..., Any]:
     """Compile a selected production-code AST block into a callable with explicit test
     dependencies.
+
+    Args:
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        parameters (str): Python parameter-list source inserted into the isolated test
+            function definition.
+        body (Sequence[ast.stmt]): Production AST statements copied into the isolated
+            regression-test function.
+
+    Returns:
+        Callable[..., Any]: Compiled fixture callable whose explicit arguments provide the
+            production block dependencies.
     """
     wrapper = ast.parse("def {}({}):\n    pass\n".format(name, parameters))
     wrapper.body[0].body = copy.deepcopy(body)
@@ -180,8 +257,13 @@ def compile_block(name, parameters, body):
     return namespace[name]
 
 
-def run_blocks():
-    """Extract explorer setup and training dispatch from run.py for focused integration checks."""
+def run_blocks() -> Tuple[Callable[..., Any], Callable[..., Any]]:
+    """Extract explorer setup and training dispatch from run.py for focused integration checks.
+
+    Returns:
+        Tuple[Callable[..., Any], Callable[..., Any]]: Tuple containing ``setup``,
+            ``training`` in that order.
+    """
     tree = ast.parse((ROOT / "pymarlzooplus/run.py").read_text())
     run = next(
         node
@@ -226,21 +308,37 @@ class TestICESExplorer(unittest.TestCase):
     """
 
     @classmethod
-    def setUpClass(cls):
-        """Limit PyTorch to one CPU thread for these component tests."""
+    def setUpClass(cls) -> None:
+        """Limit PyTorch to one CPU thread for these component tests.
+
+        Returns:
+            None: No value is returned.
+        """
         torch.set_num_threads(1)
 
-    def setUp(self):
-        """Clear Pyro parameters and seed its random generators before each test."""
+    def setUp(self) -> None:
+        """Clear Pyro parameters and seed its random generators before each test.
+
+        Returns:
+            None: No value is returned.
+        """
         pyro.clear_param_store()
         pyro.set_rng_seed(12)
 
-    def tearDown(self):
-        """Release per-test resources and reset mutable runtime state before the next test."""
+    def tearDown(self) -> None:
+        """Release per-test resources and reset mutable runtime state before the next test.
+
+        Returns:
+            None: No value is returned.
+        """
         pyro.clear_param_store()
 
-    def test_registry_and_configuration(self):
-        """Verify registry and configuration."""
+    def test_registry_and_configuration(self) -> None:
+        """Verify registry and configuration.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config()
         self.assertTrue(args.has_explorer)
         self.assertIs(EXPLORERS[args.explorer], icesExplorer)
@@ -249,8 +347,12 @@ class TestICESExplorer(unittest.TestCase):
         self.assertNotIn("statepredbl", EXPLORERS)
         self.assertNotIn("statepredcvae", EXPLORERS)
 
-    def test_shared_setup_preserves_internally_managed_explorers(self):
-        """Verify shared setup preserves internally managed explorers."""
+    def test_shared_setup_preserves_internally_managed_explorers(self) -> None:
+        """Verify shared setup preserves internally managed explorers.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         internal, external = object(), object()
         for enabled in [False, True]:
             learner = SimpleNamespace(explorer=internal)
@@ -267,8 +369,12 @@ class TestICESExplorer(unittest.TestCase):
             self.assertIs(actual.explorer, external if enabled else internal)
             self.assertIs(mac.learner, actual)
 
-    def test_real_world_updates_with_regular_and_prioritized_replay(self):
-        """Verify real world updates with regular and prioritized replay."""
+    def test_real_world_updates_with_regular_and_prioritized_replay(self) -> None:
+        """Verify real world updates with regular and prioritized replay.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for prioritized in [False, True]:
             with self.subTest(prioritized=prioritized):
                 args = config(prioritized_buffer=prioritized)
@@ -308,8 +414,12 @@ class TestICESExplorer(unittest.TestCase):
                     )
                 )
 
-    def test_configurable_update_count(self):
-        """Verify configurable update count."""
+    def test_configurable_update_count(self) -> None:
+        """Verify configurable update count.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for steps in [0, 3]:
             with self.subTest(steps=steps):
                 args = config(world_train_steps=steps)
@@ -322,8 +432,12 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(explorer.world_flag, steps % 2 == 0)
                 self.assertEqual(changed(before, explorer.world_model), steps > 0)
 
-    def test_policy_training_reads_shared_explorer_without_updating_it(self):
-        """Verify policy training reads shared explorer without updating it."""
+    def test_policy_training_reads_shared_explorer_without_updating_it(self) -> None:
+        """Verify policy training reads shared explorer without updating it.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for use_rnn in [True, False]:
             with self.subTest(use_rnn=use_rnn):
                 args = config(use_rnn=use_rnn)
@@ -386,8 +500,12 @@ class TestICESExplorer(unittest.TestCase):
                         self.assertTrue(all(math.isfinite(value) for value in logs.values()))
                         self.assertAlmostEqual(logs["int_ratio"], args.intrinsic_action_prob_finish)
 
-    def test_actual_per_training_dispatch(self):
-        """Verify actual per training dispatch."""
+    def test_actual_per_training_dispatch(self) -> None:
+        """Verify actual per training dispatch.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config(prioritized_buffer=True)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
@@ -426,8 +544,12 @@ class TestICESExplorer(unittest.TestCase):
             before[index] = max(value, buffer.proportional.epsilon) ** args.prioritized_buffer_alpha
         np.testing.assert_allclose(before, [buffer.proportional.tree.get_val(i) for i in range(4)])
 
-    def test_training_dispatch_uses_explorer_setting(self):
-        """Verify training dispatch uses explorer setting."""
+    def test_training_dispatch_uses_explorer_setting(self) -> None:
+        """Verify training dispatch uses explorer setting.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for name, explorer_name, expected_calls in [
             ("custom_run", "ices", 1),
             ("ices", None, 0),
@@ -450,8 +572,12 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(explorer.train.call_count, expected_calls)
                 learner.train.assert_called_once()
 
-    def test_parameter_stores_are_isolated(self):
-        """Verify parameter stores are isolated."""
+    def test_parameter_stores_are_isolated(self) -> None:
+        """Verify parameter stores are isolated.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         outside = pyro.param("outside", torch.tensor(7.0))
         args = config()
         scheme, groups, batch, buffer = sample_data(args)
@@ -464,8 +590,12 @@ class TestICESExplorer(unittest.TestCase):
         self.assertEqual(list(pyro.get_param_store().keys()), ["outside"])
         self.assertIs(pyro.param("outside"), outside)
 
-    def test_checkpoint_round_trip_and_resumed_updates(self):
-        """Verify checkpoint round trip and resumed updates."""
+    def test_checkpoint_round_trip_and_resumed_updates(self) -> None:
+        """Verify checkpoint round trip and resumed updates.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         args = config(world_train_steps=3)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())

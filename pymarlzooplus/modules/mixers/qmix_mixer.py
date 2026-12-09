@@ -1,22 +1,39 @@
-"""QMIX monotonic mixing of per-agent action values using state-conditioned hypernetworks."""
+from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
+import numpy as np
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
+if TYPE_CHECKING:
+    from torch import Tensor
+
 
 class qmixMixer(nn.Module):
-    """QMIX monotonic mixing of per-agent action values using state-conditioned hypernetworks."""
+    """QMIX monotonic mixing of per-agent action values using state-conditioned hypernetworks.
 
-    def __init__(self, args):
+    Args:
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
         QMIX monotonic mixing of per-agent action values using state-conditioned hypernetworks.
+
+        Args:
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(qmixMixer, self).__init__()
 
@@ -65,11 +82,29 @@ class qmixMixer(nn.Module):
             nn.Linear(self.state_dim, self.embed_dim), nn.ReLU(), nn.Linear(self.embed_dim, 1)
         )
 
-    def forward(self, agent_qs, states):
-        """Mix [batch, time, agents] action values into [batch, time, 1] joint values.
+    def forward(self, agent_qs: Tensor, states: Tensor) -> Tensor:
+        r"""Mix [batch, time, agents] action values into [batch, time, 1] joint values.
 
         Hypernetwork weights are made nonnegative to preserve monotonic dependence on each
         agent's value. State-dependent biases model context independent of the selected actions.
+
+        .. math::
+
+            Q_{\mathrm{tot}}=W_2\operatorname{ELU}(W_1\mathbf{q}+b_1)+V(s),\qquad W_1,W_2\geq0
+
+        Hypernetworks generate weights whose absolute values enforce nonnegative dependence on
+        individual agent values. MAVEN also conditions these hypernetworks on its episode
+        latent. Batch and time axes are flattened for mixing and restored afterward.
+
+        Args:
+            agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
+                agents), before joint-value mixing.
+            states (Tensor): Global state features with batch/time axes, used by centralized
+                critics or state-conditioned mixing networks.
+
+        Returns:
+            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
+                vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
 
         bs = agent_qs.size(0)

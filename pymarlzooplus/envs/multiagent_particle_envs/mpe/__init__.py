@@ -5,8 +5,8 @@ variants.
 """
 
 from gymnasium import register
-import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
 
+import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
 
 # Multi-agent envs
 # ----------------------------------------

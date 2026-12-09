@@ -1,12 +1,14 @@
-"""Plotting regressions that run without training agents or importing PyTorch."""
+from __future__ import annotations
 
 import copy
 import importlib.util
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
 from unittest.mock import patch
 
 import matplotlib
@@ -14,9 +16,23 @@ import matplotlib
 matplotlib.use("Agg")
 import numpy as np
 
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
 
-def load_plot_utils(path, name):
-    """Load plotting utilities from the selected path under an isolated module name."""
+
+def load_plot_utils(path: str, name: str) -> ModuleType:
+    """Load plotting utilities from the selected path under an isolated module name.
+
+    Args:
+        path (str): Filesystem path used to load or save the requested configuration, model,
+            image, or result data.
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+
+    Returns:
+        ModuleType: Isolated plotting module loaded from the requested file.
+    """
     # Import the plotting file directly: the package initializer loads training
     # dependencies that these tests do not need.
     spec = importlib.util.spec_from_file_location(name, path)
@@ -31,11 +47,35 @@ plot_utils = load_plot_utils(
 )
 
 
-def make_results(style="plain", offset=0):
-    """Create representative metric histories in the requested plain or serialized format."""
+def make_results(style: str = "plain", offset: float = 0) -> Dict[str, Any]:
+    """Create representative metric histories in the requested plain or serialized format.
 
-    def encode(values):
-        """Encode synthetic metric values in the requested test representation."""
+    Args:
+        style (str): Rendering or plotting style selected for the current figure. Defaults
+            to ``'plain'``. Accepted for interface compatibility; this implementation does
+            not read it directly.
+        offset (float): Additive offset distinguishing synthetic metric series in the
+            plotting fixture. Defaults to ``0``.
+
+    Returns:
+        Dict[str, Any]: Structured value whose concrete fields or element types are
+            determined by the calling code.
+    """
+
+    def encode(
+        values: Tensor,
+    ) -> Union[List[Dict[str, Any]], List[Union[Tensor, Dict[str, Any]]], ndarray, Tensor]:
+        """Encode synthetic metric values in the requested test representation.
+
+        Args:
+            values (Tensor): Value estimates aligned with the batch transitions; stored behavior
+                values anchor clipped value updates.
+
+        Returns:
+            Union[List[Dict[str, Any]], List[Union[Tensor, Dict[str, Any]]], ndarray, Tensor]: Value
+                estimates aligned with the batch transitions; stored behavior values anchor
+                clipped value updates.
+        """
         if style == "typed":
             return [{"value": value, "dtype": "float32"} for value in values]
         if style == "untyped":
@@ -62,8 +102,20 @@ def make_results(style="plain", offset=0):
     return results
 
 
-def write_results(path, results, metrics_format=False):
-    """Write synthetic experiment logs using the requested Sacred-compatible file layout."""
+def write_results(path: str, results: Dict[str, Any], metrics_format: bool = False) -> None:
+    """Write synthetic experiment logs using the requested Sacred-compatible file layout.
+
+    Args:
+        path (str): Filesystem path used to load or save the requested configuration, model,
+            image, or result data.
+        results (Dict[str, Any]): Structured value whose concrete fields or element types
+            are determined by the calling code.
+        metrics_format (bool): Whether to write the fixture using the metrics-format schema
+            instead of the legacy result schema. Defaults to ``False``.
+
+    Returns:
+        None: No value is returned.
+    """
     path.mkdir(parents=True, exist_ok=True)
     if metrics_format:
         results = {
@@ -78,8 +130,12 @@ def write_results(path, results, metrics_format=False):
 class TestMetricParsing(unittest.TestCase):
     """Verify supported metric encodings, missing values, and return normalization."""
 
-    def test_numeric_sequences_and_zero_values(self):
-        """Verify numeric sequences and zero values."""
+    def test_numeric_sequences_and_zero_values(self) -> None:
+        """Verify numeric sequences and zero values.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for sequence in (list, tuple, np.array):
             for values in ([1.0, 3.0, 5.0], [0.0]):
                 with self.subTest(sequence=sequence, values=values):
@@ -93,8 +149,12 @@ class TestMetricParsing(unittest.TestCase):
                     np.testing.assert_array_equal(mean, values)
                     np.testing.assert_array_equal(std, [0.0] * len(values))
 
-    def test_serialized_and_mixed_metrics(self):
-        """Verify serialized and mixed metrics."""
+    def test_serialized_and_mixed_metrics(self) -> None:
+        """Verify serialized and mixed metrics.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for style in ("plain", "typed", "untyped", "mixed"):
             with self.subTest(style=style):
                 data = make_results(style)
@@ -107,15 +167,23 @@ class TestMetricParsing(unittest.TestCase):
                     self.assertEqual(std.dtype, np.dtype("float32"))
                 self.assertEqual(data, original)
 
-    def test_empty_or_unrecorded_metrics_are_skipped(self):
-        """Verify empty or unrecorded metrics are skipped."""
+    def test_empty_or_unrecorded_metrics_are_skipped(self) -> None:
+        """Verify empty or unrecorded metrics are skipped.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for values in (None, [], np.array([]), [{}], [{"value": 1}, {}]):
             with self.subTest(values=values):
                 data = {"loss_T": [], "loss": values}
                 self.assertEqual(plot_utils.get_mean_and_std_data(data, "loss"), (None, None, None))
 
-    def test_unavailable_standard_deviations_preserve_means(self):
-        """Verify unavailable standard deviations preserve means."""
+    def test_unavailable_standard_deviations_preserve_means(self) -> None:
+        """Verify unavailable standard deviations preserve means.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for values in (None, [], np.array([]), [{}], [0.2], [0.2] * 4):
             with self.subTest(values=values):
                 data = make_results()
@@ -126,8 +194,12 @@ class TestMetricParsing(unittest.TestCase):
         data.pop("return_std")
         self.assertIsNone(plot_utils.get_mean_and_std_data(data, "return_mean")[2])
 
-    def test_normalized_returns(self):
-        """Verify normalized returns."""
+    def test_normalized_returns(self) -> None:
+        """Verify normalized returns.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for style in ("plain", "typed", "untyped", "mixed", "array"):
             with self.subTest(style=style):
                 values = plot_utils.get_return_data(make_results(style))
@@ -136,8 +208,12 @@ class TestMetricParsing(unittest.TestCase):
                 np.testing.assert_allclose(values[8], [2.0, 2.0, 3.0])
                 np.testing.assert_allclose(values[9], [0.2, 0.2, 0.3])
 
-    def test_return_normalization_without_valid_standard_deviations(self):
-        """Verify return normalization without valid standard deviations."""
+    def test_return_normalization_without_valid_standard_deviations(self) -> None:
+        """Verify return normalization without valid standard deviations.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for key, raw_index, normalized_index in (("return_std", 2, 7), ("test_return_std", 5, 9)):
             for invalid in (None, [], [{}], [0.2], [0.2] * 4):
                 with self.subTest(key=key, invalid=invalid):
@@ -158,8 +234,12 @@ class TestMetricParsing(unittest.TestCase):
         os.environ.get("PYMARLZOOPLUS_PLOT_BASELINE"),
         "Set PYMARLZOOPLUS_PLOT_BASELINE to compare against main",
     )
-    def test_valid_logs_match_main(self):
-        """Verify valid logs match main."""
+    def test_valid_logs_match_main(self) -> None:
+        """Verify valid logs match main.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         baseline = load_plot_utils(os.environ["PYMARLZOOPLUS_PLOT_BASELINE"], "plot_utils_baseline")
         for style in ("plain", "typed", "array"):
             with self.subTest(style=style):
@@ -174,19 +254,37 @@ class TestMetricParsing(unittest.TestCase):
 class TestPlotRendering(unittest.TestCase):
     """Verify plot artifacts and independent uncertainty bands for metric series."""
 
-    def tearDown(self):
-        """Close figures so rendering tests do not leak plotting state."""
+    def tearDown(self) -> None:
+        """Close figures so rendering tests do not leak plotting state.
+
+        Returns:
+            None: No value is returned.
+        """
         plot_utils.plt.close("all")
 
-    def assert_nonempty_files(self, directory, names):
-        """Assert that every expected rendered artifact exists and contains data."""
+    def assert_nonempty_files(self, directory: str, names: Sequence[str]) -> None:
+        """Assert that every expected rendered artifact exists and contains data.
+
+        Args:
+            directory (str): Filesystem path used to load or save the requested configuration,
+                model, image, or result data.
+            names (Sequence[str]): Names selecting algorithms, environments, output files, or
+                labels in the supplied order.
+
+        Returns:
+            None: No value is returned.
+        """
         for name in names:
             path = directory / name
             self.assertTrue(path.is_file(), str(path))
             self.assertGreater(path.stat().st_size, 0)
 
-    def test_single_experiment_log_formats(self):
-        """Verify single experiment log formats."""
+    def test_single_experiment_log_formats(self) -> None:
+        """Verify single experiment log formats.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for algo, style, metrics_format in (
             ("QMIX", "plain", False),
             ("MAA2C", "typed", False),
@@ -205,8 +303,12 @@ class TestPlotRendering(unittest.TestCase):
                 self.assertFalse((path / "plots/empty_metric.png").exists())
                 self.assertEqual(plot_utils.plt.get_fignums(), [])
 
-    def test_single_experiment_with_partial_standard_deviations(self):
-        """Verify single experiment with partial standard deviations."""
+    def test_single_experiment_with_partial_standard_deviations(self) -> None:
+        """Verify single experiment with partial standard deviations.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for key in ("return_std", "test_return_std"):
             for invalid in (None, [], [0.2]):
                 with self.subTest(key=key, invalid=invalid), tempfile.TemporaryDirectory() as tmp:
@@ -219,8 +321,12 @@ class TestPlotRendering(unittest.TestCase):
                         path / "plots", ["return_mean.png", "normalized_return_mean.png"]
                     )
 
-    def test_error_bands_are_independent_for_each_series(self):
-        """Verify error bands are independent for each series."""
+    def test_error_bands_are_independent_for_each_series(self) -> None:
+        """Verify error bands are independent for each series.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         for stds in ([None, [0.1, 0.2]], [[0.1, 0.2], None]):
             with self.subTest(stds=stds), tempfile.TemporaryDirectory() as tmp:
                 with patch.object(
@@ -238,8 +344,12 @@ class TestPlotRendering(unittest.TestCase):
                     self.assertEqual(fill.call_count, 1)
                 self.assert_nonempty_files(Path(tmp), ["partial.png"])
 
-    def test_multiple_algorithms_and_benchmark_plots(self):
-        """Verify multiple algorithms and benchmark plots."""
+    def test_multiple_algorithms_and_benchmark_plots(self) -> None:
+        """Verify multiple algorithms and benchmark plots.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pickle_paths = []

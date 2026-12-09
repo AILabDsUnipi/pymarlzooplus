@@ -1,21 +1,44 @@
-"""Experiment logging shared by runners, learners, Sacred, TensorBoard, and optional W&B."""
+from __future__ import annotations
 
+import logging
+import os
+import re
 from collections import defaultdict
-import logging, os, re
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
 from rich.logging import RichHandler
-from rich.traceback import install as install_rich_traceback
-from rich.table import Table
 from rich.panel import Panel
+from rich.table import Table
+from rich.traceback import install as install_rich_traceback
 from sacred.utils import apply_backspaces_and_linefeeds
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from rich.console import Console
+    from sacred.run import Run
+    from torch import Tensor
 
 
 class Logger:
-    """Experiment logger retaining scalar histories and forwarding them to enabled output backends."""
+    """Experiment logger retaining scalar histories and forwarding them to enabled output backends.
 
-    def __init__(self, console_logger):
-        """Attach the console logger and initialize metric histories and backend flags."""
+    Args:
+        console_logger (logging.Logger): Standard-library logger used for human-readable
+            progress and warnings.
+    """
+
+    def __init__(self, console_logger: logging.Logger) -> None:
+        """Attach the console logger and initialize metric histories and backend flags.
+
+        Args:
+            console_logger (logging.Logger): Standard-library logger used for human-readable
+                progress and warnings.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.console_logger = console_logger
 
         self.use_tb = False
@@ -30,8 +53,16 @@ class Logger:
 
         self.stats = defaultdict(lambda: [])
 
-    def setup_tb(self, directory_name):
-        """Enable TensorBoard scalar output in the requested experiment directory."""
+    def setup_tb(self, directory_name: str) -> None:
+        """Enable TensorBoard scalar output in the requested experiment directory.
+
+        Args:
+            directory_name (str): Filesystem path used to load or save the requested
+                configuration, model, image, or result data.
+
+        Returns:
+            None: No value is returned.
+        """
         # Import here so it doesn't have to be installed if you don't use it
         from tensorboard_logger import configure, log_value
 
@@ -39,25 +70,37 @@ class Logger:
         self.tb_logger = log_value
         self.use_tb = True
 
-    def setup_sacred(self, sacred_run_dict):
-        """Attach Sacred's run object and information dictionary for scalar history persistence."""
+    def setup_sacred(self, sacred_run_dict: Run) -> None:
+        """Attach Sacred's run object and information dictionary for scalar history persistence.
+
+        Args:
+            sacred_run_dict (Run): Sacred run whose info dictionary receives the recorded scalar
+                series.
+
+        Returns:
+            None: No value is returned.
+        """
         self._run_obj = sacred_run_dict
         self.sacred_info = sacred_run_dict.info
         self.use_sacred = True
 
-    def setup_wandb(self, args, config: dict, map_name: str, results_dir: str):
-        """
-        Initialize a wandb run if ``args.wandb.enable`` is truthy.
+    def setup_wandb(
+        self, args: SimpleNamespace, config: dict, map_name: str, results_dir: str
+    ) -> None:
+        """Initialize a wandb run if ``args.wandb.enable`` is truthy.
 
         All config-to-kwargs translation lives here so callers only need to
         forward the raw objects.
 
         Args:
-            args: SimpleNamespace produced from the experiment config.
-            config: the raw experiment config dict (``_config``).
-            map_name: environment / map identifier used in the run name.
-            results_dir: path to the Sacred results directory (used as the
-                         default base for wandb file storage).
+            args (SimpleNamespace): SimpleNamespace produced from the experiment config.
+            config (dict): the raw experiment config dict (``_config``).
+            map_name (str): environment / map identifier used in the run name.
+            results_dir (str): path to the Sacred results directory (used as the default base
+                for wandb file storage).
+
+        Returns:
+            None: No value is returned.
         """
         wandb_cfg = getattr(args, "wandb", None) if args is not None else None
         if not isinstance(wandb_cfg, dict) or not wandb_cfg.get("enable", False):
@@ -120,8 +163,12 @@ class Logger:
             self.use_wandb = False
             self.wandb = None
 
-    def finish_wandb(self):
-        """Gracefully close the wandb run, flushing any buffered data."""
+    def finish_wandb(self) -> None:
+        """Gracefully close the wandb run, flushing any buffered data.
+
+        Returns:
+            None: No value is returned.
+        """
         if getattr(self, "use_wandb", False) and getattr(self, "_wandb_run", None) is not None:
             try:
                 self._wandb_run.finish()
@@ -131,11 +178,26 @@ class Logger:
             self.wandb = None
             self._wandb_run = None
 
-    def log_stat(self, key, value, t, to_sacred=True):
+    def log_stat(
+        self, key: str, value: Union[float, int, Tensor, ndarray], t: int, to_sacred: bool = True
+    ) -> None:
         """Record a scalar at environment step t and forward it to enabled backends.
 
         Sacred stores values and their matching key_T timestamps. W&B conversion/logging
         failures are contained so optional telemetry cannot stop training.
+
+        Args:
+            key (str): Statistic name identifying the time series in each enabled logging
+                backend.
+            value (Union[float, int, Tensor, ndarray]): Scalar statistic, converted from tensor
+                or NumPy representation before logging.
+            t (int): Timestep within the episode or step counter used by the containing
+                operation; None selects the complete sequence where supported.
+            to_sacred (bool): Whether this statistic is also copied to the Sacred run
+                information. Defaults to ``True``.
+
+        Returns:
+            None: No value is returned.
         """
         self.stats[key].append((t, value))
 
@@ -164,8 +226,16 @@ class Logger:
                 pass
 
     @staticmethod
-    def _to_float(x):
-        """Robustly convert numpy/torch scalars to float (NaN on failure)."""
+    def _to_float(x: Union[float, int, Tensor, ndarray]) -> Optional[float]:
+        """Robustly convert numpy/torch scalars to float (NaN on failure).
+
+        Args:
+            x (Union[float, int, Tensor, ndarray]): Scalar statistic, converted from tensor or
+                NumPy representation before logging.
+
+        Returns:
+            Optional[float]: Robustly convert numpy/torch scalars to float (NaN on failure).
+        """
         try:
             if hasattr(x, "item"):
                 return float(x.item())
@@ -173,8 +243,13 @@ class Logger:
         except Exception:
             return float("nan")
 
-    def _get_rich_console(self):
-        """Return the Rich Console from RichHandler if present, else None."""
+    def _get_rich_console(self) -> Optional[Console]:
+        """Return the Rich Console from RichHandler if present, else None.
+
+        Returns:
+            Optional[Console]: Console owned by the active Rich handler, or None when no Rich
+                handler is installed.
+        """
 
         candidates = [
             self.console_logger,
@@ -190,13 +265,21 @@ class Logger:
 
         return None
 
-    def print_recent_stats(self, default_window=5, epsilon_window=1):
-        """
-        Pretty logging of recent rolling stats.
+    def print_recent_stats(self, default_window: int = 5, epsilon_window: int = 1) -> None:
+        """Pretty logging of recent rolling stats.
         - default_window: rolling window for all metrics except 'epsilon'
         - epsilon_window: window for 'epsilon'
         - cols: columns in plain-text fallback
         - include_std: add a Std column (Rich only)
+
+        Args:
+            default_window (int): Number of most recent logged entries included in the printed
+                moving average. Defaults to ``5``.
+            epsilon_window (int): Number of most recent logged entries included in the printed
+                moving average. Defaults to ``1``.
+
+        Returns:
+            None: No value is returned.
         """
         # Header values
         t_env, ep = self.stats["episode"][-1]
@@ -227,9 +310,19 @@ class Logger:
         console.print(Panel(table, title=header))
 
 
-def get_logger(name="pymarlzooplus", level=logging.INFO):
+def get_logger(name: str = "pymarlzooplus", level: int = logging.INFO) -> logging.Logger:
     """Create or retrieve the named console logger with the configured severity and display
     handlers.
+
+    Args:
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation. Defaults to ``'pymarlzooplus'``.
+        level (int): Standard-library logging severity, such as logging.INFO. Defaults to
+            ``logging.INFO``.
+
+    Returns:
+        logging.Logger: Configured standard-library logger, reusing an existing handler
+            configuration when present.
     """
     logger = logging.getLogger(name)
     logger.setLevel(level)
@@ -246,6 +339,14 @@ def get_logger(name="pymarlzooplus", level=logging.INFO):
 
 # Use this for Sacred's captured_out_filter (cleans prints + Rich ANSI if they’re captured)
 def captured_filter(text: str) -> str:
-    """Remove ANSI color/control sequences from text captured by Sacred."""
+    """Remove ANSI color/control sequences from text captured by Sacred.
+
+    Args:
+        text (str): Captured console text to clean before it is stored by the experiment
+            observer.
+
+    Returns:
+        str: Remove ANSI color/control sequences from text captured by Sacred.
+    """
     text = apply_backspaces_and_linefeeds(text)
     return re.compile(r"\x1b\[[0-9;]*[mK]").sub("", text)

@@ -1,14 +1,14 @@
-"""Running moments and normalization used by value-learning objectives.
+from __future__ import annotations
 
-RunningMeanStd merges minibatch statistics. PopArt maintains debiased
-exponentially weighted moments and normalizes or denormalizes tensors across
-the configured leading axes. Neither helper selects replay samples.
-"""
+from typing import TYPE_CHECKING, Tuple, Union
 
 import numpy as np
-import torch.nn as nn
 import torch as th
-from typing import Tuple
+import torch.nn as nn
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor, device
 
 
 class RunningMeanStd(object):
@@ -16,28 +16,78 @@ class RunningMeanStd(object):
 
     The final tensor axis is treated as the feature axis. Adapted from
     https://github.com/semitable/fast-marl.
+
+    Args:
+        epsilon (float): Initial effective sample count for RunningMeanStd, or lower bound
+            for PopArt bias-correction division. Defaults to ``0.0001``.
+        shape (Tuple[int, ...]): Tensor dimensions excluding any batch/time axes added by
+            the caller. Defaults to ``()``.
+        device (Union[str, device]): Device on which tensors or model parameters are stored,
+            for example cpu or cuda:0. Defaults to ``'cpu'``.
     """
 
-    def __init__(self, epsilon: float = 1e-4, shape: Tuple[int, ...] = (), device="cpu"):
+    def __init__(
+        self, epsilon: float = 1e-4, shape: Tuple[int, ...] = (), device: Union[str, device] = "cpu"
+    ) -> None:
         """Initialize zero means, unit variances, and an epsilon-sized sample count.
 
         Moment merging follows the parallel variance-update formulation:
         https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance#Parallel_algorithm
+
+        Args:
+            epsilon (float): Initial effective sample count for RunningMeanStd, or lower bound
+                for PopArt bias-correction division. Defaults to ``0.0001``.
+            shape (Tuple[int, ...]): Tensor dimensions excluding any batch/time axes added by
+                the caller. Defaults to ``()``.
+            device (Union[str, device]): Device on which tensors or model parameters are stored,
+                for example cpu or cuda:0. Defaults to ``'cpu'``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.mean = th.zeros(shape, dtype=th.float32, device=device)
         self.var = th.ones(shape, dtype=th.float32, device=device)
         self.count = epsilon
 
-    def update(self, arr):
-        """Flatten leading sample axes and merge the minibatch mean, variance, and sample count."""
+    def update(self, arr: Tensor) -> None:
+        """Flatten leading sample axes and merge the minibatch mean, variance, and sample count.
+
+        Args:
+            arr (Tensor): Tensor values or moments consumed by the transform or normalization
+                operation.
+
+        Returns:
+            None: No value is returned.
+        """
         arr = arr.reshape(-1, arr.size(-1))
         batch_mean = th.mean(arr, dim=0)
         batch_var = th.var(arr, dim=0)
         batch_count = arr.shape[0]
         self.update_from_moments(batch_mean, batch_var, batch_count)
 
-    def update_from_moments(self, batch_mean, batch_var, batch_count: int):
-        """Combine existing and batch moments using their counts and between-mean correction."""
+    def update_from_moments(self, batch_mean: Tensor, batch_var: Tensor, batch_count: int) -> None:
+        r"""Combine existing and batch moments using their counts and between-mean correction.
+
+        .. math::
+
+            \Delta=\mu_b-\mu,\quad n_{new}=n+n_b,\quad \mu_{new}=\mu+\Delta n_b/n_{new}
+            v_{new}=\frac{nv+n_bv_b+\Delta^2nn_b/n_{new}}{n_{new}}
+
+        The stored count n may include the initial epsilon pseudo-count. Batch moments are
+        supplied by the caller; update obtains batch variance from torch.var with its default
+        correction.
+
+        Args:
+            batch_mean (Tensor): Tensor values or moments consumed by the transform or
+                normalization operation.
+            batch_var (Tensor): Tensor values or moments consumed by the transform or
+                normalization operation.
+            batch_count (int): Number of samples represented by the supplied batch mean and
+                variance.
+
+        Returns:
+            None: No value is returned.
+        """
         # The between-mean correction preserves the variance of the combined
         # samples instead of simply averaging two batch variances.
         delta = batch_mean - self.mean
@@ -57,18 +107,51 @@ class RunningMeanStd(object):
 
 
 class PopArt(nn.Module):
-    """Normalize tensor features using debiased exponentially weighted moments across leading axes."""
+    """Normalize tensor features using debiased exponentially weighted moments across leading axes.
+
+    Args:
+        input_shape (Union[int, Tuple[int, ...]]): Feature dimensions retained after
+            reducing the leading sample axes.
+        norm_axes (int): Number of leading sample axes reduced when updating normalization
+            moments. Defaults to ``1``.
+        beta (float): Exponential decay of the running first and second moments; values near
+            one adapt more slowly. Defaults to ``0.99999``.
+        per_element_update (bool): Whether the exponential-moment decay is raised to the
+            minibatch sample count. Defaults to ``False``.
+        epsilon (float): Initial effective sample count for RunningMeanStd, or lower bound
+            for PopArt bias-correction division. Defaults to ``1e-05``.
+        device (Union[str, device]): Device on which tensors or model parameters are stored,
+            for example cpu or cuda:0. Defaults to ``th.device('cpu')``.
+    """
 
     def __init__(
         self,
-        input_shape,
-        norm_axes=1,
-        beta=0.99999,
-        per_element_update=False,
-        epsilon=1e-5,
-        device=th.device("cpu"),
-    ):
-        """Create non-trainable moment tensors and configure normalization axes, decay, and device."""
+        input_shape: Union[int, Tuple[int, ...]],
+        norm_axes: int = 1,
+        beta: float = 0.99999,
+        per_element_update: bool = False,
+        epsilon: float = 1e-5,
+        device: Union[str, device] = th.device("cpu"),
+    ) -> None:
+        """Create non-trainable moment tensors and configure normalization axes, decay, and device.
+
+        Args:
+            input_shape (Union[int, Tuple[int, ...]]): Feature dimensions retained after
+                reducing the leading sample axes.
+            norm_axes (int): Number of leading sample axes reduced when updating normalization
+                moments. Defaults to ``1``.
+            beta (float): Exponential decay of the running first and second moments; values near
+                one adapt more slowly. Defaults to ``0.99999``.
+            per_element_update (bool): Whether the exponential-moment decay is raised to the
+                minibatch sample count. Defaults to ``False``.
+            epsilon (float): Initial effective sample count for RunningMeanStd, or lower bound
+                for PopArt bias-correction division. Defaults to ``1e-05``.
+            device (Union[str, device]): Device on which tensors or model parameters are stored,
+                for example cpu or cuda:0. Defaults to ``th.device('cpu')``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
 
         super(PopArt, self).__init__()
 
@@ -85,25 +168,52 @@ class PopArt(nn.Module):
         )
         self.debiasing_term = nn.Parameter(th.tensor(0.0), requires_grad=False).to(**self.tpdv)
 
-    def reset_parameters(self):
-        """Clear accumulated first and second moments and their debiasing weight."""
+    def reset_parameters(self) -> None:
+        """Clear accumulated first and second moments and their debiasing weight.
+
+        Returns:
+            None: No value is returned.
+        """
         self.running_mean.zero_()
         self.running_mean_sq.zero_()
         self.debiasing_term.zero_()
 
-    def running_mean_var(self):
-        """Return debiased feature means and variances, applying the configured numerical floors."""
+    def running_mean_var(self) -> Tuple[Tensor, Tensor]:
+        """Return debiased feature means and variances, applying the configured numerical floors.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Bias-corrected running mean and variance; variance is clamped
+                to at least 0.01.
+        """
         debiased_mean = self.running_mean / self.debiasing_term.clamp(min=self.epsilon)
         debiased_mean_sq = self.running_mean_sq / self.debiasing_term.clamp(min=self.epsilon)
         debiased_var = (debiased_mean_sq - debiased_mean**2).clamp(min=1e-2)
         return debiased_mean, debiased_var
 
-    def forward(self, input_vector, train=True):
-        """Normalize input features and optionally update running moments.
+    def forward(self, input_vector: Union[Tensor, ndarray], train: bool = True) -> Tensor:
+        r"""Normalize input features and optionally update running moments.
 
         Moment updates use detached values, so later batches do not backpropagate
         through earlier statistics. ``norm_axes`` leading dimensions are reduced;
         the remaining dimensions retain independent normalization statistics.
+
+        .. math::
+
+            m\leftarrow wm+(1-w)\bar{x},\quad s\leftarrow ws+(1-w)\overline{x^2},\quad d\leftarrow wd+(1-w)
+            \mu=m/d,\quad v=\max(s/d-\mu^2,0.01),\quad y=(x-\mu)/\sqrt{v}
+
+        w is beta, or beta raised to the reduced sample count when per_element_update is
+        enabled. d is floored by epsilon for division. This implementation normalizes values
+        with running moments; it does not rescale an external value-network output layer.
+
+        Args:
+            input_vector (Union[Tensor, ndarray]): Input values with leading sample axes and
+                trailing feature dimensions retained by the normalizer.
+            train (bool): Whether to update running normalization moments before transforming
+                this input. Defaults to ``True``.
+
+        Returns:
+            Tensor: Normalize input features and optionally update running moments.
         """
         # Make sure input is float32
         if isinstance(input_vector, np.ndarray):
@@ -134,8 +244,17 @@ class PopArt(nn.Module):
 
         return out
 
-    def denormalize(self, input_vector):
-        """Restore the original feature scale using current moments without updating them."""
+    def denormalize(self, input_vector: Union[Tensor, ndarray]) -> Tensor:
+        """Restore the original feature scale using current moments without updating them.
+
+        Args:
+            input_vector (Union[Tensor, ndarray]): Input values with leading sample axes and
+                trailing feature dimensions retained by the normalizer.
+
+        Returns:
+            Tensor: Restore the original feature scale using current moments without updating
+                them.
+        """
         if isinstance(input_vector, np.ndarray):
             input_vector = th.from_numpy(input_vector)
         input_vector = input_vector.to(**self.tpdv)

@@ -1,25 +1,34 @@
-"""Multiple paired speakers and listeners navigating to assigned goals.
+from __future__ import annotations
 
-Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
-particle-world environment.
-"""
+from typing import TYPE_CHECKING, Any, List
 
 import numpy as np
 import seaborn as sns
-from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
+
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 class Scenario(BaseScenario):
     """Multiple paired speakers and listeners navigating to assigned goals."""
 
-    def __init__(self):
-        """Initialize the per-step speaker/listener reward cache."""
+    def __init__(self) -> None:
+        """Initialize the per-step speaker/listener reward cache.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.pair_rewards = None
 
-    def make_world(self):
+    def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
         settings, then reset it.
+
+        Returns:
+            World: Initialized world with scenario-specific agents and landmarks.
         """
         world = World()
         # set any world properties first
@@ -69,17 +78,37 @@ class Scenario(BaseScenario):
         self.reset_cached_rewards()
         return world
 
-    def reset_cached_rewards(self):
-        """Invalidate cached pair rewards after the world changes."""
+    def reset_cached_rewards(self) -> None:
+        """Invalidate cached pair rewards after the world changes.
+
+        Returns:
+            None: No value is returned.
+        """
         self.pair_rewards = None
 
-    def post_step(self, world):
-        """Clear cached rewards after the shared world step."""
+    def post_step(self, world: World) -> None:
+        """Clear cached rewards after the shared world step.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels. Accepted for interface compatibility;
+                this implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
+        """
         self.reset_cached_rewards()
 
-    def reset_world(self, world):
+    def reset_world(self, world: World) -> None:
         """Initialize episode positions, velocities, communications, colors, and role-specific
         goals for this scenario.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            None: Resets positions, velocities, goals, and communications in the existing world.
         """
         listen_inds = list(range(len(world.listeners)))
         world.np_random.shuffle(listen_inds)  # randomize which listener each episode
@@ -102,14 +131,32 @@ class Scenario(BaseScenario):
             landmark.state.p_vel = np.zeros(world.dim_p)
         self.reset_cached_rewards()
 
-    def benchmark_data(self, agent, world):
-        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
+    def benchmark_data(self, agent: Agent, world: World) -> float:
+        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            float: task-specific reward, distance, or collision diagnostics for evaluation.
+        """
         # returns data for benchmarking purposes
         return self.reward(agent, world)
 
     @staticmethod
-    def calc_rewards(world):
-        """Compute each pair's negative squared goal distance with the configured proximity bonus."""
+    def calc_rewards(world: World) -> List[Any]:
+        """Compute each pair's negative squared goal distance with the configured proximity bonus.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            List[Any]: Rewards in chronological order, accumulated into prefix returns.
+        """
         rews = []
         for speaker in world.speakers:
             dist = np.sum(np.square(speaker.goal_a.state.p_pos - speaker.goal_b.state.p_pos))
@@ -119,8 +166,19 @@ class Scenario(BaseScenario):
             rews.append(rew)
         return rews
 
-    def reward(self, agent, world):
-        """Return the cached reward for the agent's speaker/listener pair."""
+    def reward(self, agent: Agent, world: World) -> float:
+        """Return the cached reward for the agent's speaker/listener pair.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            float: Scenario reward computed from the current particle positions, goals,
+                communication, and collision rules.
+        """
         if self.pair_rewards is None:
             self.pair_rewards = self.calc_rewards(world)
         share_rews = False
@@ -132,9 +190,18 @@ class Scenario(BaseScenario):
             return self.pair_rewards[agent.goal_a.speak_ind]
 
     @staticmethod
-    def observation(agent, world):
+    def observation(agent: Agent, world: World) -> ndarray:
         """Expose speaker identity, messages, and motion to listeners; expose paired-listener
         identity and goal positions to speakers.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            ndarray: Flattened per-agent observation features in the scenario-defined ordering.
         """
         if agent.listener:
             obs = []

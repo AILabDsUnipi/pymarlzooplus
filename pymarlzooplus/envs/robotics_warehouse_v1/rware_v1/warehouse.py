@@ -1,14 +1,29 @@
-"""Robotic warehouse dynamics, collision resolution, shelf delivery, and observation encodings."""
-
-from enum import Enum
-from typing import List, Tuple, Optional, Dict, Any
+from __future__ import annotations
 
 from collections import OrderedDict
+from enum import Enum
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
+
 import gymnasium as gym
-from gymnasium.utils import seeding
-from gymnasium import spaces
-import numpy as np
 import networkx as nx
+import numpy as np
+from gymnasium import spaces
+from gymnasium.utils import seeding
+
+if TYPE_CHECKING:
+    from gymnasium.spaces import Space
+    from numpy import integer, ndarray
+
 
 _AXIS_Z = 0
 _AXIS_Y = 1
@@ -21,10 +36,27 @@ _LAYER_SHELFS = 1
 
 
 class MultiBinaryAllowZero(gym.spaces.MultiBinary):
-    """Multi-binary Gym space that also accepts zero communication bits."""
+    """Multi-binary Gym space that also accepts zero communication bits.
 
-    def __init__(self, n, dtype=np.int8):
-        """Initialize a binary message space, including the zero-length case."""
+    Args:
+        n (Union[int, Sequence[int]]): Number of binary message bits or the message-array
+            dimensions; zero allows an empty channel.
+        dtype (Any): NumPy-compatible dtype specifier for the binary space elements,
+            normally np.int8. Defaults to ``np.int8``.
+    """
+
+    def __init__(self, n: Union[int, Sequence[int]], dtype: Any = np.int8) -> None:
+        """Initialize a binary message space, including the zero-length case.
+
+        Args:
+            n (Union[int, Sequence[int]]): Number of binary message bits or the message-array
+                dimensions; zero allows an empty channel.
+            dtype (Any): NumPy-compatible dtype specifier for the binary space elements,
+                normally np.int8. Defaults to ``np.int8``.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         # If n==0, we bypass MultiBinary.__init__ since it enforces n>0.
         if isinstance(n, int) and n == 0:
             # Directly call Space.__init__ with shape (0,)
@@ -33,8 +65,17 @@ class MultiBinaryAllowZero(gym.spaces.MultiBinary):
         else:
             super().__init__(n)
 
-    def sample(self, mask: Optional[Any] = None):
-        """Sample binary messages or return an empty array when the message width is zero."""
+    def sample(self, mask: Optional[Any] = None) -> ndarray:
+        """Sample binary messages or return an empty array when the message width is zero.
+
+        Args:
+            mask (Optional[Any]): Binary communication vector or sampling mask for the
+                corresponding message space. Defaults to ``None``.
+
+        Returns:
+            ndarray: Sample binary messages or return an empty array when the message width is
+                zero.
+        """
 
         # 'mask' is used just for compatibility with gymnasium
         assert mask is None
@@ -43,49 +84,104 @@ class MultiBinaryAllowZero(gym.spaces.MultiBinary):
             return np.empty((0,), dtype=self.dtype)
         return super().sample()
 
-    def contains(self, x):
+    def contains(self, x: ndarray) -> bool:
         """Check the input against the binary space, treating an empty vector as valid for zero
         bits.
+
+        Args:
+            x (ndarray): Binary communication vector or sampling mask for the corresponding
+                message space.
+
+        Returns:
+            bool: Check the input against the binary space, treating an empty vector as valid
+                for zero bits.
         """
         if self.n == 0:
             return isinstance(x, np.ndarray) and x.shape == (0,)
         return super().contains(x)
 
     @property
-    def is_np_flattenable(self):
-        """Report that this space supports NumPy flattening."""
+    def is_np_flattenable(self) -> bool:
+        """Report that this space supports NumPy flattening.
+
+        Returns:
+            bool: Report that this space supports NumPy flattening.
+        """
         # Allow flattening for an empty space.
         return True
 
-    def flatten(self, x):
-        """Flatten a binary message, preserving an empty vector for zero-width messages."""
+    def flatten(self, x: ndarray) -> ndarray:
+        """Flatten a binary message, preserving an empty vector for zero-width messages.
+
+        Args:
+            x (ndarray): Binary communication vector or sampling mask for the corresponding
+                message space.
+
+        Returns:
+            ndarray: Flatten a binary message, preserving an empty vector for zero-width
+                messages.
+        """
         if self.n == 0:
             return np.empty((0,), dtype=self.dtype)
         return np.asarray(x).flatten()
 
-    def unflatten(self, x):
-        """Restore the binary-space shape, including zero-length message vectors."""
+    def unflatten(self, x: ndarray) -> ndarray:
+        """Restore the binary-space shape, including zero-length message vectors.
+
+        Args:
+            x (ndarray): Binary communication vector or sampling mask for the corresponding
+                message space.
+
+        Returns:
+            ndarray: Restore the binary-space shape, including zero-length message vectors.
+        """
         if self.n == 0:
             return np.empty((0,), dtype=self.dtype)
         return np.asarray(x).reshape(self.shape)
 
 
 class _VectorWriter:
-    """Sequential writer assembling fixed-size flattened observation vectors."""
+    """Sequential writer assembling fixed-size flattened observation vectors.
 
-    def __init__(self, size: int):
-        """Allocate a zero observation vector and initialize its write cursor."""
+    Args:
+        size (int): Number of scalar features allocated in the flat observation vector.
+    """
+
+    def __init__(self, size: int) -> None:
+        """Allocate a zero observation vector and initialize its write cursor.
+
+        Args:
+            size (int): Number of scalar features allocated in the flat observation vector.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         self.vector = np.zeros(size, dtype=np.float32)
         self.idx = 0
 
-    def write(self, data):
-        """Write successive feature values at the cursor and advance it."""
+    def write(self, data: Iterable[float]) -> None:
+        """Write successive feature values at the cursor and advance it.
+
+        Args:
+            data (Iterable[float]): Consecutive scalar features written into the preallocated
+                observation vector.
+
+        Returns:
+            None: No value is returned.
+        """
         data_size = len(data)
         self.vector[self.idx : self.idx + data_size] = data
         self.idx += data_size
 
-    def skip(self, bits):
-        """Advance over zero-filled feature slots without writing values."""
+    def skip(self, bits: int) -> None:
+        """Advance over zero-filled feature slots without writing values.
+
+        Args:
+            bits (int): Number of binary positions used in the encoded value.
+
+        Returns:
+            None: No value is returned.
+        """
         self.idx += bits
 
 
@@ -140,12 +236,26 @@ class ImageLayer(Enum):
 
 
 class Entity:
-    """Base warehouse object with a unique identifier and grid coordinates."""
+    """Base warehouse object with a unique identifier and grid coordinates.
 
-    def __init__(self, id_: int, x: int, y: int):
+    Args:
+        id_ (int): Unique integer identifier assigned to the environment entity.
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
+
+    def __init__(self, id_: int, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Base warehouse object with a unique identifier and grid coordinates.
+
+        Args:
+            id_ (int): Unique integer identifier assigned to the environment entity.
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.id = id_
         self.prev_x = None
@@ -155,14 +265,34 @@ class Entity:
 
 
 class Agent(Entity):
-    """Warehouse robot tracking heading, messages, carried shelf, and requested movement."""
+    """Warehouse robot tracking heading, messages, carried shelf, and requested movement.
+
+    Args:
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+        dir_ (Direction): Initial warehouse heading used to interpret turn and forward
+            actions.
+        msg_bits (int): Number of binary communication bits appended to each warehouse agent
+            action.
+    """
 
     counter = 0
 
-    def __init__(self, x: int, y: int, dir_: Direction, msg_bits: int):
+    def __init__(self, x: int, y: int, dir_: Direction, msg_bits: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Warehouse robot tracking heading, messages, carried shelf, and requested movement.
+
+        Args:
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+            dir_ (Direction): Initial warehouse heading used to interpret turn and forward
+                actions.
+            msg_bits (int): Number of binary communication bits appended to each warehouse agent
+                action.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         Agent.counter += 1
         super().__init__(Agent.counter, x, y)
@@ -174,15 +304,29 @@ class Agent(Entity):
         self.has_delivered = False
 
     @property
-    def collision_layers(self):
-        """Return occupied collision layers, adding the shelf layer when carrying a shelf."""
+    def collision_layers(self) -> Union[Tuple[int, int], Tuple[int]]:
+        """Return occupied collision layers, adding the shelf layer when carrying a shelf.
+
+        Returns:
+            Union[Tuple[int, int], Tuple[int]]: occupied collision layers, adding the shelf
+                layer when carrying a shelf.
+        """
         if self.loaded:
             return _LAYER_AGENTS, _LAYER_SHELFS
         else:
             return (_LAYER_AGENTS,)
 
-    def req_location(self, grid_size) -> Tuple[int, int]:
-        """Compute the requested destination from heading and action, clamped to grid boundaries."""
+    def req_location(self, grid_size: Tuple[int, int]) -> Tuple[int, int]:
+        """Compute the requested destination from heading and action, clamped to grid boundaries.
+
+        Args:
+            grid_size (Tuple[int, int]): Two-dimensional grid or image extent in the coordinate
+                ordering used by this operation.
+
+        Returns:
+            Tuple[int, int]: Tuple containing ``min(grid_size[1] - 1, self.x + 1)``, ``self.y``
+                in that order.
+        """
         if self.req_action != Action.FORWARD:
             return self.x, self.y
         elif self.dir == Direction.UP:
@@ -197,7 +341,12 @@ class Agent(Entity):
         raise ValueError(f"Direction is {self.dir}. Should be one of {[v for v in Direction]}")
 
     def req_direction(self) -> Direction:
-        """Compute the requested heading after a left/right turn, preserving it for other actions."""
+        """Compute the requested heading after a left/right turn, preserving it for other actions.
+
+        Returns:
+            Direction: Compute the requested heading after a left/right turn, preserving it for
+                other actions.
+        """
         wraplist = [Direction.UP, Direction.RIGHT, Direction.DOWN, Direction.LEFT]
         if self.req_action == Action.RIGHT:
             return wraplist[(wraplist.index(self.dir) + 1) % len(wraplist)]
@@ -208,21 +357,37 @@ class Agent(Entity):
 
 
 class Shelf(Entity):
-    """Transportable shelf with a separate occupancy layer."""
+    """Transportable shelf with a separate occupancy layer.
+
+    Args:
+        x (int): Cartesian grid coordinate of the environment entity.
+        y (int): Cartesian grid coordinate of the environment entity.
+    """
 
     counter = 0
 
-    def __init__(self, x, y):
+    def __init__(self, x: int, y: int) -> None:
         """Initialize the configured object state and dimensions.
 
         Transportable shelf with a separate occupancy layer.
+
+        Args:
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         Shelf.counter += 1
         super().__init__(Shelf.counter, x, y)
 
     @property
-    def collision_layers(self):
-        """Return the shelf occupancy layer used for collision checks."""
+    def collision_layers(self) -> Tuple[int]:
+        """Return the shelf occupancy layer used for collision checks.
+
+        Returns:
+            Tuple[int]: the shelf occupancy layer used for collision checks.
+        """
         return (_LAYER_SHELFS,)
 
 
@@ -231,6 +396,38 @@ class Warehouse(gym.Env):
 
     Agents use (x, y) coordinates while occupancy arrays use [layer, y, x]. Movement requests
     form a directed graph so chains and cycles can be resolved before positions are committed.
+
+    Args:
+        shelf_columns (int): Number of shelf columns, shelf rows, or cells in each shelf
+            column.
+        column_height (int): Number of shelf columns, shelf rows, or cells in each shelf
+            column.
+        shelf_rows (int): Number of shelf columns, shelf rows, or cells in each shelf
+            column.
+        n_agents (int): Number of agents represented by the joint input or environment.
+        msg_bits (int): Number of binary communication bits appended to each warehouse agent
+            action.
+        sensor_range (int): Observation radius around an agent, measured in grid cells.
+        request_queue_size (int): Number of simultaneously requested shelves in the delivery
+            task.
+        max_inactivity_steps (Optional[int]): Maximum steps without a successful delivery
+            before the warehouse episode ends.
+        max_steps (Optional[int]): Maximum number of environment transitions before the
+            episode is truncated.
+        reward_type (RewardType): Warehouse reward allocation rule for successful shelf
+            deliveries.
+        layout (Optional[str]): Text map containing shelf, goal, and free-space characters;
+            None generates a layout from dimensions. Defaults to ``None``.
+        observation_type (ObserationType): Warehouse observation representation selected by
+            the bundled observation-mode enum. Defaults to ``ObserationType.FLATTENED``.
+        image_observation_layers (Sequence[ImageLayer]): Ordered warehouse feature channels
+            included in image observations. Defaults to ``(ImageLayer.SHELVES,
+            ImageLayer.REQUESTS, ImageLayer.AGENTS, ImageLayer.GOALS,
+            ImageLayer.ACCESSIBLE)``.
+        image_observation_directional (bool): Whether spatial observations are rotated to
+            align with the agent heading. Defaults to ``True``.
+        normalised_coordinates (bool): Whether location features are scaled by the grid
+            dimensions. Defaults to ``False``.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"]}
@@ -247,9 +444,9 @@ class Warehouse(gym.Env):
         max_inactivity_steps: Optional[int],
         max_steps: Optional[int],
         reward_type: RewardType,
-        layout: str = None,
+        layout: Optional[str] = None,
         observation_type: ObserationType = ObserationType.FLATTENED,
-        image_observation_layers: List[ImageLayer] = (
+        image_observation_layers: Sequence[ImageLayer] = (
             ImageLayer.SHELVES,
             ImageLayer.REQUESTS,
             ImageLayer.AGENTS,
@@ -258,7 +455,7 @@ class Warehouse(gym.Env):
         ),
         image_observation_directional: bool = True,
         normalised_coordinates: bool = False,
-    ):
+    ) -> None:
         """The robotic warehouse environment
 
         Creates a grid world where multiple agents (robots)
@@ -275,8 +472,7 @@ class Warehouse(gym.Env):
             -XX-XX-XX-  Column Height
             -XX-XX-XX-        v
             ----------
-            -XX----XX-   <\
-            -XX----XX-   <- Shelf Rows
+            -XX----XX-   <            -XX----XX-   <- Shelf Rows
             -XX----XX-   </
             ----------
             ----GG----
@@ -321,6 +517,41 @@ class Warehouse(gym.Env):
         :param normalised_coordinates: Specifies whether absolute coordinates should be normalised
             with respect to total warehouse size
         :type normalised_coordinates: bool
+
+        Args:
+            shelf_columns (int): Number of shelf columns, shelf rows, or cells in each shelf
+                column.
+            column_height (int): Number of shelf columns, shelf rows, or cells in each shelf
+                column.
+            shelf_rows (int): Number of shelf columns, shelf rows, or cells in each shelf
+                column.
+            n_agents (int): Number of agents represented by the joint input or environment.
+            msg_bits (int): Number of binary communication bits appended to each warehouse agent
+                action.
+            sensor_range (int): Observation radius around an agent, measured in grid cells.
+            request_queue_size (int): Number of simultaneously requested shelves in the delivery
+                task.
+            max_inactivity_steps (Optional[int]): Maximum steps without a successful delivery
+                before the warehouse episode ends.
+            max_steps (Optional[int]): Maximum number of environment transitions before the
+                episode is truncated.
+            reward_type (RewardType): Warehouse reward allocation rule for successful shelf
+                deliveries.
+            layout (Optional[str]): Text map containing shelf, goal, and free-space characters;
+                None generates a layout from dimensions. Defaults to ``None``.
+            observation_type (ObserationType): Warehouse observation representation selected by
+                the bundled observation-mode enum. Defaults to ``ObserationType.FLATTENED``.
+            image_observation_layers (Sequence[ImageLayer]): Ordered warehouse feature channels
+                included in image observations. Defaults to ``(ImageLayer.SHELVES,
+                ImageLayer.REQUESTS, ImageLayer.AGENTS, ImageLayer.GOALS,
+                ImageLayer.ACCESSIBLE)``.
+            image_observation_directional (bool): Whether spatial observations are rotated to
+                align with the agent heading. Defaults to ``True``.
+            normalised_coordinates (bool): Whether location features are scaled by the grid
+                dimensions. Defaults to ``False``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         self.goals: List[Tuple[int, int]] = []
@@ -382,8 +613,22 @@ class Warehouse(gym.Env):
         self.global_image = None
         self.renderer = None
 
-    def _make_layout_from_params(self, shelf_columns, shelf_rows, column_height):
-        """Generate shelf blocks, highway cells, and delivery goals from the warehouse dimensions."""
+    def _make_layout_from_params(
+        self, shelf_columns: int, shelf_rows: int, column_height: int
+    ) -> None:
+        """Generate shelf blocks, highway cells, and delivery goals from the warehouse dimensions.
+
+        Args:
+            shelf_columns (int): Number of shelf columns, shelf rows, or cells in each shelf
+                column.
+            shelf_rows (int): Number of shelf columns, shelf rows, or cells in each shelf
+                column.
+            column_height (int): Number of shelf columns, shelf rows, or cells in each shelf
+                column.
+
+        Returns:
+            None: No value is returned.
+        """
         assert shelf_columns % 2 == 1, "Only odd number of shelf columns is supported"
 
         self.grid_size = (
@@ -412,8 +657,16 @@ class Warehouse(gym.Env):
             for y in range(self.grid_size[0]):
                 self.highways[y, x] = highway_func(x, y)
 
-    def _make_layout_from_str(self, layout):
-        """Parse a textual warehouse layout into dimensions, shelf locations, highways, and goals."""
+    def _make_layout_from_str(self, layout: str) -> None:
+        """Parse a textual warehouse layout into dimensions, shelf locations, highways, and goals.
+
+        Args:
+            layout (str): Text map containing shelf, goal, and free-space characters; None
+                generates a layout from dimensions.
+
+        Returns:
+            None: No value is returned.
+        """
         layout = layout.strip()
         layout = layout.replace(" ", "")
         grid_height = layout.count("\n") + 1
@@ -437,12 +690,23 @@ class Warehouse(gym.Env):
 
         assert len(self.goals) >= 1, "At least one goal is required"
 
-    def _use_image_obs(self, image_observation_layers, directional=True):
-        """
-        Set image observation space
+    def _use_image_obs(
+        self, image_observation_layers: Sequence[ImageLayer], directional: bool = True
+    ) -> Space:
+        """Set image observation space
         :param image_observation_layers (List[ImageLayer]): list of layers to use as image channels
         :param directional (bool): flag whether observations should be directional (pointing in
             the direction of agent or north-wise)
+
+        Args:
+            image_observation_layers (Sequence[ImageLayer]): Ordered warehouse feature channels
+                included in the image observation.
+            directional (bool): Whether spatial observations are rotated to align with the agent
+                heading. Defaults to ``True``.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
         """
         self.image_obs = True
         self.fast_obs = False
@@ -473,12 +737,23 @@ class Warehouse(gym.Env):
         max_obs = np.stack(layers_max)
         return spaces.Tuple(tuple([spaces.Box(min_obs, max_obs, dtype=np.float32)] * self.n_agents))
 
-    def _use_image_dict_obs(self, image_observation_layers, directional=True):
-        """
-        Get image dictionary observation with image and flattened feature vector
+    def _use_image_dict_obs(
+        self, image_observation_layers: Sequence[ImageLayer], directional: bool = True
+    ) -> Space:
+        """Get image dictionary observation with image and flattened feature vector
         :param image_observation_layers (List[ImageLayer]): list of layers to use as image channels
         :param directional (bool): flag whether observations should be directional (pointing in
             the direction of agent or north-wise)
+
+        Args:
+            image_observation_layers (Sequence[ImageLayer]): Ordered warehouse feature channels
+                included in the image observation.
+            directional (bool): Whether spatial observations are rotated to align with the agent
+                heading. Defaults to ``True``.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
         """
         image_obs_space = self._use_image_obs(image_observation_layers, directional)[0]
         self.image_obs = False
@@ -510,8 +785,13 @@ class Warehouse(gym.Env):
             )
         )
 
-    def _use_slow_obs(self):
-        """Construct nested dictionary observation spaces for agent state and nearby entities."""
+    def _use_slow_obs(self) -> Space:
+        """Construct nested dictionary observation spaces for agent state and nearby entities.
+
+        Returns:
+            Space: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         self.fast_obs = False
 
         self._obs_bits_for_self = 4 + len(Direction)
@@ -579,8 +859,13 @@ class Warehouse(gym.Env):
             )
         )
 
-    def _use_fast_obs(self):
-        """Construct flattened observation spaces and cache their fixed vector widths."""
+    def _use_fast_obs(self) -> Optional[Space]:
+        """Construct flattened observation spaces and cache their fixed vector widths.
+
+        Returns:
+            Optional[Space]: Gymnasium space defining the corresponding observation or action
+                representation. Per-agent accessor methods select the requested agent space.
+        """
         if self.fast_obs:
             return
 
@@ -607,13 +892,30 @@ class Warehouse(gym.Env):
 
         return spaces.Tuple(tuple(ma_spaces))
 
-    def _is_highway(self, x: int, y: int) -> bool:
-        """Return whether Cartesian cell (x, y) belongs to a warehouse highway."""
+    def _is_highway(self, x: int, y: int) -> integer:
+        """Return whether Cartesian cell (x, y) belongs to a warehouse highway.
+
+        Args:
+            x (int): Cartesian grid coordinate of the environment entity.
+            y (int): Cartesian grid coordinate of the environment entity.
+
+        Returns:
+            integer: NumPy integer highway indicator at Cartesian cell (x, y); nonzero means the
+                cell is a highway.
+        """
         return self.highways[y, x]
 
-    def _make_img_obs(self, agent):
+    def _make_img_obs(self, agent: Agent) -> ndarray:
         """Crop the selected image channels around an agent and optionally rotate them to its
         heading.
+
+        Args:
+            agent (Agent): Warehouse robot whose orientation, carrying state, and neighborhood
+                are encoded.
+
+        Returns:
+            ndarray: Crop the selected image channels around an agent and optionally rotate them
+                to its heading.
         """
         # write image observations
         if agent.id == 1:
@@ -676,12 +978,20 @@ class Warehouse(gym.Env):
             # no rotation needed for the UP direction
         return obs
 
-    def _make_obs(self, agent):
+    def _make_obs(self, agent: Agent) -> Union[ndarray, Dict[str, Any]]:
         """Encode an agent's state and nearby robots/shelves using the configured observation
         representation.
 
         Dictionary, flattened-vector, image, and combined image/feature paths expose the same
         underlying warehouse state.
+
+        Args:
+            agent (Agent): Warehouse robot whose orientation, carrying state, and neighborhood
+                are encoded.
+
+        Returns:
+            Union[ndarray, Dict[str, Any]]: Flat or image observation array, or structured
+                observation mapping, according to observation_type.
         """
         if self.image_obs:
             return self._make_img_obs(agent)
@@ -800,8 +1110,12 @@ class Warehouse(gym.Env):
 
         return obs
 
-    def _recalc_grid(self):
-        """Rebuild agent and shelf occupancy layers from current entity coordinates."""
+    def _recalc_grid(self) -> None:
+        """Rebuild agent and shelf occupancy layers from current entity coordinates.
+
+        Returns:
+            None: No value is returned.
+        """
         self.grid[:] = 0
         for s in self.shelfs:
             self.grid[_LAYER_SHELFS, s.y, s.x] = s.id
@@ -809,9 +1123,23 @@ class Warehouse(gym.Env):
         for a in self.agents:
             self.grid[_LAYER_AGENTS, a.y, a.x] = a.id
 
-    def reset(self, seed=None, options=None):
+    def reset(
+        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Tuple[Union[ndarray, Dict[str, Any]], ...], Dict[str, Any]]:
         """Recreate shelves, sample robot positions/headings and delivery requests, and return
         initial observations and info.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+            options (Optional[Dict[str, Any]]): Named configuration values passed to the
+                selected component; supported keys depend on that component. Defaults to
+                ``None``.
+
+        Returns:
+            Tuple[Tuple[Union[ndarray, Dict[str, Any]], ...], Dict[str, Any]]: Tuple containing
+                ``tuple([self._make_obs(agent) for agent in self.agents])``, ``{}`` in that
+                order.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -867,6 +1195,15 @@ class Warehouse(gym.Env):
         Movement chains and cycles are selected before positions change; direct two-agent swaps
         are rejected. Delivered requests are replaced, and horizon/inactivity counters determine
         episode completion.
+
+        Args:
+            actions (List[Action]): Discrete action or joint action in the action ordering
+                exposed by this environment.
+
+        Returns:
+            Tuple[List[np.ndarray], List[float], List[bool], List[bool], Dict]: Tuple containing
+                ``new_obs``, ``list(rewards)``, ``dones``, ``truncated``, ``info`` in that
+                order.
         """
         assert len(actions) == len(self.agents)
 
@@ -1009,41 +1346,80 @@ class Warehouse(gym.Env):
         info = {}
         return new_obs, list(rewards), dones, truncated, info
 
-    def render(self, mode="human"):
-        """Lazily create the viewer and render the current world, optionally returning RGB pixels."""
+    def render(self, mode: str = "human") -> Union[ndarray, bool]:
+        """Lazily create the viewer and render the current world, optionally returning RGB pixels.
+
+        Args:
+            mode (str): Operation or rendering mode selected by the caller. Defaults to
+                ``'human'``.
+
+        Returns:
+            Union[ndarray, bool]: RGB image array in rgb_array mode; otherwise the viewer
+                open-state flag after drawing the frame.
+        """
         if not self.renderer:
-            from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.rendering import Viewer
+            from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.rendering import (
+                Viewer,
+            )
 
             self.renderer = Viewer(self.grid_size)
         return self.renderer.render(self, return_rgb_array=mode == "rgb_array")
 
-    def close(self):
-        """Close an existing rendering window and release viewer state."""
+    def close(self) -> None:
+        """Close an existing rendering window and release viewer state.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         if self.renderer:
             self.renderer.close()
 
-    def seed(self, seed=None):
-        """Initialize the environment's random generator from the optional seed."""
+    def seed(self, seed: Optional[int] = None) -> None:
+        """Initialize the environment's random generator from the optional seed.
+
+        Args:
+            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
+                selection to the underlying environment or generator. Defaults to ``None``.
+
+        Returns:
+            None: No value is returned.
+        """
         if seed is not None:
             self._np_random, seed = seeding.np_random(seed)
 
     def get_global_image(
         self,
-        image_layers=(
+        image_layers: Sequence[ImageLayer] = (
             ImageLayer.SHELVES,
             ImageLayer.GOALS,
         ),
-        recompute=False,
-        pad_to_shape=None,
-    ):
-        """
-        Get global image observation
+        recompute: bool = False,
+        pad_to_shape: Optional[Tuple[int, int]] = None,
+    ) -> ndarray:
+        """Get global image observation
         :param image_layers: image layers to include in global image
         :param recompute: bool whether image should be recomputed or taken from last computation
             (for default params, image will be constant for environment so no recomputation needed
              but if agent or request information is included, then should be recomputed)
          :param pad_to_shape: if given than pad environment global image shape into this
              shape (if doesn't fit throw exception)
+
+        Args:
+            image_layers (Sequence[ImageLayer]): Ordered warehouse feature channels included in
+                the image observation. Defaults to ``(ImageLayer.SHELVES, ImageLayer.GOALS)``.
+            recompute (bool): Whether to enable the named diagnostic, rendering, recomputation,
+                or plotting behavior. Defaults to ``False``.
+            pad_to_shape (Optional[Tuple[int, int]]): Two-dimensional grid or image extent in
+                the coordinate ordering used by this operation. Defaults to ``None``.
+
+        Returns:
+            ndarray: Get global image observation :param image_layers: image layers to include
+                in global image :param recompute: bool whether image should be recomputed or
+                taken from last computation     (for default params, image will be constant for
+                environment so no recomputation needed      but if agent or request information
+                is included, then should be recomputed)  :param pad_to_shape: if given than pad
+                environment global image shape into this      shape (if doesn't fit throw
+                exception)
         """
         if recompute or self.global_image is None:
             layers = []
@@ -1102,6 +1478,7 @@ class Warehouse(gym.Env):
 
 if __name__ == "__main__":
     import time
+
     from tqdm import tqdm
 
     _env = Warehouse(9, 8, 3, 10, 3, 1, 5, None, None, RewardType.GLOBAL)

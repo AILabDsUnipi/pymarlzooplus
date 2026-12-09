@@ -1,6 +1,10 @@
 # code adapted from https://github.com/AnujMahajanOxf/MAVEN
 
-"""HAPPO centralized value network with optional masked recurrent state and feature normalization."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch as th
@@ -9,17 +13,40 @@ import torch.nn as nn
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init
 
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.nn import Module
+
+    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+
 
 class happoCritic(nn.Module):
     """HAPPO centralized value network with optional masked recurrent state and feature
     normalization.
+
+    Args:
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, scheme, args):
+    def __init__(self, scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
         HAPPO centralized value network with optional masked recurrent state and feature
         normalization.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         super(happoCritic, self).__init__()
 
@@ -62,8 +89,16 @@ class happoCritic(nn.Module):
             self.feature_norm = nn.LayerNorm(self.state_dim - n_extra_feat)
 
         # Layers initialization
-        def init_(m):
-            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions."""
+        def init_(m: Module) -> Module:
+            """Initialize a layer with the local orthogonal/Xavier and activation-gain conventions.
+
+            Args:
+                m (Module): Layer whose weight and bias tensors are initialized in place.
+
+            Returns:
+                Module: The same module instance, with its weight and bias tensors initialized in
+                    place.
+            """
             return init(
                 m,
                 [nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn_critic],
@@ -102,8 +137,16 @@ class happoCritic(nn.Module):
         else:
             self.v_out = nn.Linear(args.hidden_dim, 1)
 
-    def init_hidden(self, batch_size):
-        """Return zero recurrent state on the same device and dtype as the network parameters."""
+    def init_hidden(self, batch_size: int) -> None:
+        """Return zero recurrent state on the same device and dtype as the network parameters.
+
+        Args:
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+
+        Returns:
+            None: No value is returned.
+        """
         self.hidden_states = (
             th.zeros((1, self.args.hidden_dim))
             .to(self.fc1[0].weight.device)
@@ -111,12 +154,36 @@ class happoCritic(nn.Module):
             .expand(batch_size, 1, -1)
         )  # shape: [batch_size, timesteps, hidden_dim]
 
-    def forward(self, batch, t=None, hidden_states=None, masks=None):
+    def forward(
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        t: Optional[int] = None,
+        hidden_states: Optional[Tensor] = None,
+        masks: Optional[Tensor] = None,
+    ) -> List[Tensor]:
         """Evaluate centralized values with optional recurrent state and boundary masks.
 
         Return [values, next_hidden_state] for recurrent critics or [values] otherwise. Training
         chunks supply their initial hidden state and masks; collection evaluates one timestep at
         a time.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+            hidden_states (Optional[Tensor]): Recurrent state at the beginning of the step or
+                chunk. The controller supplies batch/agent axes and the network uses hidden_dim
+                features. Defaults to ``None``.
+            masks (Optional[Tensor]): Validity or recurrent-boundary indicators. Zero entries
+                suppress padded transitions or reset the corresponding hidden state. Defaults to
+                ``None``.
+
+        Returns:
+            List[Tensor]: Value estimates followed by the updated critic hidden state when
+                recurrent critic inference is enabled; feed-forward mode returns only values.
         """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
 
@@ -225,11 +292,26 @@ class happoCritic(nn.Module):
         else:
             return [values]
 
-    def _build_inputs(self, batch, t=None):
+    def _build_inputs(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
+    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
         """Build centralized state features, optional observations, and shifted previous actions.
 
         Return inputs with batch/time metadata; image states remain separate until CNN encoding
         in forward.
+
+        Args:
+            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
+                time, agent, and feature axes; the final observation is reserved for
+                bootstrapping.
+            t (Optional[int]): Timestep within the episode or step counter used by the
+                containing operation; None selects the complete sequence where supported.
+                Defaults to ``None``.
+
+        Returns:
+            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
+                number of selected time positions. Image inputs remain separate from appended
+                scalar features until encoding.
         """
         bs = batch["batch_size"]
         max_t = batch["max_seq_length"] if t is None else 1
@@ -287,8 +369,18 @@ class happoCritic(nn.Module):
                 assert len(inputs) == 2, "length of inputs: {}".format(len(inputs))
         return inputs, bs, max_t
 
-    def _get_input_shape(self, scheme):
-        """Derive network input dimensions from the batch scheme and enabled auxiliary features."""
+    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+        """Derive network input dimensions from the batch scheme and enabled auxiliary features.
+
+        Args:
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+
+        Returns:
+            Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
+                auxiliary-feature widths for the image-capable path.
+        """
 
         n_extra_feat = 0
 

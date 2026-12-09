@@ -1,25 +1,71 @@
-"""MAT PPO training using recorded behavior log probabilities, values, and generalized advantages."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Sequence, Union
 
 import numpy as np
 import torch as th
 import torch.nn as nn
-from pathlib import Path
 
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_mask,
+)
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor, device
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class matLearner:
     """MAT PPO training using recorded behavior log probabilities, values, and generalized
     advantages.
+
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
     """
 
-    def __init__(self, mac, scheme, logger, args):
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
 
         self.args = args
@@ -78,9 +124,24 @@ class matLearner:
         )
         assert args.obs_last_action is False, f"'args.obs_last_action': {args.obs_last_action}"
 
-    def cal_value_loss(self, values, value_preds_batch, return_batch):
+    def cal_value_loss(
+        self, values: Tensor, value_preds_batch: Tensor, return_batch: Tensor
+    ) -> Tensor:
         """Compute normalized return regression with configured value clipping and Huber or squared
         error.
+
+        Args:
+            values (Tensor): Value estimates aligned with the batch transitions; stored behavior
+                values anchor clipped value updates.
+            value_preds_batch (Tensor): Value estimates aligned with the batch transitions;
+                stored behavior values anchor clipped value updates.
+            return_batch (Tensor): Return targets aligned with the value predictions.
+                Bootstrap-only observations and padding are excluded from the training
+                objective.
+
+        Returns:
+            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
+                the input device.
         """
 
         value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(
@@ -113,12 +174,33 @@ class matLearner:
 
         return value_loss
 
-    def ppo_update(self, sample, train_stats):
-        """Apply one clipped policy/value minibatch update and append its diagnostics to
+    def ppo_update(
+        self, sample: Dict[str, Any], train_stats: Dict[str, List[float]]
+    ) -> Dict[str, List[float]]:
+        r"""Apply one clipped policy/value minibatch update and append its diagnostics to
         train_stats.
 
         Stored behavior log probabilities define the policy ratio; stored behavior values anchor
         optional value clipping.
+
+        .. math::
+
+            \rho=\exp(\log\pi_\theta(a)-\log\pi_{\mathrm{old}}(a)),\quad L_\pi=-\mathbb{E}[\min(\rho A,\operatorname{clip}(\rho,1-\epsilon,1+\epsilon)A)]
+
+        A is the fixed behavior-policy advantage and epsilon is the PPO clipping range. The
+        implementation applies its validity mask, entropy coefficient, and agent/minibatch
+        reductions around this surrogate. HAPPO additionally weights the surrogate by the
+        accumulated ratios of already-updated agents.
+
+        Args:
+            sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
+                keep their agent and feature axes.
+            train_stats (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
+                later averaging and logging.
+
+        Returns:
+            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
+                and returned for subsequent averaging.
         """
 
         if train_stats is None:
@@ -170,11 +252,23 @@ class matLearner:
 
         return train_stats
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Compute generalized advantages, run PPO minibatch epochs, and restore rollout mode.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
 
         if not transition_mask(batch).any():
@@ -209,34 +303,102 @@ class matLearner:
         # Prepare the networks for rollouts
         self.prep_rollout()
 
-    def prep_training(self):
-        """Put actor and critic modules in training mode before minibatch optimization."""
+    def prep_training(self) -> None:
+        """Put actor and critic modules in training mode before minibatch optimization.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.agent.train()
 
-    def prep_rollout(self):
-        """Put actor and critic modules in evaluation mode before collecting new trajectories."""
+    def prep_rollout(self) -> None:
+        """Put actor and critic modules in evaluation mode before collecting new trajectories.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.agent.eval()
 
     @staticmethod
-    def get_grad_norm(it):
-        """Compute the Euclidean norm of available parameter gradients."""
+    def get_grad_norm(it: Iterable[Tensor]) -> Tensor:
+        """Compute the Euclidean norm of available parameter gradients.
+
+        Args:
+            it (Iterable[Tensor]): Model parameters whose gradients or target values are
+                inspected or updated.
+
+        Returns:
+            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
+                the input device.
+        """
         norms = [parameter.grad.detach().norm() for parameter in it if parameter.grad is not None]
         return th.stack(norms).norm() if norms else th.tensor(0.0)
 
     @staticmethod
-    def huber_loss(e, d):
-        """Return elementwise Huber loss using the configured quadratic-to-linear threshold."""
+    def huber_loss(e: Tensor, d: float) -> Tensor:
+        r"""Return elementwise Huber loss using the configured quadratic-to-linear threshold.
+
+        .. math::
+
+            \ell_\delta(e)=\begin{cases}\tfrac12 e^2,&|e|\leq\delta\\\delta(|e|-\tfrac12\delta),&|e|>\delta\end{cases}
+
+        The threshold is d or the configured huber_delta. The expression is symmetric in
+        positive and negative errors and leaves reduction to the caller.
+
+        Args:
+            e (Tensor): Prediction error tensor; the loss is computed independently for every
+                element.
+            d (float): Positive error threshold separating the quadratic and linear Huber
+                regions.
+
+        Returns:
+            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
+                the input device.
+        """
         a = (abs(e) <= d).float()
         b = (abs(e) > d).float()
         return a * e**2 / 2 + b * d * (abs(e) - d / 2)
 
     @staticmethod
-    def mse_loss(e):
-        """Return half the elementwise squared error."""
+    def mse_loss(e: Tensor) -> Tensor:
+        r"""Return half the elementwise squared error.
+
+        .. math::
+
+            \ell(e)=\tfrac12 e^2
+
+        The result retains the shape of the error tensor; valid-transition masking and averaging
+        are performed by the caller.
+
+        Args:
+            e (Tensor): Prediction error tensor; the loss is computed independently for every
+                element.
+
+        Returns:
+            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
+                the input device.
+        """
         return e**2 / 2
 
-    def compute_returns(self, batch):
-        """Compute GAE return targets from stored rewards and denormalized rollout values."""
+    def compute_returns(self, batch: EpisodeBatch) -> Tensor:
+        r"""Compute GAE return targets from stored rewards and denormalized rollout values.
+
+        .. math::
+
+            \delta_t=r_t+\gamma c_t V_{t+1}-V_t,\quad A_t=m_t(\delta_t+\gamma\lambda c_t A_{t+1}),\quad R_t=m_t(A_t+V_t)
+
+        c_t is one minus the true-terminal flag and m_t is the valid-transition mask. Values are
+        denormalized before the recursion when value normalization is used. Padding contributes
+        neither a target nor a propagated advantage; time-limit truncations can retain their
+        bootstrap value.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
+        """
         bs = batch.batch_size
         max_t = batch.max_seq_length - 1
         returns = th.zeros((bs, max_t, self.num_agents, 1), dtype=th.float32, device=self.device)
@@ -267,9 +429,18 @@ class matLearner:
 
         return returns
 
-    def compute_advantages(self, batch, returns):
+    def compute_advantages(self, batch: EpisodeBatch, returns: Tensor) -> Tensor:
         """Compute return-minus-value advantages and normalize them using valid transition
         statistics.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
+                observations and padding are excluded from the training objective.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         mask = transition_mask(batch)
         mask = mask[..., None].repeat(1, 1, self.num_agents, 1)
@@ -291,9 +462,21 @@ class matLearner:
         return advantages
 
     @staticmethod
-    def prepare_data(batch, returns, advantages):
+    def prepare_data(batch: EpisodeBatch, returns: Tensor, advantages: Tensor) -> Dict[str, Any]:
         """Flatten episode/time data for minibatch sampling while retaining the agent and feature
         dimensions.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
+                observations and padding are excluded from the training objective.
+            advantages (Tensor): Advantage estimates aligned with the sampled actions; learners
+                normalize these over valid transitions when configured.
+
+        Returns:
+            Dict[str, Any]: Named minibatch tensors and metadata. Recurrent batches preserve
+                chunk ordering and the hidden state at each chunk boundary.
         """
         max_ts = batch["max_seq_length"] - 1
 
@@ -345,8 +528,17 @@ class matLearner:
         valid = mask.reshape(-1).bool()
         return {key: value[valid] for key, value in prepared_data.items()}
 
-    def minibatch_indices(self, batch_size):
-        """Partition a shuffled valid batch without dropping leftovers or creating empty batches."""
+    def minibatch_indices(self, batch_size: int) -> List[ndarray]:
+        """Partition a shuffled valid batch without dropping leftovers or creating empty batches.
+
+        Args:
+            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
+                batch.
+
+        Returns:
+            List[ndarray]: Shuffled index partitions, including the final remainder; an empty
+                valid population returns an empty list.
+        """
         if self.num_mini_batch < 1:
             raise ValueError("ppo_num_minibatches must be positive")
         if batch_size == 0:
@@ -354,9 +546,31 @@ class matLearner:
         return np.array_split(th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size))
 
     @staticmethod
-    def create_mini_batch(prepared_data, indices, mini_batch_size, max_seq_length, device):
+    def create_mini_batch(
+        prepared_data: Dict[str, Any],
+        indices: Union[Sequence[int], ndarray, Tensor],
+        mini_batch_size: int,
+        max_seq_length: int,
+        device: Union[str, device],
+    ) -> Dict[str, Any]:
         """Index the prepared rollout fields and attach batch metadata expected by controller and
         critic APIs.
+
+        Args:
+            prepared_data (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor
+                values keep their agent and feature axes.
+            indices (Union[Sequence[int], ndarray, Tensor]): Selected entry indices in the
+                ordering used by the buffer or minibatch sampler.
+            mini_batch_size (int): Number of episodes, samples, or recurrent chunks in the
+                selected batch.
+            max_seq_length (int): Number of stored time positions. Complete episode batches
+                include one additional bootstrap observation.
+            device (Union[str, device]): Device on which tensors or model parameters are stored,
+                for example cpu or cuda:0.
+
+        Returns:
+            Dict[str, Any]: Named minibatch tensors and metadata. Recurrent batches preserve
+                chunk ordering and the hidden state at each chunk boundary.
         """
 
         mini_batch = {
@@ -379,19 +593,39 @@ class matLearner:
         }
         return mini_batch
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.mac.agent.cuda()
 
-    def save_models(self, path):
-        """Save the attached actor/critic, optimizer, and optional value-normalization state."""
+    def save_models(self, path: str) -> None:
+        """Save the attached actor/critic, optimizer, and optional value-normalization state.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         th.save(self.optimizer.state_dict(), str(Path(path) / "opt.th"))
         if self.value_normalizer is not None:
             th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
 
-    def load_models(self, path):
-        """Restore actor/critic and optimizer state, including available normalization moments."""
+    def load_models(self, path: str) -> None:
+        """Restore actor/critic and optimizer state, including available normalization moments.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         self.optimizer.load_state_dict(
             th.load(str(Path(path) / "opt.th"), map_location=self.device)

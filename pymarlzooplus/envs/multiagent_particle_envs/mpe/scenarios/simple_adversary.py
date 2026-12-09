@@ -1,20 +1,25 @@
-"""Good agents reach a hidden goal landmark while an adversary tries to infer it.
+from __future__ import annotations
 
-Scenario callbacks define task-specific reset, observation, and reward behavior for the shared
-particle-world environment.
-"""
+from typing import TYPE_CHECKING, Any, List, Tuple, Union
 
 import numpy as np
-from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import World, Agent, Landmark
+
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 class Scenario(BaseScenario):
     """Good agents reach a hidden goal landmark while an adversary tries to infer it."""
 
-    def make_world(self):
+    def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
         settings, then reset it.
+
+        Returns:
+            World: Initialized world with scenario-specific agents and landmarks.
         """
         world = World()
         # set any world properties first
@@ -42,9 +47,16 @@ class Scenario(BaseScenario):
         self.reset_world(world)
         return world
 
-    def reset_world(self, world):
+    def reset_world(self, world: World) -> None:
         """Initialize episode positions, velocities, communications, colors, and role-specific
         goals for this scenario.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            None: Resets positions, velocities, goals, and communications in the existing world.
         """
         # random properties for agents
         world.agents[0].color = np.array([0.85, 0.35, 0.35])
@@ -68,8 +80,19 @@ class Scenario(BaseScenario):
             landmark.state.p_vel = np.zeros(world.dim_p)
 
     @staticmethod
-    def benchmark_data(agent, world):
-        """Return task-specific reward, distance, or collision diagnostics for evaluation."""
+    def benchmark_data(agent: Agent, world: World) -> Union[float, ndarray, Tuple[Any, ...]]:
+        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            Union[float, ndarray, Tuple[Any, ...]]: task-specific reward, distance, or collision
+                diagnostics for evaluation.
+        """
         # returns data for benchmarking purposes
         if agent.adversary:
             return np.sum(np.square(agent.state.p_pos - agent.goal_a.state.p_pos))
@@ -82,18 +105,45 @@ class Scenario(BaseScenario):
 
     # return all agents that are not adversaries
     @staticmethod
-    def good_agents(world):
-        """Return the non-adversarial agents in world order."""
+    def good_agents(world: World) -> List[Any]:
+        """Return the non-adversarial agents in world order.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            List[Any]: the non-adversarial agents in world order.
+        """
         return [agent for agent in world.agents if not agent.adversary]
 
     # return all adversarial agents
     @staticmethod
-    def adversaries(world):
-        """Return the adversarial agents in world order."""
+    def adversaries(world: World) -> List[Any]:
+        """Return the adversarial agents in world order.
+
+        Args:
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            List[Any]: the adversarial agents in world order.
+        """
         return [agent for agent in world.agents if agent.adversary]
 
-    def reward(self, agent, world):
-        """Dispatch to the cooperative or adversarial goal-distance objective."""
+    def reward(self, agent: Agent, world: World) -> float:
+        """Dispatch to the cooperative or adversarial goal-distance objective.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            float: Scenario reward computed from the current particle positions, goals,
+                communication, and collision rules.
+        """
         # Agents are rewarded based on minimum agent distance to each landmark
         return (
             self.adversary_reward(agent, world)
@@ -101,8 +151,18 @@ class Scenario(BaseScenario):
             else self.agent_reward(agent, world)
         )
 
-    def agent_reward(self, agent, world):
-        """Reward good-agent proximity to the goal and adversary distance from it."""
+    def agent_reward(self, agent: Agent, world: World) -> int:
+        """Reward good-agent proximity to the goal and adversary distance from it.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            int: Reward good-agent proximity to the goal and adversary distance from it.
+        """
         # Rewarded based on how close any good agent is to the goal landmark, and how far the adversary is from it
         shaped_reward = True
         shaped_adv_reward = True
@@ -155,8 +215,20 @@ class Scenario(BaseScenario):
         return pos_rew + adv_rew
 
     @staticmethod
-    def adversary_reward(agent, world):
-        """Reward the adversary for minimizing squared distance to the goal landmark."""
+    def adversary_reward(agent: Agent, world: World) -> Union[float, ndarray]:
+        """Reward the adversary for minimizing squared distance to the goal landmark.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels. Accepted for interface compatibility;
+                this implementation does not read it directly.
+
+        Returns:
+            Union[float, ndarray]: Reward the adversary for minimizing squared distance to the
+                goal landmark.
+        """
         # Rewarded based on proximity to the goal landmark
         shaped_reward = True
         if shaped_reward:  # distance-based reward
@@ -171,8 +243,18 @@ class Scenario(BaseScenario):
             return adv_rew
 
     @staticmethod
-    def observation(agent, world):
-        """Return relative entities; good agents additionally observe the goal-relative position."""
+    def observation(agent: Agent, world: World) -> ndarray:
+        """Return relative entities; good agents additionally observe the goal-relative position.
+
+        Args:
+            agent (Agent): Particle agent whose position, velocity, action, and communication
+                state are inspected or updated.
+            world (World): Particle-world state containing agents, landmarks, dynamics
+                constants, and communication channels.
+
+        Returns:
+            ndarray: Flattened per-agent observation features in the scenario-defined ordering.
+        """
         # get positions of all entities in this agent's reference frame
         entity_pos = []
         for entity in world.landmarks:

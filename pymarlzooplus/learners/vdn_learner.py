@@ -1,31 +1,79 @@
-"""EMC auxiliary curiosity learner using predictive errors and value-decomposition updates."""
+from __future__ import annotations
 
 import copy
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
 import numpy as np
 import torch as th
-from torch.optim import RMSprop
-from torch.optim import Adam
 import torch.nn.functional as func
+from torch.optim import Adam, RMSprop
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
-from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
-from pymarlzooplus.utils.torch_utils import to_cuda
-from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
+from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
+from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
+from pymarlzooplus.utils.torch_utils import to_cuda
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from torch import Tensor
+    from torch.nn import Module
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class vdnLearner:
-    """EMC auxiliary curiosity learner using predictive errors and value-decomposition updates."""
+    """EMC auxiliary curiosity learner using predictive errors and value-decomposition updates.
 
-    def __init__(self, mac, scheme, logger, args, groups=None):
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+        groups (Optional[Dict[str, int]]): Sizes of named entity groups; the agents group
+            contains the number of cooperating agents. Defaults to ``None``.
+    """
+
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+        groups: Optional[Dict[str, int]] = None,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+            groups (Optional[Dict[str, int]]): Sizes of named entity groups; the agents group
+                contains the number of cooperating agents. Defaults to ``None``.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.mac = copy.deepcopy(mac)
@@ -63,17 +111,43 @@ class vdnLearner:
         batch: EpisodeBatch,
         t_env: int,
         episode_num: int,
-        mac,
-        imac=None,
-        timac=None,
-        per_weights=None,
-    ):
+        mac: Union[basicController, nonSharedController, maddpgController],
+        imac: Optional[Union[basicController, nonSharedController, maddpgController]] = None,
+        timac: Optional[Union[basicController, nonSharedController, maddpgController]] = None,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> Tensor:
         """Train the EMC curiosity predictor and auxiliary TD objective, then return intrinsic
         rewards.
 
         Prediction targets come from a detached slowly updated network. Rewards use prediction
         error, or masked joint TD error when configured; optional episode weights affect
         optimization.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            imac (Optional[Union[basicController, nonSharedController, maddpgController]]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+                Defaults to ``None``. Accepted for interface compatibility; this implementation
+                does not read it directly.
+            timac (Optional[Union[basicController, nonSharedController, maddpgController]]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+                Defaults to ``None``. Accepted for interface compatibility; this implementation
+                does not read it directly.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            Tensor: Rewards aligned with the sampled transitions; singleton trailing axes
+                support broadcasting across agents.
         """
 
         # Get the relevant quantities
@@ -253,10 +327,10 @@ class vdnLearner:
         batch: EpisodeBatch,
         t_env: int,
         episode_num: int,
-        imac=None,
-        timac=None,
-        per_weights=None,
-    ):
+        imac: Optional[Union[basicController, nonSharedController, maddpgController]] = None,
+        timac: Optional[Union[basicController, nonSharedController, maddpgController]] = None,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> Tensor:
         """Update the curiosity predictor and auxiliary value model, then refresh their target
         networks.
 
@@ -265,6 +339,27 @@ class vdnLearner:
 
         Return detached intrinsic rewards for the main EMC learner, rather than replay
         priorities.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules.
+            imac (Optional[Union[basicController, nonSharedController, maddpgController]]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+                Defaults to ``None``.
+            timac (Optional[Union[basicController, nonSharedController, maddpgController]]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+                Defaults to ``None``.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
+                importance-sampling weight per sampled episode. Weights scale losses, while
+                returned priorities remain unweighted. Defaults to ``None``.
+
+        Returns:
+            Tensor: Rewards aligned with the sampled transitions; singleton trailing axes
+                support broadcasting across agents.
         """
 
         intrinsic_rewards = self.subtrain(
@@ -280,27 +375,50 @@ class vdnLearner:
 
         return intrinsic_rewards
 
-    def _update_targets(self):
-        """Refresh the target networks from their live counterparts and log the synchronization."""
+    def _update_targets(self) -> None:
+        """Refresh the target networks from their live counterparts and log the synchronization.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_mac.load_state(self.mac)
         if self.mixer is not None:
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         self.logger.console_logger.info("Updated target network")
 
-    def _smooth_update_predict_targets(self):
+    def _smooth_update_predict_targets(self) -> None:
         """Interpolate the slow curiosity target toward its live controller using the configured
         update rate.
+
+        Returns:
+            None: No value is returned.
         """
         self.soft_update(self.soft_target_mac, self.mac, self.args.soft_update_tau)
 
     @staticmethod
-    def soft_update(target, source, tau):
-        """Blend source parameters into target parameters with interpolation coefficient tau."""
+    def soft_update(target: Module, source: Module, tau: float) -> None:
+        """Blend source parameters into target parameters with interpolation coefficient tau.
+
+        Args:
+            target (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            source (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            tau (float): Interpolation coefficient for target updates or sampling temperature,
+                according to the containing method.
+
+        Returns:
+            None: No value is returned.
+        """
         for target_param, param in zip(target.parameters(), source.parameters()):
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         to_cuda(self.mac, self.args.device)
         to_cuda(self.target_mac, self.args.device)
         to_cuda(self.soft_target_mac, self.args.device)
@@ -310,8 +428,16 @@ class vdnLearner:
             to_cuda(self.mixer, self.args.device)
             to_cuda(self.target_mixer, self.args.device)
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         (Path(path) / "predict_mac").mkdir(parents=True, exist_ok=True)
         self.predict_mac.save_models("{}/predict_mac".format(path))
@@ -323,8 +449,16 @@ class vdnLearner:
         th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
         th.save(self.predict_optimiser.state_dict(), "{}/predict_opt.th".format(path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)

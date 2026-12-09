@@ -1,4 +1,6 @@
-"""Canonical trajectory fields and concatenation helpers for Overcooked rollouts."""
+from __future__ import annotations
+
+from typing import Any, Dict
 
 import numpy as np
 
@@ -38,16 +40,30 @@ EPISODE_TRAJ_KEYS = set(["ep_returns", "ep_lengths", "mdp_params", "env_params"]
 DEFAULT_TRAJ_KEYS = set(list(TIMESTEP_TRAJ_KEYS) + list(EPISODE_TRAJ_KEYS) + ["metadatas"])
 
 
-def get_empty_trajectory():
-    """Create empty lists for canonical trajectory fields and an empty metadata dictionary."""
+def get_empty_trajectory() -> Dict[str, Any]:
+    """Create empty lists for canonical trajectory fields and an empty metadata dictionary.
+
+    Returns:
+        Dict[str, Any]: Create empty lists for canonical trajectory fields and an empty
+            metadata dictionary.
+    """
     return {k: [] if k != "metadatas" else {} for k in DEFAULT_TRAJ_KEYS}
 
 
-def append_trajectories(traj_one, traj_two):
+def append_trajectories(traj_one: Dict[str, Any], traj_two: Dict[str, Any]) -> Dict[str, Any]:
     """Concatenate matching trajectory fields while dropping metadata.
 
     Validate the canonical key sets and corresponding value types; list fields concatenate
     directly and array fields concatenate on the episode axis.
+
+    Args:
+        traj_one (Dict[str, Any]): Aligned trajectory fields containing recorded states,
+            actions, rewards, and metadata.
+        traj_two (Dict[str, Any]): Aligned trajectory fields containing recorded states,
+            actions, rewards, and metadata.
+
+    Returns:
+        Dict[str, Any]: Concatenate matching trajectory fields while dropping metadata.
     """
     # Note: Drops metadatas for now
     if not traj_one and not traj_two:

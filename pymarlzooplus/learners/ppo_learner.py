@@ -1,22 +1,68 @@
 # code heavily adapted from https://github.com/AnujMahajanOxf/MAVEN
-"""Clipped PPO policy updates with a separately trained value baseline."""
+
+from __future__ import annotations
 
 import copy
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
+
 import torch as th
 from torch.optim import Adam
-from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch.nn import Module
+
+    from pymarlzooplus.controllers.basic_controller import basicController
+    from pymarlzooplus.controllers.maddpg_controller import maddpgController
+    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.logger_utils import Logger
 
 
 class ppoLearner:
-    """Clipped PPO policy updates with a separately trained value baseline."""
+    """Clipped PPO policy updates with a separately trained value baseline.
 
-    def __init__(self, mac, scheme, logger, args):
+    Args:
+        mac (Union[basicController, nonSharedController, maddpgController]): Controller
+            providing the policy network and recurrent-state/action-selection interface.
+        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+            shape, dtype, optional agent group, and whether it is constant within an
+            episode.
+        logger (Logger): Experiment logger receiving scalar training statistics and console
+            messages.
+        args (SimpleNamespace): Merged experiment settings, including the algorithm options
+            and environment-provided dimensions.
+    """
+
+    def __init__(
+        self,
+        mac: Union[basicController, nonSharedController, maddpgController],
+        scheme: Dict[str, Dict[str, Any]],
+        logger: Logger,
+        args: SimpleNamespace,
+    ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
         Construct the required value networks, target copies, optimizers, and counters from the
         merged arguments. The runner and learner share the live controller.
+
+        Args:
+            mac (Union[basicController, nonSharedController, maddpgController]): Controller
+                providing the policy network and recurrent-state/action-selection interface.
+            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
+                shape, dtype, optional agent group, and whether it is constant within an
+                episode.
+            logger (Logger): Experiment logger receiving scalar training statistics and console
+                messages.
+            args (SimpleNamespace): Merged experiment settings, including the algorithm options
+                and environment-provided dimensions.
+
+        Returns:
+            None: Initializes the instance in place.
         """
         self.args = args
         self.n_agents = args.n_agents
@@ -44,12 +90,24 @@ class ppoLearner:
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
-    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
+    def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Run clipped policy-ratio updates and value-baseline fitting for the configured PPO
         epochs.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
+
+        Args:
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            t_env (int): Total environment interactions collected so far; used for schedules and
+                logging rather than gradient-update counts.
+            episode_num (int): Number of completed episodes, used for episode-based progress or
+                target-update schedules. Accepted for interface compatibility; this
+                implementation does not read it directly.
+
+        Returns:
+            None: No value is returned.
         """
 
         # Get the relevant quantities
@@ -153,9 +211,32 @@ class ppoLearner:
             )
             self.log_stats_t = t_env
 
-    def train_critic_sequential(self, critic, target_critic, batch, rewards, mask):
+    def train_critic_sequential(
+        self,
+        critic: Module,
+        target_critic: Module,
+        batch: EpisodeBatch,
+        rewards: Tensor,
+        mask: Tensor,
+    ) -> Tuple[Tensor, Dict[str, List[float]]]:
         """Fit the value critic to bootstrapped n-step returns and return masked TD errors and
         logging statistics.
+
+        Args:
+            critic (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            target_critic (Module): Neural-network module participating in the operation; target
+                modules provide detached learning targets where used.
+            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
+                axes; the final observation is reserved for bootstrapping.
+            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
+                axes support broadcasting across agents.
+            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
+                padded transitions or reset the corresponding hidden state.
+
+        Returns:
+            Tuple[Tensor, Dict[str, List[float]]]: Critic-derived action values or masked
+                temporal-difference errors, followed by accumulated critic diagnostics.
         """
 
         # Optimise critic
@@ -198,11 +279,32 @@ class ppoLearner:
 
         return masked_td_error, running_log
 
-    def nstep_returns(self, rewards, mask, values, nsteps):
-        """Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
+    def nstep_returns(self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int) -> Tensor:
+        r"""Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
 
         Masks exclude unavailable transitions; the final stored state supplies values beyond the
         last reward-bearing timestep.
+
+        .. math::
+
+            R_t^{(n)}=\sum_{k=0}^{n-1}\gamma^k m_{t+k}r_{t+k}+\gamma^n m_{t+n}V_{t+n}
+
+        This expression applies when the full n-step window exists. The loop stops at the stored
+        reward boundary; add_value_last_step controls whether the final observation contributes
+        an extra bootstrap term. The supplied mask suppresses invalid reward/value terms.
+
+        Args:
+            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
+                axes support broadcasting across agents.
+            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
+                padded transitions or reset the corresponding hidden state.
+            values (Tensor): Value estimates aligned with the batch transitions; stored behavior
+                values anchor clipped value updates.
+            nsteps (int): Number of reward steps accumulated before the value bootstrap in the
+                return target.
+
+        Returns:
+            Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         nstep_values = th.zeros_like(values[:, :-1])
         for t_start in range(rewards.size(1)):
@@ -221,39 +323,74 @@ class ppoLearner:
             nstep_values[:, t_start, :] = nstep_return_t
         return nstep_values
 
-    def _update_targets(self):
-        """Refresh the target networks from their live counterparts and log the synchronization."""
+    def _update_targets(self) -> None:
+        """Refresh the target networks from their live counterparts and log the synchronization.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_critic.load_state_dict(self.critic.state_dict())
 
-    def _update_targets_hard(self):
-        """Copy live network parameters into the corresponding target networks."""
+    def _update_targets_hard(self) -> None:
+        """Copy live network parameters into the corresponding target networks.
+
+        Returns:
+            None: No value is returned.
+        """
         self.target_critic.load_state_dict(self.critic.state_dict())
 
-    def _update_targets_soft(self, tau):
+    def _update_targets_soft(self, tau: float) -> None:
         """Interpolate target parameters toward live parameters by tau.
 
         Each target becomes (1 - tau) * target + tau * live without creating a training gradient
         graph.
+
+        Args:
+            tau (float): Interpolation coefficient for target updates or sampling temperature,
+                according to the containing method.
+
+        Returns:
+            None: No value is returned.
         """
         for target_param, param in zip(self.target_critic.parameters(), self.critic.parameters()):
             target_param.data.copy_(target_param.data * (1.0 - tau) + param.data * tau)
 
-    def cuda(self):
-        """Move this learner's networks and associated training components to CUDA."""
+    def cuda(self) -> None:
+        """Move this learner's networks and associated training components to CUDA.
+
+        Returns:
+            None: No value is returned.
+        """
         self.old_mac.cuda()
         self.mac.cuda()
         self.critic.cuda()
         self.target_critic.cuda()
 
-    def save_models(self, path):
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory."""
+    def save_models(self, path: str) -> None:
+        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.save_models(path)
         th.save(self.critic.state_dict(), "{}/critic.th".format(path))
         th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
         th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
 
-    def load_models(self, path):
-        """Restore the learner's saved model and optimizer states from the checkpoint directory."""
+    def load_models(self, path: str) -> None:
+        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+
+        Args:
+            path (str): Filesystem path used to load or save the requested configuration, model,
+                image, or result data.
+
+        Returns:
+            None: Updates checkpoint files or the existing instance's restored state.
+        """
         self.mac.load_models(path)
         self.critic.load_state_dict(
             th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)

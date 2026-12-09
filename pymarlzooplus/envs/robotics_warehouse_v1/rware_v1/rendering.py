@@ -1,20 +1,22 @@
-"""2D rendering of the Robotic's Warehouse
-environment using pyglet
+from __future__ import annotations
 
-Rendering primitives for the bundled robotic warehouse environment.
-
-Simulation code owns world state; the viewer only converts that state to display geometry and
-optional RGB frames.
-"""
-
+import math
 import os
 import sys
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
-import math
 import six
 from gymnasium import error
+
 from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import Direction
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+    from pyglet.canvas import Display
+
+    from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import Warehouse
+
 
 if "Apple" in sys.version:
     if "DYLD_FALLBACK_LIBRARY_PATH" in os.environ:
@@ -70,10 +72,17 @@ _GOAL_COLOR = (60, 60, 60)
 _SHELF_PADDING = 2
 
 
-def get_display(spec):
+def get_display(spec: Union[str, Display]) -> Optional[Display]:
     """Convert a display specification (such as :0) into an actual Display
     object.
     Pyglet only supports multiple Displays on Linux.
+
+    Args:
+        spec (Union[str, Display]): X11 display address or existing Pyglet display; None
+            uses the platform default display.
+
+    Returns:
+        Optional[Display]: Resolved Pyglet display, or None to request the default display.
     """
     if spec is None:
         return None
@@ -86,10 +95,21 @@ def get_display(spec):
 
 
 class Viewer(object):
-    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames."""
+    """Pyglet/OpenGL viewer converting environment geometry into window or RGB-array frames.
 
-    def __init__(self, world_size):
-        """Create the rendering window, pixel/world dimensions, and persistent draw state."""
+    Args:
+        world_size (int): Side length of the discrete world grid.
+    """
+
+    def __init__(self, world_size: int) -> None:
+        """Create the rendering window, pixel/world dimensions, and persistent draw state.
+
+        Args:
+            world_size (int): Side length of the discrete world grid.
+
+        Returns:
+            None: Initializes the instance in place.
+        """
         display = get_display(None)
         self.rows, self.cols = world_size
 
@@ -105,19 +125,37 @@ class Viewer(object):
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
 
-    def close(self):
-        """Close the viewer window and release its rendering resources."""
+    def close(self) -> None:
+        """Close the viewer window and release its rendering resources.
+
+        Returns:
+            None: Closes the wrapped environment or rendering resources.
+        """
         self.window.close()
 
-    def window_closed_by_user(self):
-        """Handle the window-close event and update the viewer's open state."""
+    def window_closed_by_user(self) -> None:
+        """Handle the window-close event and update the viewer's open state.
+
+        Returns:
+            None: No value is returned.
+        """
         self.isopen = False
         exit()
 
-    def render(self, env, return_rgb_array=False):
+    def render(self, env: Warehouse, return_rgb_array: bool = False) -> Union[ndarray, bool]:
         """Draw the current frame and process window events.
 
         When return_rgb_array is true, read RGB pixels before swapping buffers.
+
+        Args:
+            env (Warehouse): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+            return_rgb_array (bool): Whether to enable the named diagnostic, rendering,
+                recomputation, or plotting behavior. Defaults to ``False``.
+
+        Returns:
+            Union[ndarray, bool]: RGB pixels when requested; otherwise None for the particle
+                renderer or the viewer open-state flag for the grid renderers.
         """
         glClearColor(*_BACKGROUND_COLOR, 0)
         self.window.clear()
@@ -140,8 +178,12 @@ class Viewer(object):
         self.window.flip()
         return arr if return_rgb_array else self.isopen
 
-    def _draw_grid(self):
-        """Draw the environment's cell boundaries using the configured world-to-pixel scale."""
+    def _draw_grid(self) -> None:
+        """Draw the environment's cell boundaries using the configured world-to-pixel scale.
+
+        Returns:
+            None: No value is returned.
+        """
         batch = pyglet.graphics.Batch()
         # HORIZONTAL LINES
         for r in range(self.rows + 1):
@@ -180,8 +222,16 @@ class Viewer(object):
             )
         batch.draw()
 
-    def _draw_shelfs(self, env):
-        """Draw warehouse shelves and distinguish currently requested shelves."""
+    def _draw_shelfs(self, env: Warehouse) -> None:
+        """Draw warehouse shelves and distinguish currently requested shelves.
+
+        Args:
+            env (Warehouse): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         batch = pyglet.graphics.Batch()
 
         for shelf in env.shelfs:
@@ -210,8 +260,16 @@ class Viewer(object):
             )
         batch.draw()
 
-    def _draw_goals(self, env):
-        """Draw warehouse delivery-goal cells."""
+    def _draw_goals(self, env: Warehouse) -> None:
+        """Draw warehouse delivery-goal cells.
+
+        Args:
+            env (Warehouse): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         batch = pyglet.graphics.Batch()
 
         # draw goal boxes
@@ -258,8 +316,16 @@ class Viewer(object):
             )
             label.draw()
 
-    def _draw_agents(self, env):
-        """Draw warehouse agents with their current positions and orientations."""
+    def _draw_agents(self, env: Warehouse) -> None:
+        """Draw warehouse agents with their current positions and orientations.
+
+        Args:
+            env (Warehouse): Underlying environment whose transition state, spaces, and
+                rendering data are used by this wrapper or helper.
+
+        Returns:
+            None: No value is returned.
+        """
         agents = []
         batch = pyglet.graphics.Batch()
 
@@ -314,8 +380,19 @@ class Viewer(object):
             )
         batch.draw()
 
-    def _draw_badge(self, row, col, index):
-        """Draw a text badge at the selected grid cell."""
+    def _draw_badge(self, row: int, col: int, index: int) -> None:
+        """Draw a text badge at the selected grid cell.
+
+        Args:
+            row (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            col (int): Row, column, or Cartesian grid coordinate used to locate the selected
+                cell.
+            index (int): Zero-based entry or graph-node index in the corresponding collection.
+
+        Returns:
+            None: No value is returned.
+        """
         resolution = 6
         radius = self.grid_size / 5
 
