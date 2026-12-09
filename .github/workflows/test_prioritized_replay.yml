@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "pymarlzooplus/**"
+      - "tests/config.py"
       - "tests/test_proportional.py"
       - "tests/test_prioritized_replay.py"
       - "tests/test_ices_explorer.py"
@@ -17,6 +18,7 @@ on:
     branches: [fix-prioritized-replay, main]
     paths:
       - "pymarlzooplus/**"
+      - "tests/config.py"
       - "tests/test_proportional.py"
       - "tests/test_prioritized_replay.py"
       - "tests/test_ices_explorer.py"
