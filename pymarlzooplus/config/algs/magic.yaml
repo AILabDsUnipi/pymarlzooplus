@@ -19,7 +19,6 @@ prioritized_buffer: False  # Keep False: this on-policy algorithm does not suppo
 
 # --- Action selection and exploration ---
 action_selector: "multinomial"                       # Rule for converting policy outputs into environment actions
-action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
 epsilon_start: 1.0                                   # Unused for MAGIC action probabilities; retained for the selector interface
 epsilon_finish: 0.05                                 # Unused for MAGIC action probabilities; retained for the selector interface
 epsilon_anneal_time: 50000                           # Unused for MAGIC action probabilities; retained for the selector interface

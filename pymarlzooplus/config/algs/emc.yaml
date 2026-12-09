@@ -21,7 +21,6 @@ prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linear
 
 # --- Action selection and exploration ---
 action_selector: "epsilon_greedy"                    # Rule for converting policy outputs into environment actions
-action_selector_strategy: "basic_selector_strategy"  # Additional action-validity strategy used by the selector
 epsilon_start: 1.0                                   # Initial probability of selecting a random available action
 epsilon_finish: 0.05                                 # Final probability of selecting a random available action
 epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly

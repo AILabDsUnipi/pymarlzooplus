@@ -32,13 +32,13 @@ class MultinomialActionSelector:
             None: Initializes the instance in place.
         """
         self.args = args
+        self.algo_name = args.name
 
         self.schedule = DecayThenFlatSchedule(
             args.epsilon_start, args.epsilon_finish, args.epsilon_anneal_time, decay="linear"
         )
         self.epsilon = self.schedule.eval(0)
         self.test_greedy = getattr(args, "test_greedy", True)
-        self.action_selector_strategy = args.action_selector_strategy
 
     def select_action(
         self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
@@ -73,7 +73,8 @@ class MultinomialActionSelector:
         else:
             picked_actions = Categorical(masked_policies).sample().long()
 
-        if self.action_selector_strategy == "maser_selector_strategy":
+        # MASER retains its extra availability check before accepting a joint action.
+        if self.algo_name == "maser":
             if not (
                 th.gather(avail_actions, dim=2, index=picked_actions.unsqueeze(2)) > 0.99
             ).all():
@@ -91,7 +92,7 @@ class EpsilonGreedyActionSelector:
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the epsilon schedule and algorithm-specific selection strategy.
+        """Initialize the epsilon schedule and remember the algorithm name.
 
         Args:
             args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -107,7 +108,6 @@ class EpsilonGreedyActionSelector:
             args.epsilon_start, args.epsilon_finish, args.epsilon_anneal_time, decay="linear"
         )
         self.epsilon = self.schedule.eval(0)
-        self.action_selector_strategy = args.action_selector_strategy
 
     def select_action(
         self,
@@ -174,7 +174,8 @@ class EpsilonGreedyActionSelector:
 
         picked_actions = pick_random * random_actions + (1 - pick_random) * behavior_actions
 
-        if self.action_selector_strategy == "maser_selector_strategy":
+        # MASER retains its extra availability check before accepting a joint action.
+        if self.algo_name == "maser":
             if not (
                 th.gather(avail_actions, dim=2, index=picked_actions.unsqueeze(2)) > 0.99
             ).all():
