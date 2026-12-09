@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import ast
 import copy
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Tuple
 from unittest import mock
@@ -11,7 +15,7 @@ import torch
 import torch.nn.functional as F
 
 from tests.test_algorithm_configs import configured_args
-from tests.test_prioritized_replay import buffers, config, make_data, make_learner
+from tests.test_prioritized_replay import ROOT, buffers, config, make_data, make_learner
 
 
 def rollout(name: str, count: int = 2, **overrides: Any) -> Tuple[Any, Any, Any, Any]:
@@ -49,6 +53,161 @@ def rollout(name: str, count: int = 2, **overrides: Any) -> Tuple[Any, Any, Any,
     batch["terminated"][:, -2] = 1
     batch["filled"].fill_(1)
     return args, mac, learner, batch
+
+
+class TestTrainingTime(unittest.TestCase):
+    """Exercise the full training entry point with a deterministic clock and fake components."""
+
+    def setUp(self) -> None:
+        """Load production orchestration without importing optional environment backends.
+
+        Returns:
+            None: Creates isolated components whose operations consume known durations.
+        """
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.args = configured_args(
+            "qmix",
+            t_max=1,
+            batch_size=1,
+            batch_size_run=1,
+            training_updates_per_collection=1,
+            test_interval=1,
+            test_nepisode=1,
+            log_interval=1,
+            save_model=True,
+            save_model_interval=1,
+            results_path=directory.name,
+        )
+        self.elapsed = 0.0
+        self.logger = mock.Mock()
+        self.batch = mock.MagicMock(device="cpu")
+        self.batch.__getitem__.return_value = self.batch
+        self.batch.max_t_filled.return_value = 2
+        buffer = mock.Mock(scheme={})
+        buffer.can_sample.return_value = True
+        buffer.sample.return_value = self.batch
+        self.runner = mock.Mock(t_env=0, batch_size=1)
+        self.runner.get_env_info.return_value = {
+            "n_agents": 2,
+            "n_actions": 3,
+            "state_shape": 6,
+            "obs_shape": 3,
+            "episode_limit": 1,
+        }
+        self.runner.setup.side_effect = lambda **kwargs: self.advance_clock(1000.0)
+        self.runner.run.side_effect = self.collect_episode
+        self.runner.close_env.side_effect = lambda: self.advance_clock(10000.0)
+        self.learner = mock.Mock()
+        self.learner.train.side_effect = lambda *args, **kwargs: self.advance_clock(3.0)
+        self.learner.save_models.side_effect = lambda path: self.advance_clock(7.0)
+        self.clock = mock.Mock()
+        # A fixed wall clock ensures the metric actually uses the monotonic counter.
+        self.clock.time.return_value = 1000000.0
+        self.clock.perf_counter.side_effect = lambda: self.elapsed
+        self.evaluate = mock.Mock()
+        namespace = {
+            "validate_algorithm_config": mock.Mock(),
+            "validate_replay_config": mock.Mock(),
+            "r_REGISTRY": {self.args.runner: mock.Mock(return_value=self.runner)},
+            "mac_REGISTRY": {self.args.mac: mock.Mock(return_value=mock.Mock())},
+            "le_REGISTRY": {self.args.learner: mock.Mock(return_value=self.learner)},
+            "ReplayBuffer": mock.Mock(return_value=buffer),
+            "OneHot": mock.Mock(),
+            "th": torch,
+            "time": self.clock,
+            "time_str": mock.Mock(return_value="formatted time"),
+            "time_left": mock.Mock(return_value="estimated time"),
+            "os": os,
+            "evaluate_sequential": self.evaluate,
+        }
+        path = ROOT / "pymarlzooplus/run.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "run_sequential"
+        )
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
+        self.run_sequential = namespace["run_sequential"]
+
+    def advance_clock(self, seconds: float) -> None:
+        """Advance simulated elapsed time without slowing down the regression suite.
+
+        Args:
+            seconds (float): Duration of the operation being simulated.
+
+        Returns:
+            None: Updates the monotonic counter read by production code.
+        """
+        self.elapsed += seconds
+
+    def collect_episode(self, test_mode: bool) -> Tuple[Any, float]:
+        """Simulate collection or evaluation, advancing training steps only for collection.
+
+        Args:
+            test_mode (bool): Whether the runner is collecting an evaluation episode.
+
+        Returns:
+            Tuple[Any, float]: Replay-compatible episode fixture and an unused episode return.
+        """
+        self.advance_clock(5.0 if test_mode else 2.0)
+        if not test_mode:
+            self.runner.t_env += 1
+        return self.batch, 0.0
+
+    def test_duration_includes_training_evaluation_and_saving_only(self) -> None:
+        """Record two loop iterations while excluding setup and environment cleanup.
+
+        Returns:
+            None: Verifies the final scalar and step passed to the shared logging backend.
+        """
+        self.run_sequential(self.args, self.logger)
+        # Each iteration spends 2 s collecting, 3 s learning, 5 s testing, and 7 s saving.
+        self.logger.log_stat.assert_any_call("training_time_seconds", 34.0, 2)
+        self.assertEqual(
+            sum(
+                call.args[0] == "training_time_seconds"
+                for call in self.logger.log_stat.call_args_list
+            ),
+            1,
+        )
+        self.assertEqual(self.learner.train.call_count, 2)
+        self.assertEqual(self.learner.save_models.call_count, 2)
+        self.assertEqual(self.elapsed, 11034.0)
+
+    def test_resumed_run_measures_this_invocation(self) -> None:
+        """Exclude checkpoint loading and record only the newly executed training loop.
+
+        Returns:
+            None: Verifies the resumed run's duration and final environment step.
+        """
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
+        (Path(self.args.checkpoint_path) / "100").mkdir(parents=True)
+        self.args.t_max = 101
+        self.learner.load_models.side_effect = lambda path: self.advance_clock(100.0)
+        self.run_sequential(self.args, self.logger)
+        self.logger.log_stat.assert_any_call("training_time_seconds", 34.0, 102)
+        self.assertEqual(self.elapsed, 11134.0)
+
+    def test_evaluation_only_does_not_log_training_time(self) -> None:
+        """Keep checkpoint-only evaluation out of completed-training timing summaries.
+
+        Returns:
+            None: Verifies evaluation runs without starting the training timer.
+        """
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
+        (Path(self.args.checkpoint_path) / "100").mkdir(parents=True)
+        self.args.evaluate = True
+        self.run_sequential(self.args, self.logger)
+        self.evaluate.assert_called_once_with(self.args, self.runner)
+        self.clock.perf_counter.assert_not_called()
+        self.assertFalse(
+            any(
+                call.args[0] == "training_time_seconds"
+                for call in self.logger.log_stat.call_args_list
+            )
+        )
 
 
 class TestTrainingRegressions(unittest.TestCase):

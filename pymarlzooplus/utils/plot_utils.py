@@ -745,33 +745,39 @@ def create_multiple_exps_plot(
 
 
 def calculate_mean_best_reward_over_multiple_experiments(
-    all_results: Dict[str, Any],
+    all_results: Sequence[Sequence[Any]],
     path_to_save: str,
     algo_names: Sequence[str],
     env_name: str,
     n_last_values: int = 50,
+    training_times: Optional[Sequence[Sequence[float]]] = None,
 ) -> None:
-    """Summarize best normalized return statistics across repeated runs and save per-algorithm
-    results.
+    r"""Save return statistics and optional training-time summaries for each algorithm.
 
-    Compare full-history maxima and the final n_last_values window using the aligned run
-    summaries.
+    Compare full-history maxima and the final ``n_last_values`` window using the aligned
+    run summaries. When durations are supplied, append their mean, population standard
+    deviation (``ddof=0``), and count to the same CSV. For durations :math:`t_1,\ldots,t_N`,
+    the mean is :math:`\bar{t}=N^{-1}\sum_i t_i` and the standard deviation is
+    :math:`\sqrt{N^{-1}\sum_i(t_i-\bar{t})^2}`. An empty set produces blank time cells
+    and a count of zero; a single duration has zero standard deviation.
 
     Args:
-        all_results (Dict[str, Any]): Metric series or per-experiment summaries keyed by the
-            names used in the results files.
-        path_to_save (str): Filesystem path used to load or save the requested
-            configuration, model, image, or result data.
-        algo_names (Sequence[str]): Names to display or aggregate, in the same order as the
-            supplied result series.
-        env_name (str): Identifier selecting the environment, algorithm, component, or named
-            resource used by this operation.
+        all_results (Sequence[Sequence[Any]]): Algorithm summaries assembled by
+            :func:`plot_multiple_experiment_results`, in the same order as ``algo_names``.
+            Positions 11 through 14 contain the individual runs' training, normalized
+            training, evaluation, and normalized evaluation return histories.
+        path_to_save (str): Existing directory in which to write the CSV.
+        algo_names (Sequence[str]): Algorithm names used as CSV columns.
+        env_name (str): Environment identifier included in the CSV filename.
         n_last_values (int): Number of final evaluation points included in the reported
-            terminal-performance mean. Defaults to ``50``. Accepted for interface
-            compatibility; this implementation does not read it directly.
+            terminal-performance statistics. Defaults to ``50``.
+        training_times (Optional[Sequence[Sequence[float]]]): Finite, nonnegative training
+            durations in seconds, grouped in ``algo_names`` order. Each completed run
+            contributes one duration. Missing durations are omitted from these groups.
+            Defaults to ``None``, which omits the timing rows for direct callers.
 
     Returns:
-        None: No value is returned.
+        None: Writes ``best_rewards_env=<env_name>.csv`` with metrics as rows.
     """
 
     def truncate_data(
@@ -992,7 +998,20 @@ def calculate_mean_best_reward_over_multiple_experiments(
         # Assign the algo values to the dataframe
         df[algo_names[alg_idx]] = algo_data_for_csv.copy()
 
-    # Save dataframe
+    if training_times is not None:
+        assert len(training_times) == len(algo_names), (
+            "Training-time groups must match the algorithm columns."
+        )
+        # Missing timings stay blank, rather than counting old or unfinished runs as zero.
+        df.loc["training_time_mean_seconds"] = [
+            np.mean(durations) if len(durations) else np.nan for durations in training_times
+        ]
+        df.loc["training_time_std_seconds"] = [
+            np.std(durations, ddof=0) if len(durations) else np.nan for durations in training_times
+        ]
+        df.loc["training_time_num_runs"] = [len(durations) for durations in training_times]
+
+    # Save reward and timing statistics together.
     file_path = os.path.join(path_to_save, f"best_rewards_env={env_name}.csv")
     df.to_csv(file_path)
 
@@ -1005,30 +1024,27 @@ def plot_multiple_experiment_results(
     plot_train: bool,
     plot_legend_bool: bool,
 ) -> None:
-    """path_to_results: list of str, all paths of the algorithms results for a specific environment.
-                     Each path should contain folders like: 1, 2, 3, e.t.c., where each one should have inside
-                     a file "info.json". NOTE: The order of paths should be aligned with the other of "algo_names" list.
-    algo_names: list of str, all the algorithm names, e.g., ["qmix", "qplex", "maa2c", ...]
-    env_name: str, name of the environment, e.g., "rware_v1:rware_v1-tiny-2ag-v1" .
-    path_to_save: str, path to save the plots.
-    plot_train: bool, whether to plot the training returns or not.
+    """Compare repeated runs and save return plots, a statistics CSV, and a benchmark pickle.
+
+    Each algorithm directory contains numbered run directories with ``info.json`` or
+    ``metrics.json``. The CSV includes the mean and population standard deviation of
+    ``training_time_seconds`` across runs, plus the number of available durations. Only
+    each run's final duration contributes, provided it is finite and nonnegative. Older or
+    unfinished runs without this metric still contribute return data, but not timing statistics.
 
     Args:
-        paths_to_results (Sequence[Union[str, Path]]): Experiment result locations to load
-            and compare, in the requested display order.
-        algo_names (Sequence[str]): Names to display or aggregate, in the same order as the
-            supplied result series.
-        env_name (str): Identifier selecting the environment, algorithm, component, or named
-            resource used by this operation.
-        path_to_save (str): Filesystem path used to load or save the requested
-            configuration, model, image, or result data.
-        plot_train (bool): Whether to enable the named diagnostic, rendering, recomputation,
-            or plotting behavior.
-        plot_legend_bool (bool): Whether to enable the named diagnostic, rendering,
-            recomputation, or plotting behavior.
+        paths_to_results (Sequence[Union[str, Path]]): Algorithm result directories, each
+            containing numbered run directories, in the same order as ``algo_names``.
+        algo_names (Sequence[str]): Algorithm labels for plot legends and CSV columns.
+        env_name (str): Environment identifier used in plot titles and output filenames.
+        path_to_save (str): Output directory, created if it does not exist.
+        plot_train (bool): Whether to include training returns alongside evaluation returns
+            in the plots. The CSV always contains both return summaries.
+        plot_legend_bool (bool): Whether to display the plot legend.
 
     Returns:
-        None: No value is returned.
+        None: Writes plots, ``best_rewards_env=<env_name>.csv``, and
+            ``all_results_env=<env_name>.pkl`` to ``path_to_save``.
     """
 
     assert len(paths_to_results) == len(algo_names), (
@@ -1036,7 +1052,8 @@ def plot_multiple_experiment_results(
     )
 
     all_results = []
-    for path_to_results_idx, path_to_results in enumerate(paths_to_results):
+    all_training_times = []
+    for path_to_results in paths_to_results:
         # Check if the provided path is valid
         assert os.path.exists(path_to_results), (
             f"The provided 'path_to_results' does not exist! 'path_to_results': {path_to_results}"
@@ -1053,10 +1070,19 @@ def plot_multiple_experiment_results(
         test_return_mean_data_list = []
         normalized_return_mean_data_list = []
         test_normalized_return_mean_data_list = []
+        training_times = []
         for path_to_exp in path_to_exps:
             # Get results
             path_to_info_json = os.path.join(path_to_exp, "info.json")
             results_data = read_json(path_to_info_json)
+
+            # Use the final scalar once per run; Sacred's full run duration has a different
+            # scope because it also includes initialization and post-training work.
+            duration_values = _extract_metric_values(results_data.get("training_time_seconds"))
+            if duration_values is not None:
+                duration = float(duration_values[-1])
+                if np.isfinite(duration) and duration >= 0:
+                    training_times.append(duration)
 
             # Get "returns" and normalized "returns" data
             (
@@ -1080,6 +1106,7 @@ def plot_multiple_experiment_results(
             normalized_return_mean_data_list.append(normalized_return_mean_data)
             test_normalized_return_mean_data_list.append(test_normalized_return_mean_data)
 
+        all_training_times.append(training_times)
         (mean_data, std_data, common_timeline, n_samples) = calculate_mean_and_std_of_multiple_exps(
             x_return_data_list, return_mean_data_list
         )
@@ -1128,9 +1155,9 @@ def plot_multiple_experiment_results(
         plot_legend_bool=plot_legend_bool,
     )
 
-    # Create csv file with the mean best rewards
+    # Save return statistics and training-time mean, standard deviation, and run count.
     calculate_mean_best_reward_over_multiple_experiments(
-        all_results, path_to_save, algo_names, env_name
+        all_results, path_to_save, algo_names, env_name, training_times=all_training_times
     )
 
     ## Save 'all_results' to use them for extracting average plots per algorithm aver all tasks of each benchmark

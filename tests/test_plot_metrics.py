@@ -15,6 +15,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import numpy as np
+import pandas as pd
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -343,6 +344,48 @@ class TestPlotRendering(unittest.TestCase):
                     )
                     self.assertEqual(fill.call_count, 1)
                 self.assert_nonempty_files(Path(tmp), ["partial.png"])
+
+    def test_training_time_csv_summarizes_runs_with_available_timings(self) -> None:
+        """Aggregate one final duration per run and keep missing durations out of statistics.
+
+        Returns:
+            None: Checks CSV means, population standard deviations, counts, and reward rows
+                using both Sacred log formats, including serialized scalars and zero time.
+        """
+        histories = {
+            "QMIX": [[999.0, 10.0], [{"value": 30.0, "dtype": "float64"}], None],
+            "MAA2C": [[0.0], [], [-1.0], [float("nan")], [float("inf")]],
+            "QPLEX": [None, [], [{}]],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for algo, runs in histories.items():
+                for seed, durations in enumerate(runs, start=1):
+                    results = make_results()
+                    if durations is not None:
+                        results["training_time_seconds"] = durations
+                        results["training_time_seconds_T"] = [300] * len(durations)
+                    write_results(root / algo / str(seed), results, metrics_format=seed % 2 == 0)
+            output = root / "plots"
+            # CSV generation still executes in full; figure rendering has separate tests.
+            with patch.object(plot_utils, "create_multiple_exps_plot"):
+                plot_utils.plot_multiple_experiment_results(
+                    [root / algo for algo in histories],
+                    list(histories),
+                    "timing",
+                    str(output),
+                    plot_train=False,
+                    plot_legend_bool=False,
+                )
+            data = pd.read_csv(output / "best_rewards_env=timing.csv", index_col=0)
+            for algo, mean, std, count in (("QMIX", 20.0, 10.0, 2), ("MAA2C", 0.0, 0.0, 1)):
+                self.assertEqual(data.loc["training_time_mean_seconds", algo], mean)
+                self.assertEqual(data.loc["training_time_std_seconds", algo], std)
+                self.assertEqual(data.loc["training_time_num_runs", algo], count)
+            self.assertTrue(pd.isna(data.loc["training_time_mean_seconds", "QPLEX"]))
+            self.assertTrue(pd.isna(data.loc["training_time_std_seconds", "QPLEX"]))
+            self.assertEqual(data.loc["training_time_num_runs", "QPLEX"], 0)
+            np.testing.assert_array_equal(data.loc["test_overall_mean_max_reward"], 12.0)
 
     def test_multiple_algorithms_and_benchmark_plots(self) -> None:
         """Verify multiple algorithms and benchmark plots.
