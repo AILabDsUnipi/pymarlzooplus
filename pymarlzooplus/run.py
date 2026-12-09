@@ -160,6 +160,11 @@ def evaluate_sequential(
 def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     """Assemble the PyMARL components and drive collection and optimization.
 
+    On normal completion, log ``training_time_seconds`` for this invocation's training
+    loop, including collection, learning, evaluation, and checkpoint saving. Component
+    initialization, checkpoint loading, environment cleanup, and final plotting are
+    excluded. Evaluation-only runs do not emit this metric.
+
     Args:
         args (SimpleNamespace): Configuration namespace, augmented in place with environment
             sizes.
@@ -340,6 +345,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
     logger.console_logger.info("Beginning training for {} timesteps".format(args.t_max))
 
+    # A monotonic clock measures elapsed time independently of system-clock adjustments.
+    training_start_time = time.perf_counter()
     while runner.t_env <= args.t_max:
         # Run for a whole episode at a time
         episode_batch, episode_return = runner.run(test_mode=False)
@@ -440,6 +447,10 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             logger.print_recent_stats()
             last_log_T = runner.t_env
 
+    # Record one final duration through the shared logger before cleanup or plotting.
+    training_time_seconds = time.perf_counter() - training_start_time
+    logger.log_stat("training_time_seconds", training_time_seconds, runner.t_env)
+    logger.console_logger.info("Training time: {}".format(time_str(training_time_seconds)))
     runner.close_env()
     logger.console_logger.info("Finished Training")
 
