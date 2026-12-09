@@ -69,7 +69,9 @@ class TimeLimitPressurePlate(GymTimeLimit):
         )
 
         self._elapsed_steps += 1
-        infos["TimeLimit.truncated"] = False  # fake var, there is no truncation in PressurePlate
+        infos["TimeLimit.truncated"] = (
+            False  # fake var, there is no truncation in PressurePlate
+        )
         if self._elapsed_steps >= self._max_episode_steps:
             terminations = [True] * len(terminations)
 
@@ -162,39 +164,21 @@ class _PressurePlateWrapper(MultiAgentEnv):
         )
 
         self.original_env = gym.make(f"{key}")
-        if hasattr(self.original_env.unwrapped, "seed"):
-            self._seed = self.original_env.unwrapped.seed(self._seed)
-        else:
-            raise AttributeError(
-                f"'seed' attribute not found in the Pressure Plate environment with key: {key}"
-            )
+        self._seed = self.original_env.unwrapped.seed(self._seed)
 
         # Get the number of agents
-        if hasattr(self.original_env.unwrapped, "n_agents"):
-            self.n_agents = self.original_env.unwrapped.n_agents
-        else:
-            raise AttributeError(
-                f"'n_agents' attribute not found in the Pressure Plate environment with key: {key}"
-            )
+        self.n_agents = self.original_env.unwrapped.n_agents
 
         # Use the TimiLimit wrapper for handling the time limit properly.
         self.episode_limit = time_limit
-        self._env = TimeLimitPressurePlate(self.original_env, max_episode_steps=self.episode_limit)
+        self._env = TimeLimitPressurePlate(
+            self.original_env, max_episode_steps=self.episode_limit
+        )
 
         # Define the observation space
-        if hasattr(self._env.observation_space, "spaces"):
-            self.observation_space = self._env.observation_space.spaces[0].shape
-        else:
-            raise AttributeError(
-                f"'spaces' attribute not found in the observation space of the Pressure Plate environment with key: {key}"
-            )
+        self.observation_space = self._env.observation_space.spaces[0].shape
         # Define the action space
-        if hasattr(self._env.action_space, "spaces"):
-            self.action_space = self._env.action_space.spaces[0].n
-        else:
-            raise AttributeError(
-                f"'spaces' attribute not found in the action space of the Pressure Plate environment with key: {key}"
-            )
+        self.action_space = self._env.action_space.spaces[0].n
         # Placeholders
         self._obs = None
         self._info = None
@@ -366,12 +350,7 @@ class _PressurePlateWrapper(MultiAgentEnv):
         # Control seed
         # NOTE: Pressure Plate is not affected by the randomness of the seed
         if seed is not None:
-            if hasattr(self.original_env.unwrapped, "seed"):
-                self._seed = self.original_env.unwrapped.seed(seed)
-            else:
-                raise AttributeError(
-                    f"'seed' attribute not found in the Pressure Plate environment with key: {self.key}"
-                )
+            self._seed = self.original_env.unwrapped.seed(seed)
 
         self._obs, _ = self._env.reset()
         return self.get_obs(), self.get_state()

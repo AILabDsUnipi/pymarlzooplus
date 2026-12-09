@@ -24,6 +24,7 @@ action_selector: "epsilon_greedy"                    # Choose actions from Q-val
 epsilon_start: 1.0                                   # Initial probability of selecting a random available action
 epsilon_finish: 0.0                                  # Final probability of selecting a random available action
 epsilon_anneal_time: 100000                          # Environment steps over which epsilon decreases linearly
+evaluation_epsilon: 0.0  # Probability of a random available action during evaluation; 0 is greedy
 
 # --- Observations ---
 obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false
@@ -47,6 +48,7 @@ target_update_interval_episodes: 200  # Episodes between hard target-network cop
 mixer: "qmix"            # QMIX value decomposition built directly by the ICES learner. Options: qmix
 mixing_embed_dim: 32     # Hidden embedding width of the value mixer
 hypernet_hidden_dim: 64  # Hidden width of mixer weight-generating hypernetworks
+hypernet_layers: 1  # Number of layers in mixer weight-generating hypernetworks. Options: 1, 2
 
 # --- Explorer component ---
 has_explorer: True  # Enable the registered auxiliary exploration component; required by this algorithm. Options: true

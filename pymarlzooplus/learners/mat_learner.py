@@ -41,6 +41,8 @@ class matLearner:
             and environment-provided dimensions.
     """
 
+    supports_per = False
+
     def __init__(
         self,
         mac: Union[basicController, nonSharedController, maddpgController],
@@ -83,8 +85,8 @@ class matLearner:
         self.optim_eps = float(args.optim_eps)
         self.weight_decay = float(args.weight_decay)
         # CommFormer reserves graph scores for its separate edge optimizer.
-        model_parameters = getattr(self.mac.agent, "model_parameters", self.mac.parameters)
-        self.actor_critic_params = list(model_parameters())
+        # Both MAT and CommFormer expose their policy/value optimization group.
+        self.actor_critic_params = list(self.mac.agent.model_parameters())
         self.optimizer = th.optim.Adam(
             params=self.actor_critic_params,
             lr=self.lr,
@@ -231,7 +233,9 @@ class matLearner:
         value_loss = self.cal_value_loss(values, value_preds_batch, return_batch)
 
         # both losses
-        loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
+        loss = (
+            policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
+        )
 
         # update both actor and critic at once
         self.optimizer.zero_grad()
@@ -331,7 +335,9 @@ class matLearner:
             Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
                 the input device.
         """
-        norms = [parameter.grad.detach().norm() for parameter in it if parameter.grad is not None]
+        norms = [
+            parameter.grad.detach().norm() for parameter in it if parameter.grad is not None
+        ]
         return th.stack(norms).norm() if norms else th.tensor(0.0)
 
     @staticmethod
@@ -401,7 +407,9 @@ class matLearner:
         """
         bs = batch.batch_size
         max_t = batch.max_seq_length - 1
-        returns = th.zeros((bs, max_t, self.num_agents, 1), dtype=th.float32, device=self.device)
+        returns = th.zeros(
+            (bs, max_t, self.num_agents, 1), dtype=th.float32, device=self.device
+        )
         gae = 0
 
         rewards = batch["reward"][:, :-1, :, None].repeat(1, 1, self.num_agents, 1)
@@ -420,7 +428,9 @@ class matLearner:
             # True terminals do not bootstrap. Time-limit truncations do, but neither
             # padding nor the bootstrap-only observation contributes another TD residual.
             delta = (
-                rewards[:, step] + self.gamma * next_value * continuation[:, step] - current_value
+                rewards[:, step]
+                + self.gamma * next_value * continuation[:, step]
+                - current_value
             )
             gae = (delta + self.gamma * self.gae_lambda * continuation[:, step] * gae) * mask[
                 :, step
@@ -455,14 +465,20 @@ class matLearner:
 
         advantages_copy = advantages.clone().detach().cpu().numpy()
         advantages_copy[mask.detach().cpu().numpy() == 0.0] = np.nan
-        mean_advantages = th.from_numpy(np.nanmean(advantages_copy, keepdims=True)).to(self.device)
-        std_advantages = th.from_numpy(np.nanstd(advantages_copy, keepdims=True)).to(self.device)
+        mean_advantages = th.from_numpy(np.nanmean(advantages_copy, keepdims=True)).to(
+            self.device
+        )
+        std_advantages = th.from_numpy(np.nanstd(advantages_copy, keepdims=True)).to(
+            self.device
+        )
         advantages = (advantages - mean_advantages) / (std_advantages + 1e-5)
 
         return advantages
 
     @staticmethod
-    def prepare_data(batch: EpisodeBatch, returns: Tensor, advantages: Tensor) -> Dict[str, Any]:
+    def prepare_data(
+        batch: EpisodeBatch, returns: Tensor, advantages: Tensor
+    ) -> Dict[str, Any]:
         """Flatten episode/time data for minibatch sampling while retaining the agent and feature
         dimensions.
 
@@ -490,7 +506,9 @@ class matLearner:
         actions = batch["actions"][:, :max_ts]
         actions = actions.transpose(1, 0).reshape(-1, 1, *actions.shape[2:])
         actions_onehot = batch["actions_onehot"][:, :max_ts]
-        actions_onehot = actions_onehot.transpose(1, 0).reshape(-1, 1, *actions_onehot.shape[2:])
+        actions_onehot = actions_onehot.transpose(1, 0).reshape(
+            -1, 1, *actions_onehot.shape[2:]
+        )
         avail_actions = batch["avail_actions"][:, :max_ts]
         avail_actions = avail_actions.transpose(1, 0).reshape(-1, 1, *avail_actions.shape[2:])
         reward = batch["reward"][:, :max_ts]
@@ -543,7 +561,9 @@ class matLearner:
             raise ValueError("ppo_num_minibatches must be positive")
         if batch_size == 0:
             return []
-        return np.array_split(th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size))
+        return np.array_split(
+            th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size)
+        )
 
     @staticmethod
     def create_mini_batch(

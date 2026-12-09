@@ -343,8 +343,12 @@ class qplexAttentionWeights(nn.Module):
                 # actions: (episode_batch, episode_length - 1, agent_num, 1)
                 actions = actions.reshape(-1, 1, self.n_agents)
                 # actions: (batch_size, 1, agent_num)
-                scaled_attend_logits[actions == 0] = -99999999  # action == 0 means the unit is dead
-            attend_weights = F.softmax(scaled_attend_logits, dim=2)  # (batch_size, 1, agent_num)
+                scaled_attend_logits[
+                    actions == 0
+                ] = -99999999  # action == 0 means the unit is dead
+            attend_weights = F.softmax(
+                scaled_attend_logits, dim=2
+            )  # (batch_size, 1, agent_num)
 
             head_attend_logits.append(attend_logits)
             head_attend_weights.append(attend_weights)
@@ -401,6 +405,9 @@ class qplexSimpleAdvantageWeights(nn.Module):
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.adv_hypernet_layers in (1, 2), (
+            "qplexSimpleAdvantageWeights requires adv_hypernet_layers in (1, 2)"
+        )
         super(qplexSimpleAdvantageWeights, self).__init__()
 
         self.args = args
@@ -416,10 +423,10 @@ class qplexSimpleAdvantageWeights(nn.Module):
         self.state_action_dim = self.state_dim + self.action_dim
 
         adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
-        if getattr(args, "adv_hypernet_layers", 1) == 1:
+        if args.adv_hypernet_layers == 1:
             self.key = nn.Linear(self.state_action_dim, self.n_agents)  # key
             self.action = nn.Linear(self.state_action_dim, self.n_agents)  # action
-        elif getattr(args, "adv_hypernet_layers", 1) == 2:
+        elif args.adv_hypernet_layers == 2:
             self.key = nn.Sequential(
                 nn.Linear(self.state_action_dim, adv_hypernet_embed),
                 nn.ReLU(),

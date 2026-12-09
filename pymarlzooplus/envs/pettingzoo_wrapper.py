@@ -137,7 +137,9 @@ class TimeLimitPZ(object):
                         )
 
                         rewards = {
-                            reward_key: sum([reward, reward_, previous_reward, previous_reward_])
+                            reward_key: sum(
+                                [reward, reward_, previous_reward, previous_reward_]
+                            )
                             for (
                                 reward_key,
                                 reward,
@@ -421,14 +423,10 @@ class ObservationPZ(object):
                 containing ``self.observation(observations)``, ``rewards``, ``terminations``,
                 ``truncations``, ``infos`` in that order.
         """
-        if hasattr(self.timelimit_env, "timelimit_step"):
-            observations, rewards, terminations, truncations, infos = (
-                self.timelimit_env.timelimit_step(actions)
-            )
-            return self.observation(observations), rewards, terminations, truncations, infos
-        raise AttributeError(
-            "The 'timelimit_step' method is not implemented in the 'ObservationPZ'"
+        observations, rewards, terminations, truncations, infos = (
+            self.timelimit_env.timelimit_step(actions)
         )
+        return self.observation(observations), rewards, terminations, truncations, infos
 
     def observation(
         self, observations: Union[ndarray, Sequence[ndarray], Dict[str, Any]]
@@ -843,13 +841,14 @@ class _PettingZooWrapper(MultiAgentEnv):
         if self.key in self.classic_task_keys:
             return
 
-        # Define episode horizon
+        # PettingZoo environments expose the horizon at different wrapper depths.
         if hasattr(self.original_env.unwrapped, "max_cycles"):
             self.episode_limit = self.original_env.unwrapped.max_cycles
         else:
-            assert hasattr(self.original_env.unwrapped.env, "max_cycles")
             self.episode_limit = self.original_env.unwrapped.env.max_cycles
-            assert self.episode_limit > 1, "self.episode_limit should be > 1: {self.episode_limit}"
+            assert self.episode_limit > 1, (
+                "self.episode_limit should be > 1: {self.episode_limit}"
+            )
 
         # Define the number of agents
         self.n_agents = self.original_env.max_num_agents
@@ -917,7 +916,9 @@ class _PettingZooWrapper(MultiAgentEnv):
         else:
             # Define the observation space
             if self._common_observation_space is False:
-                self.original_observation_space = self.original_env.observation_spaces  # dictionary
+                self.original_observation_space = (
+                    self.original_env.observation_spaces
+                )  # dictionary
             self._env = self.__env  # Just for consistency
             self.observation_space = self.original_observation_space
             # Define the step function
@@ -934,7 +935,9 @@ class _PettingZooWrapper(MultiAgentEnv):
         tmp_action_space = tmp_action_spaces_list[0]
         if key in self.fully_cooperative_task_keys:
             # Check that all agents have the same action space only for fully cooperation tasks
-            assert not isinstance(tmp_action_space, tuple), f"tmp_action_space: {tmp_action_space}"
+            assert not isinstance(tmp_action_space, tuple), (
+                f"tmp_action_space: {tmp_action_space}"
+            )
             for agent_idx, tmp_action_space_ in enumerate(tmp_action_spaces_list[1:], start=1):
                 assert tmp_action_space_ == tmp_action_space, (
                     "Difference in action spaces found between agents:\n"
@@ -943,7 +946,9 @@ class _PettingZooWrapper(MultiAgentEnv):
             self.action_space = tmp_action_space.n.item()
         else:
             self.action_space = tmp_action_space
-        self._agent_prefix = [agent_prefix for agent_prefix in self.original_env.possible_agents]
+        self._agent_prefix = [
+            agent_prefix for agent_prefix in self.original_env.possible_agents
+        ]
 
         # Create the seed object to control the randomness of the environment reset()
         self.np_random, self._seed = seeding.np_random(self._seed)
@@ -1159,7 +1164,9 @@ class _PettingZooWrapper(MultiAgentEnv):
                 f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
             )
             return (
-                self.observation_space[0] if self.trainable_cnn is False else self.observation_space
+                self.observation_space[0]
+                if self.trainable_cnn is False
+                else self.observation_space
             )
 
         # Vector observations
@@ -1313,7 +1320,9 @@ class _PettingZooWrapper(MultiAgentEnv):
             Sequence[int]: Binary legal-action mask of length n_actions for the selected agent.
         """
         if isinstance(self.action_space, int):
-            return self._env.action_space(agent_id).n * [1]  # 1 indicates availability of actions
+            return self._env.action_space(agent_id).n * [
+                1
+            ]  # 1 indicates availability of actions
         else:
             raise NotImplementedError
 

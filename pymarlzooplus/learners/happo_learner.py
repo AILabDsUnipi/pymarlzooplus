@@ -41,6 +41,8 @@ class happoLearner:
             and environment-provided dimensions.
     """
 
+    supports_per = False
+
     def __init__(
         self,
         mac: Union[basicController, nonSharedController, maddpgController],
@@ -113,7 +115,9 @@ class happoLearner:
             extra_returns.update({"hidden_states_critic": []})
 
         for agent_id in range(self.n_agents):
-            assert self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
+            assert (
+                self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
+            )
             assert (
                 self.learners[0].mac.critic.use_rnn_critic
                 == self.learners[agent_id].mac.critic.use_rnn_critic
@@ -135,7 +139,9 @@ class happoLearner:
         actions = th.concat(actions, dim=1)
         extra_returns["log_probs"] = th.concat(extra_returns["log_probs"], dim=1)
         extra_returns["values"] = th.concat(extra_returns["values"], dim=1)
-        assert actions.shape == extra_returns["log_probs"].shape == extra_returns["values"].shape, (
+        assert (
+            actions.shape == extra_returns["log_probs"].shape == extra_returns["values"].shape
+        ), (
             f"'actions.shape': {actions.shape}, "
             f"\n'extra_returns['log_probs'].shape': {extra_returns['log_probs'].shape}"
             f"\n'extra_returns['values'].shape': {extra_returns['values'].shape}"
@@ -162,7 +168,9 @@ class happoLearner:
         """
 
         for agent_id in range(self.n_agents):
-            assert self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
+            assert (
+                self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
+            )
             assert (
                 self.learners[0].mac.critic.use_rnn_critic
                 == self.learners[agent_id].mac.critic.use_rnn_critic
@@ -188,7 +196,9 @@ class happoLearner:
         """
         hidden_states_dict = {"hidden_states": [], "hidden_states_critic": []}
         for agent_id in range(self.n_agents):
-            assert self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
+            assert (
+                self.learners[0].mac.agent.use_rnn == self.learners[agent_id].mac.agent.use_rnn
+            )
             assert (
                 self.learners[0].mac.critic.use_rnn_critic
                 == self.learners[agent_id].mac.critic.use_rnn_critic
@@ -244,7 +254,9 @@ class happoLearner:
 
             # Later agents account for policies already changed in this pass. Updating
             # the factor after each agent preserves the sequential HAPPO correction.
-            factor = factor * th.prod(th.exp(log_pi_taken - old_log_pi_taken), dim=-1, keepdim=True)
+            factor = factor * th.prod(
+                th.exp(log_pi_taken - old_log_pi_taken), dim=-1, keepdim=True
+            )
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.
@@ -409,9 +421,9 @@ class happoAgentLearner:
             gae = (delta + self.gamma * self.gae_lambda * continuation[:, step] * gae) * mask[
                 :, step
             ]
-            returns[:, step] = (gae + self.value_normalizer.denormalize(values[:, step])) * mask[
-                :, step
-            ]
+            returns[:, step] = (
+                gae + self.value_normalizer.denormalize(values[:, step])
+            ) * mask[:, step]
 
         return returns
 
@@ -436,8 +448,12 @@ class happoAgentLearner:
         advantages = returns - self.value_normalizer.denormalize(values[:, :-1, self.agent_id])
         advantages_copy = advantages.clone().detach().cpu().numpy()
         advantages_copy[mask.detach().cpu().numpy() == 0.0] = np.nan
-        mean_advantages = th.from_numpy(np.nanmean(advantages_copy, keepdims=True)).to(self.device)
-        std_advantages = th.from_numpy(np.nanstd(advantages_copy, keepdims=True)).to(self.device)
+        mean_advantages = th.from_numpy(np.nanmean(advantages_copy, keepdims=True)).to(
+            self.device
+        )
+        std_advantages = th.from_numpy(np.nanstd(advantages_copy, keepdims=True)).to(
+            self.device
+        )
         advantages = (advantages - mean_advantages) / (std_advantages + 1e-5)
 
         return advantages
@@ -513,13 +529,17 @@ class happoAgentLearner:
         # Calculate policy grad with mask
         pi = th.where(mask.unsqueeze(-1).expand_as(pi) == 0, th.ones_like(pi), pi)
 
-        pi_taken = th.gather(pi, dim=3, index=actions[:, :, agent_id, :].unsqueeze(2)).squeeze(3)
+        pi_taken = th.gather(pi, dim=3, index=actions[:, :, agent_id, :].unsqueeze(2)).squeeze(
+            3
+        )
         log_pi_taken = th.log(pi_taken + 1e-10)
         entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
 
         return log_pi_taken, entropy, pi
 
-    def train(self, batch: Union[EpisodeBatch, Dict[str, Any]], t_env: int, factor: Tensor) -> None:
+    def train(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], t_env: int, factor: Tensor
+    ) -> None:
         """Run per-agent PPO actor and critic updates with the current sequential-policy correction
         factor.
 
@@ -638,7 +658,9 @@ class happoAgentLearner:
         running_log["advantage_mean"].append((adv_targ * mask).sum().item() / mask.sum().item())
         running_log["pg_loss"].append(pg_loss.item())
         running_log["agent_grad_norm"].append(grad_norm.item())
-        running_log["pi_max"].append((pi.max(dim=-1)[0] * mask).sum().item() / mask.sum().item())
+        running_log["pi_max"].append(
+            (pi.max(dim=-1)[0] * mask).sum().item() / mask.sum().item()
+        )
         running_log["entropy"].append(entropy.item())
         running_log["ratio"].append(ratios.mean().item())
 
@@ -786,7 +808,8 @@ class happoAgentLearner:
                 for episode in range(mask.shape[0])
                 for chunk in range(chunks_per_episode)
                 if mask[
-                    episode, chunk * self.data_chunk_length : (chunk + 1) * self.data_chunk_length
+                    episode,
+                    chunk * self.data_chunk_length : (chunk + 1) * self.data_chunk_length,
                 ].any()
             ]
         else:
@@ -835,7 +858,14 @@ class happoAgentLearner:
         agent_slice = slice(self.agent_id, self.agent_id + 1)
         fields = {
             key: batch[key][:, :max_ts, agent_slice]
-            for key in ("obs", "actions", "actions_onehot", "avail_actions", "log_probs", "values")
+            for key in (
+                "obs",
+                "actions",
+                "actions_onehot",
+                "avail_actions",
+                "log_probs",
+                "values",
+            )
         }
         fields.update(
             {key: batch[key][:, :max_ts] for key in ("state", "reward", "terminated", "filled")}
@@ -902,7 +932,9 @@ class happoAgentLearner:
         if not os.path.exists(path + "/agent_" + str(self.agent_id)):
             os.mkdir(path + "/agent_" + str(self.agent_id))
         self.mac.save_models(path + "/agent_" + str(self.agent_id))
-        th.save(self.critic.state_dict(), "{}/agent_{}/critic.th".format(path, str(self.agent_id)))
+        th.save(
+            self.critic.state_dict(), "{}/agent_{}/critic.th".format(path, str(self.agent_id))
+        )
         th.save(
             self.agent_optimiser.state_dict(),
             "{}/agent_{}/agent_opt.th".format(path, str(self.agent_id)),

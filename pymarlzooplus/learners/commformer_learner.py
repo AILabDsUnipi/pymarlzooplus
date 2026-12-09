@@ -35,6 +35,8 @@ class commformerLearner(matLearner):
             and environment-provided dimensions.
     """
 
+    supports_per = False
+
     def __init__(
         self,
         mac: Union[basicController, nonSharedController, maddpgController],
@@ -64,12 +66,12 @@ class commformerLearner(matLearner):
 
         super().__init__(mac, scheme, logger, args)
 
-        self.edge_lr = float(getattr(args, "edge_lr", 1e-4))
+        self.edge_lr = float(args.edge_lr)
         self.edge_params = list(self.critic.edge_parameters())
         self.edge_optimizer = th.optim.Adam(self.edge_params, lr=self.edge_lr)
 
         # Hyperparameters
-        self.use_bilevel = getattr(args, "use_bilevel", True)
+        self.use_bilevel = args.use_bilevel
         self.post_stable = args.freeze_communication_graph
         self.post_ratio = args.communication_graph_freeze_fraction
 
@@ -137,7 +139,9 @@ class commformerLearner(matLearner):
 
         value_loss = self.cal_value_loss(values, value_preds_batch, return_batch)
 
-        loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
+        loss = (
+            policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
+        )
 
         update_edges = (
             self.use_bilevel
@@ -202,7 +206,11 @@ class commformerLearner(matLearner):
                     prepared_data, indices, len(indices), 1, batch["device"]
                 )
                 train_stats = self.ppo_update(
-                    mini_batch, train_stats, steps=t_env, index=step_idx, total_step=self.args.t_max
+                    mini_batch,
+                    train_stats,
+                    steps=t_env,
+                    index=step_idx,
+                    total_step=self.args.t_max,
                 )
                 step_idx += 1
 

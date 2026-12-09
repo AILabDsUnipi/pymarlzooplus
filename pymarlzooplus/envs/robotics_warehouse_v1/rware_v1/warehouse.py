@@ -226,13 +226,17 @@ class ImageLayer(Enum):
 
     SHELVES = 0  # binary layer indicating shelves (also indicates carried shelves)
     REQUESTS = 1  # binary layer indicating requested shelves
-    AGENTS = 2  # binary layer indicating agents in the environment (no way to distinguish agents)
+    AGENTS = (
+        2  # binary layer indicating agents in the environment (no way to distinguish agents)
+    )
     AGENT_DIRECTION = (
         3  # layer indicating agent directions as int (see Direction enum + 1 for values)
     )
     AGENT_LOAD = 4  # binary layer indicating agents with load
     GOALS = 5  # binary layer indicating goal/ delivery locations
-    ACCESSIBLE = 6  # binary layer indicating accessible cells (all but occupied cells/ out of map)
+    ACCESSIBLE = (
+        6  # binary layer indicating accessible cells (all but occupied cells/ out of map)
+    )
 
 
 class Entity:
@@ -735,7 +739,9 @@ class Warehouse(gym.Env):
         # total observation
         min_obs = np.stack(layers_min)
         max_obs = np.stack(layers_max)
-        return spaces.Tuple(tuple([spaces.Box(min_obs, max_obs, dtype=np.float32)] * self.n_agents))
+        return spaces.Tuple(
+            tuple([spaces.Box(min_obs, max_obs, dtype=np.float32)] * self.n_agents)
+        )
 
     def _use_image_dict_obs(
         self, image_observation_layers: Sequence[ImageLayer], directional: bool = True
@@ -872,12 +878,7 @@ class Warehouse(gym.Env):
         self.fast_obs = True
         ma_spaces = []
 
-        if hasattr(self.observation_space, "spaces"):
-            _observation_space = self.observation_space.spaces
-        else:
-            raise AttributeError(
-                "Observation space does not have 'spaces' attribute in rware_v1-v1 environment."
-            )
+        _observation_space = self.observation_space.spaces
 
         for sa_obs in _observation_space:
             flatdim = spaces.flatdim(sa_obs)
@@ -997,7 +998,9 @@ class Warehouse(gym.Env):
             return self._make_img_obs(agent)
         elif self.image_dict_obs:
             image_obs = self._make_img_obs(agent)
-            feature_obs = _VectorWriter(self.observation_space[agent.id - 1]["features"].shape[0])
+            feature_obs = _VectorWriter(
+                self.observation_space[agent.id - 1]["features"].shape[0]
+            )
             direction = np.zeros(4)
             direction[agent.dir.value] = 1.0
             feature_obs.write(direction)
@@ -1016,7 +1019,12 @@ class Warehouse(gym.Env):
         max_y = agent.y + self.sensor_range + 1
 
         # sensors
-        if (min_x < 0) or (min_y < 0) or (max_x > self.grid_size[1]) or (max_y > self.grid_size[0]):
+        if (
+            (min_x < 0)
+            or (min_y < 0)
+            or (max_x > self.grid_size[1])
+            or (max_y > self.grid_size[0])
+        ):
             padded_agents = np.pad(self.grid[_LAYER_AGENTS], self.sensor_range, mode="constant")
             padded_shelfs = np.pad(self.grid[_LAYER_SHELFS], self.sensor_range, mode="constant")
             # + self.sensor_range due to padding

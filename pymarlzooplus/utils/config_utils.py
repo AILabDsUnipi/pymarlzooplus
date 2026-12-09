@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+
+def validate_algorithm_config(args: SimpleNamespace) -> None:
+    """Check component contracts before constructing environments or networks.
+
+    These checks cover combinations whose tensor or rollout interfaces are
+    incompatible. They do not fill in missing settings or choose alternatives:
+    defaults belong in YAML, and a missing required field raises AttributeError.
+    Environment-dependent shapes are checked by the components after construction.
+
+    Args:
+        args (SimpleNamespace): Merged default, algorithm, environment, and command-line
+            settings. Environment-provided dimensions are not required yet.
+
+    Returns:
+        None: The configuration is left unchanged.
+
+    Raises:
+        AssertionError: A setting violates a supported component contract.
+        AttributeError: A required configuration field is missing.
+    """
+    assert args.runner in ("episode", "parallel"), "runner must be episode or parallel"
+    assert args.batch_size_run > 0, "batch_size_run must be positive"
+    if args.runner == "episode":
+        assert args.batch_size_run == 1, "The episode runner requires batch_size_run=1"
+    assert 0 < args.batch_size <= args.buffer_size, "Require 0 < batch_size <= buffer_size"
+    assert 0 <= args.replay_burn_in_episodes <= args.buffer_size, (
+        "replay_burn_in_episodes must be between 0 and buffer_size"
+    )
+    assert args.training_updates_per_collection > 0, (
+        "training_updates_per_collection must be positive"
+    )
+
+    # Q learners consume unnormalized action values; policy learners consume
+    # probabilities produced from logits. Swapping them silently changes the loss.
+    q_learners = {
+        "q_learner",
+        "qplex_learner",
+        "qtran_learner",
+        "emc_learner",
+        "maser_learner",
+        "maven_learner",
+        "ices_learner",
+    }
+    policy_learners = {
+        "actor_critic_learner",
+        "coma_learner",
+        "ppo_learner",
+        "happo_learner",
+        "mat_learner",
+        "commformer_learner",
+        "magic_learner",
+        "maddpg_learner",
+    }
+    if args.learner in q_learners:
+        assert args.agent_output_type == "q", f"{args.learner} requires agent_output_type='q'"
+        assert args.action_selector == "epsilon_greedy", (
+            f"{args.learner} requires action_selector='epsilon_greedy'"
+        )
+    elif args.learner in policy_learners:
+        assert args.agent_output_type == "pi_logits", (
+            f"{args.learner} requires agent_output_type='pi_logits'"
+        )
+        # MADDPG samples Gumbel-Softmax actions internally and has no selector.
+        if args.learner != "maddpg_learner":
+            assert args.action_selector in ("soft_policies", "multinomial"), (
+                f"{args.learner} requires a policy action selector"
+            )
+
+    # Only these controllers provide behavior log probabilities and values.
+    rollout_learners = {"happo_learner", "mat_learner", "commformer_learner"}
+    expected_fields = set()
+    if args.learner in rollout_learners:
+        assert args.runner == "parallel", f"{args.learner} requires runner='parallel'"
+        assert args.action_selector == "soft_policies", (
+            f"{args.learner} requires action_selector='soft_policies'"
+        )
+        assert not args.obs_last_action, f"{args.learner} requires obs_last_action=False"
+        assert not args.standardise_rewards, (
+            f"{args.learner} requires standardise_rewards=False"
+        )
+        assert not args.standardise_returns, (
+            f"{args.learner} requires standardise_returns=False"
+        )
+        expected_fields.update(("log_probs", "values"))
+    if args.learner == "happo_learner":
+        assert (args.mac, args.agent, args.critic_type) == (
+            "happo_mac",
+            "rnn_happo",
+            "happo_critic",
+        ), "HAPPO requires happo_mac, rnn_happo, and happo_critic"
+        assert args.use_rnn == args.use_rnn_critic, (
+            "HAPPO actor and critic recurrence must match"
+        )
+        if args.use_rnn:
+            expected_fields.update(("hidden_states", "hidden_states_critic"))
+            assert args.data_chunk_length > 0, "HAPPO data_chunk_length must be positive"
+        else:
+            assert (
+                not args.use_orthogonal_init_rnn and not args.use_orthogonal_init_rnn_critic
+            ), "Feed-forward HAPPO requires both orthogonal-init flags to be False"
+    elif args.learner == "mat_learner":
+        assert (args.mac, args.agent, args.critic_type) == (
+            "mat_mac",
+            "mlp_mat",
+            "mat_critic",
+        ), "MAT requires mat_mac, mlp_mat, and mat_critic"
+        assert not args.use_rnn, "MAT requires use_rnn=False"
+    elif args.learner == "commformer_learner":
+        assert (args.mac, args.agent, args.critic_type) == (
+            "commformer_mac",
+            "commformer_agent",
+            "commformer_critic",
+        ), "CommFormer requires commformer_mac, commformer_agent, and commformer_critic"
+        assert not args.obs_agent_id, "CommFormer requires obs_agent_id=False"
+    assert set(args.extra_in_buffer) == expected_fields, (
+        f"{args.learner} requires extra_in_buffer={sorted(expected_fields)}"
+    )
+
+    if args.learner == "maddpg_learner":
+        assert args.mac == "maddpg_mac", "MADDPG requires maddpg_mac"
+        assert args.runner == "episode", "MADDPG currently requires runner='episode'"
+        assert args.name in ("maddpg", "maddpg_ns"), (
+            "MADDPG requires its algorithm name for critic dispatch"
+        )
+        expected_critic = "maddpg_critic_ns" if args.name == "maddpg_ns" else "maddpg_critic"
+        assert args.critic_type == expected_critic, (
+            f"{args.name} requires critic_type='{expected_critic}'"
+        )
+        if args.name == "maddpg_ns":
+            assert not args.obs_agent_id, "MADDPG-NS requires obs_agent_id=False"
+
+    # The corresponding explorer produces data consumed by these learners.
+    assert args.has_explorer == (args.explorer is not None), (
+        "has_explorer must agree with whether explorer is configured"
+    )
+    if args.name in ("eoi", "maven", "ices"):
+        assert args.has_explorer and args.explorer == args.name, (
+            f"{args.name} requires has_explorer=True and explorer='{args.name}'"
+        )
+
+    if args.name == "cds":
+        assert (args.mac, args.agent) == ("cds_mac", "rnn_cds"), (
+            "CDS requires cds_mac and rnn_cds"
+        )
+        assert args.use_rnn, "CDS requires use_rnn=True for its recurrent auxiliary models"
+        assert not args.obs_agent_id and args.obs_last_action, (
+            "CDS requires obs_agent_id=False and obs_last_action=True"
+        )
+        assert args.double_q, "CDS requires double_q=True for its sequence targets"
+    if args.learner == "emc_learner":
+        assert args.name == "emc", "EMC requires name='emc' to construct its episodic memory"
+        assert (args.mac, args.agent) == ("emc_mac", "rnn_emc"), (
+            "EMC requires emc_mac and rnn_emc"
+        )
+        assert args.use_rnn, "EMC requires use_rnn=True for its recurrent curiosity model"
+        assert args.double_q, "EMC requires double_q=True for its sequence targets"
+        assert not args.use_individual_q_outputs, "EMC requires use_individual_q_outputs=False"
+
+    if args.learner in ("qplex_learner", "emc_learner"):
+        assert args.mixer in (None, "qplex", "qplex_qatten"), (
+            f"{args.learner} mixer must be null, qplex, or qplex_qatten"
+        )
+        if args.mixer == "qplex_qatten":
+            assert args.double_q, "qplex_qatten requires double_q=True in the current learners"
+            assert not args.mask_inactive_agents_in_attention, (
+                "The current learners require mask_inactive_agents_in_attention=False; "
+                "their value branch does not receive actions"
+            )
+    elif args.learner == "q_learner":
+        assert args.mixer in (None, "vdn", "qmix"), "q_learner mixer must be null, vdn, or qmix"
+    elif args.learner == "maser_learner":
+        assert args.mixer in ("vdn", "qmix"), "MASER mixer must be vdn or qmix"
+    elif args.learner == "maven_learner":
+        assert args.mixer == "maven", "MAVEN requires mixer='maven'"
+    elif args.learner == "ices_learner":
+        assert args.mixer == "qmix", "ICES requires mixer='qmix'"

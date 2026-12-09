@@ -13,12 +13,12 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.traceback import install as install_rich_traceback
 from sacred.utils import apply_backspaces_and_linefeeds
+from torch import Tensor
 
 if TYPE_CHECKING:
     from numpy import ndarray
     from rich.console import Console
     from sacred.run import Run
-    from torch import Tensor
 
 
 class Logger:
@@ -50,6 +50,7 @@ class Logger:
         self._run_obj = None
         self.sacred_info = None
         self.wandb = None
+        self._wandb_run = None
 
         self.stats = defaultdict(lambda: [])
 
@@ -102,7 +103,7 @@ class Logger:
         Returns:
             None: No value is returned.
         """
-        wandb_cfg = getattr(args, "wandb", None) if args is not None else None
+        wandb_cfg = args.wandb
         if not isinstance(wandb_cfg, dict) or not wandb_cfg.get("enable", False):
             return
 
@@ -121,7 +122,7 @@ class Logger:
         if wandb_cfg.get("run_name"):
             wandb_kwargs["name"] = wandb_cfg["run_name"]
         else:
-            alg_name = getattr(args, "learner", config.get("learner", ""))
+            alg_name = args.learner
             exp_name = config.get("name", "exp")
             seed = config.get("seed")
             seed_str = f"_seed{seed}" if seed is not None else ""
@@ -144,7 +145,9 @@ class Logger:
         # Save directory
         try:
             wb_base = wandb_cfg.get("save_dir", "results/wandb")
-            wandb_dir = wb_base if os.path.isabs(wb_base) else os.path.join(results_dir, wb_base)
+            wandb_dir = (
+                wb_base if os.path.isabs(wb_base) else os.path.join(results_dir, wb_base)
+            )
             os.makedirs(wandb_dir, exist_ok=True)
             wandb_kwargs["dir"] = wandb_dir
         except Exception:
@@ -169,7 +172,7 @@ class Logger:
         Returns:
             None: No value is returned.
         """
-        if getattr(self, "use_wandb", False) and getattr(self, "_wandb_run", None) is not None:
+        if self.use_wandb and self._wandb_run is not None:
             try:
                 self._wandb_run.finish()
             except Exception:
@@ -179,7 +182,11 @@ class Logger:
             self._wandb_run = None
 
     def log_stat(
-        self, key: str, value: Union[float, int, Tensor, ndarray], t: int, to_sacred: bool = True
+        self,
+        key: str,
+        value: Union[float, int, Tensor, ndarray],
+        t: int,
+        to_sacred: bool = True,
     ) -> None:
         """Record a scalar at environment step t and forward it to enabled backends.
 
@@ -217,7 +224,7 @@ class Logger:
             self._run_obj.log_scalar(key, value, t)
 
         # Log to wandb if configured
-        if getattr(self, "use_wandb", False) and getattr(self, "wandb", None) is not None:
+        if self.use_wandb and self.wandb is not None:
             try:
                 # wandb.log expects a dict and optionally a step
                 self.wandb.log({key: float(self._to_float(value))}, step=int(t))
@@ -237,7 +244,7 @@ class Logger:
             Optional[float]: Robustly convert numpy/torch scalars to float (NaN on failure).
         """
         try:
-            if hasattr(x, "item"):
+            if isinstance(x, (Tensor, np.ndarray, np.generic)):
                 return float(x.item())
             return float(np.asarray(x).reshape(-1)[0])
         except Exception:
@@ -253,15 +260,15 @@ class Logger:
 
         candidates = [
             self.console_logger,
-            getattr(self.console_logger, "parent", None),
+            self.console_logger.parent,
             logging.getLogger(),
         ]
         for lg in candidates:
             if not lg:
                 continue
-            for h in getattr(lg, "handlers", []):
-                if h.__class__.__name__ == "RichHandler":
-                    return getattr(h, "console", None)
+            for h in lg.handlers:
+                if isinstance(h, RichHandler):
+                    return h.console
 
         return None
 

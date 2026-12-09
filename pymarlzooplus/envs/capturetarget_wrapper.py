@@ -152,59 +152,32 @@ class _CaptureTargetWrapper(MultiAgentEnv):
         self.original_env = gym.make(f"{key}", **kwargs)
 
         # Set the seed
-        if hasattr(self.original_env.unwrapped, "seed"):
-            self._seed = self.original_env.unwrapped.seed(self._seed)
-        else:
-            raise AttributeError(
-                f"'seed' attribute not found in the Capture Target environment with key: {key}"
-            )
+        self._seed = self.original_env.unwrapped.seed(self._seed)
 
         # Get the timelimit
-        if hasattr(self.original_env.unwrapped, "terminate_step"):
-            self.episode_limit = self.original_env.unwrapped.terminate_step
-        else:
-            raise AttributeError(
-                f"'terminate_step' attribute not found in the Capture Target environment with key: {key}"
-            )
+        self.episode_limit = self.original_env.unwrapped.terminate_step
 
         # TimeLimit wrapper
         self._env = TimeLimitCT(self.original_env, max_episode_steps=self.episode_limit)
 
         # Get the number of agents
-        if hasattr(self.original_env.unwrapped, "n_agent"):
-            self.n_agents = self.original_env.unwrapped.n_agent
-            # Check if there are only 2 agents
-            assert self.n_agents == 2
-        else:
-            raise AttributeError(
-                f"'n_agents' attribute not found in the Capture Target environment with key: {key}"
-            )
+        self.n_agents = self.original_env.unwrapped.n_agent
+        # Check if there are only 2 agents
+        assert self.n_agents == 2
 
         # Define the observation space
-        if hasattr(self.original_env.unwrapped, "obs_size"):
-            self._obs_size = self.original_env.unwrapped.obs_size[0]
-            # Check if obs_size is the same for every agent
-            assert all(
-                [self._obs_size == obs_size for obs_size in self.original_env.unwrapped.obs_size]
-            )
-        else:
-            raise AttributeError(
-                "'obs_size' attribute not found in 'original_env.unwrapped' "
-                f"of the Capture Target environment with key: {key}"
-            )
+        self._obs_size = self.original_env.unwrapped.obs_size[0]
+        # Check if obs_size is the same for every agent
+        assert all(
+            [self._obs_size == obs_size for obs_size in self.original_env.unwrapped.obs_size]
+        )
 
         # Define the action space
-        if hasattr(self.original_env.unwrapped, "n_action"):
-            self.action_space = self.original_env.unwrapped.n_action[0]
-            # Check if n_action is the same for every agent
-            assert all(
-                [self.action_space == n_action for n_action in self.original_env.unwrapped.n_action]
-            )
-        else:
-            raise AttributeError(
-                "'n_action' attribute not found in 'original_env.unwrapped' "
-                f"of the Capture Target environment with key: {key}"
-            )
+        self.action_space = self.original_env.unwrapped.n_action[0]
+        # Check if n_action is the same for every agent
+        assert all(
+            [self.action_space == n_action for n_action in self.original_env.unwrapped.n_action]
+        )
 
         # Placeholders
         self._obs = None
@@ -391,12 +364,7 @@ class _CaptureTargetWrapper(MultiAgentEnv):
 
         # Control seed
         if seed is not None:
-            if hasattr(self.original_env.unwrapped, "seed"):
-                self._seed = self.original_env.unwrapped.seed(seed)
-            else:
-                raise AttributeError(
-                    f"'seed' attribute not found in the Capture Target environment with key: {self.key}"
-                )
+            self._seed = self.original_env.unwrapped.seed(seed)
 
         self._obs, _ = self._env.reset()
         # From numpy to tuple
@@ -454,12 +422,7 @@ class _CaptureTargetWrapper(MultiAgentEnv):
             Any: Return value of the underlying environment seed method, whose concrete API is
                 environment-specific.
         """
-        if hasattr(self.original_env.unwrapped, "seed"):
-            return self.original_env.unwrapped.seed()
-        else:
-            raise AttributeError(
-                f"'seed' attribute not found in the Capture Target environment with key: {self.key}"
-            )
+        return self.original_env.unwrapped.seed()
 
     def save_replay(self) -> None:
         """Satisfy the runner replay interface; this adapter does not write a replay.

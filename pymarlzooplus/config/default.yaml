@@ -32,6 +32,7 @@ local_results_path: "results" # Path for local results
 gamma: 0.99
 batch_size: 32 # Number of episodes to train on
 buffer_size: 32 # Size of the replay buffer
+replay_burn_in_episodes: 0 # Minimum stored episodes before sampling; 0 adds no warm-up beyond batch_size
 lr: 0.0005 # Learning rate for agents
 grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
 training_updates_per_collection: 1 # Learner update attempts after collecting episodes

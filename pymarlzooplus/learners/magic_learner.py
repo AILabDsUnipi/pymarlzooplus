@@ -34,6 +34,8 @@ class magicLearner:
             and environment-provided dimensions.
     """
 
+    supports_per = False
+
     def __init__(
         self,
         mac: Union[basicController, nonSharedController, maddpgController],
@@ -144,7 +146,9 @@ class magicLearner:
         advantages = returns - values.detach()
         active_advantages = advantages[mask.expand_as(advantages) > 0]
         if active_advantages.numel() > 1:
-            advantages = (advantages - active_advantages.mean()) / (active_advantages.std() + 1e-8)
+            advantages = (advantages - active_advantages.mean()) / (
+                active_advantages.std() + 1e-8
+            )
 
         pi = mac_out
         agent_mask = mask.repeat(1, 1, self.n_agents)
@@ -159,7 +163,9 @@ class magicLearner:
         action_loss = -((advantages.detach() * log_pi_taken) * agent_mask).sum() / normalizer
         value_loss = (((values - returns.detach()) ** 2) * agent_mask).sum() / normalizer
         entropy_loss = (entropy * agent_mask).sum() / normalizer
-        loss = action_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_loss
+        loss = (
+            action_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_loss
+        )
 
         self.optimiser.zero_grad()
         loss.backward()

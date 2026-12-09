@@ -84,7 +84,9 @@ class EpisodeBatch:
             self.data = SN()
             self.data.transition_data = {}
             self.data.episode_data = {}
-            self._setup_data(self.scheme, self.groups, batch_size, max_seq_length, self.preprocess)
+            self._setup_data(
+                self.scheme, self.groups, batch_size, max_seq_length, self.preprocess
+            )
 
     def _setup_data(
         self,
@@ -181,7 +183,10 @@ class EpisodeBatch:
             None: No value is returned.
         """
         self._setup_data(
-            scheme, self.groups if groups is None else groups, self.batch_size, self.max_seq_length
+            scheme,
+            self.groups if groups is None else groups,
+            self.batch_size,
+            self.max_seq_length,
         )
 
     def to(self, device: Union[str, device]) -> None:
@@ -410,7 +415,9 @@ class EpisodeBatch:
         if (
             isinstance(items, slice)  # slice a:b
             or isinstance(items, int)  # int i
-            or (isinstance(items, (list, np.ndarray, th.LongTensor, th.cuda.LongTensor)))  # [a,b,c]
+            or (
+                isinstance(items, (list, np.ndarray, th.LongTensor, th.cuda.LongTensor))
+            )  # [a,b,c]
         ):
             items = (items, slice(None))
 
@@ -506,7 +513,7 @@ class ReplayBuffer(EpisodeBatch):
         super(ReplayBuffer, self).__init__(
             scheme, groups, buffer_size, max_seq_length, preprocess=preprocess, device=device
         )
-        self.burn_in_period = getattr(args, "replay_burn_in_episodes", None)
+        self.burn_in_period = args.replay_burn_in_episodes
         self.buffer_size = buffer_size  # same as self.batch_size but more explicit
         self.buffer_index = 0
         self.episodes_in_buffer = 0

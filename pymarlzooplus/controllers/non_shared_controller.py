@@ -59,6 +59,17 @@ class nonSharedController:
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.agent_output_type in ("q", "pi_logits"), (
+            "agent_output_type must be q or pi_logits"
+        )
+        if args.agent_output_type == "q":
+            assert args.action_selector == "epsilon_greedy", (
+                "Q-values require action_selector='epsilon_greedy'"
+            )
+        else:
+            assert args.action_selector in ("soft_policies", "multinomial"), (
+                "Policy logits require a policy action selector"
+            )
         self.n_agents = args.n_agents
         self.args = args
         self.is_image = False  # Image input
@@ -143,7 +154,7 @@ class nonSharedController:
 
         # Softmax the agent outputs if they're policy logits
         if self.agent_output_type == "pi_logits":
-            if getattr(self.args, "mask_before_softmax", True):
+            if self.args.mask_before_softmax:
                 # Make the logits for unavailable actions very negative to minimise their effect on the softmax
                 reshaped_avail_actions = avail_actions.reshape(
                     ep_batch.batch_size * self.n_agents, -1
@@ -163,7 +174,9 @@ class nonSharedController:
         Returns:
             None: No value is returned.
         """
-        self.hidden_states = self.agent.init_hidden().unsqueeze(0).expand(batch_size, -1, -1)  # bav
+        self.hidden_states = (
+            self.agent.init_hidden().unsqueeze(0).expand(batch_size, -1, -1)
+        )  # bav
 
     def parameters(self) -> Iterable[Tensor]:
         """Return agent parameters optimized by the learner.
@@ -282,7 +295,9 @@ class nonSharedController:
 
         return inputs
 
-    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
+    def _get_input_shape(
+        self, scheme: Dict[str, Dict[str, Any]]
+    ) -> Union[int, Tuple[Any, ...]]:
         """Compute the agent input specification from observations and optional previous actions
         and IDs.
 

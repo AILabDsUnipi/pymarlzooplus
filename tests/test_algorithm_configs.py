@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import ast
+import copy
+import importlib
+import sys
 import unittest
-from types import SimpleNamespace
-from typing import Any
+from types import ModuleType, SimpleNamespace
+from typing import Any, Tuple
 from unittest import mock
 
 import pyro
@@ -10,7 +14,48 @@ import torch
 import yaml
 
 from tests.test_ices_explorer import EXPLORERS
-from tests.test_prioritized_replay import ROOT, Logger, buffers, make_data, make_learner
+from tests.test_prioritized_replay import (
+    REGISTRIES,
+    ROOT,
+    Logger,
+    buffers,
+    make_data,
+    make_learner,
+)
+
+
+def load_config_units() -> Tuple[Any, Any, Any, Any]:
+    """Load real validation and selection units without optional environment backends.
+
+    Returns:
+        Tuple[Any, Any, Any, Any]: Config utilities, action selectors, QMIX, and QPLEX-Qatten modules.
+    """
+    packages = {}
+    for suffix in ("", ".components", ".utils", ".modules", ".modules.mixers"):
+        name = "pymarlzooplus" + suffix
+        package = ModuleType(name)
+        package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
+        packages[name] = package
+    with mock.patch.dict(sys.modules, packages):
+        return tuple(
+            importlib.import_module("pymarlzooplus." + name)
+            for name in (
+                "utils.config_utils",
+                "components.action_selection.selectors",
+                "modules.mixers.qmix_mixer",
+                "modules.mixers.qplex_qatten_mixer",
+            )
+        )
+
+
+config_utils, selectors, qmix_module, qatten_module = load_config_units()
+validate_algorithm_config = config_utils.validate_algorithm_config
+EpsilonGreedyActionSelector = selectors.EpsilonGreedyActionSelector
+MultinomialActionSelector = selectors.MultinomialActionSelector
+SoftPoliciesSelector = selectors.SoftPoliciesSelector
+happoController = REGISTRIES["controllers"]["happo_mac"]
+qmixMixer = qmix_module.qmixMixer
+qplexSimpleAdvantageWeights = qatten_module.qplexSimpleAdvantageWeights
 
 
 def configured_args(name: str, **overrides: Any) -> SimpleNamespace:
@@ -44,6 +89,7 @@ def configured_args(name: str, **overrides: Any) -> SimpleNamespace:
         batch_size=3,
         batch_size_run=3,
         buffer_size=16,
+        replay_burn_in_episodes=0,
         episode_limit=4,
         device="cpu",
         device_cnn_modules="cpu",
@@ -76,6 +122,179 @@ class TestAlgorithmConfigs(unittest.TestCase):
             None: No value is returned.
         """
         pyro.clear_param_store()
+
+    def test_all_shipped_configs_pass_validation_without_changes(self) -> None:
+        """Accept the actual merged YAML defaults without adding test-only settings.
+
+        Returns:
+            None: Assertions fail if a shipped configuration is rejected or mutated.
+        """
+        defaults = yaml.safe_load((ROOT / "pymarlzooplus/config/default.yaml").read_text())
+        for path in sorted((ROOT / "pymarlzooplus/config/algs").glob("*.yaml")):
+            with self.subTest(algorithm=path.stem):
+                values = {**defaults, **yaml.safe_load(path.read_text())}
+                args = SimpleNamespace(**copy.deepcopy(values))
+                validate_algorithm_config(args)
+                self.assertEqual(vars(args), values)
+
+    def test_incompatible_settings_fail_with_actionable_messages(self) -> None:
+        """Reject configurations that would otherwise fail during collection or learning.
+
+        Returns:
+            None: Assertions check the setting named in each failure message.
+        """
+        cases = [
+            ("happo", {"agent_output_type": "q"}, "agent_output_type"),
+            ("qmix", {"agent_output_type": "pi_logits"}, "agent_output_type"),
+            ("qmix", {"action_selector": "soft_policies"}, "action_selector"),
+            ("happo", {"action_selector": "multinomial"}, "action_selector"),
+            ("happo", {"runner": "episode"}, "parallel"),
+            ("happo", {"extra_in_buffer": ["values"]}, "extra_in_buffer"),
+            ("mat_dec", {"extra_in_buffer": []}, "extra_in_buffer"),
+            ("happo", {"use_rnn_critic": False}, "recurrence"),
+            ("happo", {"use_rnn": False, "use_rnn_critic": False}, "orthogonal"),
+            ("happo", {"data_chunk_length": 0}, "data_chunk_length"),
+            ("happo", {"obs_last_action": True}, "obs_last_action"),
+            ("happo", {"standardise_rewards": True}, "standardise_rewards"),
+            ("mat_dec", {"use_rnn": True}, "use_rnn"),
+            ("commformer", {"obs_agent_id": True}, "obs_agent_id"),
+            ("maddpg", {"critic_type": "maddpg_critic_ns"}, "critic_type"),
+            ("maddpg", {"runner": "parallel"}, "episode"),
+            ("maddpg_ns", {"obs_agent_id": True}, "obs_agent_id"),
+            ("cds", {"use_rnn": False}, "use_rnn"),
+            ("emc", {"double_q": False}, "double_q"),
+            ("qplex", {"mixer": "dmaq"}, "mixer"),
+            ("qplex", {"mixer": "qplex_qatten", "double_q": False}, "double_q"),
+            ("cds", {"mask_inactive_agents_in_attention": True}, "mask_inactive_agents"),
+            ("ices", {"mixer": "vdn"}, "mixer"),
+            ("maven", {"has_explorer": False, "explorer": None}, "has_explorer"),
+            ("qmix", {"has_explorer": True}, "has_explorer"),
+            ("qmix", {"extra_in_buffer": ["log_probs"]}, "extra_in_buffer"),
+            ("qmix", {"batch_size": 17}, "batch_size"),
+            ("qmix", {"replay_burn_in_episodes": -1}, "replay_burn_in_episodes"),
+            ("qmix", {"training_updates_per_collection": 0}, "training_updates"),
+        ]
+        for name, changes, message in cases:
+            with self.subTest(algorithm=name, changes=changes):
+                args = configured_args(name, batch_size_run=1)
+                vars(args).update(changes)
+                with self.assertRaisesRegex(AssertionError, message):
+                    validate_algorithm_config(args)
+
+    def test_supported_nondefault_combinations_pass_validation(self) -> None:
+        """Keep supported feed-forward, mixer, and runner alternatives available.
+
+        Returns:
+            None: Assertions fail if validation unnecessarily restricts a supported variant.
+        """
+        variants = [
+            (
+                "happo",
+                dict(
+                    use_rnn=False,
+                    use_rnn_critic=False,
+                    use_orthogonal_init_rnn=False,
+                    use_orthogonal_init_rnn_critic=False,
+                    extra_in_buffer=["values", "log_probs"],
+                ),
+            ),
+            ("qplex", dict(mixer=None, double_q=False)),
+            ("qplex", dict(mixer="qplex", double_q=False)),
+            ("cds", dict(mixer=None)),
+            ("emc", dict(mixer="qplex")),
+            ("qmix", dict(runner="parallel")),
+            ("maser", dict(mixer="vdn")),
+            ("magic", dict(action_selector="soft_policies")),
+        ]
+        for name, changes in variants:
+            with self.subTest(algorithm=name, changes=changes):
+                validate_algorithm_config(configured_args(name, batch_size_run=1, **changes))
+
+    def test_happo_checks_policy_contract_before_building_networks(self) -> None:
+        """Reject a wrong HAPPO output or selector even when instantiated directly.
+
+        Returns:
+            None: Assertions verify errors precede any use of the missing batch scheme.
+        """
+        for setting, value in [("agent_output_type", "q"), ("action_selector", "multinomial")]:
+            with self.subTest(setting=setting):
+                with self.assertRaisesRegex(AssertionError, setting):
+                    happoController(None, None, configured_args("happo", **{setting: value}))
+
+    def test_run_rejects_bad_config_before_constructing_environment(self) -> None:
+        """Execute the actual run entry point with a runner that must never be reached.
+
+        Returns:
+            None: Assertions ensure invalid policy settings fail before environment startup.
+        """
+        tree = ast.parse((ROOT / "pymarlzooplus/run.py").read_text())
+        entry = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "run_sequential"
+        )
+        module = ast.Module(body=[entry], type_ignores=[])
+        runner = mock.Mock(side_effect=RuntimeError("Environment should not start"))
+        namespace = {
+            "validate_algorithm_config": validate_algorithm_config,
+            "validate_replay_config": mock.Mock(),
+            "le_REGISTRY": {"happo_learner": object},
+            "r_REGISTRY": {"parallel": runner},
+        }
+        exec(compile(module, "run.py", "exec"), namespace)
+        with self.assertRaisesRegex(AssertionError, "agent_output_type"):
+            namespace["run_sequential"](
+                configured_args("happo", agent_output_type="q"), Logger()
+            )
+        runner.assert_not_called()
+
+    def test_required_settings_have_no_silent_fallback(self) -> None:
+        """Require explicit mixer and selector defaults supplied by the YAML files.
+
+        Returns:
+            None: Assertions verify missing required fields raise AttributeError.
+        """
+        args = configured_args("qmix")
+        del args.hypernet_layers
+        with self.assertRaisesRegex(AttributeError, "hypernet_layers"):
+            qmixMixer(args)
+        args = configured_args("magic")
+        del args.test_greedy
+        with self.assertRaisesRegex(AttributeError, "test_greedy"):
+            MultinomialActionSelector(args)
+
+    def test_ices_uses_explicit_evaluation_epsilon(self) -> None:
+        """Use the common evaluation setting while disabling intrinsic-policy selection.
+
+        Returns:
+            None: Assertions check greedy behavior and the configured random-action rate.
+        """
+        args = configured_args("ices", evaluation_epsilon=0.0)
+        selector = EpsilonGreedyActionSelector(args)
+        scores = torch.tensor([[[9.0, 0.0, -1.0], [9.0, 0.0, -1.0]]])
+        intrinsic = scores.flip(-1)
+        available = torch.ones_like(scores)
+        actions, _ = selector.select_action(
+            scores, available, 20, test_mode=True, int_agent_inputs=intrinsic, int_ratio=1.0
+        )
+        self.assertTrue(torch.equal(actions, torch.zeros(1, 2, dtype=torch.long)))
+        args.evaluation_epsilon = 1.0
+        selector.select_action(
+            scores, available, 20, test_mode=True, int_agent_inputs=intrinsic
+        )
+        self.assertEqual(selector.epsilon, 1.0)
+        self.assertIsNone(SoftPoliciesSelector(configured_args("happo")).epsilon)
+
+    def test_invalid_mixer_depth_fails_during_construction(self) -> None:
+        """Reject depths that leave hypernetwork layers undefined.
+
+        Returns:
+            None: Assertions check both QMIX and QPLEX's simple advantage branch.
+        """
+        with self.assertRaisesRegex(AssertionError, "hypernet_layers"):
+            qmixMixer(configured_args("qmix", hypernet_layers=0))
+        with self.assertRaisesRegex(AssertionError, "adv_hypernet_layers"):
+            qplexSimpleAdvantageWeights(configured_args("qplex", adv_hypernet_layers=3))
 
     def test_every_shipped_config_constructs_its_components(self) -> None:
         """Verify every shipped config constructs its components.
@@ -117,11 +336,17 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.subTest(algorithm=name):
                 torch.manual_seed(12)
                 args = configured_args(
-                    name, optim_eps=0.00003, grad_norm_clip=0.7, ppo_epochs=2, ppo_clip_epsilon=0.15
+                    name,
+                    optim_eps=0.00003,
+                    grad_norm_clip=0.7,
+                    ppo_epochs=2,
+                    ppo_clip_epsilon=0.15,
                 )
                 scheme, groups, batch, _ = make_data(args)
                 mac, learner, _ = make_learner(args, scheme, groups)
-                rollout_scheme = {key: value for key, value in scheme.items() if key != "filled"}
+                rollout_scheme = {
+                    key: value for key, value in scheme.items() if key != "filled"
+                }
                 rollout_scheme.update(
                     values={"vshape": (1,), "group": "agents"},
                     log_probs={"vshape": (1,), "group": "agents"},
@@ -136,7 +361,9 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 self.assertEqual(learner.optimizer.defaults["eps"], 0.00003)
                 self.assertEqual(learner.eps_clip, 0.15)
                 with (
-                    mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as update,
+                    mock.patch.object(
+                        learner, "ppo_update", wraps=learner.ppo_update
+                    ) as update,
                     mock.patch.object(
                         torch.nn.utils, "clip_grad_norm_", wraps=torch.nn.utils.clip_grad_norm_
                     ) as clip,
@@ -167,7 +394,10 @@ class TestAlgorithmConfigs(unittest.TestCase):
         explorer.train(states, skills, [1.0, 2.0, 3.0], t=10)
         self.assertEqual(explorer.buffer.maxlen, args.bandit_buffer_size)
         self.assertTrue(
-            any(not torch.equal(old, new) for old, new in zip(before, explorer.policy.parameters()))
+            any(
+                not torch.equal(old, new)
+                for old, new in zip(before, explorer.policy.parameters())
+            )
         )
         self.assertTrue(all(torch.isfinite(p).all() for p in explorer.policy.parameters()))
 
@@ -179,7 +409,10 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """
         torch.manual_seed(12)
         args = configured_args(
-            "eoi", eoi_batch_size=4, eoi_exploration_episode_prob=1.0, eoi_action_override_prob=1.0
+            "eoi",
+            eoi_batch_size=4,
+            eoi_exploration_episode_prob=1.0,
+            eoi_action_override_prob=1.0,
         )
         scheme, groups, batch, _ = make_data(args)
         explorer = EXPLORERS[args.explorer](scheme, groups, args, args.episode_limit, Logger())
@@ -214,7 +447,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """
         torch.manual_seed(12)
         args = configured_args(
-            "magic", optim_alpha=0.88, optim_eps=0.00003, value_loss_coef=0.37, grad_norm_clip=0.7
+            "magic",
+            optim_alpha=0.88,
+            optim_eps=0.00003,
+            value_loss_coef=0.37,
+            grad_norm_clip=0.7,
         )
         scheme, groups, batch, _ = make_data(args)
         mac, learner, _ = make_learner(args, scheme, groups)

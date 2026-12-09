@@ -120,7 +120,11 @@ class ParallelRunner:
         self.ps = [
             Process(
                 target=env_worker,
-                args=(worker_conn, CloudpickleWrapper(partial(env_fn, **env_arg)), image_encoder),
+                args=(
+                    worker_conn,
+                    CloudpickleWrapper(partial(env_fn, **env_arg)),
+                    image_encoder,
+                ),
             )
             for env_arg, worker_conn in zip(env_args, self.worker_conns)
         ]
@@ -318,7 +322,9 @@ class ParallelRunner:
             if "values" in self.args.extra_in_buffer:
                 actions_chosen["values"] = extra_returns["values"].unsqueeze(1)
 
-            self.batch.update(actions_chosen, bs=envs_not_terminated, ts=self.t, mark_filled=False)
+            self.batch.update(
+                actions_chosen, bs=envs_not_terminated, ts=self.t, mark_filled=False
+            )
 
             # Send actions to each env
             # The action array contains active environments only, whereas pipe and
@@ -336,7 +342,9 @@ class ParallelRunner:
                         parent_conn.send(("render", None))
 
             # Update envs_not_terminated
-            envs_not_terminated = [b_idx for b_idx, termed in enumerate(terminated) if not termed]
+            envs_not_terminated = [
+                b_idx for b_idx, termed in enumerate(terminated) if not termed
+            ]
             all_terminated = all(terminated)
             if all_terminated:
                 break
@@ -352,9 +360,9 @@ class ParallelRunner:
                     ~th.tensor(terminated).to(extra_returns["hidden_states"].device)
                 ]
             if "hidden_states_critic" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states_critic"] = extra_returns["hidden_states_critic"][
-                    ~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)
-                ]
+                pre_transition_data["hidden_states_critic"] = extra_returns[
+                    "hidden_states_critic"
+                ][~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)]
 
             # Receive data back for each unterminated env
             for idx, parent_conn in enumerate(self.parent_conns):
@@ -432,7 +440,10 @@ class ParallelRunner:
             self._log(cur_returns, cur_stats, log_prefix)
         elif self.t_env - self.log_train_stats_t >= self.args.runner_log_interval:
             self._log(cur_returns, cur_stats, log_prefix)
-            if hasattr(self.mac.action_selector, "epsilon"):
+            if (
+                self.mac.action_selector is not None
+                and self.mac.action_selector.epsilon is not None
+            ):
                 self.logger.log_stat("epsilon", self.mac.action_selector.epsilon, self.t_env)
             self.log_train_stats_t = self.t_env
 

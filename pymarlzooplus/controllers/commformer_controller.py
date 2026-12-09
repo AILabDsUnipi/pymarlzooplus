@@ -49,13 +49,16 @@ class commformerController(basicController):
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.agent_output_type == "pi_logits", (
+            "COMMFORMER requires agent_output_type='pi_logits'"
+        )
+        assert args.action_selector == "soft_policies", (
+            "COMMFORMER requires action_selector='soft_policies'"
+        )
+        assert not args.obs_last_action, "COMMFORMER requires obs_last_action=False"
+        assert not args.obs_agent_id, "CommFormer requires obs_agent_id=False"
 
         super().__init__(scheme, groups, args)
-
-        assert not self.args.obs_agent_id, "obs_agent_id must be False for CommFormer"
-        assert not self.args.obs_last_action, "obs_last_action must be False for CommFormer"
-        assert self.agent_output_type == "pi_logits"
-        assert args.action_selector == "soft_policies"
 
         self.n_agents = args.n_agents
         self.input_shape = self.agent.input_shape

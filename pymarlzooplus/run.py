@@ -28,6 +28,7 @@ from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
 from pymarlzooplus.runners import REGISTRY as r_REGISTRY
+from pymarlzooplus.utils.config_utils import validate_algorithm_config
 from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
 from pymarlzooplus.utils.time_utils import time_left, time_str
@@ -87,7 +88,9 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         map_name = _config["env_args"]["map_name"]
     except:
         map_name = _config["env_args"]["key"]
-    unique_token = f"{_config['name']}_seed{_config['seed']}_{map_name}_{datetime.datetime.now()}"
+    unique_token = (
+        f"{_config['name']}_seed{_config['seed']}_{map_name}_{datetime.datetime.now()}"
+    )
     args.unique_token = unique_token
     if args.use_tensorboard:
         tb_logs_direc = os.path.join(dirname(dirname(abspath(__file__))), "results", "tb_logs")
@@ -172,6 +175,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         None: No value is returned.
     """
 
+    validate_algorithm_config(args)
     validate_replay_config(args, le_REGISTRY[args.learner])
 
     # Init runner so we can get env info
@@ -243,7 +247,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             args.prioritized_buffer_alpha,
             preprocess=preprocess,
             device="cpu" if args.buffer_cpu_only else args.device,
-            burn_in_period=getattr(args, "replay_burn_in_episodes", None),
+            burn_in_period=args.replay_burn_in_episodes,
         )
     else:
         buffer = ReplayBuffer(
@@ -271,7 +275,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         )
 
     # Give runner the scheme
-    runner.setup(scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer)
+    runner.setup(
+        scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer
+    )
 
     # Learner
     learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
@@ -386,7 +392,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     train_kwargs["per_weights"] = importance_weights
                 # The normal learner API is retained. Optional keyword arguments supply
                 # algorithm-specific memory or episode-level importance weights.
-                priorities = learner.train(episode_sample, runner.t_env, episode, **train_kwargs)
+                priorities = learner.train(
+                    episode_sample, runner.t_env, episode, **train_kwargs
+                )
                 if args.prioritized_buffer:
                     buffer.update_priority(sample_indices, priorities)
 
@@ -483,8 +491,8 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
     if config["test_nepisode"] < config["batch_size_run"]:
         config["test_nepisode"] = config["batch_size_run"]
     else:
-        config["test_nepisode"] = (config["test_nepisode"] // config["batch_size_run"]) * config[
-            "batch_size_run"
-        ]
+        config["test_nepisode"] = (
+            config["test_nepisode"] // config["batch_size_run"]
+        ) * config["batch_size_run"]
 
     return config

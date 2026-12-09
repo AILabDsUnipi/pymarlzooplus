@@ -239,6 +239,9 @@ class qplexAdvantageWeights(nn.Module):
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.adv_hypernet_layers in (1, 2, 3), (
+            "QPLEX requires adv_hypernet_layers in (1, 2, 3)"
+        )
         super(qplexAdvantageWeights, self).__init__()
 
         self.args = args
@@ -261,13 +264,13 @@ class qplexAdvantageWeights(nn.Module):
 
         adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
         for i in range(self.num_kernel):  # multi-head attention
-            if getattr(args, "adv_hypernet_layers", 1) == 1:
+            if args.adv_hypernet_layers == 1:
                 self.key_extractors.append(nn.Linear(self.state_dim, 1))  # key
                 self.agents_extractors.append(nn.Linear(self.state_dim, self.n_agents))  # agent
                 self.action_extractors.append(
                     nn.Linear(self.state_action_dim, self.n_agents)
                 )  # action
-            elif getattr(args, "adv_hypernet_layers", 1) == 2:
+            elif args.adv_hypernet_layers == 2:
                 self.key_extractors.append(
                     nn.Sequential(
                         nn.Linear(self.state_dim, adv_hypernet_embed),
@@ -289,7 +292,7 @@ class qplexAdvantageWeights(nn.Module):
                         nn.Linear(adv_hypernet_embed, self.n_agents),
                     )
                 )  # action
-            elif getattr(args, "adv_hypernet_layers", 1) == 3:
+            elif args.adv_hypernet_layers == 3:
                 self.key_extractors.append(
                     nn.Sequential(
                         nn.Linear(self.state_dim, adv_hypernet_embed),

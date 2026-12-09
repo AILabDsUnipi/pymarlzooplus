@@ -52,6 +52,13 @@ class happoController(basicController):
         Returns:
             None: Initializes the instance in place.
         """
+        # HAPPO stores categorical log probabilities for its PPO importance ratio.
+        assert args.agent_output_type == "pi_logits", (
+            "HAPPO requires agent_output_type='pi_logits'"
+        )
+        assert args.action_selector == "soft_policies", (
+            "HAPPO requires action_selector='soft_policies'"
+        )
         super().__init__(scheme, groups, args)
 
     def select_actions(
@@ -117,7 +124,10 @@ class happoController(basicController):
             )
 
         extra_returns.update(
-            {"log_probs": chosen_log_probs.clone().detach(), "values": values[bs].clone().detach()}
+            {
+                "log_probs": chosen_log_probs.clone().detach(),
+                "values": values[bs].clone().detach(),
+            }
         )
 
         return chosen_actions, extra_returns
@@ -195,7 +205,7 @@ class happoController(basicController):
 
         # Softmax the agent outputs if they're policy logits
         if self.agent_output_type == "pi_logits":
-            if self.mask_before_softmax is True:
+            if self.args.mask_before_softmax is True:
                 if batch_inf is False:
                     reshaped_avail_actions = avail_actions.reshape(
                         ep_batch["batch_size"] * self.n_agents, -1
@@ -211,9 +221,9 @@ class happoController(basicController):
         if batch_inf is False:
             return agent_outs.view(ep_batch["batch_size"], self.n_agents, -1)
         else:
-            return agent_outs.view(ep_batch["batch_size"], self.n_agents, epi_len, -1).transpose(
-                1, 2
-            )
+            return agent_outs.view(
+                ep_batch["batch_size"], self.n_agents, epi_len, -1
+            ).transpose(1, 2)
 
     def init_hidden(self, batch_size: int) -> None:
         """Ask the learner to initialize all per-agent actor and critic recurrent states.
@@ -305,20 +315,26 @@ class happoController(basicController):
             if self.is_image:
                 # Keep the sequence axis: each agent's CNN features feed its own recurrent history.
                 images = (
-                    inputs[0].transpose(1, 2).reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
+                    inputs[0]
+                    .transpose(1, 2)
+                    .reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
                 )
                 extras = (
                     []
                     if len(inputs) == 1
                     else th.cat(
-                        [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs[1:]],
+                        [
+                            x.transpose(1, 2).reshape(bs * self.n_agents, t, -1)
+                            for x in inputs[1:]
+                        ],
                         dim=-1,
                     )
                 )
                 inputs = [images, extras]
             else:
                 inputs = th.cat(
-                    [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs], dim=2
+                    [x.transpose(1, 2).reshape(bs * self.n_agents, t, -1) for x in inputs],
+                    dim=2,
                 )
 
         return inputs

@@ -49,6 +49,14 @@ class matController(basicController):
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.agent_output_type == "pi_logits", (
+            "MAT requires agent_output_type='pi_logits'"
+        )
+        assert args.action_selector == "soft_policies", (
+            "MAT requires action_selector='soft_policies'"
+        )
+        assert not args.obs_last_action, "MAT requires obs_last_action=False"
+        assert not args.use_rnn, "MAT requires use_rnn=False"
 
         super().__init__(scheme, groups, args)
 
@@ -57,14 +65,6 @@ class matController(basicController):
         self.n_actions = args.n_actions
         self.n_embd = args.transformer_embed_dim
         self.use_rnn = args.use_rnn
-
-        assert self.agent_output_type == "pi_logits", (
-            f"'self.agent_output_type': {self.agent_output_type}"
-        )
-        assert args.action_selector == "soft_policies", (
-            f"'self.action_selector': {self.action_selector}"
-        )
-        assert self.use_rnn is False, f"'self.use_rnn': {self.use_rnn}"
 
     def select_actions(
         self,

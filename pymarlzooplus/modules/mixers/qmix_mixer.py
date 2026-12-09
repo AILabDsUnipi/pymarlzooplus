@@ -35,6 +35,7 @@ class qmixMixer(nn.Module):
         Returns:
             None: Initializes the instance in place.
         """
+        assert args.hypernet_layers in (1, 2), "qmixMixer requires hypernet_layers in (1, 2)"
         super(qmixMixer, self).__init__()
 
         self.args = args
@@ -54,10 +55,10 @@ class qmixMixer(nn.Module):
         if self.is_image is True:
             self.cnn = TrainableImageEncoder([args.state_shape[1:]], args)
 
-        if getattr(args, "hypernet_layers", 1) == 1:
+        if args.hypernet_layers == 1:
             self.hyper_w_1 = nn.Linear(self.state_dim, self.embed_dim * self.n_agents)
             self.hyper_w_final = nn.Linear(self.state_dim, self.embed_dim)
-        elif getattr(args, "hypernet_layers", 1) == 2:
+        elif args.hypernet_layers == 2:
             hypernet_embed = self.args.hypernet_hidden_dim
             self.hyper_w_1 = nn.Sequential(
                 nn.Linear(self.state_dim, hypernet_embed),
@@ -69,7 +70,7 @@ class qmixMixer(nn.Module):
                 nn.ReLU(),
                 nn.Linear(hypernet_embed, self.embed_dim),
             )
-        elif getattr(args, "hypernet_layers", 1) > 2:
+        elif args.hypernet_layers > 2:
             raise Exception("Sorry >2 hypernet layers is not implemented!")
         else:
             raise Exception("Error setting number of hypernet layers.")

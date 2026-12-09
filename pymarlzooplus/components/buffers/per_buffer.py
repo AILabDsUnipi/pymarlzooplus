@@ -455,7 +455,9 @@ class PrioritizedReplayBuffer(EpisodeBatch):
         if newest:
             if beta is not None:
                 raise ValueError("Importance weights require a proportional sample")
-            ep_ids = np.arange(self.buffer_index - batch_size, self.buffer_index) % self.buffer_size
+            ep_ids = (
+                np.arange(self.buffer_index - batch_size, self.buffer_index) % self.buffer_size
+            )
             return ep_ids, self[ep_ids]
         elif beta is not None:
             ep_ids, weights = self.proportional.select(batch_size, beta=beta)
@@ -505,21 +507,22 @@ def validate_replay_config(args: SimpleNamespace, learner_class: Type[Any]) -> N
     """
     if not args.prioritized_buffer:
         return
-    if not getattr(learner_class, "supports_per", False):
+    if not learner_class.supports_per:
         raise ValueError(
             "{} does not support prioritized replay. On-policy algorithms must use "
             "prioritized_buffer=False.".format(args.learner)
         )
-    for name in (
-        "prioritized_buffer_alpha",
-        "prioritized_buffer_beta",
-        "prioritized_buffer_beta_finish",
+    for name, value in (
+        ("prioritized_buffer_alpha", args.prioritized_buffer_alpha),
+        ("prioritized_buffer_beta", args.prioritized_buffer_beta),
+        ("prioritized_buffer_beta_finish", args.prioritized_buffer_beta_finish),
     ):
-        value = getattr(args, name)
         if not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("{} must be between 0 and 1".format(name))
     if args.prioritized_buffer_beta_finish < args.prioritized_buffer_beta:
-        raise ValueError("prioritized_buffer_beta_finish must be at least prioritized_buffer_beta")
+        raise ValueError(
+            "prioritized_buffer_beta_finish must be at least prioritized_buffer_beta"
+        )
 
 
 def replay_beta(args: SimpleNamespace, t_env: int) -> float:

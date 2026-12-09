@@ -36,7 +36,8 @@ def rollout(name: str, count: int = 2, **overrides: Any) -> Tuple[Any, Any, Any,
     mac, learner, _ = make_learner(args, scheme, groups)
     scheme = {key: value for key, value in scheme.items() if key != "filled"}
     scheme.update(
-        values={"vshape": (1,), "group": "agents"}, log_probs={"vshape": (1,), "group": "agents"}
+        values={"vshape": (1,), "group": "agents"},
+        log_probs={"vshape": (1,), "group": "agents"},
     )
     if name == "happo":
         for key in ("hidden_states", "hidden_states_critic"):
@@ -85,6 +86,35 @@ class TestTrainingRegressions(unittest.TestCase):
         torch.testing.assert_close(value, expected_value.reshape(-1, 1))
         torch.testing.assert_close(log_prob, expected_log.reshape(-1, 1))
         torch.testing.assert_close(entropy, expected_entropy.mean())
+
+    def test_commformer_explicit_bilevel_flag_controls_edge_updates(self) -> None:
+        """Keep edge scores fixed when bilevel updates are disabled, while training the policy.
+
+        Returns:
+            None: Assertions compare the two optimizer groups before and after five updates.
+        """
+        for enabled in (False, True):
+            with self.subTest(use_bilevel=enabled):
+                torch.manual_seed(19)
+                _, _, learner, batch = rollout("commformer", ppo_epochs=5, use_bilevel=enabled)
+                edges_before = [parameter.detach().clone() for parameter in learner.edge_params]
+                model_before = [
+                    parameter.detach().clone() for parameter in learner.actor_critic_params
+                ]
+                learner.train(batch, t_env=10, episode_num=0)
+                self.assertEqual(
+                    any(
+                        not torch.equal(old, new)
+                        for old, new in zip(edges_before, learner.edge_params)
+                    ),
+                    enabled,
+                )
+                self.assertTrue(
+                    any(
+                        not torch.equal(old, new)
+                        for old, new in zip(model_before, learner.actor_critic_params)
+                    )
+                )
 
     def test_huber_penalizes_both_error_signs(self) -> None:
         """Large negative errors must receive the same loss and opposite gradient as positives.
@@ -191,7 +221,10 @@ class TestTrainingRegressions(unittest.TestCase):
                     observed = []
 
                     def collect(
-                        sample: Dict[str, Any], stats: Dict[str, float], *args: Any, **kwargs: Any
+                        sample: Dict[str, Any],
+                        stats: Dict[str, float],
+                        *args: Any,
+                        **kwargs: Any,
                     ) -> Dict[str, Any]:
                         """Record actual sampled transitions without replacing batch preparation.
 
@@ -350,7 +383,9 @@ class TestTrainingRegressions(unittest.TestCase):
         unit = learner.learners[0]
         restored = copy.deepcopy(unit)
         returns = torch.tensor([[[1.0], [2.0], [3.0], [4.0]]])
-        sample = unit.create_mini_batch(batch, returns, returns, torch.ones_like(returns), [0], 1)
+        sample = unit.create_mini_batch(
+            batch, returns, returns, torch.ones_like(returns), [0], 1
+        )
         altered = copy.deepcopy(sample)
         invalid = ~sample["mask"].reshape(-1).bool()
         altered["returns"][invalid] = 10000
