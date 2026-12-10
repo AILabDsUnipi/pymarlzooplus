@@ -251,6 +251,8 @@ class TestsTrainingFramework(unittest.TestCase):
                 except (Exception, SystemExit) as e:
                     tb_str = "".join(traceback.format_exc())
                     failed[name] = tb_str
+                    # Show the cause immediately, even if a later simulator hangs.
+                    print(tb_str, flush=True)
                     self.fail(f"Test for '{name}' failed with exception: {e}")
                 time.sleep(5)
         if failed:

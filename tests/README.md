@@ -82,7 +82,7 @@ existing algorithm order, environment filters, and headless settings are retaine
 | --- | --- | --- |
 | Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; metrics and plots; branch coverage |
 | Pixels/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers |
-| Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all existing training cases, and training-to-plot integration |
+| Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
 
 Python 3.15 is explicitly excluded. The matrix is an experiment until every
 required job passes; a dependency/build failure is not reported as an environment
@@ -102,6 +102,8 @@ frames, including values above 127 and sums that must saturate at 255 instead of
 wrapping. `tests.test_pettingzoo_rendering` verifies real Atari player palettes and
 actual reset/step images through the production wrapper. `tests.test_rendering_pixels`
 checks RGB ordering, vertical orientation, buffer ownership, and window closure.
+It also renders SimpleCrypto's four-channel message colors as RGB while preserving
+the complete communication state; message channels must not become display alpha.
 The full environment API suite additionally sets `PYMARL_REQUIRE_RENDERING=1` so
 wrappers that catch a display error and disable rendering cause a test failure.
 
@@ -118,6 +120,9 @@ The last two commands require the complete environment dependencies, installed
 Atari ROMs, and an OpenCV build with display support. CI installs the package under
 Xvfb so its existing DISPLAY-based OpenCV selection chooses the GUI distribution.
 Artifacts include exact dependency versions and real PNG frames for visual review.
+The `environments-smoke-python-*` artifacts appear before the longer training matrix
+finishes, so installation, API, palette, display, and encoder failures can be reviewed
+early. The final artifacts additionally contain one training log per algorithm.
 Shell pipelines use `pipefail`; writing logs through `tee` cannot hide a failure.
 
 `tests.import_helpers.isolated_project_imports` restores only the project namespace

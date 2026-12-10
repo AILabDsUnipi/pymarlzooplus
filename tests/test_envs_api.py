@@ -358,6 +358,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     tb_str = traceback.format_exc()
                     # Store the traceback
                     failed[name] = tb_str
+                    # Show the cause immediately, even if a later simulator hangs.
+                    print(tb_str, flush=True)
                     # Print just a simple message
                     self.fail(f"Test for '{name}' failed with exception: {e}")
                 finally:
@@ -558,6 +560,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     tb_str = traceback.format_exc()
                     # Store the traceback
                     failed[name] = tb_str
+                    # Show the cause immediately, even if a later simulator hangs.
+                    print(tb_str, flush=True)
                     # Print just a simple message
                     self.fail(f"Test for '{name}' failed with exception: {e}")
                 finally:
@@ -675,6 +679,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     tb_str = traceback.format_exc()
                     # Store the traceback
                     failed[name] = tb_str
+                    # Show the cause immediately, even if a later simulator hangs.
+                    print(tb_str, flush=True)
                     # Print just a simple message
                     self.fail(f"Test for '{name}' failed with exception: {e}")
                 finally:

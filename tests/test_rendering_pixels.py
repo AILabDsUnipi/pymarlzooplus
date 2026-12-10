@@ -59,6 +59,50 @@ class TestOpenGLPixels(unittest.TestCase):
                 finally:
                     viewer.close()
 
+    def test_crypto_message_channels_are_not_display_alpha(self) -> None:
+        """Render SimpleCrypto's four-channel task colors without changing its messages.
+
+        Returns:
+            None: Both landmark centers must be opaque RGB pixels, while all original
+                entity colors and the private communication key retain their values.
+        """
+        # Keep display-dependent imports inside the test, as for the other viewers.
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios.simple_crypto import (
+            Scenario,
+        )
+
+        scenario = Scenario()
+        env = MultiAgentEnv(
+            scenario.make_world(),
+            reset_callback=scenario.reset_world,
+            reward_callback=scenario.reward,
+            observation_callback=scenario.observation,
+        )
+        try:
+            positions = ((-0.5, 0.5), (0.0, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5))
+            for entity, position in zip(env.world.entities, positions):
+                entity.state.p_pos = np.asarray(position)
+            colors = [entity.color.copy() for entity in env.world.entities]
+            key = env.world.agents[2].key.copy()
+            self.assertEqual(env.world.agents[1].color.shape, (4,))
+            frame = env.render(mode="rgb_array")
+            self.assertEqual(frame.shape, (700, 700, 3))
+            self.assertEqual(frame.dtype, np.uint8)
+            # World y=-0.5 maps to row 525 after OpenGL's vertical flip.
+            np.testing.assert_array_equal(frame[525, 175], (255, 0, 0))
+            np.testing.assert_array_equal(frame[525, 525], (0, 255, 0))
+            for entity, original in zip(env.world.entities, colors):
+                np.testing.assert_array_equal(entity.color, original)
+            np.testing.assert_array_equal(env.world.agents[2].key, key)
+            output_dir = os.environ.get("PYMARL_COMPAT_ARTIFACTS")
+            if output_dir:
+                path = Path(output_dir)
+                path.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(frame).save(path / "simple_crypto.png")
+        finally:
+            env.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -178,12 +178,29 @@ jobs:
         run: |
           python -m pip install "autorom[accept-rom-license]"
           AutoROM -y 2>&1 | tee compatibility-artifacts/roms.log
+      - name: Record the resolved environment
+        if: always()
+        run: |
+          mkdir -p compatibility-artifacts
+          python --version > compatibility-artifacts/python-version.txt
+          python -m pip freeze > compatibility-artifacts/dependency-versions.txt
+          python -m pip check > compatibility-artifacts/pip-check.txt
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
       - name: Check real Atari palettes and rendered PettingZoo frames
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
+      - name: Test all pretrained image encoders
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
+      - name: Upload environment smoke-test evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: environments-smoke-python-${{ matrix.python }}
+          path: compatibility-artifacts/
+          retention-days: 14
       - name: Test all algorithms through the full training framework
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: |
@@ -197,19 +214,9 @@ jobs:
             fi
           done < compatibility-artifacts/training-algorithms.txt
           exit "$status"
-      - name: Test all pretrained image encoders
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
       - name: Test training-to-plot integration
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_plots_utils -v 2>&1 | tee compatibility-artifacts/plots.log
-      - name: Record the resolved environment
-        if: always()
-        run: |
-          mkdir -p compatibility-artifacts
-          python --version > compatibility-artifacts/python-version.txt
-          python -m pip freeze > compatibility-artifacts/dependency-versions.txt
-          python -m pip check > compatibility-artifacts/pip-check.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

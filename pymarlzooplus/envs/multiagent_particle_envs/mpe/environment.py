@@ -455,17 +455,20 @@ class MultiAgentEnv(gym.Env):
         self.render_geoms_xform = None
 
     # render environment
-    def render(self, mode: str = "human") -> List[Any]:
+    def render(self, mode: str = "human") -> Union[ndarray, List[Optional[ndarray]], None]:
         """Render agents and landmarks in shared or per-agent views, optionally returning RGB
-        frames.
+        frames. Only the first three entity-color channels are display RGB; some
+        communication scenarios retain additional channels as task state. Rendering
+        leaves that state untouched and chooses agent transparency separately.
 
         Args:
             mode (str): Operation or rendering mode selected by the caller. Defaults to
                 ``'human'``.
 
         Returns:
-            List[Any]: Structured value whose concrete fields or element types are determined by
-                the calling code.
+            Union[ndarray, List[Optional[ndarray]], None]: A uint8 RGB array with shape
+                ``(height, width, 3)`` in rgb_array mode, or None in human mode. With
+                separate agent cameras, return one such result per viewer in agent order.
         """
         if mode == "human":
             alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -499,10 +502,13 @@ class MultiAgentEnv(gym.Env):
             for entity in self.world.entities:
                 geom = rendering.make_circle(entity.size)
                 xform = rendering.Transform()
+                # SimpleCrypto stores four message channels in color. The fourth
+                # channel is task data, not alpha; use an RGB view without mutating it.
+                rgb = entity.color[:3]
                 if "agent" in entity.name:
-                    geom.set_color(*entity.color, alpha=0.5)
+                    geom.set_color(*rgb, alpha=0.5)
                 else:
-                    geom.set_color(*entity.color)
+                    geom.set_color(*rgb)
                 geom.add_attr(xform)
                 self.render_geoms.append(geom)
                 self.render_geoms_xform.append(xform)
