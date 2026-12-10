@@ -1,6 +1,9 @@
 # Install a CPU PyTorch wheel separately; optional simulators are not required here.
-numpy<2
+# The compatibility workflow supplies NumPy 1/2 constraints for each Python job.
+numpy>=1.24,<3
 PyYAML
 pyro-ppl
 scikit-learn
 coverage>=7
+matplotlib
+pandas

@@ -3,10 +3,12 @@
 
 from __future__ import annotations, division
 
+import math
 import os
 import sys
 from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
+import numpy as np
 import six
 from gymnasium import error
 
@@ -34,9 +36,6 @@ except ImportError as e:
         "work: 'xvfb-run -s \"-screen 0 1400x900x24\" python <your_script.py>'"
     )
 
-import math
-
-import numpy as np
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -212,7 +211,9 @@ class Viewer(object):
         if return_rgb_array:
             buffer = pyglet.image.get_buffer_manager().get_color_buffer()
             image_data = buffer.get_image_data()
-            arr = np.fromstring(image_data.data, dtype=np.uint8, sep="")
+            # Decode RGBA bytes on NumPy 1 and 2. Copy to retain a writable,
+            # independently owned pixel buffer before reshaping (height, width, 4).
+            arr = np.frombuffer(image_data.get_data(), dtype=np.uint8).copy()
             # In https://github.com/openai/gym-http-api/issues/2, we
             # discovered that someone using Xmonad on Arch was having
             # a window of size 598 x 398, though a 600 x 400 window
@@ -318,7 +319,9 @@ class Viewer(object):
         self.window.flip()
         image_data = pyglet.image.get_buffer_manager().get_color_buffer().get_image_data()
         self.window.flip()
-        arr = np.fromstring(image_data.data, dtype=np.uint8, sep="")
+        # Decode RGBA bytes on NumPy 1 and 2. Copy to retain a writable,
+        # independently owned pixel buffer before reshaping (height, width, 4).
+        arr = np.frombuffer(image_data.get_data(), dtype=np.uint8).copy()
         arr = arr.reshape(self.height, self.width, 4)
         return arr[::-1, :, 0:3]
 
