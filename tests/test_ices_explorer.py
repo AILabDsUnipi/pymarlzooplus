@@ -271,13 +271,14 @@ def run_blocks() -> Tuple[Callable[..., Any], Callable[..., Any]]:
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "run_sequential"
     )
+    run_body = next(node.body for node in run.body if isinstance(node, ast.Try))
     learner_index = next(
         i
-        for i, node in enumerate(run.body)
+        for i, node in enumerate(run_body)
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "learner" for target in node.targets)
     )
-    setup_body = run.body[learner_index : learner_index + 3]
+    setup_body = run_body[learner_index : learner_index + 3]
     setup_body.append(ast.Return(value=ast.Name(id="learner", ctx=ast.Load())))
     setup = compile_block(
         "setup", "args, mac, buffer, logger, explorer, has_explorer, le_REGISTRY", setup_body
@@ -298,7 +299,7 @@ def run_blocks() -> Tuple[Callable[..., Any], Callable[..., Any]]:
         [
             next(
                 node
-                for node in run.body
+                for node in run_body
                 if isinstance(node, ast.Assign)
                 and any(
                     isinstance(target, ast.Name) and target.id == "explorer_hooks"
@@ -443,6 +444,39 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(sampling.call_count, steps)
                 self.assertEqual(explorer.world_flag, steps % 2 == 0)
                 self.assertEqual(changed(before, explorer.world_model), steps > 0)
+
+    def test_decay_supports_budgets_shorter_than_one_episode(self) -> None:
+        """A collected episode remains trainable even when it exceeds the step budget."""
+        for budget, horizon, expected_steps in (
+            (0, 1, 1),
+            (10, 1, 1),
+            (10, 3, 3),
+            (119, 1, 9),
+            (120, 1, 10),
+        ):
+            with self.subTest(budget=budget, horizon=horizon):
+                args = config(t_max=budget, episode_limit=12, world_prediction_horizon=horizon)
+                scheme, groups, _, _ = sample_data(args)
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+                expected_decay = args.world_lr_decay_factor ** (1 / expected_steps)
+                for optimizer in (explorer.world_optimizer_global, explorer.world_optimizer_local):
+                    self.assertAlmostEqual(optimizer.pt_optim_args["lrd"], expected_decay)
+
+    def test_short_budget_runs_real_world_and_policy_updates(self) -> None:
+        """Exercise the exact ten-step budget and twelve-step limit used by simulator CI."""
+        args = config(t_max=10, episode_limit=12)
+        scheme, groups, batch, buffer = sample_data(args)
+        explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+        before = snapshot(explorer.world_model)
+        explorer.train(buffer, 12)
+        self.assertTrue(changed(before, explorer.world_model))
+        mac = icesController(scheme, groups, args)
+        learner = icesLearner(mac, scheme, Logger(), args)
+        learner.explorer = explorer
+        before_policy = snapshot(mac.agent)
+        learner.train(batch, 12, 0)
+        self.assertTrue(changed(before_policy, mac.agent))
+        self.assertTrue(all(torch.isfinite(p).all() for p in explorer.world_model.parameters()))
 
     def test_policy_training_reads_shared_explorer_without_updating_it(self) -> None:
         """Verify policy training reads shared explorer without updating it.

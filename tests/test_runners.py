@@ -201,6 +201,46 @@ class TestRunners(unittest.TestCase):
             self.assert_rollout(batch, [2, 4])
             self.assertEqual(batch["terminated"].sum().item(), 0)
 
+    def test_cleanup_is_idempotent_and_releases_workers_and_pipes(self):
+        for parallel in (False, True):
+            with (
+                self.subTest(parallel=parallel),
+                runner_case("qmix", parallel=parallel) as (_, runner),
+            ):
+                if parallel:
+                    runner.close_env()
+                    runner.close_env()
+                    self.assertTrue(all(not worker.is_alive() for worker in runner.ps))
+                    for connection in (*runner.parent_conns, *runner.worker_conns):
+                        self.assertTrue(connection.connection.closed)
+                else:
+                    with mock.patch.object(runner.env, "close", wraps=runner.env.close) as close:
+                        runner.close_env()
+                        runner.close_env()
+                        close.assert_called_once_with()
+
+    def test_cleanup_tolerates_dead_workers_and_terminates_stuck_workers(self):
+        with runner_case("qmix", parallel=True) as (_, real_runner):
+            runner = type(real_runner).__new__(type(real_runner))
+            runner.parent_conns = (mock.Mock(), mock.Mock())
+            runner.worker_conns = (mock.Mock(), mock.Mock())
+            runner.parent_conns[0].send.side_effect = BrokenPipeError("worker exited")
+            exited, stuck = mock.Mock(), mock.Mock()
+            exited.is_alive.return_value = False
+            stuck.is_alive.return_value = True
+            runner.ps = [exited, stuck]
+            runner.close_env()
+            runner.close_env()
+            exited.terminate.assert_not_called()
+            stuck.terminate.assert_called_once_with()
+            for worker in runner.ps:
+                self.assertEqual(worker.join.call_count, 2)
+                for call in worker.join.call_args_list:
+                    self.assertGreaterEqual(call.kwargs["timeout"], 0)
+                    self.assertLessEqual(call.kwargs["timeout"], 5)
+            for connection in (*runner.parent_conns, *runner.worker_conns):
+                connection.close.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -291,7 +291,7 @@ def episodic_memory_blocks() -> Tuple[Any, Any]:
     )
     setup = next(
         node
-        for node in run.body
+        for node in ast.walk(run)
         if isinstance(node, ast.If)
         and any(
             isinstance(child, ast.Call)
