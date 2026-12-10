@@ -70,7 +70,7 @@ class TestPettingZooPixels(unittest.TestCase):
         self.assertEqual(storage[0, 0, 0], 197)
 
     def test_space_invaders_full_and_partial_frames(self) -> None:
-        """Check ship motion, player masks, shared pixels, and uint8 saturation.
+        """Check shield motion, player masks, shared pixels, and uint8 saturation.
 
         Returns:
             None: Every output pixel must match the independent expected frame.

@@ -99,8 +99,10 @@ downloads; their weights are not replaced with test doubles.
 
 `tests.test_pettingzoo_pixels` checks every output pixel for small deterministic
 frames, including values above 127 and sums that must saturate at 255 instead of
-wrapping. `tests.test_pettingzoo_rendering` verifies real Atari player palettes and
-actual reset/step images through the production wrapper. `tests.test_rendering_pixels`
+wrapping. `tests.test_pettingzoo_rendering` verifies palette presence in real Atari
+frames and actual reset/step images through the production wrapper. Palette presence
+alone does not establish player identity: matching colors also appear in the HUD.
+`tests.test_rendering_pixels`
 checks RGB ordering, vertical orientation, buffer ownership, and window closure.
 It also renders SimpleCrypto's four-channel message colors as RGB while preserving
 the complete communication state; message channels must not become display alpha.
@@ -124,6 +126,48 @@ The `environments-smoke-python-*` artifacts appear before the longer training ma
 finishes, so installation, API, palette, display, and encoder failures can be reviewed
 early. The final artifacts additionally contain one training log per algorithm.
 Shell pipelines use `pipefail`; writing logs through `tee` cannot hide a failure.
+
+`tests.test_atari_observations` independently establishes controller identity by
+replaying the same seed with one player's movement changed at a time. Its oracle
+excludes scores and the Space Invaders lives numeral, so a HUD pixel cannot pass
+as a visible character. The measured assignments are:
+
+| Game | Object/controller | RGB |
+| --- | --- | --- |
+| Entombed Cooperative | `first_0`, purple player | `(197, 124, 238)` |
+| Entombed Cooperative | `second_0`, yellow player | `(232, 232, 74)` |
+| Space Invaders | `first_0`, green cannon | `(50, 132, 50)` |
+| Space Invaders | `second_0`, gold cannon | `(162, 134, 56)` |
+| Space Invaders | Orange moving shields | `(181, 83, 40)` |
+
+Paired full/partial wrappers then receive identical actions. Assertions check that
+partial views retain the acting player's pixels, remove the teammate's palette,
+and preserve all other pixels. Full views must use the latest visible player mask
+from the two source frames. If the ROM draws no character in either source frame,
+the test requires its absence instead of inventing a position. Separate movement
+and visibility requirements prevent that condition from making the test vacuous.
+The moving-shield check also rejects stale shield positions after frame combination.
+
+The existing mask covers the entire image, including matching HUD colors. In the
+controlled trajectories it removes 18 top-HUD pixels per Entombed view and 192 per
+Space Invaders view; gold masking can also hide the shared lives numeral. This is
+palette-based partial observation, not object segmentation. These short deterministic
+rollouts validate the configured ROM modes, not every possible game state or palette.
+
+The `Atari observation semantics` workflow runs this audit on Python 3.8-3.14 and an
+extra Python 3.12/NumPy 2 configuration. Install `tests/requirements-atari.txt`, CPU
+PyTorch/torchvision, and the Atari ROMs, then run:
+
+```bash
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  python -m unittest tests.test_atari_observations -v
+```
+
+Its artifacts contain controller measurements, source frames, combined full views,
+masked per-agent views, and the actual resized CHW observations saved as RGB PNGs.
+The older rendering smoke artifacts come from the original environment's renderer;
+those screenshots do not show the partial-observation mask. SDL dummy mode validates
+RGB observations here; the separate Xvfb jobs validate display rendering.
 
 `tests.import_helpers.isolated_project_imports` restores only the project namespace
 when a fixture temporarily bypasses optional simulators. Native third-party

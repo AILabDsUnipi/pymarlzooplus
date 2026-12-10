@@ -491,28 +491,29 @@ class ObservationPZ(object):
     def space_invaders_v2_get_combined_images(
         self, image_a: ndarray, image_b: ndarray, sensitivity: int = 0
     ) -> Dict[str, Any]:
-        """Combine complementary Space Invaders frames to reduce flickering while preserving
-        agent-specific views.
+        """Combine Space Invaders frames and optionally hide the teammate's palette.
+
+        Keep the newer player and moving-shield positions while combining other flickering
+        objects with saturating RGB addition. Palette replacement applies to the whole image:
+        partial observations also lose HUD pixels sharing the hidden player's color.
 
         Args:
-            image_a (ndarray): Image array whose spatial axes and channels follow the
-                environment observation format.
-            image_b (ndarray): Image array whose spatial axes and channels follow the
-                environment observation format.
+            image_a (ndarray): Older uint8 RGB frame with shape (210, 160, 3). The three
+                moving-object palettes are cleared in place before combination.
+            image_b (ndarray): Newer uint8 RGB frame with shape (210, 160, 3), left unchanged.
             sensitivity (int): Maximum color difference tolerated when identifying flickering
                 image pixels. Defaults to ``0``.
 
         Returns:
-            Dict[str, Any]: Combine complementary Space Invaders frames to reduce flickering
-                while preserving agent-specific views.
+            Dict[str, Any]: Independently owned HWC uint8 images for ``first_0`` (green)
+                and ``second_0`` (gold), with the original emulator shape.
         """
-        # We should remove the red ship, and the two agents from image A in order to get
-        # just their final position from image B, otherwise artifacts will be created due
-        # to the minor movements of these objects.
-        red_ship_rgb_values = [181, 83, 40]
+        # Orange belongs to the moving shields, not the flying saucer. Clear shields
+        # and both cannons from the older frame to avoid trails at their previous positions.
+        shield_rgb_values = [181, 83, 40]
         agent_1_rgb_values = [50, 132, 50]
         agent_2_rgb_values = [162, 134, 56]
-        image_a = self.replace_color(image_a, red_ship_rgb_values, [0, 0, 0])
+        image_a = self.replace_color(image_a, shield_rgb_values, [0, 0, 0])
         image_a = self.replace_color(image_a, agent_1_rgb_values, [0, 0, 0])
         image_a = self.replace_color(image_a, agent_2_rgb_values, [0, 0, 0])
         # Calculate the absolute difference between images
@@ -536,7 +537,7 @@ class ObservationPZ(object):
         combined_image = cv2.add(combined_image, differences_from_b)
         # Create partial obs of agent 1 by removing agent 2 from the combined image
         agent_1_obs_ = self.replace_color(combined_image.copy(), agent_2_rgb_values, [0, 0, 0])
-        # Create partial obe of agent 2 by removing agent 1 from the combined image
+        # Create the second agent's partial observation by removing the first agent's palette.
         agent_2_obs_ = self.replace_color(combined_image.copy(), agent_1_rgb_values, [0, 0, 0])
 
         if self.partial_observation is True:
@@ -551,39 +552,42 @@ class ObservationPZ(object):
     ) -> Dict[str, Any]:
         """Combine alternating Entombed frames into synchronized observations for both agents.
 
+        Controlled movement identifies ``first_0`` as purple and ``second_0`` as yellow.
+        The ROM draws these characters on alternating frames. Recover the yellow character
+        from the frame containing more yellow pixels and retain the other frame's purple
+        character. Partial observations remove the teammate's palette throughout the image,
+        including any matching HUD pixels.
+
         Args:
-            image_a (ndarray): Image array whose spatial axes and channels follow the
-                environment observation format.
-            image_b (ndarray): Image array whose spatial axes and channels follow the
-                environment observation format.
+            image_a (ndarray): First uint8 RGB frame with shape (210, 160, 3), left unchanged.
+            image_b (ndarray): Complementary uint8 RGB frame with the same shape, also
+                left unchanged. Either input may be the frame containing the yellow sprite.
 
         Returns:
-            Dict[str, Any]: Combine alternating Entombed frames into synchronized observations
-                for both agents.
+            Dict[str, Any]: Independently owned HWC uint8 images for both agents. Full
+                observations contain both players; partial observations retain only self.
         """
-        # Define the RGB values of agent 1
-        agent_1_rgb_values = np.array([232, 232, 74])
-        # Define the RGB values of agent 2
-        agent_2_rgb_values = np.array([197, 124, 238])
-        # Find where image A has the specific RGB values of agent 1
-        mask = np.all(image_a == agent_1_rgb_values, axis=-1)
-        # Find where image B has the specific RGB value of agent 1
-        mask_ = np.all(image_b == agent_1_rgb_values, axis=-1)
-        # Find which is the image that illustrates agent 1
+        # Color names avoid confusing the alternating drawing order with controller order.
+        yellow_rgb_values = np.array([232, 232, 74])  # second_0
+        purple_rgb_values = np.array([197, 124, 238])  # first_0
+        # Reduce RGB comparisons to (height, width) masks. Shared HUD pixels occur in
+        # both inputs; additional yellow pixels identify the frame drawing second_0.
+        mask = np.all(image_a == yellow_rgb_values, axis=-1)
+        mask_ = np.all(image_b == yellow_rgb_values, axis=-1)
         if mask_.sum() > mask.sum():
             image_b = image_a
             mask = mask_
-        # Replace the corresponding values in image B where the mask is True (that is where agent 1 is located)
+        # Overlay the recovered yellow pixels onto the complementary purple-player frame.
         combined_image = image_b.copy()
-        combined_image[mask] = agent_1_rgb_values
-        # Create partial obs of agent 1 by removing agent 2 from the combined image
+        combined_image[mask] = yellow_rgb_values
+        # first_0 controls purple, so its partial view hides the yellow teammate.
         black_rgb_values = [0, 0, 0]
         agent_1_obs_ = self.replace_color(
-            combined_image.copy(), agent_1_rgb_values, black_rgb_values
+            combined_image.copy(), yellow_rgb_values, black_rgb_values
         )
-        # Create partial obe of agent 2 by removing agent 1 from the combined image
+        # second_0 controls yellow, so its partial view hides the purple teammate.
         agent_2_obs_ = self.replace_color(
-            combined_image.copy(), agent_2_rgb_values, black_rgb_values
+            combined_image.copy(), purple_rgb_values, black_rgb_values
         )
 
         if self.partial_observation is True:
