@@ -12,24 +12,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.8.18'
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get install -y python3-opengl
-          pip install -r requirements.txt
-          pip install opencv-python-headless
-          AutoROM -y
-
-      - name: Run tests for MAGIC
-        run: python -m tests.test_training_framework --algo MAGIC
+    uses: ./.github/workflows/test_training_framework.yml
+    with:
+      algorithms: "MAGIC"
+      timeout_minutes: 60

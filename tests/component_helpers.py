@@ -36,7 +36,7 @@ def seed_everything(seed=19):
 def load_modules(*names):
     """Import production modules while bypassing only the optional simulator imports."""
     packages = {}
-    for suffix in ("", ".components", ".modules", ".modules.mixers", ".utils", ".runners"):
+    for suffix in ("", ".components", ".modules", ".utils", ".runners"):
         name = "pymarlzooplus" + suffix
         package = ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]

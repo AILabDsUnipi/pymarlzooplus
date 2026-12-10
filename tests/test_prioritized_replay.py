@@ -43,7 +43,6 @@ def load_units() -> Tuple[Dict[str, Any], Any, Any, Any, Any, Any]:
         ".modules",
         ".modules.agents",
         ".modules.explorers",
-        ".modules.mixers",
         ".modules.critics",
         ".utils",
     ]:

@@ -10,32 +10,6 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-22.04
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
-
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.8.18'
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get install -y python3-opengl
-          pip install -r requirements.txt
-          pip install opencv-python-headless
-          AutoROM -y
-
-      - name: Run tests for EOI
-        run: python -m tests.test_training_framework --algo EOI
-
-      - name: Run tests for EMC
-        run: python -m tests.test_training_framework --algo EMC
-
-      - name: Run tests for QPLEX
-        run: python -m tests.test_training_framework --algo QPLEX
-
-      - name: Run tests for MADDPG
-        run: python -m tests.test_training_framework --algo MADDPG
+    uses: ./.github/workflows/test_training_framework.yml
+    with:
+      algorithms: "EOI,EMC,QPLEX,MADDPG"

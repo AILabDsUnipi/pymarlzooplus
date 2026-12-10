@@ -12,7 +12,6 @@ from unittest import mock
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from tests.test_algorithm_configs import configured_args
 from tests.test_prioritized_replay import ROOT, buffers, config, make_data, make_learner
@@ -106,7 +105,12 @@ class TestTrainingTime(unittest.TestCase):
         self.clock.time.return_value = 1000000.0
         self.clock.perf_counter.side_effect = lambda: self.elapsed
         self.evaluate = mock.Mock()
+        from pymarlzooplus.components.training_setup import build_episode_scheme
+        from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+
         namespace = {
+            "build_episode_scheme": build_episode_scheme,
+            "make_explorer_hooks": make_explorer_hooks,
             "validate_algorithm_config": mock.Mock(),
             "validate_replay_config": mock.Mock(),
             "r_REGISTRY": {self.args.runner: mock.Mock(return_value=self.runner)},
@@ -274,7 +278,6 @@ class TestTrainingRegressions(unittest.TestCase):
                         for old, new in zip(model_before, learner.actor_critic_params)
                     )
                 )
-
 
     def test_transformer_value_queries_use_the_critic_batch_contract(self) -> None:
         """Value-only queries support a full episode or one timestep and return only values.
@@ -519,9 +522,7 @@ class TestTrainingRegressions(unittest.TestCase):
         unit = learner.learners[0]
         restored = copy.deepcopy(unit)
         returns = torch.tensor([[[1.0], [2.0], [3.0], [4.0]]])
-        sample = unit.create_mini_batch(
-            batch, returns, returns, torch.ones_like(returns), [0], 1
-        )
+        sample = unit.create_mini_batch(batch, returns, returns, torch.ones_like(returns), [0], 1)
         altered = copy.deepcopy(sample)
         invalid = ~sample["mask"].reshape(-1).bool()
         altered["returns"][invalid] = 10000

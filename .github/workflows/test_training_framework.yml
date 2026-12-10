@@ -1,0 +1,55 @@
+name: Reusable simulator training tests
+
+on:
+  workflow_call:
+    inputs:
+      algorithms:
+        description: Comma-separated algorithms, each tested in its own Python process
+        required: true
+        type: string
+      environments:
+        description: Optional environment filter
+        type: string
+        default: ""
+      pyglet_headless:
+        type: string
+        default: "False"
+      timeout_minutes:
+        type: number
+        default: 360
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    env:
+      PYGLET_HEADLESS: ${{ inputs.pyglet_headless }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8.18'
+      - name: Install dependencies
+        run: |
+          sudo apt-get install -y python3-opengl
+          pip install -r requirements.txt
+          pip install opencv-python-headless
+          AutoROM -y
+      - name: Run simulator training tests
+        env:
+          ALGORITHMS: ${{ inputs.algorithms }}
+          ENVIRONMENTS: ${{ inputs.environments }}
+        run: |
+          IFS=',' read -r -a algorithms <<< "$ALGORITHMS"
+          env_args=()
+          if [[ -n "$ENVIRONMENTS" ]]; then
+            env_args=(--env "$ENVIRONMENTS")
+          fi
+          for algorithm in "${algorithms[@]}"; do
+            python -m tests.test_training_framework --algo "$algorithm" "${env_args[@]}"
+          done

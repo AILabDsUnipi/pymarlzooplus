@@ -1,56 +1,41 @@
-# Needed for the imports
+"""Environment factories that import simulator dependencies only when selected."""
 
-from __future__ import annotations
+from functools import partial
+from importlib import import_module
 
-from typing import Any, Type
+from pymarlzooplus.envs.multiagentenv import MultiAgentEnv as MultiAgentEnv
 
-REGISTRY_availability = [
-    "gymma",
-    "pettingzoo",
-    "overcooked",
-    "pressureplate",
-    "capturetarget",
-    "boxpushing",
-]
-
-from functools import partial  # noqa: E402
-
-import pymarlzooplus.envs.lbf_registration  # noqa: E402
-
-# Gymnasium registrations
-import pymarlzooplus.envs.lbf_registration_v2  # noqa: E402
-import pymarlzooplus.envs.mpe_registration  # noqa: E402
-import pymarlzooplus.envs.rware_v1_registration  # noqa: E402
-from pymarlzooplus.envs.boxpushing_wrapper import _BoxPushingWrapper  # noqa: E402
-from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper  # noqa: E402
-from pymarlzooplus.envs.gym_wrapper import _GymmaWrapper  # noqa: E402
-from pymarlzooplus.envs.multiagentenv import MultiAgentEnv  # noqa: E402
-from pymarlzooplus.envs.overcooked_wrapper import _OvercookedWrapper  # noqa: E402
-from pymarlzooplus.envs.pettingzoo_wrapper import _PettingZooWrapper  # noqa: E402
-from pymarlzooplus.envs.pressureplate_wrapper import _PressurePlateWrapper  # noqa: E402
+_WRAPPERS = {
+    "gymma": ("gym_wrapper", "_GymmaWrapper"),
+    "pettingzoo": ("pettingzoo_wrapper", "_PettingZooWrapper"),
+    "overcooked": ("overcooked_wrapper", "_OvercookedWrapper"),
+    "pressureplate": ("pressureplate_wrapper", "_PressurePlateWrapper"),
+    "capturetarget": ("capturetarget_wrapper", "_CaptureTargetWrapper"),
+    "boxpushing": ("boxpushing_wrapper", "_BoxPushingWrapper"),
+}
+REGISTRY_availability = list(_WRAPPERS)
 
 
-def env_fn(env: Type[MultiAgentEnv], **kwargs: Any) -> MultiAgentEnv:
-    """Instantiate the supplied environment class with the registry-provided keyword arguments.
-
-    Args:
-        env (Type[MultiAgentEnv]): Concrete PyMARL environment class instantiated with the
-            registry keyword options.
-        kwargs (Any): Additional named options forwarded to the wrapped implementation or
-            configuration builder.
-
-    Returns:
-        MultiAgentEnv: Instantiate the supplied environment class with the registry-provided
-            keyword arguments.
-    """
+def env_fn(env, **kwargs):
+    """Retain the public constructor adapter for explicitly supplied environment classes."""
     return env(**kwargs)
 
 
-REGISTRY = {
-    "gymma": partial(env_fn, env=_GymmaWrapper),
-    "pettingzoo": partial(env_fn, env=_PettingZooWrapper),
-    "overcooked": partial(env_fn, env=_OvercookedWrapper),
-    "pressureplate": partial(env_fn, env=_PressurePlateWrapper),
-    "capturetarget": partial(env_fn, env=_CaptureTargetWrapper),
-    "boxpushing": partial(env_fn, env=_BoxPushingWrapper),
-}
+def _load_wrapper(name):
+    module, symbol = _WRAPPERS[name]
+    return getattr(import_module("pymarlzooplus.envs." + module), symbol)
+
+
+def _create_env(name, **kwargs):
+    return env_fn(_load_wrapper(name), **kwargs)
+
+
+def __getattr__(name):
+    # Keep historical direct wrapper imports available without eagerly importing them.
+    for key, (_, symbol) in _WRAPPERS.items():
+        if name == symbol:
+            return _load_wrapper(key)
+    raise AttributeError("module {!r} has no attribute {!r}".format(__name__, name))
+
+
+REGISTRY = {name: partial(_create_env, name) for name in REGISTRY_availability}

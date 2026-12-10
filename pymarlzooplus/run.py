@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+
+from pymarlzooplus.components.training_setup import build_episode_scheme
+
 import datetime
 import logging
 import os
@@ -23,7 +27,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
     validate_replay_config,
 )
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
-from pymarlzooplus.components.data_processing.transforms import OneHot
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
@@ -88,9 +91,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         map_name = _config["env_args"]["map_name"]
     except:
         map_name = _config["env_args"]["key"]
-    unique_token = (
-        f"{_config['name']}_seed{_config['seed']}_{map_name}_{datetime.datetime.now()}"
-    )
+    unique_token = f"{_config['name']}_seed{_config['seed']}_{map_name}_{datetime.datetime.now()}"
     args.unique_token = unique_token
     if args.use_tensorboard:
         tb_logs_direc = os.path.join(dirname(dirname(abspath(__file__))), "results", "tb_logs")
@@ -200,49 +201,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     # Transition fields use [episode, time, ...]; grouped fields additionally
     # carry an agent axis. EpisodeBatch creates the reserved filled mask and
     # the configured preprocessing derives actions_onehot from actions.
-    scheme = {
-        "state": {"vshape": env_info["state_shape"]},
-        "obs": {"vshape": env_info["obs_shape"], "group": "agents"},
-        "actions": {"vshape": (1,), "group": "agents", "dtype": th.long},
-        "avail_actions": {
-            "vshape": (env_info["n_actions"],),
-            "group": "agents",
-            "dtype": th.int,
-        },
-        "reward": {"vshape": (1,)},
-        "terminated": {"vshape": (1,), "dtype": th.uint8},
-    }
-    # In the case of MAVEN, we need to add the noise vector dimension to the scheme
-    if args.has_explorer is True and args.explorer == "maven":
-        scheme["noise"] = {"vshape": (args.num_latent_skills,)}
+    scheme, groups, preprocess = build_episode_scheme(args, env_info)
 
-    groups = {"agents": args.n_agents}
-    preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
-
-    # Add extra filed in buffer
-    # These fields connect on-policy collection to later updates. Old log
-    # probabilities and values are stored at collection time; recurrent states
-    # allow HAPPO to initialize sampled training chunks.
-    if "log_probs" in args.extra_in_buffer:
-        scheme["log_probs"] = {"vshape": (1,), "group": "agents"}
-    if "values" in args.extra_in_buffer:
-        scheme["values"] = {"vshape": (1,), "group": "agents"}
-    if "hidden_states" in args.extra_in_buffer:
-        if args.use_rnn is True:
-            scheme["hidden_states"] = {"vshape": (args.hidden_dim,), "group": "agents"}
-        else:
-            args.extra_in_buffer = [
-                item for item in args.extra_in_buffer if item != "hidden_states"
-            ]
-    if "hidden_states_critic" in args.extra_in_buffer:
-        if args.use_rnn_critic is True:
-            scheme["hidden_states_critic"] = {"vshape": (args.hidden_dim,), "group": "agents"}
-        else:
-            args.extra_in_buffer = [
-                item for item in args.extra_in_buffer if item != "hidden_states_critic"
-            ]
-
-    # Define buffer
     if args.prioritized_buffer is True:
         buffer = PrioritizedReplayBuffer(
             scheme,
@@ -280,9 +240,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         )
 
     # Give runner the scheme
-    runner.setup(
-        scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer
-    )
+    runner.setup(scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer)
 
     # Learner
     learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
@@ -291,6 +249,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     # The runner and learner share this controller instance. Some controllers
     # need the learner-owned critic when collecting values and recurrent state.
     mac.learner = learner
+    explorer_hooks = make_explorer_hooks(args.explorer, explorer)
 
     if args.use_cuda:
         learner.cuda()
@@ -352,13 +311,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         episode_batch, episode_return = runner.run(test_mode=False)
 
         # In the case of MAVEN, train the explorer.
-        if args.explorer == "maven":
-            explorer.train(
-                episode_batch["state"][:, 0],
-                episode_batch["noise"][:, 0],
-                episode_return,
-                runner.t_env,
-            )
+        explorer_hooks.after_collection(episode_batch, episode_return, runner.t_env)
 
         # In the case of EMC, add the collected episode to episodic memory.
         if args.name == "emc":
@@ -378,8 +331,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     episode_sample = buffer.sample(args.batch_size)
 
                 # In the case of EOI, train the explorer.
-                if args.explorer == "eoi":
-                    explorer.train(episode_sample)
+                explorer_hooks.before_learning(episode_sample)
 
                 # Truncate batch to only filled timesteps
                 # Retain the final filled observation used for bootstrapping, but discard
@@ -399,15 +351,12 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     train_kwargs["per_weights"] = importance_weights
                 # The normal learner API is retained. Optional keyword arguments supply
                 # algorithm-specific memory or episode-level importance weights.
-                priorities = learner.train(
-                    episode_sample, runner.t_env, episode, **train_kwargs
-                )
+                priorities = learner.train(episode_sample, runner.t_env, episode, **train_kwargs)
                 if args.prioritized_buffer:
                     buffer.update_priority(sample_indices, priorities)
 
                 # In the case of ICES, train the world model.
-                if args.explorer == "ices":
-                    explorer.train(buffer, runner.t_env)
+                explorer_hooks.after_learning(buffer, runner.t_env)
 
         # Execute test runs once in a while
         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
@@ -502,8 +451,8 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
     if config["test_nepisode"] < config["batch_size_run"]:
         config["test_nepisode"] = config["batch_size_run"]
     else:
-        config["test_nepisode"] = (
-            config["test_nepisode"] // config["batch_size_run"]
-        ) * config["batch_size_run"]
+        config["test_nepisode"] = (config["test_nepisode"] // config["batch_size_run"]) * config[
+            "batch_size_run"
+        ]
 
     return config

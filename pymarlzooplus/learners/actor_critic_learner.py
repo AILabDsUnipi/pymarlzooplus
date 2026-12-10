@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
+from pymarlzooplus.learners.learner_utils import train_value_critic
+
+from pymarlzooplus.utils.rl_utils import nstep_returns
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
@@ -234,53 +242,20 @@ class actorcriticLearner:
                 temporal-difference errors, followed by accumulated critic diagnostics.
         """
 
-        with th.no_grad():
-            target_vals = target_critic(batch)
-            target_vals = target_vals.squeeze(3)
+        return train_value_critic(
+            critic,
+            target_critic,
+            batch,
+            rewards,
+            mask,
+            optimizer=self.critic_optimiser,
+            parameters=self.critic_params,
+            grad_norm_clip=self.args.grad_norm_clip,
+            build_returns=lambda r, m, v: self.nstep_returns(r, m, v, self.args.q_nstep),
+            return_statistics=self.ret_ms if self.args.standardise_returns else None,
+        )
 
-        if self.args.standardise_returns:
-            target_vals = target_vals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
-
-        target_returns = self.nstep_returns(rewards, mask, target_vals, self.args.q_nstep)
-
-        if self.args.standardise_returns:
-            self.ret_ms.update(target_returns)
-            target_returns = (target_returns - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
-
-        running_log = {
-            "critic_loss": [],
-            "critic_grad_norm": [],
-            "td_error_abs": [],
-            "target_mean": [],
-            "q_taken_mean": [],
-        }
-
-        # Forward pass
-        v = critic(batch)[:, :-1].squeeze(3)
-        td_error = target_returns.detach() - v
-        masked_td_error = td_error * mask
-
-        # Critic Loss: TD-Error
-        loss = (masked_td_error**2).sum() / mask.sum()
-
-        # Optimise critic
-        self.critic_optimiser.zero_grad()
-        loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
-        self.critic_optimiser.step()
-
-        running_log["critic_loss"].append(loss.item())
-        running_log["critic_grad_norm"].append(grad_norm.item())
-        mask_elems = mask.sum().item()
-        running_log["td_error_abs"].append((masked_td_error.abs().sum().item() / mask_elems))
-        running_log["q_taken_mean"].append((v * mask).sum().item() / mask_elems)
-        running_log["target_mean"].append((target_returns * mask).sum().item() / mask_elems)
-
-        return masked_td_error, running_log
-
-    def nstep_returns(
-        self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int
-    ) -> Tensor:
+    def nstep_returns(self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int) -> Tensor:
         r"""Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
 
         Masks exclude unavailable transitions; the final stored state supplies values beyond the
@@ -307,22 +282,9 @@ class actorcriticLearner:
         Returns:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
-        nstep_values = th.zeros_like(values[:, :-1])
-        for t_start in range(rewards.size(1)):
-            nstep_return_t = th.zeros_like(values[:, 0])
-            for step in range(nsteps + 1):
-                t = t_start + step
-                if t >= rewards.size(1):
-                    break
-                elif step == nsteps:
-                    nstep_return_t += self.args.gamma**step * values[:, t] * mask[:, t]
-                elif t == rewards.size(1) - 1 and self.args.add_value_last_step:
-                    nstep_return_t += self.args.gamma**step * rewards[:, t] * mask[:, t]
-                    nstep_return_t += self.args.gamma ** (step + 1) * values[:, t + 1]
-                else:
-                    nstep_return_t += self.args.gamma**step * rewards[:, t] * mask[:, t]
-            nstep_values[:, t_start, :] = nstep_return_t
-        return nstep_values
+        return nstep_returns(
+            rewards, mask, values, nsteps, self.args.gamma, self.args.add_value_last_step
+        )
 
     def _update_targets(self) -> None:
         """Refresh the target networks from their live counterparts and log the synchronization.
@@ -330,7 +292,7 @@ class actorcriticLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_critic.load_state_dict(self.critic.state_dict())
+        hard_update((self.target_critic, self.critic))
 
     def _update_targets_hard(self) -> None:
         """Copy live network parameters into the corresponding target networks.
@@ -338,7 +300,7 @@ class actorcriticLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_critic.load_state_dict(self.critic.state_dict())
+        hard_update((self.target_critic, self.critic))
 
     def _update_targets_soft(self, tau: float) -> None:
         """Interpolate target parameters toward live parameters by tau.
@@ -376,9 +338,14 @@ class actorcriticLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
-        th.save(self.critic.state_dict(), "{}/critic.th".format(path))
-        th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
-        th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
+        save_states(
+            path,
+            {
+                "critic.th": self.critic,
+                "agent_opt.th": self.agent_optimiser,
+                "critic_opt.th": self.critic_optimiser,
+            },
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -391,14 +358,9 @@ class actorcriticLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.load_models(path)
-        self.critic.load_state_dict(
-            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"critic.th": self.critic})
         # Not quite right, but I don't want to save target networks
         self.target_critic.load_state_dict(self.critic.state_dict())
-        self.agent_optimiser.load_state_dict(
-            th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.critic_optimiser.load_state_dict(
-            th.load("{}/critic_opt.th".format(path), map_location=lambda storage, loc: storage)
+        load_states(
+            path, {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser}
         )

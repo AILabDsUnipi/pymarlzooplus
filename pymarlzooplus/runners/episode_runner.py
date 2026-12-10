@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+
 import datetime
 from functools import partial
 from types import SimpleNamespace
@@ -77,9 +79,7 @@ class EpisodeRunner:
         if print_info != "None" and print_info is not None:
             # Simulate the message format of the logger defined in _logging.py
             current_time = datetime.datetime.now().strftime("%H:%M:%S")
-            self.logger.console_logger.info(
-                f"\n[INFO {current_time}] episode_runner {print_info}"
-            )
+            self.logger.console_logger.info(f"\n[INFO {current_time}] episode_runner {print_info}")
 
         self.episode_limit = self.env.episode_limit
         self.t = 0
@@ -135,6 +135,7 @@ class EpisodeRunner:
         )
         self.mac = mac
         self.explorer = explorer
+        self.explorer_hooks = make_explorer_hooks(self.args.explorer, explorer)
 
     def get_env_info(self) -> Dict[str, Any]:
         """Return environment dimensions and episode limits used to construct the batch scheme.
@@ -202,9 +203,8 @@ class EpisodeRunner:
             self.batch.update(pre_transition_data, ts=self.t)
 
             # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
-            if self.args.explorer == "maven" and self.t == 0:
-                self.noise = self.explorer.sample(self.batch["state"][:, 0])
-                self.batch.update({"noise": self.noise}, ts=0)
+            if self.t == 0:
+                self.noise = self.explorer_hooks.episode_start(self.batch)
 
             # Pass the entire batch of experiences up till now to the agents
             # Receive the actions for each agent at this timestep in a batch of size 1
@@ -213,10 +213,9 @@ class EpisodeRunner:
             )
 
             ## In the case of EOI, choose actions based on the explorer.
-            if self.args.explorer == "eoi":
-                actions = self.explorer.select_actions(
-                    actions, self.t, test_mode, pre_transition_data
-                )
+            actions = self.explorer_hooks.select_actions(
+                actions, self.t, test_mode, pre_transition_data
+            )
 
             # Step
             reward, terminated, env_info = self.env.step(actions[0])
@@ -271,10 +270,7 @@ class EpisodeRunner:
         cur_returns = self.test_returns if test_mode else self.train_returns
         log_prefix = "test_" if test_mode else ""
         cur_stats.update(
-            {
-                k: cur_stats.get(k, 0) + env_info.get(k, 0)
-                for k in set(cur_stats) | set(env_info)
-            }
+            {k: cur_stats.get(k, 0) + env_info.get(k, 0) for k in set(cur_stats) | set(env_info)}
         )
         cur_stats["n_episodes"] = 1 + cur_stats.get("n_episodes", 0)
         cur_stats["ep_length"] = self.t + cur_stats.get("ep_length", 0)

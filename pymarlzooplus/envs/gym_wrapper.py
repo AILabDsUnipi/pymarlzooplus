@@ -12,6 +12,7 @@ from gymnasium.utils.step_api_compatibility import step_api_compatibility
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
+from pymarlzooplus.envs.gym_registration import ensure_gym_registration
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -219,6 +220,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 time_limit = 25
         else:
             raise ValueError(f"key: {key}")
+
+        ensure_gym_registration(key)
 
         # Fix rware v1 key
         if "rware" in key and "v1" in key:

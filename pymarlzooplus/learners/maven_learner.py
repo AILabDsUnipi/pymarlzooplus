@@ -3,6 +3,15 @@
 
 from __future__ import annotations
 
+from pymarlzooplus.modules.auxiliary.maven_models import (
+    Discrim as Discrim,
+    RNNAggregator as RNNAggregator,
+)
+
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
@@ -17,7 +26,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -288,9 +296,9 @@ class mavenLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self) -> None:
@@ -318,13 +326,13 @@ class mavenLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
-        th.save(self.target_mac.agent.state_dict(), "{}/target_agent.th".format(path))
+        save_states(path, {"target_agent.th": self.target_mac.agent})
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
             th.save(self.target_mixer.state_dict(), "{}/target_mixer.th".format(path))
-        th.save(self.discrim.state_dict(), "{}/discrim.th".format(path))
-        th.save(self.rnn_agg.state_dict(), "{}/rnn_agg.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(
+            path, {"discrim.th": self.discrim, "rnn_agg.th": self.rnn_agg, "opt.th": self.optimiser}
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -337,9 +345,7 @@ class mavenLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.load_models(path)
-        self.target_mac.agent.load_state_dict(
-            th.load("{}/target_agent.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"target_agent.th": self.target_mac.agent})
         if self.mixer is not None:
             self.mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
@@ -349,106 +355,6 @@ class mavenLearner:
                     "{}/target_mixer.th".format(path), map_location=lambda storage, loc: storage
                 )
             )
-        self.discrim.load_state_dict(
-            th.load("{}/discrim.th".format(path), map_location=lambda storage, loc: storage)
+        load_states(
+            path, {"discrim.th": self.discrim, "rnn_agg.th": self.rnn_agg, "opt.th": self.optimiser}
         )
-        self.rnn_agg.load_state_dict(
-            th.load("{}/rnn_agg.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
-
-
-class Discrim(th.nn.Module):
-    """Trajectory-feature classifier predicting the episode's MAVEN latent variable.
-
-    Args:
-        input_size (int): Width of the input feature dimension.
-        output_size (int): Width of the output feature dimension.
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
-    """
-
-    def __init__(self, input_size: int, output_size: int, args: SimpleNamespace) -> None:
-        """Build the latent classifier with the configured hidden width and output categories.
-
-        Args:
-            input_size (int): Width of the input feature dimension.
-            output_size (int): Width of the output feature dimension.
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
-
-        Returns:
-            None: Initializes the instance in place.
-        """
-        super().__init__()
-
-        self.args = args
-
-        layers = [th.nn.Linear(input_size, self.args.discriminator_hidden_dim), th.nn.ReLU()]
-        for _ in range(self.args.discriminator_num_layers - 1):
-            layers.append(
-                th.nn.Linear(self.args.discriminator_hidden_dim, self.args.discriminator_hidden_dim)
-            )
-            layers.append(th.nn.ReLU())
-        layers.append(th.nn.Linear(self.args.discriminator_hidden_dim, output_size))
-
-        self.model = th.nn.Sequential(*layers)
-
-    def forward(self, x: Tensor) -> Tensor:
-        """Return latent-class logits for the supplied trajectory features.
-
-        Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
-
-        Returns:
-            Tensor: Latent-class logits predicted from the aggregated trajectory features.
-        """
-        return self.model(x)
-
-
-class RNNAggregator(th.nn.Module):
-    """GRU feature aggregator used by the MAVEN trajectory discriminator.
-
-    Args:
-        input_size (int): Width of the input feature dimension.
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
-    """
-
-    def __init__(self, input_size: int, args: SimpleNamespace) -> None:
-        """Construct the recurrent trajectory-feature aggregator.
-
-        Args:
-            input_size (int): Width of the input feature dimension.
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
-
-        Returns:
-            None: Initializes the instance in place.
-        """
-        super().__init__()
-
-        self.args = args
-        self.input_size = input_size
-        if isinstance(args.state_shape, tuple) and len(args.state_shape) == 4:
-            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
-        output_size = args.trajectory_encoder_hidden_dim
-
-        self.rnn = th.nn.GRUCell(input_size, output_size)
-
-    def forward(self, x: Tensor, h: Tensor) -> Tensor:
-        """Advance the trajectory GRU cell and return its updated hidden state.
-
-        Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
-            h (Tensor): Recurrent hidden state carried from the previous step.
-
-        Returns:
-            Tensor: Updated GRUCell hidden state of shape (batch,
-                trajectory_encoder_hidden_dim).
-        """
-        return self.rnn(x, h)

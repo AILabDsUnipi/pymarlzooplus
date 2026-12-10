@@ -4,12 +4,17 @@
 
 from __future__ import annotations
 
+from pymarlzooplus.modules.mixers import build_mixer
+
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
 import torch as th
-import torch.nn.functional as F
 from torch.optim import RMSprop
 from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 
@@ -20,8 +25,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
-from pymarlzooplus.modules.mixers.qplex_mixer import qplexMixer
-from pymarlzooplus.modules.mixers.qplex_qatten_mixer import qplexQattenMixer
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -88,12 +91,7 @@ class qplexLearner:
 
         self.mixer = None
         if args.mixer is not None:
-            if args.mixer == "qplex":
-                self.mixer = qplexMixer(args)
-            elif args.mixer == "qplex_qatten":
-                self.mixer = qplexQattenMixer(args)
-            else:
-                raise ValueError("Mixer {} not recognised.".format(args.mixer))
+            self.mixer = build_mixer(args, allowed=("qplex", "qplex_qatten"))
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
@@ -565,9 +563,9 @@ class qplexLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
         if self.algo_name == "cds":
             self.explorer.update_targets()
         self.logger.console_logger.info("Updated target network")
@@ -599,7 +597,7 @@ class qplexLearner:
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser})
         if self.algo_name == "cds":
             self.explorer.save_models(path)
 
@@ -623,8 +621,6 @@ class qplexLearner:
             self.target_mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"opt.th": self.optimiser})
         if self.algo_name == "cds":
             self.explorer.load_models(path)

@@ -59,6 +59,40 @@ mixer is added without a behavioral case.
   ICES explorer regression workflow continues to cover its focused component tests.
 - Other simulator and supported-Python workflows continue to run unchanged.
 
+The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
+shared simulator setup. Each algorithm still runs in a separate Python process;
+existing algorithm order, environment filters, and headless settings are retained.
+
+## Shared component contracts
+
+The public experiment API, registries, runner/controller/learner methods, and
+`EpisodeBatch` remain the integration points. Common implementation details live
+inside the existing package directories:
+
+- `utils/rl_utils.py` supplies n-step returns, masked GAE, and advantage statistics.
+  The existing terminal, padding, final-bootstrap, and normalization conventions
+  remain explicit arguments; each learner retains its own policy objective.
+- `learners/learner_utils.py` contains the common A2C/PPO value-critic update.
+  `utils/checkpoint_utils.py` shares state-file handling and hard target copies;
+  learners retain their update schedules and checkpoint filenames.
+- `components/data_processing/agent_inputs.py` builds local policy features and
+  their declared widths. MAT and CommFormer share `TransformerController`, while
+  their registered classes retain their existing public method signatures.
+- Non-shared critics use registered `ModuleList` children. New `state_dict()`
+  exports use normal PyTorch mappings (`critics.0...`); `load_state_dict()` also
+  accepts the legacy list of agent states. Existing checkpoint files remain readable.
+- `components/exploration_hooks.py` adapts each external explorer at its original
+  training stage. MAVEN runs after collection, EOI before the policy update, and
+  ICES afterward. EMC episodic-memory updates stay explicit in `run.py`.
+- Auxiliary MAVEN and ICES networks live in `modules/auxiliary`; their original
+  import paths remain available. Environment factories load the selected backend
+  when constructed, and importing the public package no longer starts loading
+  experiment or simulator dependencies.
+
+`test_modular_components` covers legacy critic checkpoints, normal PyTorch module
+traversal, return-estimator boundaries, feature construction, real training-loop
+explorer ordering, and fresh-process imports without optional simulator packages.
+
 Generate the same coverage reports locally:
 
 ```bash

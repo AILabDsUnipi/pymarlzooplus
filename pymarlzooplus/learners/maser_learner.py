@@ -3,6 +3,12 @@
 
 from __future__ import annotations
 
+from pymarlzooplus.modules.mixers import build_mixer
+
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import save_states
+
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +24,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
     weight_episodes,
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
-from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
@@ -97,12 +101,7 @@ class maserLearner:
         self.distance_embed_dim = args.distance_embed_dim
 
         assert args.mixer is not None
-        if args.mixer == "vdn":
-            self.mixer = vdnMixer()
-        elif args.mixer == "qmix":
-            self.mixer = qmixMixer(args)
-        else:
-            raise ValueError("Mixer {} not recognised.".format(args.mixer))
+        self.mixer = build_mixer(args, allowed=("vdn", "qmix"))
         self.params += list(self.mixer.parameters())
         self.target_mixer = copy.deepcopy(self.mixer)
 
@@ -403,9 +402,9 @@ class maserLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self) -> None:
@@ -432,10 +431,10 @@ class maserLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
-        th.save(self.distance.state_dict(), "{}/distance.th".format(path))
+        save_states(path, {"distance.th": self.distance})
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser})
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.

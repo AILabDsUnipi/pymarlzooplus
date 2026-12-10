@@ -5,6 +5,7 @@ import sys
 
 
 MODULES = (
+    "tests.test_modular_components",
     "tests.test_algorithm_matrix",
     "tests.test_network_components",
     "tests.test_mixers",

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from pymarlzooplus.components.data_processing.agent_inputs import (
+    agent_input_shape,
+    build_agent_inputs,
+)
+
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Tuple, Type, Union
 
@@ -259,34 +264,16 @@ class maddpgController:
         """
         # Assumes homogenous agents with flat observations.
         # Other MACs might want to, e.g., delegate building inputs to each agent
-        bs = batch.batch_size
-        inputs = [batch["obs"][:, t]]  # b1av
-        if self.args.obs_last_action:
-            if t == 0:
-                inputs.append(th.zeros_like(batch["actions_onehot"][:, t]))
-            else:
-                inputs.append(batch["actions_onehot"][:, t - 1])
-        if self.args.obs_agent_id:
-            inputs.append(
-                th.eye(self.n_agents, device=batch.device).unsqueeze(0).expand(bs, -1, -1)
-            )
+        return build_agent_inputs(
+            batch,
+            t,
+            self.n_agents,
+            last_action=self.args.obs_last_action,
+            agent_id=self.args.obs_agent_id,
+            is_image=self.is_image,
+        )
 
-        if self.is_image is False:
-            inputs = th.cat([x.reshape(bs * self.n_agents, -1) for x in inputs], dim=1)
-        else:
-            img_ch, img_h, img_w = inputs[0].shape[2:]
-            inputs = [
-                inputs[0].reshape(bs * self.n_agents, img_ch, img_h, img_w),
-                []
-                if len(inputs) == 1
-                else th.cat([x.reshape(bs * self.n_agents, -1) for x in inputs[1:]], dim=1),
-            ]
-
-        return inputs
-
-    def _get_input_shape(
-        self, scheme: Dict[str, Dict[str, Any]]
-    ) -> Union[int, Tuple[Any, ...]]:
+    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
         """Compute the agent input specification from observations and optional previous actions
         and IDs.
 
@@ -302,22 +289,13 @@ class maddpgController:
             Union[int, Tuple[Any, ...]]: Flat feature width, or an image-shape tuple accompanied
                 by the number of auxiliary scalar features.
         """
-        input_shape = scheme["obs"]["vshape"]
-        if isinstance(input_shape, int):  # vector input
-            if self.args.obs_last_action:
-                input_shape += scheme["actions_onehot"]["vshape"][0]
-            if self.args.obs_agent_id:
-                input_shape += self.n_agents
-        elif isinstance(input_shape, tuple):  # image input
-            self.is_image = True
-            input_shape = [input_shape, 0]
-            if self.args.obs_last_action:
-                input_shape[1] += scheme["actions_onehot"]["vshape"][0]
-            if self.args.obs_agent_id:
-                input_shape[1] += self.n_agents
-            input_shape = tuple(input_shape)  # list to tuple
-
-        return input_shape
+        self.is_image = isinstance(scheme["obs"]["vshape"], tuple)
+        return agent_input_shape(
+            scheme,
+            self.n_agents,
+            last_action=self.args.obs_last_action,
+            agent_id=self.args.obs_agent_id,
+        )
 
 
 def onehot_from_logits(logits: Tensor, eps: float = 0.0) -> Tensor:

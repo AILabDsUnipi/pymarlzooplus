@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
-import numpy as np
 import torch as th
 import torch.nn.functional as func
 from torch.optim import Adam, RMSprop
@@ -14,7 +17,6 @@ from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
-from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
 from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
@@ -196,9 +198,7 @@ class vdnLearner:
         )
 
         if self.args.mask_other_agents:
-            intrinsic_rewards = (
-                self.args.curiosity_scale * (prediction_error.detach()[:, :, 0:1])
-            )
+            intrinsic_rewards = self.args.curiosity_scale * (prediction_error.detach()[:, :, 0:1])
         else:
             intrinsic_rewards = self.args.curiosity_scale * (
                 prediction_error.mean(dim=-1, keepdim=True).detach()
@@ -257,9 +257,7 @@ class vdnLearner:
         # 0-out the targets that came from padded data
         masked_td_error = td_error * mask
         if self.args.use_qtotal_td:
-            intrinsic_rewards = self.args.curiosity_scale * th.abs(
-                masked_td_error.clone().detach()
-            )
+            intrinsic_rewards = self.args.curiosity_scale * th.abs(masked_td_error.clone().detach())
 
         # Normal L2 loss, take mean over actual data
         loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
@@ -296,9 +294,7 @@ class vdnLearner:
             self.logger.log_stat("vdn loss", loss.item(), t_env)
             self.logger.log_stat("curiosity_scale", self.args.curiosity_scale, t_env)
             self.logger.log_stat("curiosity_decay_rate", self.args.curiosity_decay_rate, t_env)
-            self.logger.log_stat(
-                "curiosity_decay_cycle", self.args.curiosity_decay_cycle, t_env
-            )
+            self.logger.log_stat("curiosity_decay_cycle", self.args.curiosity_decay_cycle, t_env)
             self.logger.log_stat("curiosity_decay_stop", self.args.curiosity_decay_stop, t_env)
             self.logger.log_stat("vdn hit_prob", hit_prob.item(), t_env)
             self.logger.log_stat("vdn grad_norm", grad_norm.item(), t_env)
@@ -308,9 +304,7 @@ class vdnLearner:
             self.logger.log_stat(
                 "vdn intrinsic rewards", intrinsic_rewards.sum().item() / mask_elems, t_env
             )
-            self.logger.log_stat(
-                "vdn extrinsic rewards", rewards.sum().item() / mask_elems, t_env
-            )
+            self.logger.log_stat("vdn extrinsic rewards", rewards.sum().item() / mask_elems, t_env)
             self.logger.log_stat(
                 "vdn td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
             )
@@ -388,9 +382,9 @@ class vdnLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
         self.logger.console_logger.info("Updated target network")
 
     def _smooth_update_predict_targets(self) -> None:
@@ -437,8 +431,7 @@ class vdnLearner:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
             th.save(self.target_mixer.state_dict(), "{}/target_mixer.th".format(path))
 
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
-        th.save(self.predict_optimiser.state_dict(), "{}/predict_opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser, "predict_opt.th": self.predict_optimiser})
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -466,9 +459,4 @@ class vdnLearner:
                 )
             )
 
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.predict_optimiser.load_state_dict(
-            th.load("{}/predict_opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"opt.th": self.optimiser, "predict_opt.th": self.predict_optimiser})

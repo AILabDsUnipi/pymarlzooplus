@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from pymarlzooplus.modules.critics.independent_critic import IndependentCritic
+
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 import torch.nn as nn
-import torch.nn.functional as F
 
 from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 
-class comaNonSharedCritic(nn.Module):
+class comaNonSharedCritic(IndependentCritic):
     """Independent COMA counterfactual critics with the focal agent's current action masked out.
 
     Args:
@@ -52,7 +53,9 @@ class comaNonSharedCritic(nn.Module):
         self.output_type = "q"
 
         # Set up network layers
-        self.critics = [mlpCritic(input_shape, args, self.n_actions) for _ in range(self.n_agents)]
+        self.critics = nn.ModuleList(
+            [mlpCritic(input_shape, args, self.n_actions) for _ in range(self.n_agents)]
+        )
 
     def forward(self, batch: EpisodeBatch, t: Optional[int] = None) -> Tensor:
         """Return [batch, time, agents, actions] counterfactual action values.
@@ -213,49 +216,3 @@ class comaNonSharedCritic(nn.Module):
             input_shape = tuple(input_shape)  # list to tuple
 
         return input_shape
-
-    def parameters(self) -> List[Tensor]:
-        """Return parameters from every independent critic for joint optimizer construction.
-
-        Returns:
-            List[Tensor]: Parameters concatenated across the independently parameterized
-                per-agent critics.
-        """
-        params = list(self.critics[0].parameters())
-        for i in range(1, self.n_agents):
-            params += list(self.critics[i].parameters())
-        return params
-
-    def state_dict(self) -> List[Dict[str, Tensor]]:
-        """Return one state dictionary per independent critic, preserving agent order.
-
-        Returns:
-            List[Dict[str, Tensor]]: One parameter/buffer mapping for each independent critic,
-                in agent order.
-        """
-        return [a.state_dict() for a in self.critics]
-
-    def load_state_dict(
-        self, state_dict: Union[Dict[str, Tensor], List[Dict[str, Tensor]]]
-    ) -> None:
-        """Restore each independent critic from the corresponding state dictionary.
-
-        Args:
-            state_dict (Union[Dict[str, Tensor], List[Dict[str, Tensor]]]): Saved parameter
-                tensors, either one module mapping or one mapping per independently
-                parameterized agent.
-
-        Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
-        """
-        for i, a in enumerate(self.critics):
-            a.load_state_dict(state_dict[i])
-
-    def cuda(self) -> None:
-        """Move each independently stored network to the requested CUDA device.
-
-        Returns:
-            None: No value is returned.
-        """
-        for c in self.critics:
-            c.cuda()

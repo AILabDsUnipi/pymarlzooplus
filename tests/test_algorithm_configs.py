@@ -32,7 +32,7 @@ def load_config_units() -> Tuple[Any, Any, Any, Any]:
         Tuple[Any, Any, Any, Any]: Config utilities, action selectors, QMIX, and QPLEX-Qatten modules.
     """
     packages = {}
-    for suffix in ("", ".components", ".utils", ".modules", ".modules.mixers"):
+    for suffix in ("", ".components", ".utils", ".modules"):
         name = "pymarlzooplus" + suffix
         package = ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
@@ -265,9 +265,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         }
         exec(compile(module, "run.py", "exec"), namespace)
         with self.assertRaisesRegex(AssertionError, "agent_output_type"):
-            namespace["run_sequential"](
-                configured_args("happo", agent_output_type="q"), Logger()
-            )
+            namespace["run_sequential"](configured_args("happo", agent_output_type="q"), Logger())
         runner.assert_not_called()
 
     def test_required_settings_have_no_silent_fallback(self) -> None:
@@ -301,9 +299,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         )
         self.assertTrue(torch.equal(actions, torch.zeros(1, 2, dtype=torch.long)))
         args.evaluation_epsilon = 1.0
-        selector.select_action(
-            scores, available, 20, test_mode=True, int_agent_inputs=intrinsic
-        )
+        selector.select_action(scores, available, 20, test_mode=True, int_agent_inputs=intrinsic)
         self.assertEqual(selector.epsilon, 1.0)
         self.assertIsNone(SoftPoliciesSelector(configured_args("happo")).epsilon)
 
@@ -366,9 +362,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 )
                 scheme, groups, batch, _ = make_data(args)
                 mac, learner, _ = make_learner(args, scheme, groups)
-                rollout_scheme = {
-                    key: value for key, value in scheme.items() if key != "filled"
-                }
+                rollout_scheme = {key: value for key, value in scheme.items() if key != "filled"}
                 rollout_scheme.update(
                     values={"vshape": (1,), "group": "agents"},
                     log_probs={"vshape": (1,), "group": "agents"},
@@ -383,9 +377,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 self.assertEqual(learner.optimizer.defaults["eps"], 0.00003)
                 self.assertEqual(learner.eps_clip, 0.15)
                 with (
-                    mock.patch.object(
-                        learner, "ppo_update", wraps=learner.ppo_update
-                    ) as update,
+                    mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as update,
                     mock.patch.object(
                         torch.nn.utils, "clip_grad_norm_", wraps=torch.nn.utils.clip_grad_norm_
                     ) as clip,
@@ -416,10 +408,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         explorer.train(states, skills, [1.0, 2.0, 3.0], t=10)
         self.assertEqual(explorer.buffer.maxlen, args.bandit_buffer_size)
         self.assertTrue(
-            any(
-                not torch.equal(old, new)
-                for old, new in zip(before, explorer.policy.parameters())
-            )
+            any(not torch.equal(old, new) for old, new in zip(before, explorer.policy.parameters()))
         )
         self.assertTrue(all(torch.isfinite(p).all() for p in explorer.policy.parameters()))
 
