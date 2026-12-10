@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
+
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
@@ -234,9 +236,7 @@ class matLearner:
         value_loss = self.cal_value_loss(values, value_preds_batch, return_batch)
 
         # both losses
-        loss = (
-            policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
-        )
+        loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
 
         # update both actor and critic at once
         self.optimizer.zero_grad()
@@ -343,39 +343,17 @@ class matLearner:
         Returns:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
-        bs = batch.batch_size
-        max_t = batch.max_seq_length - 1
-        returns = th.zeros(
-            (bs, max_t, self.num_agents, 1), dtype=th.float32, device=self.device
-        )
-        gae = 0
-
-        rewards = batch["reward"][:, :-1, :, None].repeat(1, 1, self.num_agents, 1)
-        mask = transition_mask(batch).unsqueeze(-1)
-        continuation = 1 - batch["terminated"][:, :-1].float().unsqueeze(-1)
         values = batch["values"]
-
-        for step in reversed(range(rewards.shape[1])):
-            if self.use_popart:
-                next_value = self.value_normalizer.denormalize(values[:, step + 1])
-                current_value = self.value_normalizer.denormalize(values[:, step])
-            else:
-                next_value = values[:, step + 1]
-                current_value = values[:, step]
-
-            # True terminals do not bootstrap. Time-limit truncations do, but neither
-            # padding nor the bootstrap-only observation contributes another TD residual.
-            delta = (
-                rewards[:, step]
-                + self.gamma * next_value * continuation[:, step]
-                - current_value
-            )
-            gae = (delta + self.gamma * self.gae_lambda * continuation[:, step] * gae) * mask[
-                :, step
-            ]
-            returns[:, step] = (gae + current_value) * mask[:, step]
-
-        return returns
+        if self.use_popart:
+            values = self.value_normalizer.denormalize(values)
+        return gae_returns(
+            batch["reward"][:, :-1, :, None].repeat(1, 1, self.num_agents, 1),
+            values,
+            1 - batch["terminated"][:, :-1].float().unsqueeze(-1),
+            transition_mask(batch).unsqueeze(-1),
+            self.gamma,
+            self.gae_lambda,
+        )
 
     def compute_advantages(self, batch: EpisodeBatch, returns: Tensor) -> Tensor:
         """Compute return-minus-value advantages and normalize them using valid transition
@@ -401,22 +379,10 @@ class matLearner:
 
         advantages = returns - value_baseline
 
-        advantages_copy = advantages.clone().detach().cpu().numpy()
-        advantages_copy[mask.detach().cpu().numpy() == 0.0] = np.nan
-        mean_advantages = th.from_numpy(np.nanmean(advantages_copy, keepdims=True)).to(
-            self.device
-        )
-        std_advantages = th.from_numpy(np.nanstd(advantages_copy, keepdims=True)).to(
-            self.device
-        )
-        advantages = (advantages - mean_advantages) / (std_advantages + 1e-5)
-
-        return advantages
+        return standardize_advantages(advantages, mask)
 
     @staticmethod
-    def prepare_data(
-        batch: EpisodeBatch, returns: Tensor, advantages: Tensor
-    ) -> Dict[str, Any]:
+    def prepare_data(batch: EpisodeBatch, returns: Tensor, advantages: Tensor) -> Dict[str, Any]:
         """Flatten episode/time data for minibatch sampling while retaining the agent and feature
         dimensions.
 
@@ -444,9 +410,7 @@ class matLearner:
         actions = batch["actions"][:, :max_ts]
         actions = actions.transpose(1, 0).reshape(-1, 1, *actions.shape[2:])
         actions_onehot = batch["actions_onehot"][:, :max_ts]
-        actions_onehot = actions_onehot.transpose(1, 0).reshape(
-            -1, 1, *actions_onehot.shape[2:]
-        )
+        actions_onehot = actions_onehot.transpose(1, 0).reshape(-1, 1, *actions_onehot.shape[2:])
         avail_actions = batch["avail_actions"][:, :max_ts]
         avail_actions = avail_actions.transpose(1, 0).reshape(-1, 1, *avail_actions.shape[2:])
         reward = batch["reward"][:, :max_ts]
@@ -499,9 +463,7 @@ class matLearner:
             raise ValueError("ppo_num_minibatches must be positive")
         if batch_size == 0:
             return []
-        return np.array_split(
-            th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size)
-        )
+        return np.array_split(th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size))
 
     @staticmethod
     def create_mini_batch(

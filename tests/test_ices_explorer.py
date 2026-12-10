@@ -46,7 +46,6 @@ def load_units() -> Tuple[Any, Any, Any, Any, Any, Any, Any]:
         ".modules",
         ".modules.agents",
         ".modules.explorers",
-        ".modules.mixers",
         ".modules.critics",
         ".utils",
     ]:
@@ -252,7 +251,9 @@ def compile_block(name: str, parameters: str, body: Sequence[ast.stmt]) -> Calla
     """
     wrapper = ast.parse("def {}({}):\n    pass\n".format(name, parameters))
     wrapper.body[0].body = copy.deepcopy(body)
-    namespace = {}
+    from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+
+    namespace = {"make_explorer_hooks": make_explorer_hooks}
     exec(compile(ast.fix_missing_locations(wrapper), name, "exec"), namespace)
     return namespace[name]
 
@@ -294,7 +295,18 @@ def run_blocks() -> Tuple[Callable[..., Any], Callable[..., Any]]:
     training = compile_block(
         "training",
         "args, learner, explorer, episode_sample, runner, episode, buffer, ec_buffer, sample_indices, importance_weights=None",
-        parent.body[dispatch_index:],
+        [
+            next(
+                node
+                for node in run.body
+                if isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "explorer_hooks"
+                    for target in node.targets
+                )
+            )
+        ]
+        + parent.body[dispatch_index:],
     )
     return setup, training
 

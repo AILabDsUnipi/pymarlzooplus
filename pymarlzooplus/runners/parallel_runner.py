@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+
 import datetime
 import time
 from functools import partial
@@ -193,6 +195,7 @@ class ParallelRunner:
         )
         self.mac = mac
         self.explorer = explorer
+        self.explorer_hooks = make_explorer_hooks(self.args.explorer, explorer)
         self.scheme = scheme
         self.groups = groups
         self.preprocess = preprocess
@@ -264,9 +267,7 @@ class ParallelRunner:
         self.batch.update(pre_transition_data, ts=0)
 
         # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
-        if self.args.explorer == "maven":
-            self.noise = self.explorer.sample(self.batch["state"][:, 0])
-            self.batch.update({"noise": self.noise}, ts=0)
+        self.noise = self.explorer_hooks.episode_start(self.batch)
 
         self.t = 0
         self.env_steps_this_run = 0
@@ -306,10 +307,9 @@ class ParallelRunner:
             )
 
             # In the case of EOI, choose actions based on the explorer.
-            if self.args.explorer == "eoi":
-                actions = self.explorer.select_actions(
-                    actions, self.t, test_mode, pre_transition_data
-                )
+            actions = self.explorer_hooks.select_actions(
+                actions, self.t, test_mode, pre_transition_data
+            )
 
             cpu_actions = actions.to("cpu").numpy()
 
@@ -322,9 +322,7 @@ class ParallelRunner:
             if "values" in self.args.extra_in_buffer:
                 actions_chosen["values"] = extra_returns["values"].unsqueeze(1)
 
-            self.batch.update(
-                actions_chosen, bs=envs_not_terminated, ts=self.t, mark_filled=False
-            )
+            self.batch.update(actions_chosen, bs=envs_not_terminated, ts=self.t, mark_filled=False)
 
             # Send actions to each env
             # The action array contains active environments only, whereas pipe and
@@ -342,9 +340,7 @@ class ParallelRunner:
                         parent_conn.send(("render", None))
 
             # Update envs_not_terminated
-            envs_not_terminated = [
-                b_idx for b_idx, termed in enumerate(terminated) if not termed
-            ]
+            envs_not_terminated = [b_idx for b_idx, termed in enumerate(terminated) if not termed]
             all_terminated = all(terminated)
             if all_terminated:
                 break
@@ -360,9 +356,9 @@ class ParallelRunner:
                     ~th.tensor(terminated).to(extra_returns["hidden_states"].device)
                 ]
             if "hidden_states_critic" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states_critic"] = extra_returns[
-                    "hidden_states_critic"
-                ][~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)]
+                pre_transition_data["hidden_states_critic"] = extra_returns["hidden_states_critic"][
+                    ~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)
+                ]
 
             # Receive data back for each unterminated env
             for idx, parent_conn in enumerate(self.parent_conns):

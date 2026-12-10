@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pymarlzooplus.components.buffers.episode_storage import insert_episodes
+
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -84,9 +86,7 @@ class EpisodeBatch:
             self.data = SN()
             self.data.transition_data = {}
             self.data.episode_data = {}
-            self._setup_data(
-                self.scheme, self.groups, batch_size, max_seq_length, self.preprocess
-            )
+            self._setup_data(self.scheme, self.groups, batch_size, max_seq_length, self.preprocess)
 
     def _setup_data(
         self,
@@ -415,9 +415,7 @@ class EpisodeBatch:
         if (
             isinstance(items, slice)  # slice a:b
             or isinstance(items, int)  # int i
-            or (
-                isinstance(items, (list, np.ndarray, th.LongTensor, th.cuda.LongTensor))
-            )  # [a,b,c]
+            or (isinstance(items, (list, np.ndarray, th.LongTensor, th.cuda.LongTensor)))  # [a,b,c]
         ):
             items = (items, slice(None))
 
@@ -531,27 +529,7 @@ class ReplayBuffer(EpisodeBatch):
         Returns:
             None: No value is returned.
         """
-        if self.buffer_index + ep_batch.batch_size <= self.buffer_size:
-            self.update(
-                ep_batch.data.transition_data,
-                slice(self.buffer_index, self.buffer_index + ep_batch.batch_size),
-                slice(0, ep_batch.max_seq_length),
-                mark_filled=False,
-            )
-            self.update(
-                ep_batch.data.episode_data,
-                slice(self.buffer_index, self.buffer_index + ep_batch.batch_size),
-            )
-            self.buffer_index = self.buffer_index + ep_batch.batch_size
-            self.episodes_in_buffer = max(self.episodes_in_buffer, self.buffer_index)
-            self.buffer_index = self.buffer_index % self.buffer_size
-            assert self.buffer_index < self.buffer_size
-        else:
-            # Split at the physical end of storage while preserving episode order.
-            # The recursive calls each perform one contiguous copy.
-            buffer_left = self.buffer_size - self.buffer_index
-            self.insert_episode_batch(ep_batch[0:buffer_left, :])
-            self.insert_episode_batch(ep_batch[buffer_left:, :])
+        insert_episodes(self, ep_batch)
 
     def can_sample(self, batch_size: int) -> bool:
         """Return whether occupied episodes meet both the requested batch size and the burn-in

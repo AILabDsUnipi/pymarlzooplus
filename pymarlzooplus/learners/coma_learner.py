@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
+from pymarlzooplus.utils.rl_utils import nstep_returns
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
@@ -295,9 +301,7 @@ class comaLearner:
 
         return q_vals, running_log
 
-    def nstep_returns(
-        self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int
-    ) -> Tensor:
+    def nstep_returns(self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int) -> Tensor:
         r"""Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
 
         Masks exclude unavailable transitions; the final stored state supplies values beyond the
@@ -324,22 +328,9 @@ class comaLearner:
         Returns:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
-        nstep_values = th.zeros_like(values[:, :-1])
-        for t_start in range(rewards.size(1)):
-            nstep_return_t = th.zeros_like(values[:, 0])
-            for step in range(nsteps + 1):
-                t = t_start + step
-                if t >= rewards.size(1):
-                    break
-                elif step == nsteps:
-                    nstep_return_t += self.args.gamma**step * values[:, t] * mask[:, t]
-                elif t == rewards.size(1) - 1 and self.args.add_value_last_step:
-                    nstep_return_t += self.args.gamma**step * rewards[:, t] * mask[:, t]
-                    nstep_return_t += self.args.gamma ** (step + 1) * values[:, t + 1]
-                else:
-                    nstep_return_t += self.args.gamma**step * rewards[:, t] * mask[:, t]
-            nstep_values[:, t_start, :] = nstep_return_t
-        return nstep_values
+        return nstep_returns(
+            rewards, mask, values, nsteps, self.args.gamma, self.args.add_value_last_step
+        )
 
     def _update_targets_hard(self) -> None:
         """Copy live network parameters into the corresponding target networks.
@@ -347,7 +338,7 @@ class comaLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_critic.load_state_dict(self.critic.state_dict())
+        hard_update((self.target_critic, self.critic))
 
     def _update_targets_soft(self, tau: float) -> None:
         """Interpolate target parameters toward live parameters by tau.
@@ -385,9 +376,14 @@ class comaLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
-        th.save(self.critic.state_dict(), "{}/critic.th".format(path))
-        th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
-        th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
+        save_states(
+            path,
+            {
+                "critic.th": self.critic,
+                "agent_opt.th": self.agent_optimiser,
+                "critic_opt.th": self.critic_optimiser,
+            },
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -400,14 +396,9 @@ class comaLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.load_models(path)
-        self.critic.load_state_dict(
-            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"critic.th": self.critic})
         # Not quite right, but I don't want to save target networks
         self.target_critic.load_state_dict(self.critic.state_dict())
-        self.agent_optimiser.load_state_dict(
-            th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.critic_optimiser.load_state_dict(
-            th.load("{}/critic_opt.th".format(path), map_location=lambda storage, loc: storage)
+        load_states(
+            path, {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser}
         )

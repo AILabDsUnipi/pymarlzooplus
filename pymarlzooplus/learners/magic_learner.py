@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Union
 
@@ -146,9 +148,7 @@ class magicLearner:
         advantages = returns - values.detach()
         active_advantages = advantages[mask.expand_as(advantages) > 0]
         if active_advantages.numel() > 1:
-            advantages = (advantages - active_advantages.mean()) / (
-                active_advantages.std() + 1e-8
-            )
+            advantages = (advantages - active_advantages.mean()) / (active_advantages.std() + 1e-8)
 
         pi = mac_out
         agent_mask = mask.repeat(1, 1, self.n_agents)
@@ -163,9 +163,7 @@ class magicLearner:
         action_loss = -((advantages.detach() * log_pi_taken) * agent_mask).sum() / normalizer
         value_loss = (((values - returns.detach()) ** 2) * agent_mask).sum() / normalizer
         entropy_loss = (entropy * agent_mask).sum() / normalizer
-        loss = (
-            action_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_loss
-        )
+        loss = action_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_loss
 
         self.optimiser.zero_grad()
         loss.backward()
@@ -248,8 +246,7 @@ class magicLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
-        th.save(self.critic.state_dict(), "{}/critic.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"critic.th": self.critic, "opt.th": self.optimiser})
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -262,9 +259,4 @@ class magicLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.load_models(path)
-        self.critic.load_state_dict(
-            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"critic.th": self.critic, "opt.th": self.optimiser})

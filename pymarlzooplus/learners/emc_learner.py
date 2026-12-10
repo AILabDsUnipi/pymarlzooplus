@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from pymarlzooplus.modules.mixers import build_mixer
+
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +22,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.learners.vdn_learner import vdnLearner
-from pymarlzooplus.modules.mixers.qplex_mixer import qplexMixer
-from pymarlzooplus.modules.mixers.qplex_qatten_mixer import qplexQattenMixer
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -87,12 +91,7 @@ class emcLearner:
         self.mixer = None
         self.vdn_learner = vdnLearner(mac, scheme, logger, args)
         if args.mixer is not None:
-            if args.mixer == "qplex":
-                self.mixer = qplexMixer(args)
-            elif args.mixer == "qplex_qatten":
-                self.mixer = qplexQattenMixer(args)
-            else:
-                raise ValueError("Mixer {} not recognised.".format(args.mixer))
+            self.mixer = build_mixer(args, allowed=("qplex", "qplex_qatten"))
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
@@ -206,7 +205,6 @@ class emcLearner:
             cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[1]
             target_chosen_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
             target_max_qvals = target_mac_out.max(dim=3)[0]
-            target_next_actions = cur_max_actions.detach()
 
             cur_max_actions_onehot = to_cuda(
                 th.zeros(cur_max_actions.squeeze(3).shape + (self.n_actions,)), self.args.device
@@ -453,9 +451,9 @@ class emcLearner:
             None: No value is returned.
         """
         ec_buffer.update_kdtree()
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self) -> None:
@@ -484,7 +482,7 @@ class emcLearner:
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser})
         # Curiosity has its own policy, predictor and optimizers, separate from EMC's mixer.
         curiosity_path = Path(path) / "curiosity"
         curiosity_path.mkdir(parents=True, exist_ok=True)
@@ -510,9 +508,7 @@ class emcLearner:
             self.target_mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"opt.th": self.optimiser})
         curiosity_path = Path(path) / "curiosity"
         # Older checkpoints contain only the primary EMC learner.
         if curiosity_path.is_dir():

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pymarlzooplus.components.buffers.episode_storage import insert_episodes
+
 import math
 import random
 from types import SimpleNamespace
@@ -387,30 +389,12 @@ class PrioritizedReplayBuffer(EpisodeBatch):
         Returns:
             None: No value is returned.
         """
-        if self.buffer_index + ep_batch.batch_size <= self.buffer_size:
-            self.update(
-                ep_batch.data.transition_data,
-                slice(self.buffer_index, self.buffer_index + ep_batch.batch_size),
-                slice(0, ep_batch.max_seq_length),
-                mark_filled=False,
-            )
-            self.update(
-                ep_batch.data.episode_data,
-                slice(self.buffer_index, self.buffer_index + ep_batch.batch_size),
-            )
-            # Add exactly once, including when a batch wraps around the buffer.
-            for _ in range(ep_batch.batch_size):
-                # Priority insertion order must match EpisodeBatch slot order so sampled
-                # indices address the same episodes in the sampler and tensor store.
-                self.proportional.add()
-            self.buffer_index = self.buffer_index + ep_batch.batch_size
-            self.episodes_in_buffer = max(self.episodes_in_buffer, self.buffer_index)
-            self.buffer_index = self.buffer_index % self.buffer_size
-            assert self.buffer_index < self.buffer_size
-        else:
-            buffer_left = self.buffer_size - self.buffer_index
-            self.insert_episode_batch(ep_batch[0:buffer_left, :])
-            self.insert_episode_batch(ep_batch[buffer_left:, :])
+        insert_episodes(self, ep_batch, self._record_inserted_priorities)
+
+    def _record_inserted_priorities(self, count):
+        """Keep the priority tree aligned with inserted episode slots."""
+        for _ in range(count):
+            self.proportional.add()
 
     def can_sample(self, batch_size: int) -> bool:
         """Return whether occupied episodes satisfy the requested size and optional burn-in
@@ -455,9 +439,7 @@ class PrioritizedReplayBuffer(EpisodeBatch):
         if newest:
             if beta is not None:
                 raise ValueError("Importance weights require a proportional sample")
-            ep_ids = (
-                np.arange(self.buffer_index - batch_size, self.buffer_index) % self.buffer_size
-            )
+            ep_ids = np.arange(self.buffer_index - batch_size, self.buffer_index) % self.buffer_size
             return ep_ids, self[ep_ids]
         elif beta is not None:
             ep_ids, weights = self.proportional.select(batch_size, beta=beta)
@@ -520,9 +502,7 @@ def validate_replay_config(args: SimpleNamespace, learner_class: Type[Any]) -> N
         if not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("{} must be between 0 and 1".format(name))
     if args.prioritized_buffer_beta_finish < args.prioritized_buffer_beta:
-        raise ValueError(
-            "prioritized_buffer_beta_finish must be at least prioritized_buffer_beta"
-        )
+        raise ValueError("prioritized_buffer_beta_finish must be at least prioritized_buffer_beta")
 
 
 def replay_beta(args: SimpleNamespace, t_env: int) -> float:

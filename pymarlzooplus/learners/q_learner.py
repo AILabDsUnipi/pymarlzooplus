@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from pymarlzooplus.modules.mixers import build_mixer
+
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
@@ -13,8 +19,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
-from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
-from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
 from pymarlzooplus.utils.torch_utils import soft_update
 
 if TYPE_CHECKING:
@@ -83,12 +87,7 @@ class qLearner:
 
         self.mixer = None
         if args.mixer is not None:
-            if args.mixer == "vdn":
-                self.mixer = vdnMixer()
-            elif args.mixer == "qmix":
-                self.mixer = qmixMixer(args)
-            else:
-                raise ValueError("Mixer {} not recognised.".format(args.mixer))
+            self.mixer = build_mixer(args, allowed=("vdn", "qmix"))
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
@@ -273,9 +272,9 @@ class qLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
 
     def _update_targets_soft(self, tau: float) -> None:
         """Interpolate target parameters toward live parameters by tau.
@@ -319,7 +318,7 @@ class qLearner:
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser})
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -339,6 +338,4 @@ class qLearner:
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
             self.target_mixer.load_state_dict(self.mixer.state_dict())
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"opt.th": self.optimiser})

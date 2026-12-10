@@ -10,23 +10,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-22.04
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
-
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.8.18'
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get install -y python3-opengl
-          pip install -r requirements.txt
-          pip install opencv-python-headless
-          AutoROM -y
-
-      - name: Run tests for UPDET
-        run: python -m tests.test_training_framework --algo UPDET --env gymma
+    uses: ./.github/workflows/test_training_framework.yml
+    with:
+      algorithms: "UPDET"
+      environments: "gymma"

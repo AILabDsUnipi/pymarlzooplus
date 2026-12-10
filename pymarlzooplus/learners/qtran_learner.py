@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
 import torch as th
-from torch.optim import Adam, RMSprop
+from torch.optim import RMSprop
 
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
@@ -333,9 +337,9 @@ class qtranLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.
@@ -362,7 +366,7 @@ class qtranLearner:
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser})
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -382,6 +386,4 @@ class qtranLearner:
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
             self.target_mixer.load_state_dict(self.mixer.state_dict())
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"opt.th": self.optimiser})

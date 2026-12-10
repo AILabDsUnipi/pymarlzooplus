@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,7 +176,6 @@ class icesLearner:
         chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
             3
         )  # Remove the last dim
-        chosen_action_qvals_ = chosen_action_qvals
 
         # Calculate the Q-Values necessary for the target
         with th.no_grad():
@@ -342,9 +345,9 @@ class icesLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
+        hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
+            hard_update((self.target_mixer, self.mixer))
         self.logger.console_logger.info("Updated target network")
 
     def cuda(self) -> None:
@@ -373,7 +376,7 @@ class icesLearner:
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
-        th.save(self.optimiser.state_dict(), "{}/opt.th".format(path))
+        save_states(path, {"opt.th": self.optimiser})
         th.save(
             {
                 "critic": self.int_critic.state_dict(),
@@ -404,9 +407,7 @@ class icesLearner:
                 )
             )
             self.target_mixer.load_state_dict(self.mixer.state_dict())
-        self.optimiser.load_state_dict(
-            th.load("{}/opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"opt.th": self.optimiser})
         intrinsic_path = Path(path) / "intrinsic.th"
         if intrinsic_path.exists():
             intrinsic = th.load(intrinsic_path, map_location=self.args.device)

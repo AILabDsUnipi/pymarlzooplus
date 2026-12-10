@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pymarlzooplus.utils.checkpoint_utils import hard_update
+
+from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
@@ -377,8 +381,8 @@ class maddpgLearner:
         Returns:
             None: No value is returned.
         """
-        self.target_mac.load_state(self.mac)
-        self.target_critic.load_state_dict(self.critic.state_dict())
+        hard_update((self.target_mac, self.mac))
+        hard_update((self.target_critic, self.critic))
 
     def _update_targets_soft(self, tau: float) -> None:
         """Interpolate target parameters toward live parameters by tau.
@@ -419,9 +423,14 @@ class maddpgLearner:
             None: Updates checkpoint files or the existing instance's restored state.
         """
         self.mac.save_models(path)
-        th.save(self.critic.state_dict(), "{}/critic.th".format(path))
-        th.save(self.agent_optimiser.state_dict(), "{}/agent_opt.th".format(path))
-        th.save(self.critic_optimiser.state_dict(), "{}/critic_opt.th".format(path))
+        save_states(
+            path,
+            {
+                "critic.th": self.critic,
+                "agent_opt.th": self.agent_optimiser,
+                "critic_opt.th": self.critic_optimiser,
+            },
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -436,13 +445,8 @@ class maddpgLearner:
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)
-        self.critic.load_state_dict(
-            th.load("{}/critic.th".format(path), map_location=lambda storage, loc: storage)
-        )
+        load_states(path, {"critic.th": self.critic})
         self.target_critic.load_state_dict(self.critic.state_dict())
-        self.critic_optimiser.load_state_dict(
-            th.load("{}/critic_opt.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.agent_optimiser.load_state_dict(
-            th.load("{}/agent_opt.th".format(path), map_location=lambda storage, loc: storage)
+        load_states(
+            path, {"critic_opt.th": self.critic_optimiser, "agent_opt.th": self.agent_optimiser}
         )
