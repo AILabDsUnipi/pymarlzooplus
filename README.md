@@ -163,20 +163,6 @@ You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
 - In case of running experiment **as a package**, you can specify the algorithm arguments in the dictionary ```"algo_args"```.
 
-## Raw image training
-
-All 21 algorithms listed above support raw image observations, including ICES, as do the provided non-shared policy variants. Set `env_args.trainable_cnn=True` for an image environment and keep `env_args.centralized_image_encoding=False`. The environment supplies channel-first images; the policy, critic, mixer, and auxiliary networks encode them with trainable NatureCNN modules where needed.
-
-For example, start with a small replay configuration to check the setup before choosing larger training settings:
-
-```sh
-python pymarlzooplus/main.py --config=ices --env-config=pettingzoo with env_args.key=pistonball_v6 env_args.time_limit=25 env_args.kwargs="('n_pistons',4)," env_args.trainable_cnn=True env_args.centralized_image_encoding=False buffer_size=4 batch_size=2 batch_size_run=1
-```
-
-`cnn_features_dim` controls the CNN feature width. `use_cuda_cnn_modules` controls the CNN device independently when the rest of the learner runs on CPU. Image replay stores pixels, so batch size, episode length, and replay capacity should be chosen with their memory cost in mind.
-
-CDS predicts the next image and ICES predicts pixel-level state changes using convolutional decoders. These auxiliary prediction targets use pixels scaled to `[0, 1]`; ICES differences therefore lie in `[-1, 1]`. They do not replace prediction targets with learned feature vectors. EMC keeps its fixed random projection of the flattened image state for stable episodic-memory keys.
-
 ## LBF
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/lbf.gif" alt="lbf gif" align="center" width="40%"/>
@@ -850,7 +836,19 @@ expectations. See [tests/README.md](tests/README.md) for test commands and CI co
 
 
 # Future Work
-- [ ] Make the code to be more abstract and modular
+
+Candidate integrations that extend the current algorithm families:
+
+- [ ] [Weighted QMIX (CW-QMIX / OW-QMIX)](https://proceedings.neurips.cc/paper_files/paper/2020/hash/73a427badebe0e32caa2e1fc7530b7f3-Abstract.html): weighted value-factorization objectives that prioritize better joint actions.
+- [ ] [Deep Coordination Graphs (DCG)](https://proceedings.mlr.press/v119/boehmer20a.html): pairwise payoff factors and message passing for coordinated action selection.
+- [ ] [RODE](https://arxiv.org/abs/2010.01523): learned roles and restricted role-action spaces for hierarchical coordination.
+- [ ] [SHAQ](https://proceedings.neurips.cc/paper_files/paper/2022/hash/27985d21f0b751b933d675930aa25022-Abstract-Conference.html): Shapley-value-based credit assignment within value factorization.
+- [ ] [HATRPO](https://arxiv.org/abs/2109.11251): sequential trust-region policy updates, complementing the existing HAPPO implementation.
+- [ ] [FACMAC](https://proceedings.neurips.cc/paper/2021/hash/65b9eea6e1cc6bb9f0cd2a47751a186f-Abstract.html): centralized policy gradients through a factored critic. Start with discrete actions; a continuous-action integration would also extend the environment/action pipeline.
+
+These are proposed integrations, not currently available algorithm configurations.
+Each addition should include numerical/component tests, checkpoint compatibility,
+and simulator workflows.
 
 
 

@@ -15,6 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -240,7 +241,9 @@ class icesLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
         self.optimiser.step()
 
-        ########## intrinsic
+        # region Intrinsic actor and critic updates
+        # Extrinsic TD learning above and intrinsic exploration below use
+        # separate optimizers and separate supervision signals.
         # Calculate estimated Q-Values
         self.mac.int_agent.train()
         int_c_hidden = (
@@ -259,6 +262,8 @@ class icesLearner:
         int_v = int_v[:, :-1, :, 0]
 
         # Pick the Q-Values for the actions taken by each agent
+        # Intrinsic logits have shape (B, T+1, N, A). Summing entropy over A
+        # and gathering executed actions both produce (B, T, N) learning signals.
         int_mac_out_pi = F.log_softmax(int_mac_out, dim=-1)
         int_entropy = -th.sum(int_mac_out_pi * F.softmax(int_mac_out, dim=-1), dim=-1)[:, :-1]
         int_mac_out_pi = th.gather(int_mac_out_pi[:, :-1], dim=3, index=actions).squeeze(
@@ -289,6 +294,8 @@ class icesLearner:
         int_loss.backward()
         int_grad_norm = th.nn.utils.clip_grad_norm_(self.int_params, self.args.grad_norm_clip)
         self.int_optimiser.step()
+        # The intrinsic critic regresses directly onto explorer rewards, rather
+        # than bootstrapped returns. Its (B, T, N) residual shares the actor mask.
         int_error = (int_v - int_rewards) * mask
         loss_int_c = weight_episodes(int_error**2, per_weights).sum() / mask.sum()
         self.int_c_optimiser.zero_grad()
@@ -298,6 +305,7 @@ class icesLearner:
         )
         self.int_c_optimiser.step()
 
+        # endregion Intrinsic actor and critic updates
         if (
             episode_num - self.last_target_update_episode
         ) / self.args.target_update_interval_episodes >= 1.0:
@@ -353,12 +361,12 @@ class icesLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.target_mac.cuda()
-        self.int_critic.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
+        to_cuda(self.int_critic)
         if self.mixer is not None:
-            self.mixer.cuda()
-            self.target_mixer.cuda()
+            to_cuda(self.mixer)
+            to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

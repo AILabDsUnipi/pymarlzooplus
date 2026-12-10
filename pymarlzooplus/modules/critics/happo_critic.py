@@ -12,7 +12,7 @@ import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.torch_utils import init
+from pymarlzooplus.utils.torch_utils import init, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -139,8 +139,7 @@ class happoCritic(nn.Module):
             None: No value is returned.
         """
         self.hidden_states = (
-            th.zeros((1, self.args.hidden_dim))
-            .to(self.fc1[0].weight.device)
+            to_cuda(th.zeros((1, self.args.hidden_dim)), self.fc1[0].weight.device)
             .unsqueeze(0)
             .expand(batch_size, 1, -1)
         )  # shape: [batch_size, timesteps, hidden_dim]
@@ -276,6 +275,9 @@ class happoCritic(nn.Module):
 
             x = self.after_rnn_norm(x)
 
+        # The scalar head emits one value per flattened rollout/chunk position.
+        # Hidden states remain separate so the next recurrent call can preserve
+        # history without adding a time dimension to the value regression.
         values = self.v_out(x.reshape(-1, x.size(-1)))
 
         if self.use_rnn_critic is True:

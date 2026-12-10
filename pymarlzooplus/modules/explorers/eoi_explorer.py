@@ -11,7 +11,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.torch_utils import soft_update
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -68,17 +68,20 @@ class eoiExplorer(object):
         obs_shape = scheme["obs"]["vshape"]
         image_shape = obs_shape if isinstance(obs_shape, tuple) else None
         n_features = int(np.prod(obs_shape))
-        self.eoi_net = eoiIdentityNetwork(n_features, self.n_agents, image_shape, args).to(
-            self.device
+        self.eoi_net = to_cuda(
+            eoiIdentityNetwork(n_features, self.n_agents, image_shape, args), self.device
         )
-        self.ivf = eoiIntrinsicValueNetwork(
-            n_features + self.n_agents, scheme["avail_actions"]["vshape"][0], image_shape, args
-        ).to(self.device)
+        self.ivf = to_cuda(
+            eoiIntrinsicValueNetwork(
+                n_features + self.n_agents, scheme["avail_actions"]["vshape"][0], image_shape, args
+            ),
+            self.device,
+        )
         self.ivf_tar = copy.deepcopy(self.ivf)
         for network in (self.eoi_net, self.ivf, self.ivf_tar):
             for module in network.modules():
                 if isinstance(module, TrainableImageEncoder):
-                    module.to(args.device_cnn_modules)
+                    to_cuda(module, args.device_cnn_modules)
         eoi_trainer = eoiTrainer(
             self.eoi_net,
             self.ivf,
@@ -470,10 +473,10 @@ class eoiTrainer(object):
         """
 
         # numpy to tensor
-        obs = torch.from_numpy(obs).to(torch.float32).to(self.device)
-        obs_next = torch.from_numpy(obs_next).to(torch.float32).to(self.device)
-        actions = torch.from_numpy(actions).to(torch.int32).to(self.device).long()
-        episode_end = torch.from_numpy(episode_end).to(torch.float32).to(self.device)
+        obs = to_cuda(torch.from_numpy(obs).to(torch.float32), self.device)
+        obs_next = to_cuda(torch.from_numpy(obs_next).to(torch.float32), self.device)
+        actions = to_cuda(torch.from_numpy(actions).to(torch.int32), self.device).long()
+        episode_end = to_cuda(torch.from_numpy(episode_end).to(torch.float32), self.device)
 
         ## EOI net optimisation
         x = obs_next[:, 0 : self.n_feature]
@@ -481,6 +484,9 @@ class eoiTrainer(object):
         # Get classifier probabilities
         p = self.eoi_net(x)
         # Compute EOI losses
+        # Predict agent identity from its observation: p and one-hot y are
+        # (M, N). These means include the class axis, so both cross-entropy
+        # and entropy regularization use a 1/N scale relative to a class sum.
         loss_ce_p_obs_onehot = -(y * (torch.log(p + 1e-8))).mean()
         loss_ce_p_obs_p_obs = -(p * (torch.log(p + 1e-8))).mean()
         # EOI total loss
@@ -504,6 +510,9 @@ class eoiTrainer(object):
         next_q_intrinsic = (self.alpha_intrinsic_r * intrinsic_r) + (
             self.gamma * (1 - episode_end) * next_q_intrinsic
         )
+        # Replace only the executed action target in each (M, A) row. Other
+        # actions retain detached current predictions and have zero residual;
+        # the detached bootstrap also separates IVF learning from the classifier.
         tar_q_intrinsic.scatter_(dim=-1, index=actions, src=next_q_intrinsic.detach())
         # IVF loss
         ivf_loss = (q_intrinsic - tar_q_intrinsic).pow(2).mean()

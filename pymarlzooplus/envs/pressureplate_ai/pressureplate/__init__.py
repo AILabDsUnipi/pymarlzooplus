@@ -1,9 +1,3 @@
-"""Bundled Pressure Plate pressureplate package.
-
-Package initialization exposes the environment's public objects or registers its supported
-variants.
-"""
-
 from gymnasium import register
 
 register(

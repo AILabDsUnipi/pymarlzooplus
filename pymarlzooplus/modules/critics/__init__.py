@@ -1,5 +1,3 @@
-"""Registry of critics used to construct algorithm components from configuration keys."""
-
 from pymarlzooplus.modules.critics.ac_critic import acCritic
 from pymarlzooplus.modules.critics.ac_ns_critic import acNonSharedCritic
 from pymarlzooplus.modules.critics.centralV_critic import centralVCritic

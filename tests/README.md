@@ -72,7 +72,7 @@ inside the existing package directories:
 - `utils/rl_utils.py` supplies n-step returns, masked GAE, and advantage statistics.
   The existing terminal, padding, final-bootstrap, and normalization conventions
   remain explicit arguments; each learner retains its own policy objective.
-- `learners/learner_utils.py` contains the common A2C/PPO value-critic update.
+- `utils/learner_utils.py` contains the common A2C/PPO value-critic update.
   `utils/checkpoint_utils.py` shares state-file handling and hard target copies;
   learners retain their update schedules and checkpoint filenames.
 - `components/data_processing/agent_inputs.py` builds local policy features and
@@ -81,7 +81,7 @@ inside the existing package directories:
 - Non-shared critics use registered `ModuleList` children. New `state_dict()`
   exports use normal PyTorch mappings (`critics.0...`); `load_state_dict()` also
   accepts the legacy list of agent states. Existing checkpoint files remain readable.
-- `components/exploration_hooks.py` adapts each external explorer at its original
+- `utils/exploration_hooks.py` adapts each external explorer at its original
   training stage. MAVEN runs after collection, EOI before the policy update, and
   ICES afterward. EMC episodic-memory updates stay explicit in `run.py`.
 - Auxiliary MAVEN and ICES networks live in `modules/auxiliary`; their original

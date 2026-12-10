@@ -1,5 +1,3 @@
-"""Joint-value mixing networks and lazy construction by registered name."""
-
 from __future__ import annotations
 
 from importlib import import_module

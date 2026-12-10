@@ -106,6 +106,8 @@ class acCritic(nn.Module):
             # Concatenate agent ids
             inputs = th.cat(inputs, dim=-1)
 
+        # Linear layers transform only the final feature axis. Retain the
+        # episode/time/agent layout (B, T, N, F) and emit values (B, T, N, 1).
         x = F.relu(self.fc1(inputs))
         x = F.relu(self.fc2(x))
         q = self.fc3(x)

@@ -1,1 +1,0 @@
-"""Bundled Overcooked src package."""

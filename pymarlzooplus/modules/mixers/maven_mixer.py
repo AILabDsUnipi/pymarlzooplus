@@ -94,6 +94,8 @@ class mavenMixer(nn.Module):
         bs = agent_qs.size(0)
         if self.is_image:
             states = self.cnn(states).flatten(start_dim=-2)
+        # The latent augments the state features along the final axis. Positive
+        # hypernetwork weights retain monotonic utility mixing for each fixed latent.
         states = th.cat([states, noise], dim=-1)
         states = states.reshape(-1, self.state_dim)
         agent_qs = agent_qs.view(-1, 1, self.n_agents)
@@ -103,6 +105,8 @@ class mavenMixer(nn.Module):
         b1 = self.hyper_b_1(states)
         w1 = w1.view(-1, self.n_agents, self.embed_dim)
         b1 = b1.view(-1, 1, self.embed_dim)
+        # Flatten B episodes and T steps for batched matrix products:
+        # (B*T, 1, N) @ (B*T, N, E) + (B*T, 1, E) -> (B*T, 1, E).
         hidden = F.elu(th.bmm(agent_qs, w1) + b1)
 
         # Second layer
@@ -112,7 +116,8 @@ class mavenMixer(nn.Module):
         # State-dependent bias
         v = self.V(states).view(-1, 1, 1)
 
-        # Compute final output
+        # Contract the E hidden features to one joint value, then add a
+        # state-dependent baseline: (B*T, 1, 1), restored to (B, T, 1).
         y = th.bmm(hidden, w_final) + v
 
         # Reshape and return

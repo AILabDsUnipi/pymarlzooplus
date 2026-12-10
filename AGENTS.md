@@ -44,10 +44,19 @@ unrelated work already present in the checkout.
   or add repeated boilerplate that obscures the algorithm.
 - Update annotations, comments, and docstrings together when behavior changes.
   Apply the same standards to test fixtures and regression tests you add or modify.
+- Put explanations next to the relevant class, function, or calculation. Do not
+  add generic introductory summaries at the beginning of Python files. Retain
+  required copyright/licence notices and source attributions.
+- Mark long orchestration blocks (especially checkpoint loading, training,
+  evaluation, and saving) with clear section comments. Group related statements;
+  explain isolated statements when the separation expresses a meaningful boundary.
+- Reuse `utils/torch_utils.py` when its device, initialization, loss, or update
+  contract matches the operation. Preserve dtype changes, explicit device indices,
+  returned tensor objects, and in-place controller behavior when replacing calls.
 
 ## Import order
 
-After the module docstring and any `from __future__` imports, use these groups,
+After any required source notices and `from __future__` imports, use these groups,
 separated by one blank line:
 
 1. Python standard library, such as `copy`, `os`, `pathlib`, and `typing`.
@@ -98,3 +107,11 @@ compatibility re-exports. Existing formatting uses a 100-character line length.
   stale documentation, import order, compatibility, and accidental generated files.
   Report the tests actually run and distinguish passing, pending, skipped, and
   blocked checks. Never describe pending workflows as passed.
+
+## Branch cleanup
+
+- After a successful merge, delete the task branch you created once its current
+  head is verified to be fully included in `main`. Recheck the branch head before
+  deletion so commits added after the reviewed merge are not lost.
+- Keep `main`, protected branches, branches owned by others, and branches with
+  unmerged work. A completed PR alone is insufficient if its branch gained commits.

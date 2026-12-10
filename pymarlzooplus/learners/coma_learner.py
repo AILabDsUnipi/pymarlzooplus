@@ -12,7 +12,7 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
 from pymarlzooplus.utils.rl_utils import nstep_returns
-from pymarlzooplus.utils.torch_utils import soft_update
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -153,7 +153,9 @@ class comaLearner:
             mac_out.append(agent_outs)
         mac_out = th.stack(mac_out, dim=1)  # Concat over time
 
-        # Calculated baseline
+        # Flatten (B, T, N, A) to (B*T*N, A). Average Q over this agent
+        # changing its action while teammates keep their recorded actions.
+        # Detach the counterfactual baseline from the policy objective.
         q_vals = q_vals.reshape(-1, self.n_actions)
         pi = mac_out.view(-1, self.n_actions)
         baseline = (pi * q_vals).sum(-1).detach()
@@ -164,6 +166,8 @@ class comaLearner:
         pi_taken[mask == 0] = 1.0
         log_pi_taken = th.log(pi_taken)
 
+        # The sampled action is credited relative to its counterfactual baseline;
+        # the critic is trained separately and receives no actor-loss gradients.
         advantages = (q_taken - baseline).detach()
 
         entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
@@ -357,9 +361,9 @@ class comaLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.critic.cuda()
-        self.target_critic.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.critic)
+        to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

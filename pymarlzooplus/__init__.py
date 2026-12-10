@@ -1,5 +1,3 @@
-"""Expose the public PyMARLZoo+ experiment API."""
-
 from typing import Any, Dict
 
 

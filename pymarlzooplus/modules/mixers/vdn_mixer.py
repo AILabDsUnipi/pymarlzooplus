@@ -47,4 +47,6 @@ class vdnMixer(nn.Module):
             Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
                 vector for the internal branch helpers. Weight heads retain a final agent axis.
         """
+        # Add the N utilities without learned weights: (B, T, N) -> (B, T, 1).
+        # Keeping the last axis matches shared rewards and terminal masks.
         return th.sum(agent_qs, dim=2, keepdim=True)

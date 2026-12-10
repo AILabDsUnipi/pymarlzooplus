@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-"""Interactive particle-world demonstration driven by keyboard policies."""
 
 import argparse
 

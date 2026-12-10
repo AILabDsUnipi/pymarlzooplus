@@ -1,5 +1,4 @@
 # Import packages
-"""Example environment-API interactions and experiment invocation through PyMARLZoo+."""
 
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 

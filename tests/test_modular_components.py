@@ -18,7 +18,11 @@ from pymarlzooplus.components.data_processing.agent_inputs import (
     build_agent_inputs,
 )
 from pymarlzooplus.utils.checkpoint_utils import load_states
-from pymarlzooplus.utils.rl_utils import gae_returns, nstep_returns, standardize_advantages
+from pymarlzooplus.utils.rl_utils import (
+    gae_returns,
+    nstep_returns,
+    standardize_advantages,
+)
 from tests import test_training_regressions as training_regressions
 from tests.component_helpers import ROOT, make_case, seed_everything
 
@@ -221,6 +225,39 @@ class TestFeatureConstruction(unittest.TestCase):
 
 class TestModularBoundaries(unittest.TestCase):
     """Check lazy dependencies, compatibility aliases, and explorer-stage ordering."""
+
+    def test_training_helper_moves_preserve_imports_and_pickled_hooks(self) -> None:
+        """Keep old helper imports and serialized hook instances usable after relocation.
+
+        Returns:
+            None: Requires both import paths to expose the same objects and verifies
+            an explorer adapter stored with the old module path restores its state.
+        """
+        pairs = (
+            ("components.exploration_hooks", "utils.exploration_hooks", "make_explorer_hooks"),
+            ("components.training_setup", "utils.training_setup", "build_episode_scheme"),
+            ("learners.learner_utils", "utils.learner_utils", "train_value_critic"),
+        )
+        for old, new, symbol in pairs:
+            with self.subTest(helper=symbol):
+                legacy = importlib.import_module("pymarlzooplus." + old)
+                current = importlib.import_module("pymarlzooplus." + new)
+                self.assertIs(getattr(legacy, symbol), getattr(current, symbol))
+        legacy = importlib.import_module("pymarlzooplus.components.exploration_hooks")
+        current = importlib.import_module("pymarlzooplus.utils.exploration_hooks")
+        self.assertIs(legacy.REGISTRY, current.REGISTRY)
+        hook = legacy.MavenHooks(SimpleNamespace(marker="restored"))
+        # Protocol zero exposes the module name, allowing a deterministic fixture
+        # representing a hook serialized before its implementation moved to utils.
+        serialized = pickle.dumps(hook, protocol=0)
+        self.assertIn(b"pymarlzooplus.utils.exploration_hooks\n", serialized)
+        legacy_serialized = serialized.replace(
+            b"pymarlzooplus.utils.exploration_hooks\n",
+            b"pymarlzooplus.components.exploration_hooks\n",
+        )
+        restored = pickle.loads(legacy_serialized)
+        self.assertIs(type(restored), current.MavenHooks)
+        self.assertEqual(restored.explorer.marker, "restored")
 
     def test_public_component_imports_do_not_load_simulator_or_experiment_backends(self) -> None:
         """Import public components in a fresh process that rejects optional backends.

@@ -1,9 +1,3 @@
-"""Learner registry resolving algorithm configurations to training implementations.
-
-run.py constructs the learner with its controller, batch scheme, logger, and merged arguments.
-Learner capability flags determine whether prioritized replay is valid.
-"""
-
 from pymarlzooplus.learners.actor_critic_learner import actorcriticLearner
 from pymarlzooplus.learners.coma_learner import comaLearner
 from pymarlzooplus.learners.commformer_learner import commformerLearner

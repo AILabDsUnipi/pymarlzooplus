@@ -252,7 +252,9 @@ class matEncoder(nn.Module):
         self.n_agent = n_agent
 
         self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim), init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
+            nn.LayerNorm(obs_dim),
+            init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True),
+            nn.GELU(),
         )
 
         self.ln = nn.LayerNorm(n_embd)
@@ -433,6 +435,9 @@ class matSelfAttention(nn.Module):
 
         if self.masked:
             att = att.masked_fill(self.mask[:, :, :L, :L] == 0, float("-inf"))
+        # Normalize each query over key agents, producing weights (B, heads, N, N).
+        # Multiplication by v then averages value features across permitted agents;
+        # masking is optional, so the centralized encoder can attend bidirectionally.
         att = F.softmax(att, dim=-1)
 
         y = att @ v  # (B, nh, L, L) x (B, nh, L, hs) -> (B, nh, L, hs)

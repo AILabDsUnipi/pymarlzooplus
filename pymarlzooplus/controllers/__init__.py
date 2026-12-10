@@ -1,8 +1,3 @@
-"""Controller registry used by run.py to resolve configuration mac keys.
-
-Registry keys remain compatible with existing PyMARL algorithm configurations.
-"""
-
 from pymarlzooplus.controllers.basic_controller import basicController
 from pymarlzooplus.controllers.cds_controller import cdsController
 from pymarlzooplus.controllers.commformer_controller import commformerController

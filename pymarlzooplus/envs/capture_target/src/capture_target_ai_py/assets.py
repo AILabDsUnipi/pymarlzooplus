@@ -1,8 +1,5 @@
-"""Code adapted by:
-https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/capture_target.py
-
-Action directions and noisy transition tables for Capture Target.
-"""
+# Code adapted from:
+# https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/capture_target.py
 
 import numpy as np
 

@@ -21,6 +21,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, save_states
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -103,11 +104,14 @@ class maserLearner:
 
         # The distance objective must update both its head and, for pixels, its CNN.
         distance_width = args.cnn_features_dim if mac.is_image else scheme["obs"]["vshape"]
-        self.distance = nn.Sequential(
-            nn.Linear(distance_width, self.distance_embed_dim),
-            nn.ReLU(),
-            nn.Linear(self.distance_embed_dim, args.n_actions),
-        ).to(self.device)
+        self.distance = to_cuda(
+            nn.Sequential(
+                nn.Linear(distance_width, self.distance_embed_dim),
+                nn.ReLU(),
+                nn.Linear(self.distance_embed_dim, args.n_actions),
+            ),
+            self.device,
+        )
         if mac.is_image:
             self.distance = nn.Sequential(
                 TrainableImageEncoder((scheme["obs"]["vshape"], 0), args), self.distance
@@ -207,7 +211,9 @@ class maserLearner:
         mac_out_detach = (
             mac_out.clone().detach()
         )  # return a new Tensor, detached from the current graph
-        mac_out_detach[avail_actions == 0] = -9999999  # discard t=0, shape: (bs, t, n, n_actions)
+        mac_out_detach[
+            avail_actions == 0
+        ] = -9999999  # keep all T+1 observations; mask unavailable actions
         cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[
             1
         ]  # indices instead of values
@@ -238,12 +244,14 @@ class maserLearner:
 
         q_ind_tot = th.stack(q_ind_tot_list, dim=2)
 
+        # Combine individual utility and a share of the joint utility, then pick
+        # one subgoal time per episode/agent. The argmax reduces (B, T, N) to (B, N).
         ddqn_qval_up_idx = th.max(q_ind_tot, dim=1)[
             1
         ]  # Find out max Q value for t=1~T-1 (whole episode)
 
         explore_q_target = th.ones(target_ind_q.shape) / target_ind_q.shape[-1]
-        explore_q_target = explore_q_target.to(device=self.device)
+        explore_q_target = to_cuda(explore_q_target, self.device)
 
         ddqn_up_list = []
         distance_list = []
@@ -266,6 +274,9 @@ class maserLearner:
                     target_ind_q.shape[1], 1
                 )
 
+                # The target-Q action vectors define a cosine dissimilarity for every
+                # time step. Train Euclidean distances in the observation embedding
+                # to match that fixed signal; target-Q parameters receive no gradient.
                 similarity = 1 - cos(target_ind_q[i, :, j, :], goal_q)
                 dist_obs = self.distance(observation[i, :, j, :])
                 dist_og = self.distance(observation[i, ddqn_qval_up_idx[i][j], j, :])
@@ -304,9 +315,11 @@ class maserLearner:
                     batch.batch_size, observation.shape[1]
                 )
             )
+        # Negative embedding distance gives (B, T, N) individual shaping rewards.
+        # The team reward below averages across agents to retain shape (B, T, 1).
         intrinsic_rewards_ind = th.stack(intrinsic_reward_list, dim=-1)
 
-        intrinsic_rewards = th.zeros(rewards.shape).to(device=self.device)
+        intrinsic_rewards = to_cuda(th.zeros(rewards.shape), self.device)
 
         for i in range(self.n_agents):
             intrinsic_rewards += (
@@ -338,6 +351,9 @@ class maserLearner:
         loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
 
         # MASER final loss
+        # Softmax here is across N agents, allocating the shared reward by their
+        # next-state utilities. Individual errors are summed over agents and
+        # normalized by valid environment transitions, not by N times that count.
         y = F.softmax(target_individual_qvals, dim=-1)
         individual_targets = (
             y * rewards
@@ -409,12 +425,12 @@ class maserLearner:
         Returns:
             None: No value is returned.
         """
-        self.distance.cuda()
-        self.mac.cuda()
-        self.target_mac.cuda()
+        to_cuda(self.distance)
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
         if self.mixer is not None:
-            self.mixer.cuda()
-            self.target_mixer.cuda()
+            to_cuda(self.mixer)
+            to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

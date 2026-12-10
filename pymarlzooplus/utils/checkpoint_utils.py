@@ -1,5 +1,3 @@
-"""Save named component states while preserving PyMARL checkpoint filenames."""
-
 from __future__ import annotations
 
 import os

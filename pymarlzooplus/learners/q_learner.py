@@ -15,7 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import soft_update
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -158,7 +158,8 @@ class qLearner:
             self.rew_ms.update(rewards)
             rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
 
-        # Calculate estimated Q-Values
+        # B episodes, T transitions, N agents, A actions: recurrent outputs include
+        # the bootstrap observation, giving mac_out shape (B, T+1, N, A).
         mac_out = []
         self.mac.init_hidden(batch.batch_size)
         for t in range(batch.max_seq_length):
@@ -166,7 +167,8 @@ class qLearner:
             mac_out.append(agent_outs)
         mac_out = th.stack(mac_out, dim=1)  # Concat over time
 
-        # Pick the Q-Values for the actions taken by each agent
+        # Gather recorded actions (B, T, N, 1), then remove the action axis:
+        # chosen_action_qvals has shape (B, T, N).
         chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
             3
         )  # Remove the last dim
@@ -194,7 +196,8 @@ class qLearner:
         else:
             target_max_qvals = target_mac_out.max(dim=3)[0]
 
-        # Mix
+        # A mixer reduces N utilities to one joint value (B, T, 1). Without
+        # mixing, the shared reward and termination flag broadcast over N.
         if self.mixer is not None:
             chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1])
             target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
@@ -218,7 +221,8 @@ class qLearner:
         # 0-out the targets that came from padded data
         masked_td_error = td_error * mask
 
-        # Normal L2 loss, take mean over actual data
+        # Average squared TD error over valid entries; PER weights broadcast
+        # over each sampled episode without changing the padding denominator.
         loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
 
         # Optimise
@@ -295,11 +299,11 @@ class qLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.target_mac.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
         if self.mixer is not None:
-            self.mixer.cuda()
-            self.target_mixer.cuda()
+            to_cuda(self.mixer)
+            to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

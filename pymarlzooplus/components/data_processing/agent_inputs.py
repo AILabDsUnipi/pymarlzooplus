@@ -1,5 +1,3 @@
-"""Build local policy features and their declared shapes from the same feature flags."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union

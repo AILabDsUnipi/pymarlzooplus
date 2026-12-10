@@ -23,16 +23,17 @@ from pymarlzooplus.components.buffers.per_buffer import (
     validate_replay_config,
 )
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
-from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
-from pymarlzooplus.components.training_setup import build_episode_scheme
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
 from pymarlzooplus.runners import REGISTRY as r_REGISTRY
 from pymarlzooplus.utils.config_utils import validate_algorithm_config
+from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
 from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
 from pymarlzooplus.utils.time_utils import time_left, time_str
+from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.training_setup import build_episode_scheme
 
 if TYPE_CHECKING:
     from sacred.run import Run
@@ -56,7 +57,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         None: No value is returned.
     """
 
-    # Find the file path where the results are stored in order to create the plots latter
+    # region Experiment configuration and logging
+    # Locate the Sacred output directory shared by checkpoints, logs, and plots.
     assert _run.observers, "No observers defined!"
     file_storage_observer_idx = -1
     for observer_idx, observer in enumerate(_run.observers):
@@ -96,13 +98,12 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         tb_exp_direc = os.path.join(tb_logs_direc, "{}").format(unique_token)
         logger.setup_tb(tb_exp_direc)
 
-    # sacred is on by default
-    # Initialize wandb if requested in config
+    # Connect optional W&B and the shared Sacred observer to the same logger.
     logger.setup_wandb(args, _config, map_name, results_dir)
-
     logger.setup_sacred(_run)
+    # endregion
 
-    # Run and train
+    # region Training, output finalization, and thread shutdown
     run_sequential(args=args, logger=logger)
 
     # Wait a little bit before creating the plots to save the corresponding files
@@ -127,6 +128,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
                 _log.info(f"Thread {t.name} has joined successfully.")
 
     _log.info("Exiting script")
+    # endregion
 
 
 def evaluate_sequential(
@@ -186,7 +188,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
 
     try:
-        # Set up schemes and groups here
+        # region Component construction and shared rollout/replay schema
         # Environment metadata determines storage and network dimensions before
         # any controller or learner is constructed.
         env_info = runner.get_env_info()
@@ -196,7 +198,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         args.unit_dim = env_info["obs_shape"]
         args.episode_limit = env_info["episode_limit"]
 
-        # Default/Base scheme
+        # Declare storage axes and preprocessors before constructing networks.
         # Transition fields use [episode, time, ...]; grouped fields additionally
         # carry an agent axis. EpisodeBatch creates the reserved filled mask and
         # the configured preprocessing derives actions_onehot from actions.
@@ -227,10 +229,10 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         if args.name == "emc":
             ec_buffer = EpisodicMemoryBuffer(args, scheme)
 
-        # Setup multi-agent controller here
+        # Build the controller first; the runner and learner share this instance.
         mac = mac_REGISTRY[args.mac](buffer.scheme, groups, args)
 
-        # Setup the explorer, if applicable
+        # External explorers add algorithm-specific collection/learning stages.
         has_explorer = args.has_explorer
         explorer = None
         if has_explorer is True:
@@ -238,12 +240,12 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 scheme, groups, args, env_info["episode_limit"], logger
             )
 
-        # Give runner the scheme
+        # Bind storage and policy/exploration objects to the environment runner.
         runner.setup(
             scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer
         )
 
-        # Learner
+        # Connect the learner and controller before any evaluation or collection.
         learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
         if has_explorer is True:
             learner.explorer = explorer
@@ -253,8 +255,11 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         explorer_hooks = make_explorer_hooks(args.explorer, explorer)
 
         if args.use_cuda:
-            learner.cuda()
+            to_cuda(learner)
+        # endregion
 
+        # region Checkpoint loading and evaluation-only execution
+        # This entire block is optional; ordinary training starts after its end marker.
         if args.checkpoint_path != "":
             timesteps = []
 
@@ -279,7 +284,6 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 timestep_to_load = min(timesteps, key=lambda x: abs(x - args.load_step))
 
             model_path = os.path.join(args.checkpoint_path, str(timestep_to_load))
-
             logger.console_logger.info("Loading model from {}".format(model_path))
             learner.load_models(model_path)
             if has_explorer is True:
@@ -294,7 +298,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 logger.console_logger.info("Finished Evaluation")
                 return
 
-        # start training
+        # endregion Checkpoint loading
+
+        # Training-loop counters and clocks exclude setup and checkpoint restoration.
         episode = 0
         last_test_T = -args.test_interval - 1
         last_log_T = 0
@@ -305,10 +311,11 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
         logger.console_logger.info("Beginning training for {} timesteps".format(args.t_max))
 
+        # region Training loop
         # A monotonic clock measures elapsed time independently of system-clock adjustments.
         training_start_time = time.perf_counter()
         while runner.t_env <= args.t_max:
-            # Run for a whole episode at a time
+            # Collection produces B episodes with T+1 observations and T transitions.
             episode_batch, episode_return = runner.run(test_mode=False)
 
             # In the case of MAVEN, train the explorer.
@@ -321,7 +328,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             # Update replay buffer
             buffer.insert_episode_batch(episode_batch)
 
-            # Run training iterations
+            # region Replay sampling and learner/explorer updates
             for _ in range(args.training_updates_per_collection):
                 if buffer.can_sample(args.batch_size):
                     if args.prioritized_buffer is True:
@@ -341,7 +348,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     episode_sample = episode_sample[:, :max_ep_t]
 
                     if episode_sample.device != args.device:
-                        episode_sample.to(args.device)
+                        to_cuda(episode_sample, args.device)
 
                     # Learner training
                     train_kwargs = {}
@@ -361,7 +368,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     # In the case of ICES, train the world model.
                     explorer_hooks.after_learning(buffer, runner.t_env)
 
-            # Execute test runs once in a while
+            # endregion Learner updates
+
+            # region Periodic evaluation (does not advance the training interaction count)
             n_test_runs = max(1, args.test_nepisode // runner.batch_size)
             if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
                 logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
@@ -372,11 +381,13 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     )
                 )
                 last_time = time.time()
-
                 last_test_T = runner.t_env
                 for _ in range(n_test_runs):
                     runner.run(test_mode=True)
 
+            # endregion Evaluation
+
+            # region Checkpoint saving
             if args.save_model and (
                 runner.t_env - model_save_time >= args.save_model_interval
                 or model_save_time == 0  # First episode
@@ -392,12 +403,16 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 if has_explorer is True:  # In this case, the explorer should be saved separately
                     explorer.save_models(save_path)
 
-            episode += args.batch_size_run
+            # endregion Checkpoint saving
 
+            # Count complete collected episodes, then emit the scheduled summary.
+            episode += args.batch_size_run
             if (runner.t_env - last_log_T) >= args.log_interval:
                 logger.log_stat("episode", episode, runner.t_env)
                 logger.print_recent_stats()
                 last_log_T = runner.t_env
+
+        # endregion Training loop
 
         # Record one final duration through the shared logger before cleanup or plotting.
         training_time_seconds = time.perf_counter() - training_start_time

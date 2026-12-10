@@ -10,6 +10,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -144,6 +145,9 @@ class magicLearner:
             self.ret_ms.update(returns)
             returns = (returns - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
 
+        # Returns broadcast from (B, T, 1) to per-agent values (B, T, N).
+        # Normalize using valid advantages only, so episode padding cannot affect
+        # the actor scale; the value regression below keeps the original returns.
         advantages = returns - values.detach()
         active_advantages = advantages[mask.expand_as(advantages) > 0]
         if active_advantages.numel() > 1:
@@ -231,8 +235,8 @@ class magicLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.critic.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

@@ -1,5 +1,3 @@
-"""Register only the bundled Gym environment family selected by its key."""
-
 from importlib import import_module
 
 

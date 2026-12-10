@@ -178,6 +178,9 @@ class comaCritic(nn.Module):
         # must be removed from the conditioning input to form counterfactual values.
         agent_mask = 1 - th.eye(self.n_agents, device=batch.device)
         agent_mask = agent_mask.view(-1, 1).repeat(1, self.n_actions).view(self.n_agents, -1)
+        # Repeat each zero on the agent-mask diagonal across its A action slots.
+        # Broadcast (N, N*A) over (B, T, N, N*A), leaving teammate actions
+        # visible while the output head scores every focal action.
         inputs.append(actions * agent_mask.unsqueeze(0).unsqueeze(0))
 
         # last actions

@@ -9,6 +9,7 @@ import torch as th
 from pymarlzooplus.controllers.basic_controller import basicController
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
 from pymarlzooplus.modules.agents.rnn_ices_agent import icesRnnAgent
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -239,8 +240,8 @@ class icesController(basicController):
         Returns:
             None: No value is returned.
         """
-        self.agent.cuda()
-        self.int_agent.cuda()
+        to_cuda(self.agent)
+        to_cuda(self.int_agent)
 
     def save_models(self, path: str) -> None:
         """Save the extrinsic and intrinsic state dictionaries as agent.th and int_agent.th.

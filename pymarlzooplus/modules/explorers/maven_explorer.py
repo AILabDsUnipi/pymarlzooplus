@@ -15,6 +15,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -138,14 +139,18 @@ class mavenExplorer:
         for _ in range(self.args.bandit_update_epochs):
             idxs = np.random.randint(0, len(self.buffer), size=self.args.bandit_batch_size)
             batch_elems = [self.buffer[i] for i in idxs]
-            states_ = torch.stack([x[0] for x in batch_elems]).to(states.device)
-            actions_ = torch.stack([x[1] for x in batch_elems]).to(states.device)
-            returns_ = torch.stack([x[2] for x in batch_elems]).to(states.device)
+            states_ = to_cuda(torch.stack([x[0] for x in batch_elems]), states.device)
+            actions_ = to_cuda(torch.stack([x[1] for x in batch_elems]), states.device)
+            returns_ = to_cuda(torch.stack([x[2] for x in batch_elems]), states.device)
 
             probs = self.policy(states_)
             m = torch.distributions.one_hot_categorical.OneHotCategorical(probs)
-            log_probs = m.log_prob(actions_.to(probs.device))
+            log_probs = m.log_prob(to_cuda(actions_, probs.device))
             self.optimizer.zero_grad()
+            # One log probability and return per sampled episode, each shape (M,).
+            # The dot product is the REINFORCE return objective; the additional
+            # sampled log-probability term is the existing exploration regularizer.
+            # Categorical entropy is computed separately below for logging.
             policy_loss = (
                 -torch.dot(log_probs, torch.tensor(returns_, device=log_probs.device).float())
                 + self.entropy_scaling * log_probs.sum()
@@ -162,7 +167,7 @@ class mavenExplorer:
         Returns:
             None: No value is returned.
         """
-        self.policy.cuda()
+        to_cuda(self.policy)
 
     def save_models(self, path: str) -> None:
         """Persist the explorer's model state and any associated checkpoint data.
@@ -230,8 +235,8 @@ class mavenLatentPolicy(nn.Module):
         )
         if self.is_image:
             self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
-        self.affine1 = nn.Linear(self.state_dim, 128).to(args.device)
-        self.affine2 = nn.Linear(128, args.num_latent_skills).to(args.device)
+        self.affine1 = to_cuda(nn.Linear(self.state_dim, 128), args.device)
+        self.affine2 = to_cuda(nn.Linear(128, args.num_latent_skills), args.device)
 
     def forward(self, x: Tensor) -> Tensor:
         """Return categorical probabilities over latent skills for each initial state.
@@ -246,7 +251,7 @@ class mavenLatentPolicy(nn.Module):
         """
         if self.is_image:
             x = self.cnn(x).flatten(start_dim=-2)
-        x = x.reshape(-1, self.state_dim).to(self.affine1.weight.device)
+        x = to_cuda(x.reshape(-1, self.state_dim), self.affine1.weight.device)
         x = self.affine1(x)
         x = F.relu(x)
         action_scores = self.affine2(x)

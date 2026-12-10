@@ -1,16 +1,6 @@
-"""For ease of use, please lay out your grid in Euclidean-plane format and NOT
-in numpy-type format. For example, if an object needs to be placed in the
-3rd row and 7th column of the gridworld numpy matrix, enter its location in your
-layout dict as [7,3]. The codebase will take care of the matrix-indexing for you.
-For example, the above object will be queried as grid[3, 7] when placed into the
-grid.
-
-NOTE: the origin (0,0) is the top-left corner of the grid. The positive direction
-along the x-axis counts to the right and the positive direction along the y-axis
-
-Pressure Plate layout templates and visual constants.
-"""
-
+# Layout entries use (x, y) coordinates: [7, 3] addresses grid[3, 7].
+# The origin is at the top left; x increases rightward and y increases downward.
+# Keep this convention for every position in the layout templates below.
 LINEAR = {
     "FOUR_PLAYERS": {
         "WALLS": [

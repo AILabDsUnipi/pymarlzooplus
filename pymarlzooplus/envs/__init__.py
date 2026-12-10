@@ -1,5 +1,3 @@
-"""Environment factories that import simulator dependencies only when selected."""
-
 from __future__ import annotations
 
 from functools import partial

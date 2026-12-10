@@ -62,6 +62,8 @@ class magicCritic(nn.Module):
                 action-conditioned heads.
         """
         inputs = self._build_inputs(hidden_state, communicated_state)
+        # Concatenated local and communicated features give (B, N, 2H).
+        # The shared linear head preserves B and N, producing one value per agent.
         v = self.fc1(inputs)
         return v
 

@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 import numpy as np
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
+from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
 
 if TYPE_CHECKING:
     from torch import Tensor

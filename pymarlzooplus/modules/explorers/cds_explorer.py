@@ -18,6 +18,7 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -85,11 +86,11 @@ class cdsExplorer:
             None: No value is returned.
         """
         if self.args.use_cuda:
-            self.eval_predict_with_id.to(self._device)
-            self.target_predict_with_id.to(self._device)
+            to_cuda(self.eval_predict_with_id, self._device)
+            to_cuda(self.target_predict_with_id, self._device)
 
-            self.eval_predict_without_id.to(self._device)
-            self.target_predict_without_id.to(self._device)
+            to_cuda(self.eval_predict_without_id, self._device)
+            to_cuda(self.target_predict_without_id, self._device)
 
     def save_models(self, path: str) -> None:
         """Persist the explorer's model state and any associated checkpoint data.
@@ -276,6 +277,9 @@ class cdsObservationPredictor(nn.Module):
         if self.image_shape is not None:
             other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable)
+        # Treat negative squared observation error as a log-likelihood score.
+        # Sum feature/pixel errors from (M, O) to (M, 1), retaining the
+        # sample axis for identity-conditioned versus unconditioned comparison.
         log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
         log_prob = th.sum(log_prob, -1, keepdim=True)
         return log_prob
@@ -310,6 +314,8 @@ class cdsObservationPredictor(nn.Module):
             other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable)
         loss = F.mse_loss(predict_variable, other_variable, reduction="none")
+        # Sum reconstruction features first, then average only valid samples.
+        # Optional importance weights are aligned with these sampled rows.
         loss = loss.sum(dim=-1, keepdim=True)
         loss = weight_episodes(loss * mask, per_weights).sum() / mask.sum().clamp_min(1)
 
@@ -433,6 +439,9 @@ class cdsAgentIdObservationPredictor(nn.Module):
         if self.image_shape is not None:
             other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable, add_id)
+        # Treat negative squared observation error as a log-likelihood score.
+        # Sum feature/pixel errors from (M, O) to (M, 1), retaining the
+        # sample axis for identity-conditioned versus unconditioned comparison.
         log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
         log_prob = th.sum(log_prob, -1, keepdim=True)
         return log_prob
@@ -470,6 +479,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
             other_variable = other_variable / 255.0
         predict_variable = self.forward(own_variable, add_id)
         loss = F.mse_loss(predict_variable, other_variable, reduction="none")
+        # Sum reconstruction features first, then average only valid samples.
+        # Optional importance weights are aligned with these sampled rows.
         loss = loss.sum(dim=-1, keepdim=True)
         loss = weight_episodes(loss * mask, per_weights).sum() / mask.sum().clamp_min(1)
 

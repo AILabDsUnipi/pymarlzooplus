@@ -27,7 +27,7 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )
-from pymarlzooplus.utils.torch_utils import get_grad_norm
+from pymarlzooplus.utils.torch_utils import get_grad_norm, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -94,16 +94,19 @@ class icesExplorer:
 
         self.world_bl_global = icesBaselineStatePredictor(args)
         self.world_bl_local = icesBaselineStatePredictor(args)
-        self.world_model = icesCvaeStatePredictor(
-            args,
-            baseline_net_global=self.world_bl_global,
-            baseline_net_local=self.world_bl_local,
-        ).to(args.device)
+        self.world_model = to_cuda(
+            icesCvaeStatePredictor(
+                args,
+                baseline_net_global=self.world_bl_global,
+                baseline_net_local=self.world_bl_local,
+            ),
+            args.device,
+        )
 
         # Keep the optional CNN device separate from the MLP/learner device.
         for module in self.world_model.modules():
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
-                module.to(self.args.device_cnn_modules)
+                to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
         self.world_log_stats_t = -args.learner_log_interval - 1
         self.world_flag = True
@@ -194,7 +197,7 @@ class icesExplorer:
                 max_ep_t = episode_sample.max_t_filled()
                 episode_sample = episode_sample[:, :max_ep_t]
                 if episode_sample.device != self.args.device:
-                    episode_sample.to(self.args.device)
+                    to_cuda(episode_sample, self.args.device)
                 self._train_world(episode_sample, t_env)
 
     def _train_world(self, batch: EpisodeBatch, t_env: int) -> None:
@@ -250,6 +253,9 @@ class icesExplorer:
                 mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
 
                 s_diff_pred = self.world_model.baseline_net_global(s_ori, a_all)
+                # The horizon idx pairs s_t with s_(t+idx); state differences are
+                # (B*T_cut, S) and the mask broadcasts from (B*T_cut, 1). MSE
+                # retains its default mean over all entries, including zeroed padding.
                 pred_bl_loss_global = F.mse_loss(
                     s_diff.detach() * mask_sample, s_diff_pred * mask_sample
                 )
@@ -263,6 +269,8 @@ class icesExplorer:
 
                 # learn prediction network
                 world_grad_norm = get_grad_norm(self.world_model.parameters()).item()
+                # SVI optimizes the CVAE negative ELBO (reconstruction and latent
+                # regularization); the deterministic baseline has its own optimizer.
                 pred_loss_global = self.world_svi_global.step(
                     s_ori * mask_sample,
                     (a_all * mask_sample).long(),
@@ -304,8 +312,11 @@ class icesExplorer:
                 mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
                 a_masked = a_all.clone()
                 a_mask = torch.ones_like(a_masked)
-                one_pos = torch.randint(n_agents, (bs * seq_len_cut, 1)).to(self.args.device)
+                one_pos = to_cuda(torch.randint(n_agents, (bs * seq_len_cut, 1)), self.args.device)
                 a_mask.scatter_(1, index=one_pos, src=torch.zeros_like(a_mask))
+                # Hide one randomly selected action per transition using sentinel -1.
+                # The local model must predict the state change without that action;
+                # the global model above conditions on the full joint action.
                 a_masked = ((a_masked + 1) * a_mask - 1).long()
 
                 s_diff_pred = self.world_model.baseline_net_local(s_ori, a_masked)
@@ -381,7 +392,7 @@ class icesExplorer:
         a_masked = actions[:, :, None, :, 0].expand(-1, -1, n_agents, -1)
         # Shift action IDs before masking, then shift back: the hidden focal action
         # becomes -1 while all other agents retain their original action IDs.
-        a_masked = (a_masked + 1) * (1.0 - torch.eye(n_agents).to(self.args.device))[
+        a_masked = (a_masked + 1) * (1.0 - to_cuda(torch.eye(n_agents), self.args.device))[
             None, None, :, :
         ]
         a_masked = (a_masked - 1).long().reshape(bs * seq_len * n_agents, -1)
@@ -393,8 +404,12 @@ class icesExplorer:
             global_sigma = global_sigma.reshape(bs * seq_len, 1, -1)
             local_mu = local_mu.reshape(bs * seq_len, n_agents, -1)
             local_sigma = local_sigma.reshape(bs * seq_len, n_agents, -1)
+            # Broadcast the full-action Gaussian (B*T, 1, Z) against N
+            # leave-one-action-out Gaussians (B*T, N, Z). Reducing Z produces
+            # one influence score per transition and focal agent, (B*T, N).
             div = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
-            # Map nonnegative divergence to a bounded intrinsic-reward scale.
+            # Preserve the implemented 1-exp(-score) reward transform. The
+            # base-two score below is not guaranteed nonnegative like a KL.
             div = 1.0 - torch.exp(-div)
 
             int_rewards = div.reshape(
@@ -406,8 +421,7 @@ class icesExplorer:
         return int_rewards
 
     def _kl_div(self, p_mu: Tensor, p_sigma: Tensor, q_mu: Tensor, q_sigma: Tensor) -> Tensor:
-        r"""Compute diagonal-Gaussian KL divergence from means and standard deviations, summed over
-        latent features.
+        r"""Compute the ICES Gaussian influence score, averaged over latent features.
 
         .. math::
 
@@ -418,18 +432,14 @@ class icesExplorer:
         expression. Intrinsic reward subsequently applies 1 - exp(-D).
 
         Args:
-            p_mu (Tensor): Mean or positive scale of the corresponding diagonal Gaussian latent
-                distribution.
-            p_sigma (Tensor): Mean or positive scale of the corresponding diagonal Gaussian
-                latent distribution.
-            q_mu (Tensor): Mean or positive scale of the corresponding diagonal Gaussian latent
-                distribution.
-            q_sigma (Tensor): Mean or positive scale of the corresponding diagonal Gaussian
-                latent distribution.
+            p_mu (Tensor): Full-action latent means, shape ``(B*T, 1, Z)``.
+            p_sigma (Tensor): Positive full-action standard deviations, same shape.
+            q_mu (Tensor): Leave-one-action-out means, shape ``(B*T, N, Z)``.
+            q_sigma (Tensor): Positive local standard deviations, same shape as q_mu.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: Influence scores of shape ``(B*T, N)``. The logarithm
+            convention differs from a standard KL, so scores can be negative.
         """
 
         div = (
@@ -438,6 +448,8 @@ class icesExplorer:
             + (p_sigma**2 + (p_mu - q_mu) ** 2) / (2 * q_sigma**2)
             - 0.5
         )
+        # Average the Z latent contributions rather than summing them, keeping
+        # the score scale independent of the number of latent features.
         div = div.mean(dim=-1)
         return div
 
@@ -481,7 +493,7 @@ class icesExplorer:
         # Keep the optional CNN device separate from the MLP/learner device.
         for module in self.world_model.modules():
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
-                module.to(self.args.device_cnn_modules)
+                to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
         self.world_bl_optimizer_global.load_state_dict(checkpoint["world_bl_optimizer_global"])
         self.world_bl_optimizer_local.load_state_dict(checkpoint["world_bl_optimizer_local"])

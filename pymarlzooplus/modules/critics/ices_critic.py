@@ -90,6 +90,8 @@ class icesCritic(nn.Module):
             inputs = encode_state_conditioned_images(self.cnn, self.state_cnn, inputs)
         b, a, e = inputs.size()
 
+        # Apply the shared critic to B*N rows. A recurrent row keeps its own
+        # hidden vector; restore (B, N, 1) values and (B, N, H) hidden states.
         inputs = inputs.view(-1, e)
         x = F.relu(self.fc1(inputs), inplace=True)
         if self.use_rnn:

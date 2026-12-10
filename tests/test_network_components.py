@@ -5,6 +5,7 @@ import unittest
 
 import torch
 
+from tests.algorithm_catalog import ALGORITHMS
 from tests.component_helpers import (
     REGISTRIES,
     collect_actions,
@@ -14,8 +15,6 @@ from tests.component_helpers import (
     small_args,
     train_case,
 )
-from tests.algorithm_catalog import ALGORITHMS
-
 
 CRITIC_CASES = {
     "ac_critic": "ia2c",

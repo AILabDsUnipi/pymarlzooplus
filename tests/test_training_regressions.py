@@ -105,10 +105,12 @@ class TestTrainingTime(unittest.TestCase):
         self.clock.time.return_value = 1000000.0
         self.clock.perf_counter.side_effect = lambda: self.elapsed
         self.evaluate = mock.Mock()
-        from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
-        from pymarlzooplus.components.training_setup import build_episode_scheme
+        from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
+        from pymarlzooplus.utils.torch_utils import to_cuda
+        from pymarlzooplus.utils.training_setup import build_episode_scheme
 
         namespace = {
+            "to_cuda": to_cuda,
             "build_episode_scheme": build_episode_scheme,
             "make_explorer_hooks": make_explorer_hooks,
             "validate_algorithm_config": mock.Mock(),

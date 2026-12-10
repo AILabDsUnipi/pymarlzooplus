@@ -14,7 +14,7 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.torch_utils import init_orthogonal
+from pymarlzooplus.utils.torch_utils import init_orthogonal, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -524,7 +524,7 @@ class commformerRelationAttention(nn.Module):
             attn_weights.masked_fill_(self.mask.unsqueeze(-1), float("-inf"))
 
         if dec_agent:
-            self_loop = torch.eye(tgt_len).unsqueeze(-1).long().to(attn_weights.device)
+            self_loop = to_cuda(torch.eye(tgt_len).unsqueeze(-1).long(), attn_weights.device)
             if self.self_loop_add:
                 attn_mask = attn_mask + self_loop
             else:
@@ -942,7 +942,9 @@ class commformerDecoder(nn.Module):
         )
 
         self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim), init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
+            nn.LayerNorm(obs_dim),
+            init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True),
+            nn.GELU(),
         )
 
         self.ln = nn.LayerNorm(n_embd)
