@@ -1,0 +1,428 @@
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+from unittest import mock
+
+import numpy as np
+from numpy import ndarray
+from pettingzoo import ParallelEnv
+from PIL import Image
+
+from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, _PettingZooWrapper
+from pymarlzooplus.utils.env_utils import pettingzoo_make
+
+
+Color = Tuple[int, int, int]
+PALETTES: Dict[str, Tuple[Color, Color]] = {
+    "entombed_cooperative_v3": ((232, 232, 74), (197, 124, 238)),
+    "space_invaders_v2": ((50, 132, 50), (162, 134, 56)),
+}
+AGENTS = ("first_0", "second_0")
+
+
+def artifact_directory() -> Path:
+    """Create the configured directory for measured values and unmodified RGB frames.
+
+    Returns:
+        Path: Directory receiving reproducible audit evidence from the real emulator.
+    """
+    directory = Path(os.environ.get("PYMARL_COMPAT_ARTIFACTS", "compatibility-artifacts"))
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def save_rgb(name: str, pixels: ndarray) -> None:
+    """Save an actual source or agent observation without palette conversion.
+
+    Args:
+        name: Artifact filename stem identifying game, agent, and rollout step.
+        pixels: uint8 RGB image in HWC layout, before or after actual preprocessing.
+
+    Returns:
+        None: Writes a lossless PNG whose values can be inspected independently.
+    """
+    Image.fromarray(pixels).save(artifact_directory() / (name + ".png"))
+
+
+def color_mask(frame: ndarray, color: Color, game: str, sprite_only: bool = True) -> ndarray:
+    """Locate palette pixels while optionally excluding the game's HUD and scenery.
+
+    Args:
+        frame: Emulator RGB image with shape (210, 160, 3) and dtype uint8.
+        color: Candidate RGB value, without assuming which controller owns it.
+        game: Game whose player region is being inspected.
+        sprite_only: Restrict Space Invaders to the cannon rows and Entombed to the
+            maze. The short movement trials remain within these screen regions.
+
+    Returns:
+        ndarray: Boolean (height, width) mask. HUD colors cannot establish identity.
+    """
+    mask = np.all(frame == color, axis=-1)
+    if sprite_only:
+        first, stop = (180, 195) if game == "space_invaders_v2" else (20, 190)
+        mask[:first] = False
+        mask[stop:] = False
+    return mask
+
+
+def centroid(frames: List[ndarray], color: Color, game: str) -> Optional[ndarray]:
+    """Measure a sprite across a short frame window to tolerate hardware flickering.
+
+    Args:
+        frames: Consecutive raw emulator frames from one deterministic rollout.
+        color: Candidate sprite palette value; player identity is measured separately.
+        game: Game selecting the region that excludes the HUD.
+
+    Returns:
+        Optional[ndarray]: Mean (y, x) coordinates of visible candidate pixels, or None
+            when the candidate sprite is absent from the entire window.
+    """
+    mask = np.logical_or.reduce([color_mask(frame, color, game) for frame in frames])
+    points = np.argwhere(mask)
+    return points.mean(axis=0) if len(points) else None
+
+
+def movement_trial(
+    env: ParallelEnv, seed: int, agent: Optional[str], action: int
+) -> List[ndarray]:
+    """Replay a fixed start with exactly one controller changed from the NOOP baseline.
+
+    Args:
+        env: Real Atari parallel environment, reused and reseeded between trials.
+        seed: Shared seed for baseline and intervention, isolating the action effect.
+        agent: Controller to move, or None for the baseline with both players idle.
+        action: ALE action value, resolved through the environment's minimal action map.
+
+    Returns:
+        List[ndarray]: Last four raw RGB frames after sixteen warmup and twenty-four
+            intervention steps. Repeated HUD pixels do not contribute to movement.
+    """
+    env.reset(seed=seed)
+    action_map = {int(value): index for index, value in enumerate(env.unwrapped.action_mapping)}
+    frames = []
+    for step in range(40):
+        actions = {name: action_map[0] for name in env.agents}
+        if agent is not None and step >= 16:
+            actions[agent] = action_map[action]
+        observations, _, terminated, truncated, _ = env.step(actions)
+        if any(terminated.values()) or any(truncated.values()):
+            raise AssertionError("Movement trial ended before its controlled comparison")
+        frames.append(next(iter(observations.values())).copy())
+    return frames[-4:]
+
+
+def identify_players(game: str, report: Dict[str, Any]) -> Dict[str, Color]:
+    """Infer controller-to-color assignments from independent, reproducible movement.
+
+    Args:
+        game: Atari game to initialize with the production factory and default settings.
+        report: JSON-compatible diagnostic fields updated with displacement measurements.
+
+    Returns:
+        Dict[str, Color]: A one-to-one mapping established by moving each agent alone.
+
+    Raises:
+        AssertionError: No trial moves exactly one candidate sprite, or the two agents
+            appear to control the same palette. Labels in production are never the oracle.
+    """
+    env = pettingzoo_make(game, {"render_mode": "rgb_array", "max_cycles": 1000})
+    if env is None:
+        raise AssertionError("Atari factory did not return an environment")
+    identities: Dict[str, Color] = {}
+    measurements = []
+    report["movement_trials"] = measurements
+    try:
+        available = {int(value) for value in env.unwrapped.action_mapping}
+        for agent in AGENTS:
+            for seed in (2024, 7):
+                baseline = movement_trial(env, seed, None, 0)
+                for action in (3, 4, 2, 5):  # ALE right, left, up, down; not API indices.
+                    if action not in available:
+                        continue
+                    moved = movement_trial(env, seed, agent, action)
+                    distances = []
+                    for color in PALETTES[game]:
+                        before = centroid(baseline, color, game)
+                        after = centroid(moved, color, game)
+                        distances.append(
+                            None if before is None or after is None
+                            else float(np.linalg.norm(after - before))
+                        )
+                    measurements.append({
+                        "agent": agent, "seed": seed, "ale_action": action,
+                        "displacements_in_palette_order": distances,
+                    })
+                    if any(value is None for value in distances):
+                        continue
+                    winner = int(np.argmax(distances))
+                    # The other player must remain stationary relative to the same
+                    # baseline, separating control from scrolling or animation.
+                    if distances[winner] > 2.0 and distances[1 - winner] < 0.5:
+                        identities[agent] = PALETTES[game][winner]
+                        for index, frame in enumerate(moved):
+                            save_rgb(f"{game}-{agent}-controlled-{index}", frame)
+                        for index, frame in enumerate(baseline):
+                            save_rgb(f"{game}-{agent}-baseline-{index}", frame)
+                        break
+                if agent in identities:
+                    break
+        report["controller_colors"] = identities
+        if len(identities) != 2 or len(set(identities.values())) != 2:
+            raise AssertionError("Controller identities could not be established: " + str(report))
+        return identities
+    finally:
+        env.close()
+
+
+@dataclass
+class FrameTrace:
+    """Own copied source frames and pre-encoder agent views for one real wrapper call.
+
+    Attributes:
+        sources: Raw images captured before the production combination can mutate them.
+        agents: Actual agent-keyed images delivered to the real image encoder.
+    """
+
+    sources: List[ndarray] = field(default_factory=list)
+    agents: Dict[str, ndarray] = field(default_factory=dict)
+
+
+@contextmanager
+def trace_frames(env: _PettingZooWrapper) -> Iterator[FrameTrace]:
+    """Observe real reset/step/preprocessing calls without replacing their behavior.
+
+    Args:
+        env: Raw-image production wrapper whose outputs are being audited.
+
+    Yields:
+        FrameTrace: Independent snapshots; patched methods always call their originals
+            and are restored on exit, including when a semantic assertion fails.
+    """
+    trace = FrameTrace()
+    reset, step, encode = env.original_env.reset, env.original_env.step, env._env.observation
+
+    def record_reset(*args: Any, **kwargs: Any) -> Any:
+        """Delegate reset and snapshot its raw RGB observations.
+
+        Args:
+            *args: Positional reset options accepted by the selected backend.
+            **kwargs: Seed and other reset options, forwarded without modification.
+
+        Returns:
+            Any: The original observation/info tuple, including backend-specific info.
+        """
+        result = reset(*args, **kwargs)
+        trace.sources.append(next(iter(result[0].values())).copy())
+        return result
+
+    def record_step(*args: Any, **kwargs: Any) -> Any:
+        """Delegate a transition and snapshot its raw RGB observations.
+
+        Args:
+            *args: Original agent-keyed actions passed to the backend.
+            **kwargs: Any backend transition options, forwarded without modification.
+
+        Returns:
+            Any: Original observations, rewards, terminations, truncations, and infos.
+        """
+        result = step(*args, **kwargs)
+        trace.sources.append(next(iter(result[0].values())).copy())
+        return result
+
+    def record_observations(images: Dict[str, ndarray]) -> Tuple[ndarray, ...]:
+        """Observe the encoder boundary while preserving real preprocessing.
+
+        Args:
+            images: Agent-keyed uint8 HWC images produced by the timing adapter.
+
+        Returns:
+            Tuple[ndarray, ...]: Actual uint8 CHW observations in the same agent order.
+        """
+        trace.agents = {agent: frame.copy() for agent, frame in images.items()}
+        return encode(images)
+
+    with mock.patch.object(env.original_env, "reset", side_effect=record_reset):
+        with mock.patch.object(env.original_env, "step", side_effect=record_step):
+            with mock.patch.object(env._env, "observation", side_effect=record_observations):
+                yield trace
+
+
+class TestAtariObservations(unittest.TestCase):
+    """Validate observation meaning against actual controlled Atari trajectories.
+
+    Player labels come from movement, not comments or duplicated implementation.
+    Lossless artifacts distinguish raw screens, combined images, masked agent views,
+    and the final resized observations delivered to the training framework.
+    """
+
+    def test_controlled_players_and_actual_observations(self) -> None:
+        """Check ownership, hidden teammates, temporal positions, and measured HUD effects.
+
+        Returns:
+            None: Every short controlled rollout must retain the acting player's sprite,
+                remove the teammate's palette, and preserve the other combined pixels.
+        """
+        report: Dict[str, Any] = {}
+        for game in PALETTES:
+            with self.subTest(game=game):
+                details: Dict[str, Any] = {"palette_order": PALETTES[game]}
+                report[game] = details
+                try:
+                    identities = identify_players(game, details)
+                    self.check_wrapper_views(game, identities, details)
+                finally:
+                    (artifact_directory() / "observation-semantics.json").write_text(
+                        json.dumps(report, indent=2), encoding="utf-8"
+                    )
+
+    def check_wrapper_views(
+        self, game: str, identities: Dict[str, Color], report: Dict[str, Any]
+    ) -> None:
+        """Compare paired full/partial environments following identical action sequences.
+
+        Args:
+            game: Game used by both wrappers with the same seed and timing adapter.
+            identities: Controller colors measured by moving one player at a time.
+            report: Heterogeneous JSON fields receiving violations and removed HUD counts.
+
+        Returns:
+            None: Raw and processed observations are recorded; assertions collect all
+                semantic mismatches before failing so both games can be inspected.
+        """
+        wrappers = []
+        violations = []
+        removed_hud: Dict[str, int] = {agent: 0 for agent in AGENTS}
+        report["violations"] = violations
+        report["maximum_removed_hud_pixels"] = removed_hud
+        try:
+            for partial in (False, True):
+                wrappers.append(_PettingZooWrapper(
+                    key=game, seed=2024, time_limit=512, render_mode="rgb_array",
+                    partial_observation=partial, trainable_cnn=True,
+                    centralized_image_encoding=False,
+                ))
+            full, partial = wrappers
+            mapping = {int(value): index for index, value in enumerate(
+                full.original_env.unwrapped.action_mapping
+            )}
+            with trace_frames(full) as full_trace:
+                with trace_frames(partial) as partial_trace:
+                    full_obs, _ = full.reset()
+                    partial_obs, _ = partial.reset()
+                    for tick in range(25):
+                        full_image = full_trace.agents[AGENTS[0]]
+                        np.testing.assert_array_equal(full_image, full_trace.agents[AGENTS[1]])
+                        for index, agent in enumerate(AGENTS):
+                            own, other = identities[agent], identities[AGENTS[1 - index]]
+                            view = partial_trace.agents[agent]
+                            own_mask = color_mask(full_image, own, game)
+                            other_mask = color_mask(full_image, other, game)
+                            if not own_mask.any() or not other_mask.any():
+                                violations.append(f"step {tick}: full image lacks a player for {agent}")
+                            if not np.all(view[own_mask] == own):
+                                violations.append(f"step {tick}: {agent} loses its own sprite")
+                            if color_mask(view, other, game).any():
+                                violations.append(f"step {tick}: {agent} still sees its teammate")
+                            # The current public policy is a palette mask across the
+                            # screen. Measure HUD removal explicitly instead of claiming
+                            # this is a sprite-only mask or silently changing the policy.
+                            expected = full_image.copy()
+                            all_other = color_mask(full_image, other, game, sprite_only=False)
+                            expected[all_other] = 0
+                            if not np.array_equal(view, expected):
+                                violations.append(f"step {tick}: {agent} has unexpected pixel changes")
+                            removed_hud[agent] = max(
+                                removed_hud[agent], int(np.count_nonzero(all_other[:20]))
+                            )
+                            reference = next((
+                                color_mask(frame, own, game)
+                                for frame in reversed(full_trace.sources[-2:])
+                                if color_mask(frame, own, game).any()
+                            ), None)
+                            if reference is None or not np.array_equal(own_mask, reference):
+                                violations.append(f"step {tick}: {agent} has stale/missing sprite pixels")
+                            self.assertEqual(partial_obs[index].dtype, np.uint8)
+                            self.assertEqual(partial_obs[index].shape, (3, 224, 224))
+                            if tick in (0, 6, 12, 24):
+                                prefix = f"{game}-step{tick}-{agent}"
+                                save_rgb(prefix + "-full", full_image)
+                                save_rgb(prefix + "-partial", view)
+                                save_rgb(prefix + "-delivered", partial_obs[index].transpose(1, 2, 0))
+                        if tick == 24:
+                            break
+                        # Isolate each controller and reverse direction to expose
+                        # swapped labels and remnants of previous sprite positions.
+                        agent_index = (tick // 12) % 2
+                        action = 3 if tick % 12 < 6 else 4
+                        actions = [mapping[0], mapping[0]]
+                        actions[agent_index] = mapping[action]
+                        full_trace.sources.clear()
+                        partial_trace.sources.clear()
+                        _, full_done, _ = full.step(actions)
+                        _, partial_done, _ = partial.step(actions)
+                        self.assertEqual(full_done, partial_done)
+                        self.assertFalse(full_done, "Controlled rollout terminated unexpectedly")
+                        full_obs, partial_obs = full.get_obs(), partial.get_obs()
+            self.assertFalse(violations, "\n".join(violations[:20]))
+        finally:
+            for env in reversed(wrappers):
+                env.close()
+
+    def test_space_invaders_saucer_uses_latest_position(self) -> None:
+        """Encounter a real moving saucer and check its latest pixels after frame combination.
+
+        Returns:
+            None: A moving red object must be observed above the shield region; its
+                combined mask must equal the newer source frame without a stale trail.
+        """
+        game = "space_invaders_v2"
+        color = (181, 83, 40)
+        env = pettingzoo_make(game, {"render_mode": "rgb_array", "max_cycles": 6000})
+        self.assertIsNotNone(env)
+        found = False
+        try:
+            actions = {int(value): index for index, value in enumerate(env.unwrapped.action_mapping)}
+            for seed in (2024, 7):
+                observations, _ = env.reset(seed=seed)
+                previous = next(iter(observations.values())).copy()
+                for tick in range(2400):
+                    # Sweep and fire using ALE meanings resolved to minimal API actions.
+                    action = 11 if (tick // 24) % 2 else 12
+                    observations, _, terminated, truncated, _ = env.step({
+                        agent: actions[action] for agent in env.agents
+                    })
+                    current = next(iter(observations.values())).copy()
+                    old_mask = np.all(previous[:100] == color, axis=-1)
+                    new_mask = np.all(current[:100] == color, axis=-1)
+                    if old_mask.any() and new_mask.any() and not np.array_equal(old_mask, new_mask):
+                        combiner = ObservationPZ.__new__(ObservationPZ)
+                        combiner.partial_observation = False
+                        combined = combiner.space_invaders_v2_get_combined_images(
+                            previous.copy(), current.copy()
+                        )["first_0"]
+                        save_rgb("space_invaders-saucer-previous", previous)
+                        save_rgb("space_invaders-saucer-current", current)
+                        save_rgb("space_invaders-saucer-combined", combined)
+                        np.testing.assert_array_equal(
+                            np.all(combined[:100] == color, axis=-1), new_mask
+                        )
+                        found = True
+                        break
+                    previous = current
+                    if any(terminated.values()) or any(truncated.values()):
+                        break
+                if found:
+                    break
+            self.assertTrue(found, "No moving saucer encountered; its palette was not validated")
+        finally:
+            env.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
