@@ -258,7 +258,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
             }
 
     def test_env_api_fully_coop(self) -> None:
-        """Verify env api fully coop.
+        """Check cooperative reset, rollout, state, action, and rendering contracts.
+
+        Observations retain per-agent ordering, and centralized state either
+        concatenates vector features or stacks agent image tensors. Strict CI mode
+        fails if a wrapper disables rendering. Owned environments close after each
+        case, including assertion failures, before the next simulator is constructed.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
@@ -273,6 +278,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 f"\nRunning test for: {name}\n"
             )
             with self.subTest(environment=name):
+                env = None
                 try:
                     # Initialize environment
                     env = env_REGISTRY[params["env"]](**params["env_args"])
@@ -346,9 +352,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
                             assert len(obs_shape) == 3
                             assert state.shape == (n_agns, *obs_shape)
 
-                    # Terminate the environment
-                    env.close()
-
                     completed.append(name)
                 except (Exception, SystemExit) as e:
                     # Convert the full traceback to a string
@@ -357,6 +360,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     failed[name] = tb_str
                     # Print just a simple message
                     self.fail(f"Test for '{name}' failed with exception: {e}")
+                finally:
+                    # Release windows and simulator resources even when strict rendering
+                    # or an API assertion fails, so later cases start with a clean display.
+                    if env is not None:
+                        env.close()
                 # Wait a short time to allow the environment to terminate.
                 time.sleep(2)
         if failed:
@@ -367,7 +375,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
             self.fail(msg)
 
     def test_env_api_non_fully_coop(self) -> None:
-        """Verify env api non fully coop.
+        """Check agent-keyed observations, rewards, and termination for other games.
+
+        Validate advertised vector/image dimensions, action metadata, agent ordering,
+        and truncation flags throughout an episode. Strict CI mode requires rendering
+        to remain enabled, and cleanup releases each simulator even on a failed check.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
@@ -382,6 +394,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 f"\nRunning test for: {name}\n"
             )
             with self.subTest(environment=name):
+                env = None
                 try:
                     # Initialize environment
                     env = env_REGISTRY[params["env"]](**params["env_args"])
@@ -539,9 +552,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         _state = env.get_state()
                         check_obs_state(_obs, _state)
 
-                    # Terminate the environment
-                    env.close()
-
                     completed.append(name)
                 except (Exception, SystemExit) as e:
                     # Convert the full traceback to a string
@@ -550,6 +560,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     failed[name] = tb_str
                     # Print just a simple message
                     self.fail(f"Test for '{name}' failed with exception: {e}")
+                finally:
+                    # Release windows and simulator resources even when strict rendering
+                    # or an API assertion fails, so later cases start with a clean display.
+                    if env is not None:
+                        env.close()
                 # Wait a short time to allow the environment to terminate.
                 time.sleep(2)
         if failed:
@@ -560,7 +575,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
             self.fail(msg)
 
     def test_env_api_pz_classic(self) -> None:
-        """Verify env api pz classic.
+        """Check real classic-game turns, masks, observations, and visible rendering.
+
+        Sample legal actions from each game's masks for up to ten turns. Assert the
+        AEC API's reward and termination types while preserving Hanabi's extra mask
+        and Rock Paper Scissors' observation convention. Always close the simulator.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
@@ -575,6 +594,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 f"\nRunning test for: {name}\n"
             )
             with self.subTest(environment=name):
+                env = None
                 try:
                     # Initialize environment
                     env = env_REGISTRY[params["env"]](**params["env_args"]).original_env
@@ -649,9 +669,6 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         if count_steps >= 10:
                             break
 
-                    # Terminate the environment
-                    env.close()
-
                     completed.append(name)
                 except (Exception, SystemExit) as e:
                     # Convert the full traceback to a string
@@ -660,6 +677,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     failed[name] = tb_str
                     # Print just a simple message
                     self.fail(f"Test for '{name}' failed with exception: {e}")
+                finally:
+                    # Release windows and simulator resources even when strict rendering
+                    # or an API assertion fails, so later cases start with a clean display.
+                    if env is not None:
+                        env.close()
                 # Wait a short time to allow the environment to terminate.
                 time.sleep(2)
         if failed:

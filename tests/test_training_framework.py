@@ -204,13 +204,17 @@ class TestsTrainingFramework(unittest.TestCase):
         self.train_framework_params_dict.update(boxpushing_configs)
 
         if FILTER_ALGOS:
+            # Match catalog entries, not substrings in case names: QMIX must not
+            # silently include QMIX_ns when CI runs each algorithm independently.
+            selected_configs = {
+                config["config"]
+                for algorithm, config in algorithms.items()
+                if algorithm.upper() in FILTER_ALGOS
+            }
             self.train_framework_params_dict = {
                 name: cfg
                 for name, cfg in self.train_framework_params_dict.items()
-                if any(
-                    name.upper().endswith(f"_{algo}") or f"_{algo}_" in name.upper()
-                    for algo in FILTER_ALGOS
-                )
+                if cfg["config"] in selected_configs
             }
         if FILTER_ENVS:
             self.train_framework_params_dict = {
@@ -220,13 +224,19 @@ class TestsTrainingFramework(unittest.TestCase):
             }
 
     def test_training_framework(self) -> None:
-        """Verify training framework.
+        """Run selected algorithm/environment cases through the public training API.
+
+        Each case exercises short rollouts and learner updates using real simulators.
+        Record every failed subtest so a failure in one environment does not prevent
+        the remaining cases from running. Reject an empty filter result to prevent
+        a misspelled algorithm or environment from producing a false CI success.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
         """
         completed = []
         failed = {}
+        self.assertTrue(self.train_framework_params_dict, "No training cases match the filters")
         print(f"Number of tests to run: {len(self.train_framework_params_dict)}")
         for name, params in self.train_framework_params_dict.items():
             print(

@@ -66,9 +66,9 @@ mixer is added without a behavioral case.
   simulator suite, like the MAVEN workflow, using Python 3.8.18. They run on every
   pull request to `main`, every push to `main`, and manual dispatch. The existing
   ICES explorer regression workflow continues to cover its focused component tests.
-- The Python 3.8–3.11 environment API workflows and algorithm training workflows
-  retain their existing Python versions. Python 3.12 coverage is limited to the
-  core suite until the full simulator dependency stack is upgraded and validated.
+- The existing Python 3.8-3.11 environment API workflows and algorithm training
+  workflows retain their original Python versions. The experimental compatibility
+  workflow below adds full-stack checks through Python 3.14.
 
 The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
 shared simulator setup. Each algorithm still runs in a separate Python process;
@@ -89,6 +89,13 @@ required job passes; a dependency/build failure is not reported as an environmen
 success. Every simulator case is retained, including the classic games, MPE,
 Waterworld, raw pixels, and encoded observations. Tests use the actual backends and
 ROMs; missing assets or unavailable rendering are failures in the integration jobs.
+Training explicitly iterates over all 30 configurations in `tests.config.algorithms`,
+with a fresh Python process and a separate log for each algorithm. The training
+module's default QMIX filter is never used to stand in for the complete matrix.
+`tests.test_frozen_image_encoders` additionally loads the real ResNet18, SlimSAM,
+and CLIP weights to check finite float32 features, minibatch consistency, agent
+ordering, and preservation of the input pixels. These checks require public model
+downloads; their weights are not replaced with test doubles.
 
 `tests.test_pettingzoo_pixels` checks every output pixel for small deterministic
 frames, including values above 127 and sums that must saturate at 255 instead of

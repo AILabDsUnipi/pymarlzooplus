@@ -186,7 +186,20 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
       - name: Test all algorithms through the full training framework
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.test_training_framework 2>&1 | tee compatibility-artifacts/training.log
+        run: |
+          # The training module defaults to QMIX. Discover the complete catalog and
+          # isolate each algorithm, matching the existing simulator workflows.
+          python -c 'from tests.config import algorithms; print("\n".join(algorithms))' > compatibility-artifacts/training-algorithms.txt
+          status=0
+          while IFS= read -r algorithm; do
+            if ! xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.test_training_framework --algo "$algorithm" 2>&1 | tee "compatibility-artifacts/training-$algorithm.log"; then
+              status=1
+            fi
+          done < compatibility-artifacts/training-algorithms.txt
+          exit "$status"
+      - name: Test all pretrained image encoders
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
       - name: Test training-to-plot integration
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_plots_utils -v 2>&1 | tee compatibility-artifacts/plots.log
