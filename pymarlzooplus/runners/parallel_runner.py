@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
-
 import datetime
 import time
 from functools import partial
@@ -25,6 +23,7 @@ import torch as th
 from torch.multiprocessing import Pipe, Process
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
@@ -219,10 +218,17 @@ class ParallelRunner:
         self.parent_conns[0].send(("save_replay", None))
 
     def close_env(self) -> None:
-        """Close pipes and reap workers, including after interrupted training.
+        """Shut down owned environment workers and close both ends of their pipes.
+
+        A normal close request lets each worker release its backend. All workers
+        share a five-second grace period; remaining live processes are terminated
+        and joined with a further one-second timeout per process. Broken pipes from
+        already exited workers do not prevent cleanup of the remaining workers.
+        Repeated calls are no-ops, including evaluation followed by outer cleanup.
 
         Returns:
-            None: No value is returned.
+            None: Marks this runner closed, requests worker shutdown, and releases
+            its pipe handles. It does not affect processes owned by other runners.
         """
         if getattr(self, "_closed", False):
             return
@@ -232,6 +238,8 @@ class ParallelRunner:
                 parent_conn.send(("close", None))
             except (BrokenPipeError, EOFError, OSError):
                 pass  # The worker may already have exited after an environment error.
+        # Use one grace-period deadline for the whole worker group, rather than
+        # waiting five seconds again for every unresponsive environment.
         deadline = monotonic() + 5.0
         for worker in self.ps:
             worker.join(timeout=max(0.0, deadline - monotonic()))
@@ -240,6 +248,8 @@ class ParallelRunner:
                 worker.terminate()
         for worker in self.ps:
             worker.join(timeout=1.0)
+        # Retained pipe handles can keep captured subprocess output open even when
+        # training has raised an error; close both endpoints after worker cleanup.
         for connection in (*self.parent_conns, *self.worker_conns):
             connection.close()
 

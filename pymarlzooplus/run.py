@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
-
-from pymarlzooplus.components.training_setup import build_episode_scheme
-
 import datetime
 import logging
 import os
@@ -27,6 +23,8 @@ from pymarlzooplus.components.buffers.per_buffer import (
     validate_replay_config,
 )
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
+from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+from pymarlzooplus.components.training_setup import build_episode_scheme
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
@@ -407,6 +405,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         logger.console_logger.info("Training time: {}".format(time_str(training_time_seconds)))
         logger.console_logger.info("Finished Training")
     finally:
+        # Setup can fail after subprocesses are started. Always release the runner,
+        # including checkpoint early returns and exceptions from model updates.
         runner.close_env()
 
 

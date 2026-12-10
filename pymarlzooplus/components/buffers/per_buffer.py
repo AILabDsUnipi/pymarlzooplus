@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.components.buffers.episode_storage import insert_episodes
-
 import math
 import random
 from types import SimpleNamespace
@@ -20,6 +18,7 @@ from typing import (
 import numpy as np
 import torch as th
 
+from pymarlzooplus.components.buffers.episode_storage import insert_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 if TYPE_CHECKING:
@@ -391,8 +390,16 @@ class PrioritizedReplayBuffer(EpisodeBatch):
         """
         insert_episodes(self, ep_batch, self._record_inserted_priorities)
 
-    def _record_inserted_priorities(self, count):
-        """Keep the priority tree aligned with inserted episode slots."""
+    def _record_inserted_priorities(self, count: int) -> None:
+        """Advance priority storage in the same order as contiguous replay writes.
+
+        Args:
+            count (int): Number of episodes copied in the current insertion segment.
+
+        Returns:
+            None: Inserts one initial priority per episode. The shared storage
+            helper invokes this before moving its cursor, preserving ring alignment.
+        """
         for _ in range(count):
             self.proportional.add()
 

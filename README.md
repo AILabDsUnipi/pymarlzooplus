@@ -75,6 +75,7 @@ series = {AAMAS '25}
 - [Weights and biases](#weights-and-biases)
 - [Known issues](#known-issues)
 - [Issues](#issues)
+- [Development guidelines](#development-guidelines)
 - [Future work](#future-work)
 - [Citing PyMARLzoo+, PyMARL, and EPyMARL](#citing-pymarlzoo-epymarl-and-pymarl)
 - [License](#license)
@@ -838,6 +839,14 @@ If you encounter a bug, have a feature request, or any other questions about the
 
 Thank you for contributing to the project and helping us improve!
 
+
+
+# Development guidelines
+
+Contributors and coding agents should read [AGENTS.md](AGENTS.md) before making
+changes. It defines the PyMARL compatibility requirements, type annotations,
+detailed docstrings and explanatory comments, import order, and verification
+expectations. See [tests/README.md](tests/README.md) for test commands and CI coverage.
 
 
 # Future Work

@@ -3,12 +3,6 @@
 
 from __future__ import annotations
 
-from pymarlzooplus.modules.mixers import build_mixer
-
-from pymarlzooplus.utils.checkpoint_utils import hard_update
-
-from pymarlzooplus.utils.checkpoint_utils import save_states
-
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +18,8 @@ from pymarlzooplus.components.buffers.per_buffer import (
     weight_episodes,
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.modules.mixers import build_mixer
+from pymarlzooplus.utils.checkpoint_utils import hard_update, save_states
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
-
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
@@ -16,6 +14,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.torch_utils import get_grad_norm, huber_loss
 
 if TYPE_CHECKING:

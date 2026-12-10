@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from pymarlzooplus.utils.checkpoint_utils import hard_update
-
-from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
-
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
@@ -24,6 +20,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers.maddpg_controller import gumbel_softmax
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
 from pymarlzooplus.utils.torch_utils import soft_update
 
 if TYPE_CHECKING:

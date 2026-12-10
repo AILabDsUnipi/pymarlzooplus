@@ -446,7 +446,12 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(changed(before, explorer.world_model), steps > 0)
 
     def test_decay_supports_budgets_shorter_than_one_episode(self) -> None:
-        """A collected episode remains trainable even when it exceeds the step budget."""
+        """Check short/zero budgets, prediction horizons, and unchanged long-run decay.
+
+        Returns:
+            None: Asserts the global/local optimizers receive the expected decay,
+            including the single-episode floor used by simulator smoke tests.
+        """
         for budget, horizon, expected_steps in (
             (0, 1, 1),
             (10, 1, 1),
@@ -463,7 +468,12 @@ class TestICESExplorer(unittest.TestCase):
                     self.assertAlmostEqual(optimizer.pt_optim_args["lrd"], expected_decay)
 
     def test_short_budget_runs_real_world_and_policy_updates(self) -> None:
-        """Exercise the exact ten-step budget and twelve-step limit used by simulator CI."""
+        """Exercise the exact ten-step budget and twelve-step limit used by simulator CI.
+
+        Returns:
+            None: Requires both world-model and policy parameters to change after
+            real optimizer steps and checks that world-model parameters stay finite.
+        """
         args = config(t_max=10, episode_limit=12)
         scheme, groups, batch, buffer = sample_data(args)
         explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())

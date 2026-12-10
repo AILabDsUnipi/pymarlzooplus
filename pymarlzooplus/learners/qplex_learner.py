@@ -4,12 +4,6 @@
 
 from __future__ import annotations
 
-from pymarlzooplus.modules.mixers import build_mixer
-
-from pymarlzooplus.utils.checkpoint_utils import hard_update
-
-from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
-
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
@@ -25,6 +19,8 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
+from pymarlzooplus.modules.mixers import build_mixer
+from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
 
 if TYPE_CHECKING:
     from numpy import ndarray

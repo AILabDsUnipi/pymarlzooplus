@@ -15,8 +15,10 @@ import torch
 from tests.test_algorithm_configs import configured_args
 from tests.test_ices_explorer import EXPLORERS
 from tests.test_prioritized_replay import (
-    ROOT,
     REGISTRIES as REGISTRIES,
+)
+from tests.test_prioritized_replay import (
+    ROOT,
     EpisodicMemoryBuffer,
     Logger,
     buffers,

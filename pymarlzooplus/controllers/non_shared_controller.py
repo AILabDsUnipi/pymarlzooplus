@@ -1,10 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.components.data_processing.agent_inputs import (
-    agent_input_shape,
-    build_agent_inputs,
-)
-
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Sequence, Tuple, Union
 
@@ -12,6 +7,10 @@ import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import (
     REGISTRY as action_REGISTRY,
+)
+from pymarlzooplus.components.data_processing.agent_inputs import (
+    agent_input_shape,
+    build_agent_inputs,
 )
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
 

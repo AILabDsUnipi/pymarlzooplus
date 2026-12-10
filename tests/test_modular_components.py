@@ -13,18 +13,25 @@ from unittest import mock
 
 import torch
 
-from tests.component_helpers import ROOT, make_case, seed_everything
-from tests import test_training_regressions as training_regressions
 from pymarlzooplus.components.data_processing.agent_inputs import (
     agent_input_shape,
     build_agent_inputs,
 )
 from pymarlzooplus.utils.checkpoint_utils import load_states
 from pymarlzooplus.utils.rl_utils import gae_returns, nstep_returns, standardize_advantages
+from tests import test_training_regressions as training_regressions
+from tests.component_helpers import ROOT, make_case, seed_everything
 
 
 class TestSharedReturns(unittest.TestCase):
-    def test_nstep_targets_preserve_optional_final_bootstrap(self):
+    """Check return-estimator mathematics independently of learner implementations."""
+
+    def test_nstep_targets_preserve_optional_final_bootstrap(self) -> None:
+        """Compare hand-calculated targets for both final-bootstrap conventions.
+
+        Returns:
+            None: Checks discount powers, masked rewards, and the final observation.
+        """
         rewards = torch.tensor([[[1.0], [2.0], [3.0]]])
         mask = torch.ones_like(rewards)
         values = torch.tensor([[[10.0], [20.0], [30.0], [40.0]]])
@@ -35,7 +42,12 @@ class TestSharedReturns(unittest.TestCase):
         actual = nstep_returns(rewards, mask, values, 2, 0.5, False)
         torch.testing.assert_close(actual.flatten(), torch.tensor([2.0, 2.0, 0.0]))
 
-    def test_gae_separates_terminal_time_limit_and_padding(self):
+    def test_gae_separates_terminal_time_limit_and_padding(self) -> None:
+        """Separate true-terminal bootstrap, time-limit bootstrap, and padding resets.
+
+        Returns:
+            None: Compares each two-step return sequence against explicit values.
+        """
         rewards = torch.tensor([[[4.0], [5.0]]])
         values = torch.tensor([[[1.0], [2.0], [3.0]]])
         for continuation, mask, expected in (
@@ -53,7 +65,12 @@ class TestSharedReturns(unittest.TestCase):
             )
             torch.testing.assert_close(actual.flatten(), torch.tensor(expected).float())
 
-    def test_gae_broadcasts_agent_axes_without_changing_returns(self):
+    def test_gae_broadcasts_agent_axes_without_changing_returns(self) -> None:
+        """Expand shared rewards/masks across agents without changing return values.
+
+        Returns:
+            None: Checks equality between scalar-agent and broadcast agent layouts.
+        """
         rewards = torch.randn(2, 3, 1)
         values = torch.randn(2, 4, 1)
         masks = torch.ones_like(rewards)
@@ -68,7 +85,13 @@ class TestSharedReturns(unittest.TestCase):
         )
         torch.testing.assert_close(actual, expected.unsqueeze(-1).expand_as(actual))
 
-    def test_advantage_statistics_exclude_padding_and_remain_detached(self):
+    def test_advantage_statistics_exclude_padding_and_remain_detached(self) -> None:
+        """Keep a padded outlier out of normalization and its detached statistics.
+
+        Returns:
+            None: Checks normalized valid values and their gradients, including zero
+            gradient for the padded input excluded from the test loss.
+        """
         advantages = torch.tensor([1.0, 3.0, 100.0], requires_grad=True)
         actual = standardize_advantages(advantages, torch.tensor([1, 1, 0]))
         torch.testing.assert_close(actual[:2], torch.tensor([-1.0, 1.0]) / 1.00001)
@@ -77,10 +100,23 @@ class TestSharedReturns(unittest.TestCase):
 
 
 class TestIndependentCriticCompatibility(unittest.TestCase):
-    def setUp(self):
+    """Preserve legacy state files while adopting normal PyTorch child registration."""
+
+    def setUp(self) -> None:
+        """Reset random state before constructing independent critic networks.
+
+        Returns:
+            None: Makes parameter restoration comparisons reproducible.
+        """
         seed_everything()
 
-    def test_loads_legacy_critic_files_for_every_non_shared_family(self):
+    def test_loads_legacy_critic_files_for_every_non_shared_family(self) -> None:
+        """Load legacy lists and modern nested mappings for every independent critic family.
+
+        Returns:
+            None: Requires exact parameter restoration and correctly prefixed keys
+            when an independent critic is nested inside another PyTorch module.
+        """
         for name in ("ia2c_ns", "maa2c_ns", "coma_ns", "maddpg_ns"):
             with self.subTest(algorithm=name), tempfile.TemporaryDirectory() as directory:
                 critic = make_case(name).learner.critic
@@ -97,7 +133,12 @@ class TestIndependentCriticCompatibility(unittest.TestCase):
                 for actual, expected in zip(clone.parameters(), wrapped.parameters()):
                     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
-    def test_module_modes_and_dtype_reach_every_agent_critic(self):
+    def test_module_modes_and_dtype_reach_every_agent_critic(self) -> None:
+        """Propagate evaluation/training modes and dtype conversion to all agent critics.
+
+        Returns:
+            None: Verifies ModuleList registration reaches every child and parameter.
+        """
         critic = make_case("coma_ns").learner.critic
         self.assertIsInstance(critic.critics, torch.nn.ModuleList)
         critic.eval().to(dtype=torch.float64)
@@ -106,7 +147,12 @@ class TestIndependentCriticCompatibility(unittest.TestCase):
         critic.train()
         self.assertTrue(all(child.training for child in critic.modules()))
 
-    def test_legacy_state_loading_remains_strict(self):
+    def test_legacy_state_loading_remains_strict(self) -> None:
+        """Reject wrong agent counts and incomplete per-agent legacy state mappings.
+
+        Returns:
+            None: Confirms compatibility conversion preserves strict loading errors.
+        """
         critic = make_case("ia2c_ns").learner.critic
         legacy = [copy.deepcopy(child.state_dict()) for child in critic.critics]
         with self.assertRaisesRegex(RuntimeError, "agent count"):
@@ -117,7 +163,15 @@ class TestIndependentCriticCompatibility(unittest.TestCase):
 
 
 class TestFeatureConstruction(unittest.TestCase):
-    def test_features_match_declared_widths_and_preserve_images(self):
+    """Keep declared policy shapes aligned with vector/image feature construction."""
+
+    def test_features_match_declared_widths_and_preserve_images(self) -> None:
+        """Exercise previous-action and agent-ID combinations at initial/later timesteps.
+
+        Returns:
+            None: Checks exact feature values/widths, separated image tensors, the
+            no-extra-features sentinel, and unchanged input observations.
+        """
         case = make_case("qmix")
         batch = case.batch
         for image in (False, True):
@@ -166,7 +220,15 @@ class TestFeatureConstruction(unittest.TestCase):
 
 
 class TestModularBoundaries(unittest.TestCase):
-    def test_public_component_imports_do_not_load_simulator_or_experiment_backends(self):
+    """Check lazy dependencies, compatibility aliases, and explorer-stage ordering."""
+
+    def test_public_component_imports_do_not_load_simulator_or_experiment_backends(self) -> None:
+        """Import public components in a fresh process that rejects optional backends.
+
+        Returns:
+            None: Requires successful lightweight imports without loading the main
+            experiment entry point or any deliberately rejected optional package.
+        """
         code = """
 import sys
 import importlib.abc
@@ -188,7 +250,12 @@ assert 'pymarlzooplus.main' not in sys.modules
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_environment_factories_import_only_the_selected_wrapper(self):
+    def test_environment_factories_import_only_the_selected_wrapper(self) -> None:
+        """Round-trip environment factories through pickle and resolve one backend only.
+
+        Returns:
+            None: Checks the selected module and untouched constructor arguments.
+        """
         environments = importlib.import_module("pymarlzooplus.envs")
         for name, (module, symbol) in environments._WRAPPERS.items():
             with self.subTest(environment=name):
@@ -201,7 +268,13 @@ assert 'pymarlzooplus.main' not in sys.modules
                     self.assertEqual(load.call_args.args[0], "pymarlzooplus.envs." + module)
                     self.assertEqual(load.call_count, 1)
 
-    def test_gym_registrations_do_not_import_unrelated_families(self):
+    def test_gym_registrations_do_not_import_unrelated_families(self) -> None:
+        """Route bundled Gym IDs to the expected legacy/current registration module.
+
+        Returns:
+            None: Requires only the matching registration import, or none for an
+            environment delegated to Gym's own package-prefixed loader.
+        """
         registration = importlib.import_module("pymarlzooplus.envs.gym_registration")
         cases = {
             "lbforaging:Foraging-test-v2": "lbf_registration_v2",
@@ -218,16 +291,27 @@ assert 'pymarlzooplus.main' not in sys.modules
                 else:
                     load.assert_called_once_with("pymarlzooplus.envs." + module)
 
-    def test_original_auxiliary_import_paths_still_resolve(self):
+    def test_original_auxiliary_import_paths_still_resolve(self) -> None:
+        """Keep historical learner/explorer imports aliased to the relocated networks.
+
+        Returns:
+            None: Checks object identity rather than merely matching class names.
+        """
         from pymarlzooplus.learners.maven_learner import Discrim, RNNAggregator
-        from pymarlzooplus.modules.auxiliary import maven_models, ices_models
+        from pymarlzooplus.modules.auxiliary import ices_models, maven_models
         from pymarlzooplus.modules.explorers.ices_explorer import icesCvaeStatePredictor
 
         self.assertIs(Discrim, maven_models.Discrim)
         self.assertIs(RNNAggregator, maven_models.RNNAggregator)
         self.assertIs(icesCvaeStatePredictor, ices_models.icesCvaeStatePredictor)
 
-    def test_explorer_update_order_in_the_production_training_loop(self):
+    def test_explorer_update_order_in_the_production_training_loop(self) -> None:
+        """Observe MAVEN/EOI/ICES stages inside the actual training-loop function.
+
+        Returns:
+            None: Requires the original auxiliary-update order relative to collection,
+            replay insertion/sampling, policy learning, and evaluation over two loops.
+        """
         for name in ("maven", "eoi", "ices"):
             with self.subTest(explorer=name):
                 fixture = training_regressions.TestTrainingTime()
