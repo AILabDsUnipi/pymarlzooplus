@@ -10,7 +10,7 @@ import numpy as np
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
-from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
+from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 
 if TYPE_CHECKING:
     from torch import Tensor

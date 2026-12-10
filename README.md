@@ -83,6 +83,22 @@ series = {AAMAS '25}
 
 # Installation
 
+## Python compatibility
+
+CI checks the environment API on Python 3.8, 3.9, 3.10, 3.11, and 3.12. The complete
+CPU algorithm/component suite runs on Python 3.11 and 3.12; the longer algorithm
+training workflows use Python 3.8.18. These checks cover different paths, so a CPU
+suite result alone does not establish simulator or CUDA compatibility. See
+[tests/README.md](tests/README.md) for the coverage map and dependency setup.
+
+Python 3.13 and newer require a dependency migration before they can be supported:
+the project currently requires `numpy<2`, and the final NumPy 1.x release
+[supports Python through 3.12](https://numpy.org/doc/stable/release/1.26.4-notes.html).
+The pinned PettingZoo 1.24.3 stack also needs separate review: newer releases
+[changed Python support and moved MPE environments](https://pettingzoo.farama.org/release_notes/).
+Upgrading that stack requires checking environment IDs, wrappers, and numerical
+behavior rather than just changing the package's Python version metadata.
+
 ## Install locally
 Before installing PyMARLzoo+, we recommend creating a conda environment:
 

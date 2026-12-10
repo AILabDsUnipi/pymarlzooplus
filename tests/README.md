@@ -52,12 +52,18 @@ mixer is added without a behavioral case.
   It runs on pull requests, pushes to `main`, and manual dispatch, with at most eight
   algorithm jobs running concurrently.
 - **Algorithm components and regression tests** runs the complete CPU suite and
-  uploads HTML and XML branch-coverage reports, including reports from failing runs.
+  uploads HTML and XML branch-coverage reports on Python 3.11 and 3.12, including
+  reports from failing runs. Artifact names include the Python version.
+- **Environment API on Python 3.11 and 3.12** installs the full requirements and
+  runs the existing environment API suite on both versions. It is defined in
+  `test_3.11.yml` and runs on pull requests, pushes to `main`, and manual dispatch.
+  This complements the CPU suite, whose fixtures do not load optional simulators.
 - **Tests for ICES algo** and **Tests for MAGIC algo** run the full training-framework
   simulator suite, like the MAVEN workflow, using Python 3.8.18. They run on every
   pull request to `main`, every push to `main`, and manual dispatch. The existing
   ICES explorer regression workflow continues to cover its focused component tests.
-- Other simulator and supported-Python workflows continue to run unchanged.
+- The Python 3.8, 3.9, and 3.10 environment API workflows and algorithm training
+  workflows retain their existing Python versions.
 
 The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
 shared simulator setup. Each algorithm still runs in a separate Python process;
@@ -81,9 +87,12 @@ inside the existing package directories:
 - Non-shared critics use registered `ModuleList` children. New `state_dict()`
   exports use normal PyTorch mappings (`critics.0...`); `load_state_dict()` also
   accepts the legacy list of agent states. Existing checkpoint files remain readable.
-- `utils/exploration_hooks.py` adapts each external explorer at its original
+- `utils/exploration_utils.py` adapts each external explorer at its original
   training stage. MAVEN runs after collection, EOI before the policy update, and
   ICES afterward. EMC episodic-memory updates stay explicit in `run.py`.
+- `utils/training_utils.py` declares the shared episode fields, agent groups, and
+  action preprocessing. Import these helpers from their utility modules; the old
+  `components` helper files have been removed.
 - Auxiliary MAVEN and ICES networks live in `modules/auxiliary`; their original
   import paths remain available. Environment factories load the selected backend
   when constructed, and importing the public package no longer starts loading

@@ -48,8 +48,12 @@ unrelated work already present in the checkout.
   add generic introductory summaries at the beginning of Python files. Retain
   required copyright/licence notices and source attributions.
 - Mark long orchestration blocks (especially checkpoint loading, training,
-  evaluation, and saving) with clear section comments. Group related statements;
-  explain isolated statements when the separation expresses a meaningful boundary.
+  evaluation, and saving) with paired dashed banners, such as
+  `# ---------------- Section title ---------------- #` and
+  `# -------------- End Section title -------------- #`. Repeat the full title at
+  the end, align both comments with the block, and fit banners within 100 columns.
+  Use this visible convention instead of `# region` / `# endregion`. Group related
+  statements; explain isolated statements when the separation is meaningful.
 - Reuse `utils/torch_utils.py` when its device, initialization, loss, or update
   contract matches the operation. Preserve dtype changes, explicit device indices,
   returned tensor objects, and in-place controller behavior when replacing calls.
