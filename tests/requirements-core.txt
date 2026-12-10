@@ -1,0 +1,6 @@
+# Install a CPU PyTorch wheel separately; optional simulators are not required here.
+numpy<2
+PyYAML
+pyro-ppl
+scikit-learn
+coverage>=7

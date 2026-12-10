@@ -1,34 +1,19 @@
-name: Replay, training, and checkpoint regression tests
+name: Algorithm components and regression tests
 
 on:
   pull_request:
     branches: [main]
     paths:
       - "pymarlzooplus/**"
-      - "tests/config.py"
-      - "tests/test_proportional.py"
-      - "tests/test_prioritized_replay.py"
-      - "tests/test_ices_explorer.py"
-      - "tests/test_algorithm_configs.py"
-      - "tests/test_torch_utils.py"
-      - "tests/test_training_regressions.py"
-      - "tests/test_checkpoint_regressions.py"
-      - "tests/test_image_observations.py"
+      - "tests/**"
       - ".github/workflows/test_prioritized_replay.yml"
   push:
     branches: [fix-prioritized-replay, main]
     paths:
       - "pymarlzooplus/**"
-      - "tests/config.py"
-      - "tests/test_proportional.py"
-      - "tests/test_prioritized_replay.py"
-      - "tests/test_ices_explorer.py"
-      - "tests/test_algorithm_configs.py"
-      - "tests/test_torch_utils.py"
-      - "tests/test_training_regressions.py"
-      - "tests/test_checkpoint_regressions.py"
-      - "tests/test_image_observations.py"
+      - "tests/**"
       - ".github/workflows/test_prioritized_replay.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -43,10 +28,25 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: tests/requirements-core.txt
       - name: Install CPU test dependencies
         run: |
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install "numpy<2" PyYAML pyro-ppl scikit-learn
-      - name: Test replay, training, checkpoints, algorithm configs, and raw images
-        run: python -m unittest tests.test_torch_utils tests.test_proportional tests.test_prioritized_replay tests.test_ices_explorer tests.test_algorithm_configs tests.test_training_regressions tests.test_checkpoint_regressions tests.test_image_observations -v
-
+          python -m pip install -r tests/requirements-core.txt
+      - name: Test every algorithm and component with coverage
+        run: python -m coverage run --rcfile=tests/coverage.ini -m tests.run_core_tests
+      - name: Generate coverage reports
+        if: always()
+        run: |
+          python -m coverage report --rcfile=tests/coverage.ini
+          python -m coverage xml --rcfile=tests/coverage.ini
+          python -m coverage html --rcfile=tests/coverage.ini
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: algorithm-component-coverage
+          path: |
+            coverage.xml
+            coverage-html/
+          retention-days: 14

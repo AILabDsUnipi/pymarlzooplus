@@ -186,9 +186,15 @@ class centralVCritic(nn.Module):
         # last actions
         if self.args.obs_last_action:
             if t == 0:
-                inputs.append(th.zeros_like(batch["actions_onehot"][:, 0:1]).view(bs, max_t, 1, -1))
+                inputs.append(
+                    th.zeros_like(batch["actions_onehot"][:, 0:1])
+                    .view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                )
             elif isinstance(t, int):
-                inputs.append(batch["actions_onehot"][:, slice(t - 1, t)].view(bs, max_t, 1, -1))
+                inputs.append(
+                    batch["actions_onehot"][:, slice(t - 1, t)]
+                    .view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                )
             else:
                 last_actions = th.cat(
                     [

@@ -559,23 +559,13 @@ class eoiBatchTrainer(object):
         """
         super(eoiBatchTrainer, self).__init__()
 
-        self.batch_size = batch_size
         self.eoi_batch_size = eoi_batch_size
         self.n_agent = n_agent
-        self.image_shape = n_feature if isinstance(n_feature, tuple) else None
-        if self.image_shape is not None:
-            # Pixel replay already owns these images; materialize only one predictor minibatch.
-            self.eoi_trainer = eoi_trainer
-            return
-        self.o_t = np.zeros((batch_size * n_agent * (max_step + 1), n_feature + n_agent))
-        self.next_o_t = np.zeros((batch_size * n_agent * (max_step + 1), n_feature + n_agent))
-        self.a_t = np.zeros((batch_size * n_agent * (max_step + 1), 1), dtype=np.int32)
-        self.d_t = np.zeros((batch_size * n_agent * (max_step + 1), 1))
         self.eoi_trainer = eoi_trainer
 
     def train_batch(self, episode_sample: EpisodeBatch) -> None:
-        """Extract consecutive per-agent transitions, append identity features, and train complete
-        EOI minibatches.
+        """Extract consecutive per-agent transitions, append identity features, and train all valid
+        EOI transitions, including the final partial minibatch.
 
         Args:
             episode_sample (EpisodeBatch): Collected episodes with leading batch and time axes,
@@ -584,60 +574,31 @@ class eoiBatchTrainer(object):
         Returns:
             None: No value is returned.
         """
-        if self.image_shape is not None:
-            observations = episode_sample["obs"]
-            actions = episode_sample["actions"][:, :-1].reshape(-1, 1)
-            ends = episode_sample["terminated"][:, :-1]
-            mask = episode_sample["filled"][:, :-1].float().clone()
-            mask[:, 1:] *= 1 - ends[:, :-1].float()
-            mask = mask.expand(-1, -1, self.n_agent).reshape(-1)
-            indices = mask.nonzero(as_tuple=True)[0]
-            ends = ends.expand(-1, -1, self.n_agent).reshape(-1, 1)
-            for start in range(0, indices.numel(), self.eoi_batch_size):
-                rows = indices[start : start + self.eoi_batch_size]
-                # Index replay directly: reshaping the sliced pixel sequence would copy
-                # both complete observation batches before selecting a small minibatch.
-                agents = rows % self.n_agent
-                times = (rows // self.n_agent) % (observations.shape[1] - 1)
-                episodes = rows // (self.n_agent * (observations.shape[1] - 1))
-                ids = torch.nn.functional.one_hot(rows % self.n_agent, self.n_agent).float()
-                current = torch.cat(
-                    (observations[episodes, times, agents].flatten(start_dim=1), ids), dim=-1
-                )
-                following = torch.cat(
-                    (observations[episodes, times + 1, agents].flatten(start_dim=1), ids), dim=-1
-                )
-                self.eoi_trainer.train(
-                    current.detach().cpu().numpy(),
-                    following.detach().cpu().numpy(),
-                    actions[rows].cpu().numpy(),
-                    ends[rows].cpu().numpy(),
-                )
-            return
-        episode_obs = np.array(episode_sample["obs"])
-        episode_actions = np.array(episode_sample["actions"])
-        episode_terminated = np.array(episode_sample["terminated"])
-        ind = 0
-
-        # Add agent id
-        for k in range(self.batch_size):
-            for j in range(episode_obs.shape[1] - 2):
-                for i in range(self.n_agent):
-                    agent_id = np.zeros(self.n_agent)
-                    agent_id[i] = 1
-                    self.o_t[ind] = np.hstack((episode_obs[k][j][i], agent_id))
-                    self.next_o_t[ind] = np.hstack((episode_obs[k][j + 1][i], agent_id))
-                    self.a_t[ind] = episode_actions[k][j][i]
-                    self.d_t[ind] = episode_terminated[k][j]
-                    ind += 1
-                if self.d_t[ind - 1] == 1:
-                    break
-
-        # Train in batches
-        for k in range(int((ind - 1) / self.eoi_batch_size)):
+        observations = episode_sample["obs"]
+        actions = episode_sample["actions"][:, :-1].reshape(-1, 1)
+        ends = episode_sample["terminated"][:, :-1]
+        mask = episode_sample["filled"][:, :-1].float().clone()
+        mask[:, 1:] *= 1 - ends[:, :-1].float()
+        mask = mask.expand(-1, -1, self.n_agent).reshape(-1)
+        indices = mask.nonzero(as_tuple=True)[0]
+        ends = ends.expand(-1, -1, self.n_agent).reshape(-1, 1)
+        for start in range(0, indices.numel(), self.eoi_batch_size):
+            rows = indices[start : start + self.eoi_batch_size]
+            # Index replay directly: reshaping the sliced pixel sequence would copy
+            # both complete observation batches before selecting a small minibatch.
+            agents = rows % self.n_agent
+            times = (rows // self.n_agent) % (observations.shape[1] - 1)
+            episodes = rows // (self.n_agent * (observations.shape[1] - 1))
+            ids = torch.nn.functional.one_hot(rows % self.n_agent, self.n_agent).float()
+            current = torch.cat(
+                (observations[episodes, times, agents].flatten(start_dim=1), ids), dim=-1
+            )
+            following = torch.cat(
+                (observations[episodes, times + 1, agents].flatten(start_dim=1), ids), dim=-1
+            )
             self.eoi_trainer.train(
-                self.o_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
-                self.next_o_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
-                self.a_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
-                self.d_t[k * self.eoi_batch_size : (k + 1) * self.eoi_batch_size],
+                current.detach().cpu().numpy(),
+                following.detach().cpu().numpy(),
+                actions[rows].cpu().numpy(),
+                ends[rows].cpu().numpy(),
             )
