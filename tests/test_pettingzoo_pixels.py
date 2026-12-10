@@ -114,6 +114,36 @@ class TestPettingZooPixels(unittest.TestCase):
         for image in result.values():
             np.testing.assert_array_equal(image, np.full_like(first, 10))
 
+    def test_current_object_colors_survive_old_projectiles(self) -> None:
+        """Keep newer cannons and shields intact when old projectile pixels overlap them.
+
+        Returns:
+            None: Frame combination must preserve current object colors so every gold
+                cannon pixel remains recognizable and hidden in the green player's view.
+                Stale cannon positions must disappear from the combined full view.
+        """
+        first = np.zeros((210, 160, 3), dtype=np.uint8)
+        second = np.zeros_like(first)
+        for position, color in (
+            ((190, 31), (50, 132, 50)),
+            ((190, 121), (162, 134, 56)),
+            ((160, 46), (181, 83, 40)),
+        ):
+            first[position] = (142, 142, 142)  # Previous-frame projectile.
+            second[position] = color
+        first[190, 30] = (50, 132, 50)
+        first[190, 120] = (162, 134, 56)
+        full = self.wrapper(False).space_invaders_v2_get_combined_images(
+            first.copy(), second.copy()
+        )
+        for image in full.values():
+            np.testing.assert_array_equal(image, second)
+        partial = self.wrapper(True).space_invaders_v2_get_combined_images(
+            first.copy(), second.copy()
+        )
+        self.assertFalse(partial["first_0"][190, 121].any())
+        np.testing.assert_array_equal(partial["first_0"][190, 31], second[190, 31])
+
     def test_entombed_palette_and_frame_order(self) -> None:
         """Preserve Entombed's established player masking in either flicker-frame order.
 

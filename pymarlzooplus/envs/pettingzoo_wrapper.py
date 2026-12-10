@@ -555,9 +555,10 @@ class ObservationPZ(object):
         shield_rgb_values = [181, 83, 40]
         agent_1_rgb_values = [50, 132, 50]
         agent_2_rgb_values = [162, 134, 56]
-        image_a = self.replace_color(image_a, shield_rgb_values, [0, 0, 0])
-        image_a = self.replace_color(image_a, agent_1_rgb_values, [0, 0, 0])
-        image_a = self.replace_color(image_a, agent_2_rgb_values, [0, 0, 0])
+        current_objects = np.zeros(image_b.shape[:2], dtype=bool)
+        for color in (shield_rgb_values, agent_1_rgb_values, agent_2_rgb_values):
+            image_a = self.replace_color(image_a, color, [0, 0, 0])
+            current_objects |= np.all(image_b == color, axis=-1)
         # Calculate the absolute difference between images
         diff = cv2.absdiff(image_a, image_b)
         # Convert the difference to grayscale in order to handle a single threshold for all channels
@@ -577,6 +578,10 @@ class ObservationPZ(object):
         # Combine common areas with differences from both images
         combined_image = cv2.add(common_areas, differences_from_a)
         combined_image = cv2.add(combined_image, differences_from_b)
+        # Older projectiles can overlap a newer cannon or shield. Saturating their
+        # RGB sum would alter the current object's color and defeat exact teammate
+        # masking. These (height, width) positions therefore retain the newer RGB.
+        combined_image[current_objects] = image_b[current_objects]
         # Scores occupy the top 20 rows; bottom markers start at row 195. The lives
         # numeral appears in the cannon row only during the ROM's HUD display phase.
         # Protecting its rectangle unconditionally would expose a cannon crossing it.
