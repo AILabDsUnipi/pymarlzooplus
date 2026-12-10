@@ -75,23 +75,26 @@ class TestPettingZooPixels(unittest.TestCase):
         Returns:
             None: Every output pixel must match the independent expected frame.
         """
-        first = np.zeros((6, 8, 3), dtype=np.uint8)
+        first = np.zeros((210, 160, 3), dtype=np.uint8)
         second = np.zeros_like(first)
-        first[0, 0] = second[0, 0] = (20, 30, 40)
-        first[1, 1], second[1, 2] = (181, 83, 40), (181, 83, 40)
-        first[4, 1], second[4, 2] = (50, 132, 50), (50, 132, 50)
-        first[4, 5], second[4, 6] = (162, 134, 56), (162, 134, 56)
-        first[2, 3], second[2, 3] = (200, 150, 100), (100, 150, 200)
+        first[20, 0] = second[20, 0] = (20, 30, 40)
+        first[160, 45], second[160, 46] = (181, 83, 40), (181, 83, 40)
+        first[190, 30], second[190, 31] = (50, 132, 50), (50, 132, 50)
+        first[190, 120], second[190, 121] = (162, 134, 56), (162, 134, 56)
+        first[50, 3], second[50, 3] = (200, 150, 100), (100, 150, 200)
+        for frame in (first, second):
+            frame[10, 5] = frame[198, 33] = (50, 132, 50)
+            frame[10, 85] = frame[198, 122] = (162, 134, 56)
         expected = second.copy()
         # OpenCV addition saturates at 255; unsigned NumPy addition would wrap.
-        expected[2, 3] = (255, 255, 255)
+        expected[50, 3] = (255, 255, 255)
         for partial in (False, True):
             with self.subTest(partial=partial):
                 result = self.wrapper(partial).space_invaders_v2_get_combined_images(
                     first.copy(), second.copy()
                 )
                 self.assert_rgb(result, first.shape)
-                for agent, hidden in (("first_0", (4, 6)), ("second_0", (4, 2))):
+                for agent, hidden in (("first_0", (190, 121)), ("second_0", (190, 31))):
                     agent_expected = expected.copy()
                     if partial:
                         agent_expected[hidden] = (0, 0, 0)
@@ -117,12 +120,15 @@ class TestPettingZooPixels(unittest.TestCase):
         Returns:
             None: Palette matching, frame selection, and view isolation are checked.
         """
-        first = np.full((5, 7, 3), 20, dtype=np.uint8)
+        first = np.full((210, 160, 3), 20, dtype=np.uint8)
         second = first.copy()
-        first[1, 1] = (232, 232, 74)
-        second[3, 5] = (197, 124, 238)
+        first[50, 30] = (232, 232, 74)
+        second[100, 130] = (197, 124, 238)
+        for frame in (first, second):
+            frame[10, 30] = frame[198, 30] = (232, 232, 74)
+            frame[10, 130] = frame[198, 130] = (197, 124, 238)
         expected = second.copy()
-        expected[1, 1] = (232, 232, 74)
+        expected[50, 30] = (232, 232, 74)
         for partial in (False, True):
             for reverse in (False, True):
                 with self.subTest(partial=partial, reverse=reverse):
@@ -133,11 +139,36 @@ class TestPettingZooPixels(unittest.TestCase):
                         *frames
                     )
                     self.assert_rgb(result, first.shape)
-                    for agent, hidden in (("first_0", (1, 1)), ("second_0", (3, 5))):
+                    for agent, hidden in (("first_0", (50, 30)), ("second_0", (100, 130))):
                         agent_expected = expected.copy()
                         if partial:
                             agent_expected[hidden] = (0, 0, 0)
                         np.testing.assert_array_equal(result[agent], agent_expected)
+
+    def test_space_invaders_lives_hud_and_crossing_cannon(self) -> None:
+        """Preserve a displayed lives numeral without creating a permanent unmasked rectangle.
+
+        Returns:
+            None: The same gold pixels remain when they represent the visible HUD and
+                disappear when a gold cannon occupies that area during active play.
+                Top scores and bottom status markers remain unchanged in both phases.
+        """
+        frame = np.zeros((210, 160, 3), dtype=np.uint8)
+        frame[185:195, 84:96] = (162, 134, 56)
+        frame[10:20, 84:96] = (162, 134, 56)
+        frame[196:201, 122:124] = (162, 134, 56)
+        frame[185:195, 33:35] = (50, 132, 50)
+        for visible in (False, True):
+            with self.subTest(lives_visible=visible):
+                result = self.wrapper(True).space_invaders_v2_get_combined_images(
+                    frame.copy(), frame.copy(), lives_visible=visible
+                )
+                expected = frame.copy()
+                if not visible:
+                    expected[185:195, 84:96] = 0
+                np.testing.assert_array_equal(result["first_0"], expected)
+                np.testing.assert_array_equal(result["second_0"][185:195, 84:96],
+                                              frame[185:195, 84:96])
 
     def test_raw_preprocessing_preserves_rgb_values_and_state_order(self) -> None:
         """Exercise real image preprocessing and the wrapper's float32 state boundary.

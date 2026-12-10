@@ -97,7 +97,7 @@ and CLIP weights to check finite float32 features, minibatch consistency, agent
 ordering, and preservation of the input pixels. These checks require public model
 downloads; their weights are not replaced with test doubles.
 
-`tests.test_pettingzoo_pixels` checks every output pixel for small deterministic
+`tests.test_pettingzoo_pixels` checks every output pixel for deterministic
 frames, including values above 127 and sums that must saturate at 255 instead of
 wrapping. `tests.test_pettingzoo_rendering` verifies palette presence in real Atari
 frames and actual reset/step images through the production wrapper. Palette presence
@@ -148,11 +148,20 @@ the test requires its absence instead of inventing a position. Separate movement
 and visibility requirements prevent that condition from making the test vacuous.
 The moving-shield check also rejects stale shield positions after frame combination.
 
-The existing mask covers the entire image, including matching HUD colors. In the
-controlled trajectories it removes 18 top-HUD pixels per Entombed view and 192 per
-Space Invaders view; gold masking can also hide the shared lives numeral. This is
-palette-based partial observation, not object segmentation. These short deterministic
-rollouts validate the configured ROM modes, not every possible game state or palette.
+Partial observation masks apply only within each game's playfield. Top and bottom
+HUD bands remain identical to the full observation. Space Invaders temporarily draws
+its shared lives numeral in the cannon row; reset and step read the ROM's display
+flag at RAM[120] to protect that rectangle only while the numeral is visible. This
+flag selects which existing image pixels to retain; it is not exposed as an extra
+policy input. A permanent unmasked rectangle would reveal a cannon passing through
+it, so the real-game test also drives the gold cannon across this position and
+requires it to stay hidden in the green player's view.
+
+Earlier whole-image masking removed 18 top-HUD pixels per Entombed view and 192 per
+Space Invaders view in these trajectories, as well as gold lives/status pixels.
+The regression now requires zero modified HUD pixels at reset and during play.
+These controlled rollouts validate the configured ROM layouts, not every possible
+game state or an arbitrary alternate ROM/palette.
 
 The `Atari observation semantics` workflow runs this audit on Python 3.8-3.14 and an
 extra Python 3.12/NumPy 2 configuration. Install `tests/requirements-atari.txt`, CPU

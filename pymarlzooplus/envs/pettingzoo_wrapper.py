@@ -230,7 +230,10 @@ class TimeLimitPZ(object):
 
                 # Combine the two states to get the full state after applying the actions
                 observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
-                    previous_obs, current_obs
+                    previous_obs, current_obs,
+                    # The lives numeral temporarily occupies the cannon row. The ROM
+                    # flag distinguishes a visible numeral from a cannon crossing it.
+                    lives_visible=bool(self.env.unwrapped.ale.getRAM()[120]),
                 )
 
                 rewards = {
@@ -488,14 +491,49 @@ class ObservationPZ(object):
 
         return image_
 
+    @staticmethod
+    def mask_player_palette(
+        image: ndarray,
+        color: Union[Sequence[int], ndarray],
+        playfield_rows: Tuple[int, int],
+        protected_regions: Sequence[Tuple[int, int, int, int]] = (),
+    ) -> ndarray:
+        """Hide a player palette inside the playfield while preserving visible HUD pixels.
+
+        Args:
+            image: Combined uint8 RGB image in (height, width, 3) layout, left unchanged.
+            color: Three RGB channel values identifying the hidden player's sprite.
+            playfield_rows: Inclusive start and exclusive stop row of the game's playfield
+                in native emulator coordinates, before resizing or image encoding.
+            protected_regions: HUD rectangles inside the playfield, each given as
+                (row_start, row_stop, column_start, column_stop), with exclusive stops.
+                Supply only currently visible HUD regions so they cannot reveal a player
+                passing through that position when the HUD is absent.
+
+        Returns:
+            ndarray: Independently owned HWC uint8 observation. Matching player pixels
+                become black; all pixels outside the playfield and in protected HUD
+                rectangles retain their values from the combined full observation.
+        """
+        observation = image.copy()
+        first_row, stop_row = playfield_rows
+        playfield = observation[first_row:stop_row]
+        # RGB equality reduces the channel axis to a (playfield_height, width) mask.
+        # Assignment updates only this view of the independently owned observation.
+        playfield[np.all(playfield == color, axis=-1)] = 0
+        for top, bottom, left, right in protected_regions:
+            observation[top:bottom, left:right] = image[top:bottom, left:right]
+        return observation
+
     def space_invaders_v2_get_combined_images(
-        self, image_a: ndarray, image_b: ndarray, sensitivity: int = 0
-    ) -> Dict[str, Any]:
+        self, image_a: ndarray, image_b: ndarray, sensitivity: int = 0,
+        *, lives_visible: bool = False,
+    ) -> Dict[str, ndarray]:
         """Combine Space Invaders frames and optionally hide the teammate's palette.
 
         Keep the newer player and moving-shield positions while combining other flickering
-        objects with saturating RGB addition. Palette replacement applies to the whole image:
-        partial observations also lose HUD pixels sharing the hidden player's color.
+        objects with saturating RGB addition. Partial views hide the teammate only within
+        the playfield and retain the scores, bottom markers, and visible shared lives.
 
         Args:
             image_a (ndarray): Older uint8 RGB frame with shape (210, 160, 3). The three
@@ -503,9 +541,13 @@ class ObservationPZ(object):
             image_b (ndarray): Newer uint8 RGB frame with shape (210, 160, 3), left unchanged.
             sensitivity (int): Maximum color difference tolerated when identifying flickering
                 image pixels. Defaults to ``0``.
+            lives_visible (bool): Whether the newer frame displays the shared lives numeral
+                at rows 185:195, columns 84:96. Real reset/step callers read the ROM's
+                display flag at RAM[120]. No RAM values are added to agent observations.
+                Defaults to False for frames without this temporary HUD element.
 
         Returns:
-            Dict[str, Any]: Independently owned HWC uint8 images for ``first_0`` (green)
+            Dict[str, ndarray]: Independently owned HWC uint8 images for ``first_0`` (green)
                 and ``second_0`` (gold), with the original emulator shape.
         """
         # Orange belongs to the moving shields, not the flying saucer. Clear shields
@@ -535,10 +577,16 @@ class ObservationPZ(object):
         # Combine common areas with differences from both images
         combined_image = cv2.add(common_areas, differences_from_a)
         combined_image = cv2.add(combined_image, differences_from_b)
-        # Create partial obs of agent 1 by removing agent 2 from the combined image
-        agent_1_obs_ = self.replace_color(combined_image.copy(), agent_2_rgb_values, [0, 0, 0])
-        # Create the second agent's partial observation by removing the first agent's palette.
-        agent_2_obs_ = self.replace_color(combined_image.copy(), agent_1_rgb_values, [0, 0, 0])
+        # Scores occupy the top 20 rows; bottom markers start at row 195. The lives
+        # numeral appears in the cannon row only during the ROM's HUD display phase.
+        # Protecting its rectangle unconditionally would expose a cannon crossing it.
+        protected = ((185, 195, 84, 96),) if lives_visible else ()
+        agent_1_obs_ = self.mask_player_palette(
+            combined_image, agent_2_rgb_values, (20, 195), protected
+        )
+        agent_2_obs_ = self.mask_player_palette(
+            combined_image, agent_1_rgb_values, (20, 195), protected
+        )
 
         if self.partial_observation is True:
             obs = {"first_0": agent_1_obs_, "second_0": agent_2_obs_}
@@ -549,14 +597,14 @@ class ObservationPZ(object):
 
     def entombed_cooperative_v3_get_combined_images(
         self, image_a: ndarray, image_b: ndarray
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, ndarray]:
         """Combine alternating Entombed frames into synchronized observations for both agents.
 
         Controlled movement identifies ``first_0`` as purple and ``second_0`` as yellow.
         The ROM draws these characters on alternating frames. Recover the yellow character
         from the frame containing more yellow pixels and retain the other frame's purple
-        character. Partial observations remove the teammate's palette throughout the image,
-        including any matching HUD pixels.
+        character. Partial observations remove the teammate's palette within the maze,
+        preserving the top and bottom HUD bands.
 
         Args:
             image_a (ndarray): First uint8 RGB frame with shape (210, 160, 3), left unchanged.
@@ -564,7 +612,7 @@ class ObservationPZ(object):
                 left unchanged. Either input may be the frame containing the yellow sprite.
 
         Returns:
-            Dict[str, Any]: Independently owned HWC uint8 images for both agents. Full
+            Dict[str, ndarray]: Independently owned HWC uint8 images for both agents. Full
                 observations contain both players; partial observations retain only self.
         """
         # Color names avoid confusing the alternating drawing order with controller order.
@@ -581,13 +629,14 @@ class ObservationPZ(object):
         combined_image = image_b.copy()
         combined_image[mask] = yellow_rgb_values
         # first_0 controls purple, so its partial view hides the yellow teammate.
-        black_rgb_values = [0, 0, 0]
-        agent_1_obs_ = self.replace_color(
-            combined_image.copy(), yellow_rgb_values, black_rgb_values
+        # The maze occupies rows 14:190 in the native 210x160 image. Matching colors
+        # in the status bands above and below it must remain visible to both players.
+        agent_1_obs_ = self.mask_player_palette(
+            combined_image, yellow_rgb_values, (14, 190)
         )
         # second_0 controls yellow, so its partial view hides the purple teammate.
-        agent_2_obs_ = self.replace_color(
-            combined_image.copy(), purple_rgb_values, black_rgb_values
+        agent_2_obs_ = self.mask_player_palette(
+            combined_image, purple_rgb_values, (14, 190)
         )
 
         if self.partial_observation is True:
@@ -1406,7 +1455,10 @@ class _PettingZooWrapper(MultiAgentEnv):
                     previous_obs, current_obs
                 )
             elif self.key == "space_invaders_v2":
-                obs = self._env.space_invaders_v2_get_combined_images(previous_obs, current_obs)
+                obs = self._env.space_invaders_v2_get_combined_images(
+                    previous_obs, current_obs,
+                    lives_visible=bool(self.original_env.unwrapped.ale.getRAM()[120]),
+                )
             else:
                 raise ValueError(f"self.key: {self.key}")
 
