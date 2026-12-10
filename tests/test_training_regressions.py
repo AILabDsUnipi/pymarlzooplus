@@ -179,6 +179,7 @@ class TestTrainingTime(unittest.TestCase):
         self.assertEqual(self.learner.train.call_count, 2)
         self.assertEqual(self.learner.save_models.call_count, 2)
         self.assertEqual(self.elapsed, 11034.0)
+        self.runner.close_env.assert_called_once_with()
 
     def test_resumed_run_measures_this_invocation(self) -> None:
         """Exclude checkpoint loading and record only the newly executed training loop.
@@ -205,6 +206,7 @@ class TestTrainingTime(unittest.TestCase):
         self.args.evaluate = True
         self.run_sequential(self.args, self.logger)
         self.evaluate.assert_called_once_with(self.args, self.runner)
+        self.runner.close_env.assert_called_once_with()
         self.clock.perf_counter.assert_not_called()
         self.assertFalse(
             any(
@@ -212,6 +214,37 @@ class TestTrainingTime(unittest.TestCase):
                 for call in self.logger.log_stat.call_args_list
             )
         )
+
+    def test_setup_failure_closes_environment_and_preserves_error(self) -> None:
+        error = RuntimeError("explorer setup failed")
+        self.args.has_explorer = True
+        self.args.explorer = "ices"
+        self.run_sequential.__globals__["explorer_REGISTRY"] = {
+            "ices": mock.Mock(side_effect=error)
+        }
+        with self.assertRaises(RuntimeError) as raised:
+            self.run_sequential(self.args, self.logger)
+        self.assertIs(raised.exception, error)
+        self.runner.close_env.assert_called_once_with()
+        self.learner.train.assert_not_called()
+
+    def test_training_failure_and_interrupt_close_environment(self) -> None:
+        for error in (RuntimeError("learning failed"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.runner.t_env = 0
+                self.runner.close_env.reset_mock()
+                self.learner.train.side_effect = error
+                with self.assertRaises(type(error)) as raised:
+                    self.run_sequential(self.args, self.logger)
+                self.assertIs(raised.exception, error)
+                self.runner.close_env.assert_called_once_with()
+
+    def test_missing_checkpoint_closes_environment_before_returning(self) -> None:
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "missing-checkpoint")
+        self.run_sequential(self.args, self.logger)
+        self.runner.close_env.assert_called_once_with()
+        self.learner.train.assert_not_called()
+        self.clock.perf_counter.assert_not_called()
 
 
 class TestTrainingRegressions(unittest.TestCase):

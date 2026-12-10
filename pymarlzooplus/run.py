@@ -187,221 +187,227 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     # Init runner so we can get env info
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
 
-    # Set up schemes and groups here
-    # Environment metadata determines storage and network dimensions before
-    # any controller or learner is constructed.
-    env_info = runner.get_env_info()
-    args.n_agents = env_info["n_agents"]
-    args.n_actions = env_info["n_actions"]
-    args.state_shape = env_info["state_shape"]
-    args.unit_dim = env_info["obs_shape"]
-    args.episode_limit = env_info["episode_limit"]
+    try:
+        # Set up schemes and groups here
+        # Environment metadata determines storage and network dimensions before
+        # any controller or learner is constructed.
+        env_info = runner.get_env_info()
+        args.n_agents = env_info["n_agents"]
+        args.n_actions = env_info["n_actions"]
+        args.state_shape = env_info["state_shape"]
+        args.unit_dim = env_info["obs_shape"]
+        args.episode_limit = env_info["episode_limit"]
 
-    # Default/Base scheme
-    # Transition fields use [episode, time, ...]; grouped fields additionally
-    # carry an agent axis. EpisodeBatch creates the reserved filled mask and
-    # the configured preprocessing derives actions_onehot from actions.
-    scheme, groups, preprocess = build_episode_scheme(args, env_info)
+        # Default/Base scheme
+        # Transition fields use [episode, time, ...]; grouped fields additionally
+        # carry an agent axis. EpisodeBatch creates the reserved filled mask and
+        # the configured preprocessing derives actions_onehot from actions.
+        scheme, groups, preprocess = build_episode_scheme(args, env_info)
 
-    if args.prioritized_buffer is True:
-        buffer = PrioritizedReplayBuffer(
-            scheme,
-            groups,
-            args.buffer_size,
-            env_info["episode_limit"] + 1,
-            args.prioritized_buffer_alpha,
-            preprocess=preprocess,
-            device="cpu" if args.buffer_cpu_only else args.device,
-            burn_in_period=args.replay_burn_in_episodes,
-        )
-    else:
-        buffer = ReplayBuffer(
-            scheme,
-            groups,
-            args,
-            args.buffer_size,
-            env_info["episode_limit"] + 1,
-            preprocess=preprocess,
-            device="cpu" if args.buffer_cpu_only else args.device,
-        )
-    # In the case of EMC, episodic memory stores returns for the auxiliary value loss.
-    if args.name == "emc":
-        ec_buffer = EpisodicMemoryBuffer(args, scheme)
-
-    # Setup multi-agent controller here
-    mac = mac_REGISTRY[args.mac](buffer.scheme, groups, args)
-
-    # Setup the explorer, if applicable
-    has_explorer = args.has_explorer
-    explorer = None
-    if has_explorer is True:
-        explorer = explorer_REGISTRY[args.explorer](
-            scheme, groups, args, env_info["episode_limit"], logger
-        )
-
-    # Give runner the scheme
-    runner.setup(scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer)
-
-    # Learner
-    learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
-    if has_explorer is True:
-        learner.explorer = explorer
-    # The runner and learner share this controller instance. Some controllers
-    # need the learner-owned critic when collecting values and recurrent state.
-    mac.learner = learner
-    explorer_hooks = make_explorer_hooks(args.explorer, explorer)
-
-    if args.use_cuda:
-        learner.cuda()
-
-    if args.checkpoint_path != "":
-        timesteps = []
-
-        if not os.path.isdir(args.checkpoint_path):
-            logger.console_logger.info(
-                "Checkpoint directory {} doesn't exist".format(args.checkpoint_path)
+        if args.prioritized_buffer is True:
+            buffer = PrioritizedReplayBuffer(
+                scheme,
+                groups,
+                args.buffer_size,
+                env_info["episode_limit"] + 1,
+                args.prioritized_buffer_alpha,
+                preprocess=preprocess,
+                device="cpu" if args.buffer_cpu_only else args.device,
+                burn_in_period=args.replay_burn_in_episodes,
             )
-            return
-
-        # Go through all files in args.checkpoint_path
-        for name in os.listdir(args.checkpoint_path):
-            full_name = os.path.join(args.checkpoint_path, name)
-            # Check if they are dirs the names of which are numbers
-            if os.path.isdir(full_name) and name.isdigit():
-                timesteps.append(int(name))
-
-        if args.load_step == 0:
-            # choose the max timestep
-            timestep_to_load = max(timesteps)
         else:
-            # choose the timestep closest to load_step
-            timestep_to_load = min(timesteps, key=lambda x: abs(x - args.load_step))
-
-        model_path = os.path.join(args.checkpoint_path, str(timestep_to_load))
-
-        logger.console_logger.info("Loading model from {}".format(model_path))
-        learner.load_models(model_path)
-        if has_explorer is True:
-            explorer.load_models(model_path)
-        runner.t_env = timestep_to_load
-
-        if args.evaluate or args.save_replay:
-            runner.log_train_stats_t = runner.t_env
-            evaluate_sequential(args, runner)
-            logger.log_stat("episode", runner.t_env, runner.t_env)
-            logger.print_recent_stats()
-            logger.console_logger.info("Finished Evaluation")
-            return
-
-    # start training
-    episode = 0
-    last_test_T = -args.test_interval - 1
-    last_log_T = 0
-    model_save_time = 0
-
-    start_time = time.time()
-    last_time = start_time
-
-    logger.console_logger.info("Beginning training for {} timesteps".format(args.t_max))
-
-    # A monotonic clock measures elapsed time independently of system-clock adjustments.
-    training_start_time = time.perf_counter()
-    while runner.t_env <= args.t_max:
-        # Run for a whole episode at a time
-        episode_batch, episode_return = runner.run(test_mode=False)
-
-        # In the case of MAVEN, train the explorer.
-        explorer_hooks.after_collection(episode_batch, episode_return, runner.t_env)
-
-        # In the case of EMC, add the collected episode to episodic memory.
-        if args.name == "emc":
-            ec_buffer.update_ec(episode_batch)
-
-        # Update replay buffer
-        buffer.insert_episode_batch(episode_batch)
-
-        # Run training iterations
-        for _ in range(args.training_updates_per_collection):
-            if buffer.can_sample(args.batch_size):
-                if args.prioritized_buffer is True:
-                    sample_indices, episode_sample, importance_weights = buffer.sample(
-                        args.batch_size, beta=replay_beta(args, runner.t_env)
-                    )
-                else:
-                    episode_sample = buffer.sample(args.batch_size)
-
-                # In the case of EOI, train the explorer.
-                explorer_hooks.before_learning(episode_sample)
-
-                # Truncate batch to only filled timesteps
-                # Retain the final filled observation used for bootstrapping, but discard
-                # unused padding after the longest episode in this sampled batch.
-                max_ep_t = episode_sample.max_t_filled()
-                episode_sample = episode_sample[:, :max_ep_t]
-
-                if episode_sample.device != args.device:
-                    episode_sample.to(args.device)
-
-                # Learner training
-                train_kwargs = {}
-                # In the case of EMC, pass its episodic memory to the learner.
-                if args.name == "emc":
-                    train_kwargs["ec_buffer"] = ec_buffer
-                if args.prioritized_buffer:
-                    train_kwargs["per_weights"] = importance_weights
-                # The normal learner API is retained. Optional keyword arguments supply
-                # algorithm-specific memory or episode-level importance weights.
-                priorities = learner.train(episode_sample, runner.t_env, episode, **train_kwargs)
-                if args.prioritized_buffer:
-                    buffer.update_priority(sample_indices, priorities)
-
-                # In the case of ICES, train the world model.
-                explorer_hooks.after_learning(buffer, runner.t_env)
-
-        # Execute test runs once in a while
-        n_test_runs = max(1, args.test_nepisode // runner.batch_size)
-        if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
-            logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
-            logger.console_logger.info(
-                "Estimated time left: {}. Time passed: {}".format(
-                    time_left(last_time, last_test_T, runner.t_env, args.t_max),
-                    time_str(time.time() - start_time),
-                )
+            buffer = ReplayBuffer(
+                scheme,
+                groups,
+                args,
+                args.buffer_size,
+                env_info["episode_limit"] + 1,
+                preprocess=preprocess,
+                device="cpu" if args.buffer_cpu_only else args.device,
             )
-            last_time = time.time()
+        # In the case of EMC, episodic memory stores returns for the auxiliary value loss.
+        if args.name == "emc":
+            ec_buffer = EpisodicMemoryBuffer(args, scheme)
 
-            last_test_T = runner.t_env
-            for _ in range(n_test_runs):
-                runner.run(test_mode=True)
+        # Setup multi-agent controller here
+        mac = mac_REGISTRY[args.mac](buffer.scheme, groups, args)
 
-        if args.save_model and (
-            runner.t_env - model_save_time >= args.save_model_interval
-            or model_save_time == 0  # First episode
-            or runner.t_env > args.t_max  # Last episode
-        ):
-            model_save_time = runner.t_env
-            save_path = os.path.join(args.results_path, "models", str(runner.t_env))
-            os.makedirs(save_path, exist_ok=True)
-            logger.console_logger.info("Saving models to {}".format(save_path))
+        # Setup the explorer, if applicable
+        has_explorer = args.has_explorer
+        explorer = None
+        if has_explorer is True:
+            explorer = explorer_REGISTRY[args.explorer](
+                scheme, groups, args, env_info["episode_limit"], logger
+            )
 
-            # learner should handle saving/loading of all the models
-            learner.save_models(save_path)
-            if has_explorer is True:  # In this case, the explorer should be saved separately
-                explorer.save_models(save_path)
+        # Give runner the scheme
+        runner.setup(
+            scheme=scheme, groups=groups, preprocess=preprocess, mac=mac, explorer=explorer
+        )
 
-        episode += args.batch_size_run
+        # Learner
+        learner = le_REGISTRY[args.learner](mac, buffer.scheme, logger, args)
+        if has_explorer is True:
+            learner.explorer = explorer
+        # The runner and learner share this controller instance. Some controllers
+        # need the learner-owned critic when collecting values and recurrent state.
+        mac.learner = learner
+        explorer_hooks = make_explorer_hooks(args.explorer, explorer)
 
-        if (runner.t_env - last_log_T) >= args.log_interval:
-            logger.log_stat("episode", episode, runner.t_env)
-            logger.print_recent_stats()
-            last_log_T = runner.t_env
+        if args.use_cuda:
+            learner.cuda()
 
-    # Record one final duration through the shared logger before cleanup or plotting.
-    training_time_seconds = time.perf_counter() - training_start_time
-    logger.log_stat("training_time_seconds", training_time_seconds, runner.t_env)
-    logger.console_logger.info("Training time: {}".format(time_str(training_time_seconds)))
-    runner.close_env()
-    logger.console_logger.info("Finished Training")
+        if args.checkpoint_path != "":
+            timesteps = []
+
+            if not os.path.isdir(args.checkpoint_path):
+                logger.console_logger.info(
+                    "Checkpoint directory {} doesn't exist".format(args.checkpoint_path)
+                )
+                return
+
+            # Go through all files in args.checkpoint_path
+            for name in os.listdir(args.checkpoint_path):
+                full_name = os.path.join(args.checkpoint_path, name)
+                # Check if they are dirs the names of which are numbers
+                if os.path.isdir(full_name) and name.isdigit():
+                    timesteps.append(int(name))
+
+            if args.load_step == 0:
+                # choose the max timestep
+                timestep_to_load = max(timesteps)
+            else:
+                # choose the timestep closest to load_step
+                timestep_to_load = min(timesteps, key=lambda x: abs(x - args.load_step))
+
+            model_path = os.path.join(args.checkpoint_path, str(timestep_to_load))
+
+            logger.console_logger.info("Loading model from {}".format(model_path))
+            learner.load_models(model_path)
+            if has_explorer is True:
+                explorer.load_models(model_path)
+            runner.t_env = timestep_to_load
+
+            if args.evaluate or args.save_replay:
+                runner.log_train_stats_t = runner.t_env
+                evaluate_sequential(args, runner)
+                logger.log_stat("episode", runner.t_env, runner.t_env)
+                logger.print_recent_stats()
+                logger.console_logger.info("Finished Evaluation")
+                return
+
+        # start training
+        episode = 0
+        last_test_T = -args.test_interval - 1
+        last_log_T = 0
+        model_save_time = 0
+
+        start_time = time.time()
+        last_time = start_time
+
+        logger.console_logger.info("Beginning training for {} timesteps".format(args.t_max))
+
+        # A monotonic clock measures elapsed time independently of system-clock adjustments.
+        training_start_time = time.perf_counter()
+        while runner.t_env <= args.t_max:
+            # Run for a whole episode at a time
+            episode_batch, episode_return = runner.run(test_mode=False)
+
+            # In the case of MAVEN, train the explorer.
+            explorer_hooks.after_collection(episode_batch, episode_return, runner.t_env)
+
+            # In the case of EMC, add the collected episode to episodic memory.
+            if args.name == "emc":
+                ec_buffer.update_ec(episode_batch)
+
+            # Update replay buffer
+            buffer.insert_episode_batch(episode_batch)
+
+            # Run training iterations
+            for _ in range(args.training_updates_per_collection):
+                if buffer.can_sample(args.batch_size):
+                    if args.prioritized_buffer is True:
+                        sample_indices, episode_sample, importance_weights = buffer.sample(
+                            args.batch_size, beta=replay_beta(args, runner.t_env)
+                        )
+                    else:
+                        episode_sample = buffer.sample(args.batch_size)
+
+                    # In the case of EOI, train the explorer.
+                    explorer_hooks.before_learning(episode_sample)
+
+                    # Truncate batch to only filled timesteps
+                    # Retain the final filled observation used for bootstrapping, but discard
+                    # unused padding after the longest episode in this sampled batch.
+                    max_ep_t = episode_sample.max_t_filled()
+                    episode_sample = episode_sample[:, :max_ep_t]
+
+                    if episode_sample.device != args.device:
+                        episode_sample.to(args.device)
+
+                    # Learner training
+                    train_kwargs = {}
+                    # In the case of EMC, pass its episodic memory to the learner.
+                    if args.name == "emc":
+                        train_kwargs["ec_buffer"] = ec_buffer
+                    if args.prioritized_buffer:
+                        train_kwargs["per_weights"] = importance_weights
+                    # The normal learner API is retained. Optional keyword arguments supply
+                    # algorithm-specific memory or episode-level importance weights.
+                    priorities = learner.train(
+                        episode_sample, runner.t_env, episode, **train_kwargs
+                    )
+                    if args.prioritized_buffer:
+                        buffer.update_priority(sample_indices, priorities)
+
+                    # In the case of ICES, train the world model.
+                    explorer_hooks.after_learning(buffer, runner.t_env)
+
+            # Execute test runs once in a while
+            n_test_runs = max(1, args.test_nepisode // runner.batch_size)
+            if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
+                logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
+                logger.console_logger.info(
+                    "Estimated time left: {}. Time passed: {}".format(
+                        time_left(last_time, last_test_T, runner.t_env, args.t_max),
+                        time_str(time.time() - start_time),
+                    )
+                )
+                last_time = time.time()
+
+                last_test_T = runner.t_env
+                for _ in range(n_test_runs):
+                    runner.run(test_mode=True)
+
+            if args.save_model and (
+                runner.t_env - model_save_time >= args.save_model_interval
+                or model_save_time == 0  # First episode
+                or runner.t_env > args.t_max  # Last episode
+            ):
+                model_save_time = runner.t_env
+                save_path = os.path.join(args.results_path, "models", str(runner.t_env))
+                os.makedirs(save_path, exist_ok=True)
+                logger.console_logger.info("Saving models to {}".format(save_path))
+
+                # learner should handle saving/loading of all the models
+                learner.save_models(save_path)
+                if has_explorer is True:  # In this case, the explorer should be saved separately
+                    explorer.save_models(save_path)
+
+            episode += args.batch_size_run
+
+            if (runner.t_env - last_log_T) >= args.log_interval:
+                logger.log_stat("episode", episode, runner.t_env)
+                logger.print_recent_stats()
+                last_log_T = runner.t_env
+
+        # Record one final duration through the shared logger before cleanup or plotting.
+        training_time_seconds = time.perf_counter() - training_start_time
+        logger.log_stat("training_time_seconds", training_time_seconds, runner.t_env)
+        logger.console_logger.info("Training time: {}".format(time_str(training_time_seconds)))
+        logger.console_logger.info("Finished Training")
+    finally:
+        runner.close_env()
 
 
 def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str, Any]:

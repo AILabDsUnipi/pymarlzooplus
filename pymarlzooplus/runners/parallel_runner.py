@@ -6,6 +6,7 @@ import datetime
 import time
 from functools import partial
 from multiprocessing.connection import Connection
+from time import monotonic
 from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
@@ -218,13 +219,29 @@ class ParallelRunner:
         self.parent_conns[0].send(("save_replay", None))
 
     def close_env(self) -> None:
-        """Send a close request to every environment worker.
+        """Close pipes and reap workers, including after interrupted training.
 
         Returns:
             None: No value is returned.
         """
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
         for parent_conn in self.parent_conns:
-            parent_conn.send(("close", None))
+            try:
+                parent_conn.send(("close", None))
+            except (BrokenPipeError, EOFError, OSError):
+                pass  # The worker may already have exited after an environment error.
+        deadline = monotonic() + 5.0
+        for worker in self.ps:
+            worker.join(timeout=max(0.0, deadline - monotonic()))
+        for worker in self.ps:
+            if worker.is_alive():
+                worker.terminate()
+        for worker in self.ps:
+            worker.join(timeout=1.0)
+        for connection in (*self.parent_conns, *self.worker_conns):
+            connection.close()
 
     def reset(self) -> Dict[str, Any]:
         """Reset workers and controller state, then store and return the initial pre-transition

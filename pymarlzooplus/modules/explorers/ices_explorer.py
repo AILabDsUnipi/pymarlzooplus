@@ -123,7 +123,9 @@ class icesExplorer:
             eps=args.optim_eps,
             weight_decay=args.weight_decay,
         )
-        num_steps = args.t_max // self.episode_limit * self.pred_s_len
+        # Collection completes at least one episode, including when t_max is shorter
+        # than the environment's limit. Keep the existing schedule for longer runs.
+        num_steps = max(1, args.t_max // self.episode_limit) * self.pred_s_len
         lrd = args.world_lr_decay_factor ** (1 / num_steps)
 
         self.world_optimizer_global = pyro.optim.ClippedAdam(

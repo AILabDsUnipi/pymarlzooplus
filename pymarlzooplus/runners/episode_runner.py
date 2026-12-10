@@ -160,6 +160,9 @@ class EpisodeRunner:
         Returns:
             None: No value is returned.
         """
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
         self.env.close()
 
     def reset(self) -> None:
