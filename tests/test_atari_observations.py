@@ -481,6 +481,91 @@ class TestAtariObservations(unittest.TestCase):
         finally:
             env.close()
 
+    def test_space_invaders_hud_and_saucer_evidence(self) -> None:
+        """Record real HUD phases and a moving saucer independently of production labels.
+
+        The ROM's RAM locations are documented by OCAtari's Space Invaders decoder:
+        https://github.com/k4ntz/OC_Atari/blob/master/ocatari/ram/spaceinvaders.py
+        RAM is an independent test oracle here, not part of an agent observation.
+
+        Returns:
+            None: Save raw frames, visible lives counts, and measured saucer trails.
+                Failure to encounter a moving saucer is reported as an incomplete audit.
+        """
+        env = pettingzoo_make(
+            "space_invaders_v2", {"render_mode": "rgb_array", "max_cycles": 8000}
+        )
+        self.assertIsNotNone(env)
+        report: Dict[str, Any] = {"lives_phases": {}, "saucer": None}
+        try:
+            actions = {
+                int(value): index for index, value in enumerate(env.unwrapped.action_mapping)
+            }
+            for seed in (2024, 7):
+                observations, _ = env.reset(seed=seed)
+                previous = next(iter(observations.values())).copy()
+                previous_ram = env.unwrapped.ale.getRAM().copy()
+                for tick in range(6000):
+                    action = 11 if (tick // 24) % 2 else 12
+                    observations, _, terminated, truncated, _ = env.step({
+                        agent: actions[action] for agent in env.agents
+                    })
+                    current = next(iter(observations.values())).copy()
+                    ram = env.unwrapped.ale.getRAM().copy()
+                    phase = f"{int(ram[73])}-{bool(ram[120])}"
+                    if phase not in report["lives_phases"]:
+                        report["lives_phases"][phase] = {
+                            "seed": seed, "step": tick, "flag": int(ram[120]),
+                            "cannon_x": [int(ram[28]), int(ram[29])],
+                            "gold_hud_pixels": int(np.all(
+                                current[185:195, 84:96] == (162, 134, 56), axis=-1
+                            ).sum()),
+                        }
+                        save_rgb("space_invaders-lives-" + phase, current)
+                    old_x, new_x = int(previous_ram[30]), int(ram[30])
+                    if (
+                        report["saucer"] is None and 1 <= old_x < 153
+                        and 1 <= new_x < 153 and abs(new_x - old_x) == 1
+                    ):
+                        # The saucer is a 7x8 sprite at (RAM[30]-1, 12). Determine
+                        # its actual nonblack color instead of assuming the shield RGB.
+                        crop = current[12:20, new_x - 1:new_x + 6]
+                        colors, counts = np.unique(crop.reshape(-1, 3), axis=0,
+                                                   return_counts=True)
+                        counts[np.all(colors == 0, axis=-1)] = 0
+                        color = colors[int(np.argmax(counts))]
+                        old_mask = np.all(previous[:24] == color, axis=-1)
+                        new_mask = np.all(current[:24] == color, axis=-1)
+                        if counts.max() and old_mask.any() and new_mask.any():
+                            combiner = ObservationPZ.__new__(ObservationPZ)
+                            combiner.partial_observation = False
+                            combined = combiner.space_invaders_v2_get_combined_images(
+                                previous.copy(), current.copy()
+                            )["first_0"]
+                            retained = np.all(combined[:24] == color, axis=-1)
+                            report["saucer"] = {
+                                "seed": seed, "step": tick, "color": color.tolist(),
+                                "old_x": old_x, "new_x": new_x,
+                                "old_pixels": int(old_mask.sum()),
+                                "current_pixels": int(new_mask.sum()),
+                                "combined_pixels": int(retained.sum()),
+                                "stale_pixels": int((old_mask & ~new_mask & retained).sum()),
+                            }
+                            save_rgb("space_invaders-saucer-previous", previous)
+                            save_rgb("space_invaders-saucer-current", current)
+                            save_rgb("space_invaders-saucer-combined", combined)
+                    previous, previous_ram = current, ram
+                    if any(terminated.values()) or any(truncated.values()):
+                        break
+                if report["saucer"] is not None:
+                    break
+            self.assertIsNotNone(report["saucer"], "A real moving saucer was not encountered")
+        finally:
+            (artifact_directory() / "space-invaders-hud-saucer.json").write_text(
+                json.dumps(report, indent=2), encoding="utf-8"
+            )
+            env.close()
+
 
 if __name__ == "__main__":
     unittest.main()
