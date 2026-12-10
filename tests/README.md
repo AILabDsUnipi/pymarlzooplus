@@ -53,7 +53,11 @@ mixer is added without a behavioral case.
   algorithm jobs running concurrently.
 - **Algorithm components and regression tests** runs the complete CPU suite and
   uploads HTML and XML branch-coverage reports, including reports from failing runs.
-- Existing simulator and supported-Python workflows continue to run unchanged.
+- **Tests for ICES algo** and **Tests for MAGIC algo** run the full training-framework
+  simulator suite, like the MAVEN workflow, using Python 3.8.18. They run on every
+  pull request to `main`, every push to `main`, and manual dispatch. The existing
+  ICES explorer regression workflow continues to cover its focused component tests.
+- Other simulator and supported-Python workflows continue to run unchanged.
 
 Generate the same coverage reports locally:
 
