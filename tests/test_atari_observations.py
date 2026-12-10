@@ -435,6 +435,10 @@ class TestAtariObservations(unittest.TestCase):
                                 violations.append(
                                     f"step {tick}: {agent} has stale/missing sprite pixels"
                                 )
+                                prefix = f"{game}-mismatch-step{tick}-{agent}"
+                                save_rgb(prefix + "-combined", full_image)
+                                for source_index, frame in enumerate(full_trace.sources[-2:]):
+                                    save_rgb(prefix + f"-source{source_index}", frame)
                             position = centroid([full_image], own, game, lives_visible)
                             if (game == "space_invaders_v2" and agent == "second_0"
                                     and not lives_visible and own_mask[185:195, 84:96].any()):
@@ -564,7 +568,9 @@ class TestAtariObservations(unittest.TestCase):
             "space_invaders_v2", {"render_mode": "rgb_array", "max_cycles": 8000}
         )
         self.assertIsNotNone(env)
-        report: Dict[str, Any] = {"lives_phases": {}, "saucer": None, "episodes": []}
+        report: Dict[str, Any] = {
+            "lives_phases": {}, "saucer": None, "episodes": [], "moving_saucer_pairs": 0,
+        }
         try:
             actions = {
                 int(value): index for index, value in enumerate(env.unwrapped.action_mapping)
@@ -594,8 +600,8 @@ class TestAtariObservations(unittest.TestCase):
                         save_rgb("space_invaders-lives-" + phase, current)
                     old_x, new_x = int(previous_ram[30]), int(ram[30])
                     if (
-                        report["saucer"] is None and 1 <= old_x < 153
-                        and 1 <= new_x < 153 and 1 <= abs(new_x - old_x) <= 8
+                        1 <= old_x < 153 and 1 <= new_x < 153
+                        and abs(new_x - old_x) <= 8
                     ):
                         # The saucer is a 7x8 sprite at (RAM[30]-1, 12). Determine
                         # its actual nonblack color instead of assuming the shield RGB.
@@ -606,14 +612,18 @@ class TestAtariObservations(unittest.TestCase):
                         color = colors[int(np.argmax(counts))]
                         old_mask = np.all(previous[:24] == color, axis=-1)
                         new_mask = np.all(current[:24] == color, axis=-1)
-                        if counts.max() and old_mask.any() and new_mask.any():
+                        if (counts.max() and old_mask.any() and new_mask.any()
+                                and not np.array_equal(old_mask, new_mask)):
+                            # RAM and rendering can update on different emulator phases.
+                            # Require actual RGB movement, rather than only a changed x.
                             combiner = ObservationPZ.__new__(ObservationPZ)
                             combiner.partial_observation = False
                             combined = combiner.space_invaders_v2_get_combined_images(
                                 previous.copy(), current.copy()
                             )["first_0"]
                             retained = np.all(combined[:24] == color, axis=-1)
-                            report["saucer"] = {
+                            report["moving_saucer_pairs"] += 1
+                            measurement = {
                                 "seed": seed, "step": tick, "color": color.tolist(),
                                 "old_x": old_x, "new_x": new_x,
                                 "old_pixels": int(old_mask.sum()),
@@ -621,9 +631,12 @@ class TestAtariObservations(unittest.TestCase):
                                 "combined_pixels": int(retained.sum()),
                                 "stale_pixels": int((old_mask & ~new_mask & retained).sum()),
                             }
-                            save_rgb("space_invaders-saucer-previous", previous)
-                            save_rgb("space_invaders-saucer-current", current)
-                            save_rgb("space_invaders-saucer-combined", combined)
+                            if (report["saucer"] is None or measurement["stale_pixels"]
+                                    > report["saucer"]["stale_pixels"]):
+                                report["saucer"] = measurement
+                                save_rgb("space_invaders-saucer-previous", previous)
+                                save_rgb("space_invaders-saucer-current", current)
+                                save_rgb("space_invaders-saucer-combined", combined)
                     previous, previous_ram = current, ram
                     if any(terminated.values()) or any(truncated.values()):
                         break
