@@ -13,6 +13,11 @@ python -m pip install -r tests/requirements-core.txt
 python -m tests.run_core_tests
 ```
 
+This setup supports core development on Python 3.11 and 3.12 without optional
+simulators. It does not imply that `pip install -e .` or all environments work on
+3.12: the full dependency probe failed on Pygame 2.3.0 from the pinned PettingZoo
+1.24.3 extras. See the [Python compatibility notes](../README.md#python-compatibility).
+
 Run one algorithm independently, or list the configurations used by both tests and CI:
 
 ```bash
@@ -54,16 +59,13 @@ mixer is added without a behavioral case.
 - **Algorithm components and regression tests** runs the complete CPU suite and
   uploads HTML and XML branch-coverage reports on Python 3.11 and 3.12, including
   reports from failing runs. Artifact names include the Python version.
-- **Environment API on Python 3.11 and 3.12** installs the full requirements and
-  runs the existing environment API suite on both versions. It is defined in
-  `test_3.11.yml` and runs on pull requests, pushes to `main`, and manual dispatch.
-  This complements the CPU suite, whose fixtures do not load optional simulators.
 - **Tests for ICES algo** and **Tests for MAGIC algo** run the full training-framework
   simulator suite, like the MAVEN workflow, using Python 3.8.18. They run on every
   pull request to `main`, every push to `main`, and manual dispatch. The existing
   ICES explorer regression workflow continues to cover its focused component tests.
-- The Python 3.8, 3.9, and 3.10 environment API workflows and algorithm training
-  workflows retain their existing Python versions.
+- The Python 3.8–3.11 environment API workflows and algorithm training workflows
+  retain their existing Python versions. Python 3.12 coverage is limited to the
+  core suite until the full simulator dependency stack is upgraded and validated.
 
 The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
 shared simulator setup. Each algorithm still runs in a separate Python process;
