@@ -13,6 +13,11 @@ python -m pip install -r tests/requirements-core.txt
 python -m tests.run_core_tests
 ```
 
+This setup supports core development on Python 3.11 and 3.12 without optional
+simulators. It does not imply that `pip install -e .` or all environments work on
+3.12: the full dependency probe failed on Pygame 2.3.0 from the pinned PettingZoo
+1.24.3 extras. See the [Python compatibility notes](../README.md#python-compatibility).
+
 Run one algorithm independently, or list the configurations used by both tests and CI:
 
 ```bash
@@ -52,12 +57,15 @@ mixer is added without a behavioral case.
   It runs on pull requests, pushes to `main`, and manual dispatch, with at most eight
   algorithm jobs running concurrently.
 - **Algorithm components and regression tests** runs the complete CPU suite and
-  uploads HTML and XML branch-coverage reports, including reports from failing runs.
+  uploads HTML and XML branch-coverage reports on Python 3.11 and 3.12, including
+  reports from failing runs. Artifact names include the Python version.
 - **Tests for ICES algo** and **Tests for MAGIC algo** run the full training-framework
   simulator suite, like the MAVEN workflow, using Python 3.8.18. They run on every
   pull request to `main`, every push to `main`, and manual dispatch. The existing
   ICES explorer regression workflow continues to cover its focused component tests.
-- Other simulator and supported-Python workflows continue to run unchanged.
+- The Python 3.8–3.11 environment API workflows and algorithm training workflows
+  retain their existing Python versions. Python 3.12 coverage is limited to the
+  core suite until the full simulator dependency stack is upgraded and validated.
 
 The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
 shared simulator setup. Each algorithm still runs in a separate Python process;
@@ -81,9 +89,12 @@ inside the existing package directories:
 - Non-shared critics use registered `ModuleList` children. New `state_dict()`
   exports use normal PyTorch mappings (`critics.0...`); `load_state_dict()` also
   accepts the legacy list of agent states. Existing checkpoint files remain readable.
-- `utils/exploration_hooks.py` adapts each external explorer at its original
+- `utils/exploration_utils.py` adapts each external explorer at its original
   training stage. MAVEN runs after collection, EOI before the policy update, and
   ICES afterward. EMC episodic-memory updates stay explicit in `run.py`.
+- `utils/training_utils.py` declares the shared episode fields, agent groups, and
+  action preprocessing. Import these helpers from their utility modules; the old
+  `components` helper files have been removed.
 - Auxiliary MAVEN and ICES networks live in `modules/auxiliary`; their original
   import paths remain available. Environment factories load the selected backend
   when constructed, and importing the public package no longer starts loading

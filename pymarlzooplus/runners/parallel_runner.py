@@ -25,7 +25,7 @@ from torch.multiprocessing import Pipe, Process
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
-from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
+from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.torch_utils import to_cuda
 

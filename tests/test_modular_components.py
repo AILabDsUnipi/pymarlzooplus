@@ -1,5 +1,3 @@
-"""Compatibility and numerical boundaries for shared components and lazy imports."""
-
 import copy
 import importlib
 import pickle
@@ -226,36 +224,19 @@ class TestFeatureConstruction(unittest.TestCase):
 class TestModularBoundaries(unittest.TestCase):
     """Check lazy dependencies, compatibility aliases, and explorer-stage ordering."""
 
-    def test_training_helper_moves_preserve_imports_and_pickled_hooks(self) -> None:
-        """Keep old helper imports and serialized hook instances usable after relocation.
+    def test_learner_alias_and_explorer_serialization(self) -> None:
+        """Preserve the learner alias and round-trip hooks at their current utility path.
 
         Returns:
-            None: Requires both import paths to expose the same objects and verifies
-            an explorer adapter stored with the old module path restores its state.
+            None: Requires the retained learner import paths to expose the same helper
+            and checks that a serialized explorer adapter restores its class and state.
         """
-        pairs = (
-            ("components.exploration_hooks", "utils.exploration_hooks", "make_explorer_hooks"),
-            ("components.training_setup", "utils.training_setup", "build_episode_scheme"),
-            ("learners.learner_utils", "utils.learner_utils", "train_value_critic"),
-        )
-        for old, new, symbol in pairs:
-            with self.subTest(helper=symbol):
-                legacy = importlib.import_module("pymarlzooplus." + old)
-                current = importlib.import_module("pymarlzooplus." + new)
-                self.assertIs(getattr(legacy, symbol), getattr(current, symbol))
-        legacy = importlib.import_module("pymarlzooplus.components.exploration_hooks")
-        current = importlib.import_module("pymarlzooplus.utils.exploration_hooks")
-        self.assertIs(legacy.REGISTRY, current.REGISTRY)
-        hook = legacy.MavenHooks(SimpleNamespace(marker="restored"))
-        # Protocol zero exposes the module name, allowing a deterministic fixture
-        # representing a hook serialized before its implementation moved to utils.
-        serialized = pickle.dumps(hook, protocol=0)
-        self.assertIn(b"pymarlzooplus.utils.exploration_hooks\n", serialized)
-        legacy_serialized = serialized.replace(
-            b"pymarlzooplus.utils.exploration_hooks\n",
-            b"pymarlzooplus.components.exploration_hooks\n",
-        )
-        restored = pickle.loads(legacy_serialized)
+        legacy = importlib.import_module("pymarlzooplus.learners.learner_utils")
+        current = importlib.import_module("pymarlzooplus.utils.learner_utils")
+        self.assertIs(legacy.train_value_critic, current.train_value_critic)
+        current = importlib.import_module("pymarlzooplus.utils.exploration_utils")
+        hook = current.MavenHooks(SimpleNamespace(marker="restored"))
+        restored = pickle.loads(pickle.dumps(hook))
         self.assertIs(type(restored), current.MavenHooks)
         self.assertEqual(restored.explorer.marker, "restored")
 
@@ -279,7 +260,10 @@ from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.learners.q_learner import qLearner
+from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.training_utils import build_episode_scheme
 assert callable(pymarlzooplus) and len(REGISTRY) == 6
+assert callable(make_explorer_hooks) and callable(build_episode_scheme)
 assert 'pymarlzooplus.main' not in sys.modules
 """
         result = subprocess.run(

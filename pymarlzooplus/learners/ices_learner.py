@@ -241,7 +241,7 @@ class icesLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
         self.optimiser.step()
 
-        # region Intrinsic actor and critic updates
+        # -------------------------- Intrinsic actor and critic updates -------------------------- #
         # Extrinsic TD learning above and intrinsic exploration below use
         # separate optimizers and separate supervision signals.
         # Calculate estimated Q-Values
@@ -305,7 +305,7 @@ class icesLearner:
         )
         self.int_c_optimiser.step()
 
-        # endregion Intrinsic actor and critic updates
+        # ------------------------ End Intrinsic actor and critic updates ------------------------ #
         if (
             episode_num - self.last_target_update_episode
         ) / self.args.target_update_interval_episodes >= 1.0:

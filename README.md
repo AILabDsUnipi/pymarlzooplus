@@ -83,6 +83,29 @@ series = {AAMAS '25}
 
 # Installation
 
+## Python compatibility
+
+| Python version | Current validation and limits |
+| --- | --- |
+| 3.8–3.10 | Existing environment API workflows; algorithm training workflows use 3.8.18. |
+| 3.11 | Complete CPU algorithm/component suite and environment API workflow. |
+| 3.12 | Complete CPU suite; full simulator installation failed under the current CI setup and remains unvalidated. |
+| 3.13 and newer | Requires a NumPy 2 and simulator dependency migration. |
+
+For core development on Python 3.12, use the CPU dependency setup in
+[tests/README.md](tests/README.md). A full-requirements CI probe failed while
+installing Pygame 2.3.0, pinned by `pettingzoo[all]==1.24.3`: no Python 3.12 wheel
+was selected, and the source build could not find `sdl2-config`. A passing CPU suite
+does not validate the full package installation, simulator startup, or CUDA.
+
+Python 3.13 and newer require a dependency migration before they can be supported:
+the project currently requires `numpy<2`, and the final NumPy 1.x release
+[supports Python through 3.12](https://numpy.org/doc/stable/release/1.26.4-notes.html).
+PettingZoo [introduced Python 3.12 support in 1.25.0](https://pettingzoo.farama.org/release_notes/),
+which also dropped Python 3.8; subsequent releases moved MPE environments.
+Upgrading that stack requires checking environment IDs, wrappers, and numerical
+behavior rather than just changing the package's Python version metadata.
+
 ## Install locally
 Before installing PyMARLzoo+, we recommend creating a conda environment:
 
