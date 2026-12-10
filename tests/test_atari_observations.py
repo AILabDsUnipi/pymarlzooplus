@@ -68,6 +68,10 @@ def color_mask(frame: ndarray, color: Color, game: str, sprite_only: bool = True
         first, stop = (180, 195) if game == "space_invaders_v2" else (20, 190)
         mask[:first] = False
         mask[stop:] = False
+        if game == "space_invaders_v2":
+            # The shared lives numeral uses the gold player palette at the bottom.
+            # Our short controlled cannon paths stay outside this fixed HUD box.
+            mask[180:195, 80:96] = False
     return mask
 
 
@@ -308,8 +312,10 @@ class TestAtariObservations(unittest.TestCase):
         wrappers = []
         violations = []
         removed_hud: Dict[str, int] = {agent: 0 for agent in AGENTS}
+        observations: Dict[str, List[Dict[str, Any]]] = {agent: [] for agent in AGENTS}
         report["violations"] = violations
         report["maximum_removed_hud_pixels"] = removed_hud
+        report["observed_player_pixels"] = observations
         try:
             for partial in (False, True):
                 wrappers.append(_PettingZooWrapper(
@@ -330,8 +336,9 @@ class TestAtariObservations(unittest.TestCase):
                         # Start both games identically before testing moving cannons.
                         for warmup in range(60):
                             action = mapping[1] if warmup == 0 else mapping[0]
-                            full.step([action, action])
-                            partial.step([action, action])
+                            _, full_done, _ = full.step([action, action])
+                            _, partial_done, _ = partial.step([action, action])
+                            self.assertFalse(full_done or partial_done)
                         full_obs, partial_obs = full.get_obs(), partial.get_obs()
                     for tick in range(25):
                         full_image = full_trace.agents[AGENTS[0]]
@@ -340,9 +347,6 @@ class TestAtariObservations(unittest.TestCase):
                             own, other = identities[agent], identities[AGENTS[1 - index]]
                             view = partial_trace.agents[agent]
                             own_mask = color_mask(full_image, own, game)
-                            other_mask = color_mask(full_image, other, game)
-                            if not own_mask.any() or not other_mask.any():
-                                violations.append(f"step {tick}: full image lacks a player for {agent}")
                             if not np.all(view[own_mask] == own):
                                 violations.append(f"step {tick}: {agent} loses its own sprite")
                             if color_mask(view, other, game).any():
@@ -358,20 +362,37 @@ class TestAtariObservations(unittest.TestCase):
                             removed_hud[agent] = max(
                                 removed_hud[agent], int(np.count_nonzero(all_other[:20]))
                             )
-                            reference = next((
+                            raw_masks = [
                                 color_mask(frame, own, game)
-                                for frame in reversed(full_trace.sources[-2:])
-                                if color_mask(frame, own, game).any()
-                            ), None)
-                            if reference is None or not np.array_equal(own_mask, reference):
+                                for frame in full_trace.sources[-2:]
+                            ]
+                            # A ROM can deliberately blink a cannon out of both source
+                            # frames. Reconstruct only pixels that actually existed;
+                            # absence from both inputs is different from losing a sprite
+                            # that was visible in the older flicker frame.
+                            reference = next(
+                                (mask for mask in reversed(raw_masks) if mask.any()),
+                                np.zeros_like(own_mask),
+                            )
+                            if not np.array_equal(own_mask, reference):
                                 violations.append(f"step {tick}: {agent} has stale/missing sprite pixels")
+                            position = centroid([full_image], own, game)
+                            observations[agent].append({
+                                "step": tick,
+                                "raw_counts": [int(mask.sum()) for mask in raw_masks],
+                                "combined_count": int(own_mask.sum()),
+                                "centroid_yx": None if position is None else position.tolist(),
+                            })
                             self.assertEqual(partial_obs[index].dtype, np.uint8)
                             self.assertEqual(partial_obs[index].shape, (3, 224, 224))
-                            if tick in (0, 6, 12, 24):
+                            if tick in (0, 1, 2, 6, 12, 24):
                                 prefix = f"{game}-step{tick}-{agent}"
                                 save_rgb(prefix + "-full", full_image)
                                 save_rgb(prefix + "-partial", view)
                                 save_rgb(prefix + "-delivered", partial_obs[index].transpose(1, 2, 0))
+                        if tick in (0, 1, 2, 6, 12, 24):
+                            for index, frame in enumerate(full_trace.sources[-2:]):
+                                save_rgb(f"{game}-step{tick}-source{index}", frame)
                         if tick == 24:
                             break
                         # Isolate each controller and reverse direction to expose
@@ -387,6 +408,16 @@ class TestAtariObservations(unittest.TestCase):
                         self.assertEqual(full_done, partial_done)
                         self.assertFalse(full_done, "Controlled rollout terminated unexpectedly")
                         full_obs, partial_obs = full.get_obs(), partial.get_obs()
+            for agent in AGENTS:
+                positions = [
+                    item["centroid_yx"][1] for item in observations[agent]
+                    if item["centroid_yx"] is not None
+                ]
+                self.assertGreater(len(positions), 10, f"Too few visible frames for {agent}")
+                self.assertGreater(
+                    max(positions) - min(positions), 1.0,
+                    f"The actual wrapper rollout did not move {agent}",
+                )
             self.assertFalse(violations, "\n".join(violations[:20]))
         finally:
             for env in reversed(wrappers):
