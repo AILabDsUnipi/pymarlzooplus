@@ -89,26 +89,32 @@ def centroid(frames: List[ndarray], color: Color, game: str) -> Optional[ndarray
 
 
 def movement_trial(
-    env: ParallelEnv, seed: int, agent: Optional[str], action: int
+    env: ParallelEnv, game: str, seed: int, agent: Optional[str], action: int
 ) -> List[ndarray]:
     """Replay a fixed start with exactly one controller changed from the NOOP baseline.
 
     Args:
         env: Real Atari parallel environment, reused and reseeded between trials.
+        game: Game selecting the identical startup sequence used by all interventions.
         seed: Shared seed for baseline and intervention, isolating the action effect.
         agent: Controller to move, or None for the baseline with both players idle.
         action: ALE action value, resolved through the environment's minimal action map.
 
     Returns:
-        List[ndarray]: Last four raw RGB frames after sixteen warmup and twenty-four
-            intervention steps. Repeated HUD pixels do not contribute to movement.
+        List[ndarray]: Last four raw RGB frames after startup and twenty-four intervention
+            steps. Repeated HUD pixels do not contribute to movement.
     """
     env.reset(seed=seed)
     action_map = {int(value): index for index, value in enumerate(env.unwrapped.action_mapping)}
     frames = []
-    for step in range(40):
+    warmup = 120 if game == "space_invaders_v2" else 16
+    for step in range(warmup + 24):
         actions = {name: action_map[0] for name in env.agents}
-        if agent is not None and step >= 16:
+        # Both counterfactual runs receive identical startup input. Space Invaders
+        # must leave its opening pause before motion can identify a controller.
+        if game == "space_invaders_v2" and step < 2:
+            actions = {name: action_map[1] for name in env.agents}
+        if agent is not None and step >= warmup:
             actions[agent] = action_map[action]
         observations, _, terminated, truncated, _ = env.step(actions)
         if any(terminated.values()) or any(truncated.values()):
@@ -139,13 +145,17 @@ def identify_players(game: str, report: Dict[str, Any]) -> Dict[str, Color]:
     report["movement_trials"] = measurements
     try:
         available = {int(value) for value in env.unwrapped.action_mapping}
+        report["action_mapping"] = [int(value) for value in env.unwrapped.action_mapping]
         for agent in AGENTS:
             for seed in (2024, 7):
-                baseline = movement_trial(env, seed, None, 0)
+                baseline = movement_trial(env, game, seed, None, 0)
                 for action in (3, 4, 2, 5):  # ALE right, left, up, down; not API indices.
                     if action not in available:
                         continue
-                    moved = movement_trial(env, seed, agent, action)
+                    moved = movement_trial(env, game, seed, agent, action)
+                    if seed == 2024 and action == 3:
+                        save_rgb(f"{game}-{agent}-baseline-last", baseline[-1])
+                        save_rgb(f"{game}-{agent}-controlled-last", moved[-1])
                     distances = []
                     for color in PALETTES[game]:
                         before = centroid(baseline, color, game)
@@ -315,6 +325,14 @@ class TestAtariObservations(unittest.TestCase):
                 with trace_frames(partial) as partial_trace:
                     full_obs, _ = full.reset()
                     partial_obs, _ = partial.reset()
+                    if game == "space_invaders_v2":
+                        # The timing wrapper advances two emulator frames per step.
+                        # Start both games identically before testing moving cannons.
+                        for warmup in range(60):
+                            action = mapping[1] if warmup == 0 else mapping[0]
+                            full.step([action, action])
+                            partial.step([action, action])
+                        full_obs, partial_obs = full.get_obs(), partial.get_obs()
                     for tick in range(25):
                         full_image = full_trace.agents[AGENTS[0]]
                         np.testing.assert_array_equal(full_image, full_trace.agents[AGENTS[1]])
@@ -374,12 +392,13 @@ class TestAtariObservations(unittest.TestCase):
             for env in reversed(wrappers):
                 env.close()
 
-    def test_space_invaders_saucer_uses_latest_position(self) -> None:
-        """Encounter a real moving saucer and check its latest pixels after frame combination.
+    def test_space_invaders_shields_use_latest_position(self) -> None:
+        """Identify the moving shields and check their latest pixels after frame combination.
 
         Returns:
-            None: A moving red object must be observed above the shield region; its
-                combined mask must equal the newer source frame without a stale trail.
+            None: The orange objects in shield rows must move; their combined mask
+                must equal the newer source frame without a stale trail. This palette
+                belongs to shields, despite the old production variable saying ship.
         """
         game = "space_invaders_v2"
         color = (181, 83, 40)
@@ -398,19 +417,19 @@ class TestAtariObservations(unittest.TestCase):
                         agent: actions[action] for agent in env.agents
                     })
                     current = next(iter(observations.values())).copy()
-                    old_mask = np.all(previous[:100] == color, axis=-1)
-                    new_mask = np.all(current[:100] == color, axis=-1)
+                    old_mask = np.all(previous[150:180] == color, axis=-1)
+                    new_mask = np.all(current[150:180] == color, axis=-1)
                     if old_mask.any() and new_mask.any() and not np.array_equal(old_mask, new_mask):
                         combiner = ObservationPZ.__new__(ObservationPZ)
                         combiner.partial_observation = False
                         combined = combiner.space_invaders_v2_get_combined_images(
                             previous.copy(), current.copy()
                         )["first_0"]
-                        save_rgb("space_invaders-saucer-previous", previous)
-                        save_rgb("space_invaders-saucer-current", current)
-                        save_rgb("space_invaders-saucer-combined", combined)
+                        save_rgb("space_invaders-shields-previous", previous)
+                        save_rgb("space_invaders-shields-current", current)
+                        save_rgb("space_invaders-shields-combined", combined)
                         np.testing.assert_array_equal(
-                            np.all(combined[:100] == color, axis=-1), new_mask
+                            np.all(combined[150:180] == color, axis=-1), new_mask
                         )
                         found = True
                         break
@@ -419,7 +438,7 @@ class TestAtariObservations(unittest.TestCase):
                         break
                 if found:
                     break
-            self.assertTrue(found, "No moving saucer encountered; its palette was not validated")
+            self.assertTrue(found, "No moving shields encountered; their palette was not validated")
         finally:
             env.close()
 
