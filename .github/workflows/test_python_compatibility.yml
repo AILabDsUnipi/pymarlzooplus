@@ -5,6 +5,12 @@ on:
     branches: [main]
   push:
     branches: [main, python-numpy-compatibility]
+    # These isolated audit files have their own complete Python/NumPy matrix.
+    # Iterating on them need not restart hours of unrelated training jobs.
+    paths-ignore:
+      - tests/test_atari_observations.py
+      - tests/requirements-atari.txt
+      - .github/workflows/test_atari_observations.yml
   workflow_dispatch:
 
 permissions:
