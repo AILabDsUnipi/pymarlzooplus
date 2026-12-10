@@ -6,7 +6,6 @@ simulator workflows continue to exercise OS subprocess startup and optional envi
 
 from __future__ import annotations
 
-import sys
 import threading
 import unittest
 from contextlib import contextmanager
@@ -18,6 +17,7 @@ from unittest import mock
 import numpy as np
 import torch
 
+from tests.import_helpers import isolated_project_imports
 from tests.component_helpers import Logger, load_modules, make_case, seed_everything, train_case
 from tests.test_prioritized_replay import OneHot
 
@@ -249,40 +249,38 @@ def runner_case(
     environments = ModuleType("pymarlzooplus.envs")
     environments.REGISTRY = {"contract_env": ContractEnvironment}
     environments.REGISTRY_availability = {"contract_env": True}
-    with mock.patch.dict(sys.modules, {"pymarlzooplus.envs": environments}):
+    with isolated_project_imports({"pymarlzooplus.envs": environments}):
         episode_module, parallel_module = load_modules(
             "runners.episode_runner", "runners.parallel_runner"
         )
-    with (
-        mock.patch.object(parallel_module, "Process", threading.Thread),
-        mock.patch.object(parallel_module, "Pipe", bounded_pipe),
-        mock.patch.object(parallel_module, "time", SimpleNamespace(sleep=lambda _: None)),
-    ):
-        cls = parallel_module.ParallelRunner if parallel else episode_module.EpisodeRunner
-        runner = cls(case.args, Logger())
-        scheme = {
-            key: value
-            for key, value in case.batch.scheme.items()
-            if key not in ("filled", "actions_onehot")
-        }
-        runner.setup(
-            scheme,
-            {"agents": case.args.n_agents},
-            {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
-            case.mac,
-            case.explorer,
-        )
-        try:
-            yield case, runner
-        finally:
-            runner.close_env()
-            if parallel:
-                for worker in runner.ps:
-                    worker.join(timeout=5)
-                    if worker.is_alive():
-                        raise AssertionError("Environment worker did not shut down")
-                for connection in runner.parent_conns:
-                    connection.close()
+    with mock.patch.object(parallel_module, 'Process', threading.Thread):
+        with mock.patch.object(parallel_module, 'Pipe', bounded_pipe):
+            with mock.patch.object(parallel_module, 'time', SimpleNamespace(sleep=lambda _: None)):
+                cls = parallel_module.ParallelRunner if parallel else episode_module.EpisodeRunner
+                runner = cls(case.args, Logger())
+                scheme = {
+                    key: value
+                    for key, value in case.batch.scheme.items()
+                    if key not in ("filled", "actions_onehot")
+                }
+                runner.setup(
+                    scheme,
+                    {"agents": case.args.n_agents},
+                    {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
+                    case.mac,
+                    case.explorer,
+                )
+                try:
+                    yield case, runner
+                finally:
+                    runner.close_env()
+                    if parallel:
+                        for worker in runner.ps:
+                            worker.join(timeout=5)
+                            if worker.is_alive():
+                                raise AssertionError("Environment worker did not shut down")
+                        for connection in runner.parent_conns:
+                            connection.close()
 
 
 class TestRunners(unittest.TestCase):
@@ -327,20 +325,18 @@ class TestRunners(unittest.TestCase):
         """
         for name in ("qmix", "maddpg", "maven", "eoi"):
             for time_limit in (False, True):
-                with (
-                    self.subTest(algorithm=name, time_limit=time_limit),
-                    runner_case(name, time_limit=time_limit) as (case, runner),
-                ):
-                    batch, returns = runner.run()
-                    self.assert_rollout(batch, [2])
-                    self.assertEqual(returns, [2.0])
-                    self.assertEqual(batch["terminated"][0, 1].item(), int(not time_limit))
-                    self.assertEqual(runner.t_env, 2)
-                    evaluation, _ = runner.run(test_mode=True)
-                    self.assert_rollout(evaluation, [2])
-                    self.assertEqual(runner.t_env, 2)
-                    if name == "maven":
-                        self.assertEqual(batch["noise"][0, 0].sum().item(), 1)
+                with self.subTest(algorithm=name, time_limit=time_limit):
+                    with runner_case(name, time_limit=time_limit) as (case, runner):
+                        batch, returns = runner.run()
+                        self.assert_rollout(batch, [2])
+                        self.assertEqual(returns, [2.0])
+                        self.assertEqual(batch["terminated"][0, 1].item(), int(not time_limit))
+                        self.assertEqual(runner.t_env, 2)
+                        evaluation, _ = runner.run(test_mode=True)
+                        self.assert_rollout(evaluation, [2])
+                        self.assertEqual(runner.t_env, 2)
+                        if name == "maven":
+                            self.assertEqual(batch["noise"][0, 0].sum().item(), 1)
                 self.assertTrue(runner.env.closed)
 
     def test_parallel_runner_handles_different_episode_lengths_and_closes_workers(self) -> None:
@@ -397,21 +393,19 @@ class TestRunners(unittest.TestCase):
             close call for the inline environment.
         """
         for parallel in (False, True):
-            with (
-                self.subTest(parallel=parallel),
-                runner_case("qmix", parallel=parallel) as (_, runner),
-            ):
-                if parallel:
-                    runner.close_env()
-                    runner.close_env()
-                    self.assertTrue(all(not worker.is_alive() for worker in runner.ps))
-                    for connection in (*runner.parent_conns, *runner.worker_conns):
-                        self.assertTrue(connection.connection.closed)
-                else:
-                    with mock.patch.object(runner.env, "close", wraps=runner.env.close) as close:
+            with self.subTest(parallel=parallel):
+                with runner_case('qmix', parallel=parallel) as (_, runner):
+                    if parallel:
                         runner.close_env()
                         runner.close_env()
-                        close.assert_called_once_with()
+                        self.assertTrue(all(not worker.is_alive() for worker in runner.ps))
+                        for connection in (*runner.parent_conns, *runner.worker_conns):
+                            self.assertTrue(connection.connection.closed)
+                    else:
+                        with mock.patch.object(runner.env, "close", wraps=runner.env.close) as close:
+                            runner.close_env()
+                            runner.close_env()
+                            close.assert_called_once_with()
 
     def test_cleanup_tolerates_dead_workers_and_terminates_stuck_workers(self) -> None:
         """Exercise bounded cleanup when a pipe is broken and another worker stays alive.

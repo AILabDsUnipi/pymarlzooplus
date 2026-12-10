@@ -4,6 +4,7 @@ import sys
 import unittest
 
 MODULES = (
+    "tests.test_import_helpers",
     "tests.test_modular_components",
     "tests.test_algorithm_matrix",
     "tests.test_network_components",

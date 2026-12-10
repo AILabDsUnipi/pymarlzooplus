@@ -7,3 +7,4 @@ albumentations
 pyglet==1.5.27
 six
 pillow
+seaborn

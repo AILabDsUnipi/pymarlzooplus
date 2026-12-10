@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import copy
 import importlib
-import sys
 from dataclasses import dataclass
 from types import ModuleType, SimpleNamespace
-from unittest import mock
+from typing import Tuple
 
 import pyro
 import torch
 
+from tests.import_helpers import isolated_project_imports
 from tests.test_algorithm_configs import configured_args
 from tests.test_ices_explorer import EXPLORERS
 from tests.test_prioritized_replay import (
@@ -35,15 +35,23 @@ def seed_everything(seed=19):
     torch.set_num_threads(1)
 
 
-def load_modules(*names):
-    """Import production modules while bypassing only the optional simulator imports."""
+def load_modules(*names: str) -> Tuple[ModuleType, ...]:
+    """Load production components while isolating only the project's package namespace.
+
+    Args:
+        *names: Module paths relative to pymarlzooplus, in the requested return order.
+
+    Returns:
+        Tuple[ModuleType, ...]: Real component modules. Native dependencies imported
+            while loading them remain cached after temporary package stubs are removed.
+    """
     packages = {}
     for suffix in ("", ".components", ".modules", ".utils", ".runners"):
         name = "pymarlzooplus" + suffix
         package = ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
         packages[name] = package
-    with mock.patch.dict(sys.modules, packages):
+    with isolated_project_imports(packages):
         return tuple(importlib.import_module("pymarlzooplus." + name) for name in names)
 
 

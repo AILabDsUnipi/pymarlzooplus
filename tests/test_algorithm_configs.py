@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import copy
 import importlib
-import sys
 import unittest
 from types import ModuleType, SimpleNamespace
 from typing import Any, Tuple
@@ -13,6 +12,7 @@ import pyro
 import torch
 import yaml
 
+from tests.import_helpers import isolated_project_imports
 from tests.config import algorithms
 from tests.test_ices_explorer import EXPLORERS
 from tests.test_prioritized_replay import (
@@ -37,7 +37,7 @@ def load_config_units() -> Tuple[Any, Any, Any, Any]:
         package = ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
         packages[name] = package
-    with mock.patch.dict(sys.modules, packages):
+    with isolated_project_imports(packages):
         return tuple(
             importlib.import_module("pymarlzooplus." + name)
             for name in (
@@ -376,13 +376,9 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 before = [p.detach().clone() for p in mac.parameters()]
                 self.assertEqual(learner.optimizer.defaults["eps"], 0.00003)
                 self.assertEqual(learner.eps_clip, 0.15)
-                with (
-                    mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as update,
-                    mock.patch.object(
-                        torch.nn.utils, "clip_grad_norm_", wraps=torch.nn.utils.clip_grad_norm_
-                    ) as clip,
-                ):
-                    learner.train(batch, t_env=10, episode_num=0)
+                with mock.patch.object(learner, 'ppo_update', wraps=learner.ppo_update) as update:
+                    with mock.patch.object(torch.nn.utils, 'clip_grad_norm_', wraps=torch.nn.utils.clip_grad_norm_) as clip:
+                        learner.train(batch, t_env=10, episode_num=0)
                 self.assertEqual(update.call_count, 2)
                 self.assertEqual(clip.call_count, 2)
                 self.assertTrue(all(call.args[1] == 0.7 for call in clip.call_args_list))

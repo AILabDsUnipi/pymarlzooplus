@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 import traceback
 import unittest
@@ -304,6 +305,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     while not done:
                         # Render the environment (optional)
                         env.render()
+                        if os.environ.get("PYMARL_REQUIRE_RENDERING") == "1":
+                            self.assertTrue(
+                                getattr(env, "render_capable", True),
+                                getattr(env, "internal_print_info", "Rendering was disabled"),
+                            )
 
                         # Insert the policy's actions here
                         actions = env.sample_actions()
@@ -472,6 +478,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     while not done:
                         # Render the environment (optional)
                         env.render()
+                        if os.environ.get("PYMARL_REQUIRE_RENDERING") == "1":
+                            self.assertTrue(
+                                getattr(env, "render_capable", True),
+                                getattr(env, "internal_print_info", "Rendering was disabled"),
+                            )
 
                         # Insert the policy's actions here
                         actions = env.sample_actions()
@@ -582,6 +593,11 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     for agent in env.agent_iter():
                         # Render the environment (optional)
                         env.render()
+                        if os.environ.get("PYMARL_REQUIRE_RENDERING") == "1":
+                            self.assertTrue(
+                                getattr(env, "render_capable", True),
+                                getattr(env, "internal_print_info", "Rendering was disabled"),
+                            )
 
                         # Get environment data
                         observation, reward, termination, truncation, info = env.last()

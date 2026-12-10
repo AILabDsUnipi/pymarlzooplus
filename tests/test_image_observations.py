@@ -13,6 +13,7 @@ import numpy as np
 import pyro
 import torch
 
+from tests.import_helpers import isolated_project_imports
 from tests import test_checkpoint_regressions as checkpoints
 from tests.test_algorithm_configs import configured_args
 from tests.test_ices_explorer import EXPLORERS
@@ -428,7 +429,7 @@ class TestImageObservations(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         package = ModuleType("pymarlzooplus")
         package.pymarlzooplus = entry_point
-        with mock.patch.dict(sys.modules, {"pymarlzooplus": package}):
+        with isolated_project_imports({"pymarlzooplus": package}):
             with mock.patch.object(
                 sys, "argv", ["test", "--algo", "CommFormer", "--env", "pettingzoo"]
             ):

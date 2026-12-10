@@ -3,16 +3,12 @@ from __future__ import annotations
 import importlib
 import math
 import random
-import sys
 import types
 import unittest
 from collections import Counter
 from pathlib import Path
-from unittest import mock
 
-# Import native dependencies before patching sys.modules. Restoring that mapping must
-# not unload torch and force later test modules to initialize its extensions twice.
-import torch  # noqa: F401
+from tests.import_helpers import isolated_project_imports
 
 ROOT = Path(__file__).resolve().parents[1]
 packages = {}
@@ -20,7 +16,7 @@ for name in ["pymarlzooplus", "pymarlzooplus.components"]:
     package = types.ModuleType(name)
     package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
     packages[name] = package
-with mock.patch.dict(sys.modules, packages):
+with isolated_project_imports(packages):
     per_buffer = importlib.import_module("pymarlzooplus.components.buffers.per_buffer")
     Experience = per_buffer.Experience
     SumTree = per_buffer.SumTree

@@ -17,6 +17,7 @@ import pyro
 import torch
 import yaml
 
+from tests.import_helpers import isolated_project_imports
 from tests.test_ices_explorer import TRAINING, compile_block
 
 if TYPE_CHECKING:
@@ -51,7 +52,7 @@ def load_units() -> Tuple[Dict[str, Any], Any, Any, Any, Any, Any]:
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
         packages[name] = package
     registries = {}
-    with mock.patch.dict(sys.modules, packages):
+    with isolated_project_imports(packages):
         for suffix in ["modules.agents", "modules.critics", "controllers", "learners"]:
             name = "pymarlzooplus." + suffix
             spec = importlib.util.spec_from_file_location(

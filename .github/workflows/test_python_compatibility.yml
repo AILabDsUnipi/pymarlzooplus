@@ -144,10 +144,11 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        python: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ["3.14", "3.13", "3.12", "3.8", "3.9", "3.10", "3.11"]
     env:
       PYMARL_COMPAT_ARTIFACTS: compatibility-artifacts
       PYGLET_HEADLESS: "False"
+      PYMARL_REQUIRE_RENDERING: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -165,7 +166,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip "setuptools<81" wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e . 2>&1 | tee compatibility-artifacts/install.log
+          xvfb-run -a python -m pip install -e . 2>&1 | tee compatibility-artifacts/install.log
           python -m pip check
       - name: Install Atari ROMs
         id: roms
@@ -175,6 +176,9 @@ jobs:
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
+      - name: Check real Atari palettes and rendered PettingZoo frames
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
       - name: Test all algorithms through the full training framework
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.test_training_framework 2>&1 | tee compatibility-artifacts/training.log

@@ -19,6 +19,8 @@ import pyro
 import torch
 import yaml
 
+from tests.import_helpers import isolated_project_imports
+
 if TYPE_CHECKING:
     from torch import Tensor
     from torch.nn import Module
@@ -53,7 +55,7 @@ def load_units() -> Tuple[Any, Any, Any, Any, Any, Any, Any]:
         package = types.ModuleType(name)
         package.__path__ = [str(ROOT.joinpath(*name.split(".")))]
         packages[name] = package
-    with mock.patch.dict(sys.modules, packages):
+    with isolated_project_imports(packages):
         agent = importlib.import_module("pymarlzooplus.modules.agents.rnn_agent")
         packages["pymarlzooplus.modules.agents"].REGISTRY = {"rnn": agent.rnnAgent}
         controller = importlib.import_module("pymarlzooplus.controllers.ices_controller")

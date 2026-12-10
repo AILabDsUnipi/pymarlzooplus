@@ -27,5 +27,5 @@ setup(
     include_package_data=True,
     license="Apache License 2.0",
     install_requires=required,
-    python_requires=">=3.8",
+    python_requires=">=3.8,<3.15",
 )
