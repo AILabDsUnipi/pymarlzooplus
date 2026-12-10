@@ -70,6 +70,8 @@ class maddpgCritic(nn.Module):
                 action-conditioned heads.
         """
 
+        # Actions supply the complete joint action, shape (B, T, N, N*A).
+        # Concatenation keeps a focal-agent row, so the scalar output is (B, T, N, 1).
         if self.is_image is False:  # Vector observation
             # action concat
             inputs = th.cat((inputs, actions), dim=-1)

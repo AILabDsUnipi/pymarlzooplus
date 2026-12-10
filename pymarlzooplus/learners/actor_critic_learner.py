@@ -11,11 +11,11 @@ from torch.optim import Adam
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
-from pymarlzooplus.learners.learner_utils import train_value_critic
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.learner_utils import train_value_critic
 from pymarlzooplus.utils.rl_utils import nstep_returns
-from pymarlzooplus.utils.torch_utils import soft_update
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -163,10 +163,12 @@ class actorcriticLearner:
         pi_taken = th.gather(pi, dim=3, index=actions).squeeze(3)
         log_pi_taken = th.log(pi_taken + 1e-10)
 
-        # Add entropy to loss
+        # Sum over A actions: entropy, log_pi_taken, advantages, and the
+        # expanded validity mask all have shape (B, T, N).
         entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
 
-        # Policy Gradient Loss
+        # Minimize the negative advantage-weighted log likelihood. The entropy
+        # bonus encourages exploration; divide only by valid agent transitions.
         pg_loss = (
             -((advantages * log_pi_taken + self.args.entropy_coef * entropy) * mask).sum()
             / mask.sum()
@@ -318,9 +320,9 @@ class actorcriticLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.critic.cuda()
-        self.target_critic.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.critic)
+        to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

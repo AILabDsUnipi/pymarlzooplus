@@ -149,12 +149,16 @@ class qtranMixer(nn.Module):
             agent_state_action_encoding = self.action_encoding(
                 agent_state_action_input.reshape(bs * ts * self.n_agents, -1)
             ).reshape(bs * ts, self.n_agents, -1)
+            # Sum the shared per-agent encodings: (B*T, N, E) -> (B*T, E).
+            # This aggregates history/action information without depending on agent order.
             agent_state_action_encoding = agent_state_action_encoding.sum(
                 dim=1
             )  # Sum across agents
 
             inputs = th.cat([states, agent_state_action_encoding], dim=1)
 
+        # Q uses the joint action representation; V depends only on state. Both
+        # outputs are (B*T, 1), aligned with the learner transformation constraints.
         q_outputs = self.Q(inputs)
 
         states = batch["state"].reshape(bs * ts, self.state_dim)

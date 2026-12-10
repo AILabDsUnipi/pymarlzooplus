@@ -11,11 +11,11 @@ from torch.optim import Adam
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
-from pymarlzooplus.learners.learner_utils import train_value_critic
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.learner_utils import train_value_critic
 from pymarlzooplus.utils.rl_utils import nstep_returns
-from pymarlzooplus.utils.torch_utils import soft_update
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -164,7 +164,11 @@ class ppoLearner:
             pi_taken = th.gather(pi, dim=3, index=actions).squeeze(3)
             log_pi_taken = th.log(pi_taken + 1e-10)
 
+            # The likelihood ratio has shape (B, T, N). Treat the behavior policy
+            # as fixed across PPO epochs; gradients belong only to the current policy.
             ratios = th.exp(log_pi_taken - old_log_pi_taken.detach())
+            # Taking the smaller unclipped/clipped surrogate limits improvement from
+            # large policy changes while preserving the sign of each advantage.
             surr1 = ratios * advantages
             surr2 = (
                 th.clamp(ratios, 1 - self.args.ppo_clip_epsilon, 1 + self.args.ppo_clip_epsilon)
@@ -172,6 +176,7 @@ class ppoLearner:
             )
 
             entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
+            # Entropy sums over actions; the final mean excludes padded agent steps.
             pg_loss = (
                 -((th.min(surr1, surr2) + self.args.entropy_coef * entropy) * mask).sum()
                 / mask.sum()
@@ -327,10 +332,10 @@ class ppoLearner:
         Returns:
             None: No value is returned.
         """
-        self.old_mac.cuda()
-        self.mac.cuda()
-        self.critic.cuda()
-        self.target_critic.cuda()
+        to_cuda(self.old_mac)
+        to_cuda(self.mac)
+        to_cuda(self.critic)
+        to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

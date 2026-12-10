@@ -1,1 +1,0 @@
-"""Bundled Overcooked data package."""

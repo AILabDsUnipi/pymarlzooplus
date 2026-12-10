@@ -124,6 +124,8 @@ class commformerLearner(matLearner):
                 "ratio": [],
             }
 
+        # Flatten sampled transitions and agents to (M*N, 1), preserving the
+        # same order for behavior values, returns, log probabilities, and advantages.
         value_preds_batch = sample["values"].view(-1, 1)
         return_batch = sample["returns"].view(-1, 1)
         old_action_log_probs_batch = sample["log_probs"].view(-1, 1)
@@ -136,14 +138,17 @@ class commformerLearner(matLearner):
         imp_weights = th.exp(action_log_probs - old_action_log_probs_batch)
         surr1 = imp_weights * adv_targ
         surr2 = th.clamp(imp_weights, 1.0 - self.eps_clip, 1.0 + self.eps_clip) * adv_targ
+        # The smaller surrogate clips optimistic likelihood-ratio changes.
+        # Negating its mean converts policy maximization into a minimization loss.
         policy_loss = -th.sum(th.min(surr1, surr2), dim=-1, keepdim=True).mean()
 
         value_loss = self.cal_value_loss(values, value_preds_batch, return_batch)
 
-        loss = (
-            policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
-        )
+        loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
 
+        # The communication graph and actor/critic use separate parameter groups.
+        # Bilevel training updates edges every fifth minibatch, subject to the
+        # configured stabilization window; the other steps update actor/critic weights.
         update_edges = (
             self.use_bilevel
             and (index + 1) % 5 == 0

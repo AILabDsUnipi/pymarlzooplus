@@ -1,5 +1,3 @@
-"""Registered per-agent networks with compatibility for legacy list checkpoints."""
-
 from __future__ import annotations
 
 from collections import OrderedDict

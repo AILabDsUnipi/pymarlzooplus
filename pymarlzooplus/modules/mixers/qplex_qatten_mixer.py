@@ -109,11 +109,16 @@ class qplexQattenMixer(nn.Module):
         agent_qs = agent_qs.view(-1, self.n_agents)
         max_q_i = max_q_i.view(-1, self.n_agents)
 
+        # Freeze utility differences here: this branch trains the action-conditioned
+        # weights, while the value branch supplies gradients to agent utilities.
         adv_q = (agent_qs - max_q_i).view(-1, self.n_agents).detach()
 
         adv_w_final = self.si_weight(states, actions)
         adv_w_final = adv_w_final.view(-1, self.n_agents)
 
+        # The value path already includes each selected utility once. The
+        # (lambda_i - 1) correction replaces that coefficient on its advantage;
+        # at a greedy action Q_i - max Q_i is zero. Sum N agents to (B*T,).
         if self.args.subtract_one_from_advantage_weights:
             adv_tot = th.sum(adv_q * (adv_w_final - 1.0), dim=1)
         else:
@@ -192,6 +197,8 @@ class qplexQattenMixer(nn.Module):
         )
         w_final = w_final.view(-1, self.n_agents) + 1e-10
         v = v.view(-1, 1).repeat(1, self.n_agents)
+        # Split the state baseline across N agents so summing utilities adds V
+        # once. It cancels when selected and maximal utilities are subtracted.
         v /= self.n_agents
 
         agent_qs = agent_qs.view(-1, self.n_agents)
@@ -343,12 +350,8 @@ class qplexAttentionWeights(nn.Module):
                 # actions: (episode_batch, episode_length - 1, agent_num, 1)
                 actions = actions.reshape(-1, 1, self.n_agents)
                 # actions: (batch_size, 1, agent_num)
-                scaled_attend_logits[
-                    actions == 0
-                ] = -99999999  # action == 0 means the unit is dead
-            attend_weights = F.softmax(
-                scaled_attend_logits, dim=2
-            )  # (batch_size, 1, agent_num)
+                scaled_attend_logits[actions == 0] = -99999999  # action == 0 means the unit is dead
+            attend_weights = F.softmax(scaled_attend_logits, dim=2)  # (batch_size, 1, agent_num)
 
             head_attend_logits.append(attend_logits)
             head_attend_weights.append(attend_weights)
@@ -372,7 +375,9 @@ class qplexAttentionWeights(nn.Module):
         if not self.args.use_mixer_state_bias:
             v *= 0.0
 
-        # regularize magnitude of attention logits
+        # Penalize squared raw attention scores to limit their scale. Entropy
+        # sums over agents then averages samples; it is logged per head,
+        # while attend_mag_regs is the scalar added to the learner TD loss.
         attend_mag_regs = self.attend_reg_coef * sum(
             (logit**2).mean() for logit in head_attend_logits
         )

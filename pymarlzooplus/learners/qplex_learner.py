@@ -21,6 +21,7 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -176,8 +177,8 @@ class qplexLearner:
         # while non cds calculates hidden states all at once per batch
         if self.algo_name == "cds":
             initial_hidden = mac.hidden_states.clone().detach()
-            initial_hidden = initial_hidden.reshape(-1, initial_hidden.shape[-1]).to(
-                self.args.device
+            initial_hidden = to_cuda(
+                initial_hidden.reshape(-1, initial_hidden.shape[-1]), self.args.device
             )
             if mac.is_image:
                 input_here = [
@@ -185,10 +186,9 @@ class qplexLearner:
                     last_actions_onehot.permute(0, 2, 1, 3).detach(),
                 ]
             else:
-                input_here = (
-                    th.cat((batch["obs"], last_actions_onehot), dim=-1)
-                    .permute(0, 2, 1, 3)
-                    .to(self.args.device)
+                input_here = to_cuda(
+                    th.cat((batch["obs"], last_actions_onehot), dim=-1).permute(0, 2, 1, 3),
+                    self.args.device,
                 )
             mac_out, hidden_store, local_qs = mac.agent.forward(
                 input_here, initial_hidden.clone().detach()
@@ -219,9 +219,9 @@ class qplexLearner:
         self.target_mac.init_hidden(batch.batch_size)
         if self.algo_name == "cds":
             initial_hidden_target = self.target_mac.hidden_states.clone().detach()
-            initial_hidden_target = initial_hidden_target.reshape(
-                -1, initial_hidden_target.shape[-1]
-            ).to(self.args.device)
+            initial_hidden_target = to_cuda(
+                initial_hidden_target.reshape(-1, initial_hidden_target.shape[-1]), self.args.device
+            )
             target_mac_out, _, _ = self.target_mac.agent.forward(
                 input_here, initial_hidden_target.clone().detach()
             )
@@ -244,9 +244,9 @@ class qplexLearner:
             cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[1]
             target_chosen_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
             target_max_qvals = target_mac_out.max(dim=3)[0]
-            cur_max_actions_onehot = th.zeros(
-                cur_max_actions.squeeze(3).shape + (self.n_actions,)
-            ).to(self._device)
+            cur_max_actions_onehot = to_cuda(
+                th.zeros(cur_max_actions.squeeze(3).shape + (self.n_actions,)), self._device
+            )
             cur_max_actions_onehot = cur_max_actions_onehot.scatter_(3, cur_max_actions, 1)
         else:
             # Calculate the Q-Values necessary for the target
@@ -292,8 +292,7 @@ class qplexLearner:
                     dim=1,
                 )
                 add_id = (
-                    th.eye(self.args.n_agents)
-                    .to(obs.device)
+                    to_cuda(th.eye(self.args.n_agents), obs.device)
                     .expand([obs.shape[0], obs.shape[1], self.args.n_agents, self.args.n_agents])
                     .permute(0, 2, 1, 3)
                 )
@@ -335,6 +334,9 @@ class qplexLearner:
                 mean_p = th.softmax(mac_out[:, :-1], dim=-1).mean(dim=2)
                 q_pi = th.softmax(self.args.cds_identity_coef * mac_out[:, :-1], dim=-1)
 
+                # Each agent contributes a KL-style action-distribution divergence from
+                # the population mean. Summing over A gives (B, T, N); permuting
+                # restores (B, N, T, 1) to match the observation-prediction rewards.
                 pi_diverge = (
                     th.cat(
                         [
@@ -387,7 +389,8 @@ class qplexLearner:
                     mask_clone[index],
                     sample_weights,
                 )
-        # Mix
+        # The value path and action-dependent advantage correction each return
+        # (B, T, 1). Their sum is the joint value used for the TD regression.
         if mixer is not None:
             if self.args.mixer == "qplex_qatten":
                 ans_chosen, q_attend_regs, head_entropies = mixer(
@@ -572,13 +575,13 @@ class qplexLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.target_mac.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
         if self.mixer is not None:
-            self.mixer.cuda()
-            self.target_mixer.cuda()
+            to_cuda(self.mixer)
+            to_cuda(self.target_mixer)
         if self.algo_name == "cds":
-            self.explorer.cuda()
+            to_cuda(self.explorer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

@@ -251,7 +251,7 @@ def compile_block(name: str, parameters: str, body: Sequence[ast.stmt]) -> Calla
     """
     wrapper = ast.parse("def {}({}):\n    pass\n".format(name, parameters))
     wrapper.body[0].body = copy.deepcopy(body)
-    from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+    from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
 
     namespace = {"make_explorer_hooks": make_explorer_hooks}
     exec(compile(ast.fix_missing_locations(wrapper), name, "exec"), namespace)

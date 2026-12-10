@@ -186,6 +186,9 @@ class vdnLearner:
 
         predict_mac_out = predict_mac_out.contiguous().view(-1, self.args.n_actions)
 
+        # Compare action-value vectors (B*T*N, A) using their Euclidean distance.
+        # The detached, scaled slow target supervises only the predictor; reshape
+        # the resulting distances to (B, T, N) before removing padded entries.
         prediction_error = func.pairwise_distance(
             predict_mac_out, soft_target_mac_out_next, p=2.0, keepdim=True
         )
@@ -194,6 +197,8 @@ class vdnLearner:
             prediction_error.reshape(batch.batch_size, -1, self.args.n_agents) * prediction_mask
         )
 
+        # Curiosity is a detached reward (B, T, 1): select agent zero or average
+        # over agents. Its later use by EMC must not backpropagate into this predictor.
         if self.args.mask_other_agents:
             intrinsic_rewards = self.args.curiosity_scale * (prediction_error.detach()[:, :, 0:1])
         else:

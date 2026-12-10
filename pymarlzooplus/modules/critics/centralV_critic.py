@@ -135,6 +135,8 @@ class centralVCritic(nn.Module):
             # All inputs
             inputs = th.cat(inputs, dim=-1)
 
+        # Linear layers transform only the final feature axis. Retain the
+        # episode/time/agent layout (B, T, N, F) and emit values (B, T, N, 1).
         x = F.relu(self.fc1(inputs))
         x = F.relu(self.fc2(x))
         q = self.fc3(x)
@@ -188,12 +190,14 @@ class centralVCritic(nn.Module):
             if t == 0:
                 inputs.append(
                     th.zeros_like(batch["actions_onehot"][:, 0:1])
-                    .view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                    .view(bs, max_t, 1, -1)
+                    .repeat(1, 1, self.n_agents, 1)
                 )
             elif isinstance(t, int):
                 inputs.append(
                     batch["actions_onehot"][:, slice(t - 1, t)]
-                    .view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+                    .view(bs, max_t, 1, -1)
+                    .repeat(1, 1, self.n_agents, 1)
                 )
             else:
                 last_actions = th.cat(

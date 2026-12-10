@@ -13,6 +13,7 @@ from pymarlzooplus.components.data_processing.agent_inputs import (
     build_agent_inputs,
 )
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -225,7 +226,7 @@ class basicController:
         Returns:
             None: No value is returned.
         """
-        self.agent.cuda()
+        to_cuda(self.agent)
 
     def to(self, *args: Any, **kwargs: Any) -> None:
         """Forward device and dtype conversion arguments to the agent network.

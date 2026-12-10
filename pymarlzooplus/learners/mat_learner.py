@@ -15,7 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
-from pymarlzooplus.utils.torch_utils import get_grad_norm, huber_loss
+from pymarlzooplus.utils.torch_utils import get_grad_norm, huber_loss, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -148,6 +148,9 @@ class matLearner:
                 the input device.
         """
 
+        # Clip changes relative to the stored behavior value, not around zero.
+        # Both residuals have shape (M*N, 1); the larger loss discourages a
+        # value update from benefiting only because its prediction was clipped.
         value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(
             -self.eps_clip, self.eps_clip
         )
@@ -216,6 +219,8 @@ class matLearner:
                 "ratio": [],
             }
 
+        # Flatten sampled transitions and agents to (M*N, 1), preserving the
+        # same order for behavior values, returns, log probabilities, and advantages.
         value_preds_batch = sample["values"].view(-1, 1)
         return_batch = sample["returns"].view(-1, 1)
         old_action_log_probs_batch = sample["log_probs"].view(-1, 1)
@@ -229,6 +234,8 @@ class matLearner:
         surr1 = imp_weights * adv_targ
         surr2 = th.clamp(imp_weights, 1.0 - self.eps_clip, 1.0 + self.eps_clip) * adv_targ
 
+        # The smaller surrogate clips optimistic likelihood-ratio changes.
+        # Negating its mean converts policy maximization into a minimization loss.
         policy_loss = -th.sum(th.min(surr1, surr2), dim=-1, keepdim=True).mean()
 
         # critic loss
@@ -518,7 +525,7 @@ class matLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.agent.cuda()
+        to_cuda(self.mac.agent)
 
     def save_models(self, path: str) -> None:
         """Save the attached actor/critic, optimizer, and optional value-normalization state.

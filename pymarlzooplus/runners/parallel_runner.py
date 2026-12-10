@@ -23,10 +23,11 @@ import torch as th
 from torch.multiprocessing import Pipe, Process
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
+from pymarlzooplus.utils.exploration_hooks import make_explorer_hooks
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -338,7 +339,7 @@ class ParallelRunner:
                 actions, self.t, test_mode, pre_transition_data
             )
 
-            cpu_actions = actions.to("cpu").numpy()
+            cpu_actions = to_cuda(actions, "cpu").numpy()
 
             # Update the actions taken
             # Store behavior-policy statistics with the action that produced them;
@@ -380,11 +381,11 @@ class ParallelRunner:
             # policy step, allowing sampled training chunks to resume that history.
             if "hidden_states" in self.args.extra_in_buffer:
                 pre_transition_data["hidden_states"] = extra_returns["hidden_states"][
-                    ~th.tensor(terminated).to(extra_returns["hidden_states"].device)
+                    ~to_cuda(th.tensor(terminated), extra_returns["hidden_states"].device)
                 ]
             if "hidden_states_critic" in self.args.extra_in_buffer:
                 pre_transition_data["hidden_states_critic"] = extra_returns["hidden_states_critic"][
-                    ~th.tensor(terminated).to(extra_returns["hidden_states_critic"].device)
+                    ~to_cuda(th.tensor(terminated), extra_returns["hidden_states_critic"].device)
                 ]
 
             # Receive data back for each unterminated env

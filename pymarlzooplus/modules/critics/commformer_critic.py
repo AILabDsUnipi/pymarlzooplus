@@ -122,6 +122,9 @@ class commformerCritic(nn.Module):
 
         relations = self.edge_return(exact=deterministic, steps=steps, total_step=total_step)
         relations = relations.unsqueeze(0)
+        # Broadcast one N-by-N communication graph across flattened rollout steps.
+        # Edge embeddings are (B*T, N, N, E); attention preserves one value and
+        # one encoded representation per agent at each step.
         relations_embed = self.edges_embed(relations.long()).repeat(inputs.size(0), 1, 1, 1)
 
         v, obs_rep = self.encoder(inputs, relations_embed, relations, dec_agent=self.dec_agent)
@@ -275,7 +278,9 @@ class commformerEncoder(nn.Module):
         super().__init__()
 
         self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim), init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True), nn.GELU()
+            nn.LayerNorm(obs_dim),
+            init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True),
+            nn.GELU(),
         )
         self.ln = nn.LayerNorm(n_embd)
 

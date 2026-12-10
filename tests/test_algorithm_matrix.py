@@ -11,6 +11,7 @@ import unittest
 import numpy as np
 import torch
 
+from tests.algorithm_catalog import ALGORITHMS
 from tests.component_helpers import (
     assert_nested_equal,
     collect_actions,
@@ -21,7 +22,6 @@ from tests.component_helpers import (
     seed_everything,
     train_case,
 )
-from tests.algorithm_catalog import ALGORITHMS
 
 
 class AlgorithmContract:

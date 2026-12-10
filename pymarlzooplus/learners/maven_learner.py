@@ -24,6 +24,7 @@ from pymarlzooplus.modules.auxiliary.maven_models import (
 )
 from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -156,6 +157,8 @@ class mavenLearner:
         # the following transition; filled separately excludes padding.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
+        # The episode latent is fixed across all T transitions: (B, Z) -> (B, T, Z).
+        # Both live and target mixers condition on this same sampled latent.
         noise = batch["noise"][:, 0].unsqueeze(1).repeat(1, rewards.shape[1], 1)
 
         # Calculate estimated Q-Values
@@ -207,9 +210,13 @@ class mavenLearner:
             # The discriminator's CNN is optimized by its mutual-information objective
             # and saved together with the recurrent trajectory aggregator.
             states = self.rnn_agg.cnn(states).flatten(start_dim=-2)
+        # Concatenate the N*A soft-action features and state features at each step.
+        # The trajectory encoder consumes (B, T, N*A+S) and supplies one final
+        # valid hidden vector per episode to the latent discriminator.
         state_and_softactions = th.cat([q_softmax_agents, states], dim=2)
-        h_to_use = th.zeros(size=(batch.batch_size, self.args.trajectory_encoder_hidden_dim)).to(
-            states.device
+        h_to_use = to_cuda(
+            th.zeros(size=(batch.batch_size, self.args.trajectory_encoder_hidden_dim)),
+            states.device,
         )
         hs = th.ones_like(h_to_use)
         for t in range(batch.max_seq_length - 1):
@@ -305,13 +312,13 @@ class mavenLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.target_mac.cuda()
-        self.discrim.cuda()
-        self.rnn_agg.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
+        to_cuda(self.discrim)
+        to_cuda(self.rnn_agg)
         if self.mixer is not None:
-            self.mixer.cuda()
-            self.target_mixer.cuda()
+            to_cuda(self.mixer)
+            to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

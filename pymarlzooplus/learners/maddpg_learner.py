@@ -21,7 +21,7 @@ from pymarlzooplus.components.data_processing.normalization import RunningMeanSt
 from pymarlzooplus.controllers.maddpg_controller import gumbel_softmax
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import soft_update
+from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -233,6 +233,9 @@ class maddpgLearner:
             -1, -1, self.n_agents, -1
         )
 
+        # Each critic receives a joint action vector of length N*A. For critic i,
+        # only agent i retains its straight-through Gumbel gradient; the other
+        # agents act as fixed context for this deterministic policy update.
         new_actions = []
         for i in range(self.n_agents):
             temp_action = th.split(actions[:, :, i, :], self.n_actions, dim=2)
@@ -256,7 +259,8 @@ class maddpgLearner:
         q = q.reshape(-1, 1)
         mask = mask.reshape(-1, 1)
 
-        # Compute the actor loss
+        # Maximize the critic value for each valid agent transition. Penalize
+        # squared policy logits separately, also averaging over A actions.
         pg_loss = (
             -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).sum() / mask_elems
         )
@@ -404,10 +408,10 @@ class maddpgLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.target_mac.cuda()
-        self.critic.cuda()
-        self.target_critic.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
+        to_cuda(self.critic)
+        to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

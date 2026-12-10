@@ -1,12 +1,13 @@
-"""Shared ring-buffer writes; sampling policy remains with each replay buffer."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer
-    from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, ReplayBuffer
+    from pymarlzooplus.components.buffers.regular_buffer import (
+        EpisodeBatch,
+        ReplayBuffer,
+    )
 
 
 def insert_episodes(

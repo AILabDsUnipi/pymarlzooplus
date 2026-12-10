@@ -110,6 +110,8 @@ class maddpgNonSharedCritic(IndependentCritic):
 
             qs.append(q)
 
+        # Each independent critic sees the joint action but returns its focal
+        # agent value. Concatenation restores the (B, T, N, 1) learner layout.
         return th.cat(qs, dim=2)
 
     def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:

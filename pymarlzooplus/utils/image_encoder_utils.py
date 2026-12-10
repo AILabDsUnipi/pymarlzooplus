@@ -8,6 +8,8 @@ import numpy as np
 import torch
 from torch import nn
 
+from pymarlzooplus.utils.torch_utils import to_cuda
+
 if TYPE_CHECKING:
     from albumentations import PadIfNeeded
     from numpy import ndarray
@@ -104,7 +106,7 @@ class ImageEncoder(nn.Module):
                     self.print_info = "Loading pretrained ResNet18 model..."
                     self.image_encoder = resnet18(weights="IMAGENET1K_V1")
                     self.image_encoder.fc = nn.Identity()
-                    self.image_encoder = self.image_encoder.to(self.device)
+                    self.image_encoder = to_cuda(self.image_encoder, self.device)
                     self.image_encoder.eval()
 
                     # Image transformations
@@ -136,8 +138,8 @@ class ImageEncoder(nn.Module):
 
                     # Define SAM
                     self.print_info = "Loading pretrained SlimSAM model..."
-                    self.image_encoder = SamModel.from_pretrained("Zigeng/SlimSAM-uniform-50").to(
-                        self.device
+                    self.image_encoder = to_cuda(
+                        SamModel.from_pretrained("Zigeng/SlimSAM-uniform-50"), self.device
                     )
                     self.image_encoder.eval()
 
@@ -159,9 +161,9 @@ class ImageEncoder(nn.Module):
 
                     # Define CLIP-image-encoder
                     self.print_info = "Loading pretrained CLIP-image-encoder model..."
-                    self.image_encoder = CLIPVisionModel.from_pretrained(
-                        "openai/clip-vit-base-patch32"
-                    ).to(self.device)
+                    self.image_encoder = to_cuda(
+                        CLIPVisionModel.from_pretrained("openai/clip-vit-base-patch32"), self.device
+                    )
                     self.image_encoder.eval()
 
                     # Image transformations
@@ -266,7 +268,7 @@ class ImageEncoder(nn.Module):
 
         observation = [self.transform(image=obs)["image"][None] for obs in observation]
         observation = torch.concatenate(observation, dim=0)
-        observation = observation.to(self.device)
+        observation = to_cuda(observation, self.device)
         with torch.no_grad():
             observation = self.image_encoder(observation)
             observation = observation.detach().cpu().numpy()
@@ -295,8 +297,8 @@ class ImageEncoder(nn.Module):
             f"'observation' has not the right dimensions! 'observation.shape': {observation.shape}"
         )
 
-        observation = self.processor(observation, return_tensors="pt")["pixel_values"].to(
-            self.device
+        observation = to_cuda(
+            self.processor(observation, return_tensors="pt")["pixel_values"], self.device
         )
         with torch.no_grad():
             observation = self.image_encoder.get_image_embeddings(pixel_values=observation)
@@ -327,7 +329,7 @@ class ImageEncoder(nn.Module):
             f"'observation' has not the right dimensions! 'observation.shape': {observation.shape}"
         )
 
-        observation = self.processor(images=observation, return_tensors="pt").to(self.device)
+        observation = to_cuda(self.processor(images=observation, return_tensors="pt"), self.device)
         with torch.no_grad():
             observation = self.image_encoder(**observation).pooler_output
             observation = observation.detach().cpu().numpy()
@@ -453,24 +455,28 @@ class TrainableImageEncoder(nn.Module):
 
         n_input_channels = input_shape[0][0]  # 3 if it's RGB, 1 if it's in a gray scale
         assert n_input_channels in [1, 3], f"Invalid number of input channels: {n_input_channels}"
-        self.cnn = nn.Sequential(
-            nn.Conv2d(n_input_channels, 32, kernel_size=8, stride=4, padding=0),
-            nn.ReLU(),
-            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=0),
-            nn.ReLU(),
-            nn.Conv2d(64, 64, kernel_size=3, stride=1, padding=0),
-            nn.ReLU(),
-            nn.Flatten(),
-        ).to(self.device_cnn_modules)
+        self.cnn = to_cuda(
+            nn.Sequential(
+                nn.Conv2d(n_input_channels, 32, kernel_size=8, stride=4, padding=0),
+                nn.ReLU(),
+                nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=0),
+                nn.ReLU(),
+                nn.Conv2d(64, 64, kernel_size=3, stride=1, padding=0),
+                nn.ReLU(),
+                nn.Flatten(),
+            ),
+            self.device_cnn_modules,
+        )
 
         # Compute shape by doing one forward pass
         with torch.no_grad():
             n_flatten = self.cnn(
-                torch.ones((1, *input_shape[0])).float().to(self.device_cnn_modules)
+                to_cuda(torch.ones((1, *input_shape[0])).float(), self.device_cnn_modules)
             ).shape[1]
 
-        self.linear = nn.Sequential(nn.Linear(n_flatten, self.features_dim), nn.ReLU()).to(
-            self.device_cnn_modules
+        self.linear = to_cuda(
+            nn.Sequential(nn.Linear(n_flatten, self.features_dim), nn.ReLU()),
+            self.device_cnn_modules,
         )
 
     def forward(self, observations: torch.Tensor) -> torch.Tensor:
@@ -490,8 +496,8 @@ class TrainableImageEncoder(nn.Module):
         """
         leading_shape = observations.shape[:-3]
         images = observations.reshape(-1, *observations.shape[-3:])
-        features = self.linear(self.cnn(images.to(self.device_cnn_modules)))
-        return features.to(self.device).reshape(*leading_shape, self.features_dim)
+        features = self.linear(self.cnn(to_cuda(images, self.device_cnn_modules)))
+        return to_cuda(features, self.device).reshape(*leading_shape, self.features_dim)
 
 
 def encode_image_inputs(
@@ -516,7 +522,7 @@ def encode_image_inputs(
     """
     features = encoder(inputs[0])
     if len(inputs[1]) > 0:
-        features = torch.cat((features, inputs[1].to(features.device)), dim=-1)
+        features = torch.cat((features, to_cuda(inputs[1], features.device)), dim=-1)
     return features
 
 
@@ -548,7 +554,7 @@ def encode_state_conditioned_images(
     state_features = state_features.unsqueeze(1).expand(-1, observations.shape[1], -1)
     features = [local_features, state_features]
     if len(extras) > 0:
-        features.append(extras.to(local_features.device))
+        features.append(to_cuda(extras, local_features.device))
     return torch.cat(features, dim=-1)
 
 
@@ -591,29 +597,35 @@ class TrainableImageDecoder(nn.Module):
         self.spatial_shape = tuple(size - 2 for size in second)
         if min(self.spatial_shape) < 1:
             raise ValueError("Image dimensions are too small for the NatureCNN decoder.")
-        self.projection = nn.Linear(
-            input_dim, self.n_images * 64 * int(np.prod(self.spatial_shape))
-        ).to(self.device_cnn_modules)
-        self.deconvolution = nn.Sequential(
-            nn.ReLU(),
-            nn.ConvTranspose2d(64, 64, kernel_size=3),
-            nn.ReLU(),
-            nn.ConvTranspose2d(
-                64,
-                32,
-                kernel_size=4,
-                stride=2,
-                output_padding=tuple(a - ((b - 1) * 2 + 4) for a, b in zip(first, second)),
+        self.projection = to_cuda(
+            nn.Linear(input_dim, self.n_images * 64 * int(np.prod(self.spatial_shape))),
+            self.device_cnn_modules,
+        )
+        self.deconvolution = to_cuda(
+            nn.Sequential(
+                nn.ReLU(),
+                nn.ConvTranspose2d(64, 64, kernel_size=3),
+                nn.ReLU(),
+                nn.ConvTranspose2d(
+                    64,
+                    32,
+                    kernel_size=4,
+                    stride=2,
+                    output_padding=tuple(a - ((b - 1) * 2 + 4) for a, b in zip(first, second)),
+                ),
+                nn.ReLU(),
+                nn.ConvTranspose2d(
+                    32,
+                    channels,
+                    kernel_size=8,
+                    stride=4,
+                    output_padding=tuple(
+                        a - ((b - 1) * 4 + 8) for a, b in zip((height, width), first)
+                    ),
+                ),
             ),
-            nn.ReLU(),
-            nn.ConvTranspose2d(
-                32,
-                channels,
-                kernel_size=8,
-                stride=4,
-                output_padding=tuple(a - ((b - 1) * 4 + 8) for a, b in zip((height, width), first)),
-            ),
-        ).to(self.device_cnn_modules)
+            self.device_cnn_modules,
+        )
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         """Decode conditioning features into image pixels without detaching gradients.
@@ -627,7 +639,7 @@ class TrainableImageDecoder(nn.Module):
                 its task-specific output activation.
         """
         leading_shape = features.shape[:-1]
-        maps = self.projection(features.to(self.device_cnn_modules))
+        maps = self.projection(to_cuda(features, self.device_cnn_modules))
         maps = maps.reshape(-1, 64, *self.spatial_shape)
         pixels = self.deconvolution(maps)
-        return pixels.to(self.device).reshape(*leading_shape, *self.output_shape)
+        return to_cuda(pixels, self.device).reshape(*leading_shape, *self.output_shape)

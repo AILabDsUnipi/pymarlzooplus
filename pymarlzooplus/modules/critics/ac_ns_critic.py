@@ -84,6 +84,8 @@ class acNonSharedCritic(IndependentCritic):
             q = self.critics[i](agent_inputs)
             qs.append(q.view(bs, max_t, 1, -1))
 
+        # Concatenate independent critics along the agent axis, not the feature
+        # axis: N tensors (B, T, 1, 1) become per-agent values (B, T, N, 1).
         q = th.cat(qs, dim=2)
 
         return q

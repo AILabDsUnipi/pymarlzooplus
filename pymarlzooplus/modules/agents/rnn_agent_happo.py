@@ -16,7 +16,7 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.torch_utils import init
+from pymarlzooplus.utils.torch_utils import init, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -71,13 +71,17 @@ class happoRnnAgent(nn.Module):
         # Layers initialization
         initialize = partial(
             init,
-            weight_init=[nn.init.xavier_uniform_, nn.init.orthogonal_][self.use_orthogonal_init_rnn],
+            weight_init=[nn.init.xavier_uniform_, nn.init.orthogonal_][
+                self.use_orthogonal_init_rnn
+            ],
             gain=nn.init.calculate_gain("relu"),
         )
 
         # MLP layers
         self.fc1 = nn.Sequential(
-            initialize(nn.Linear(input_shape, args.hidden_dim)), nn.ReLU(), nn.LayerNorm(args.hidden_dim)
+            initialize(nn.Linear(input_shape, args.hidden_dim)),
+            nn.ReLU(),
+            nn.LayerNorm(args.hidden_dim),
         )
         if self.is_image is False:
             self.fc2 = nn.Sequential(
@@ -95,7 +99,6 @@ class happoRnnAgent(nn.Module):
 
         # Output layer
         if self.use_orthogonal_init_rnn is True:
-
             initialize = partial(init, weight_init=nn.init.orthogonal_, gain=0.01)
 
             for name, param in self.rnn.named_parameters():
@@ -108,7 +111,6 @@ class happoRnnAgent(nn.Module):
                 else:
                     self.fc2 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
         else:
-
             initialize = partial(init, weight_init=nn.init.xavier_uniform_, gain=0.01)
 
             if self.is_image is False:
@@ -123,7 +125,7 @@ class happoRnnAgent(nn.Module):
             Tensor: Zero initial recurrent state on the model device. Controllers expand its
                 leading axis to the rollout batch and agent count.
         """
-        return th.zeros((1, self.args.hidden_dim)).to(self.fc1[0].weight.device)
+        return to_cuda(th.zeros((1, self.args.hidden_dim)), self.fc1[0].weight.device)
 
     def forward(
         self,

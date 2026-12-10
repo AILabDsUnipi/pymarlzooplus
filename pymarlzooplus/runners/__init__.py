@@ -1,5 +1,3 @@
-"""Map configuration runner keys to single-environment and subprocess collectors."""
-
 REGISTRY = {}
 
 from pymarlzooplus.runners.episode_runner import EpisodeRunner

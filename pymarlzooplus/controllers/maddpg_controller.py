@@ -12,6 +12,7 @@ from pymarlzooplus.components.data_processing.agent_inputs import (
     build_agent_inputs,
 )
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -200,7 +201,7 @@ class maddpgController:
         Returns:
             None: No value is returned.
         """
-        self.agent.cuda()
+        to_cuda(self.agent)
 
     def save_models(self, path: str) -> None:
         """Write the agent state dictionary to agent.th in the checkpoint directory.
@@ -352,7 +353,7 @@ def gumbel_softmax_sample(logits: Tensor, temperature: float) -> Tensor:
     Returns:
         Tensor: Draw a sample from the Gumbel-Softmax distribution
     """
-    y = logits + sample_gumbel(logits.shape, tens_type=type(logits.data)).to(logits.device)
+    y = logits + to_cuda(sample_gumbel(logits.shape, tens_type=type(logits.data)), logits.device)
     return F.softmax(y / temperature, dim=-1)
 
 

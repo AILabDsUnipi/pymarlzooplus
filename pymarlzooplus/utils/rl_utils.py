@@ -1,9 +1,9 @@
-"""Return estimators shared by learners, with explicit masking and bootstrap rules."""
-
 from __future__ import annotations
 
 import numpy as np
 import torch as th
+
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 
 def nstep_returns(
@@ -111,6 +111,6 @@ def standardize_advantages(
     """
     samples = advantages.clone().detach().cpu().numpy()
     samples[mask.detach().cpu().numpy() == 0.0] = np.nan
-    mean = th.from_numpy(np.nanmean(samples, keepdims=True)).to(advantages.device)
-    std = th.from_numpy(np.nanstd(samples, keepdims=True)).to(advantages.device)
+    mean = to_cuda(th.from_numpy(np.nanmean(samples, keepdims=True)), advantages.device)
+    std = to_cuda(th.from_numpy(np.nanstd(samples, keepdims=True)), advantages.device)
     return (advantages - mean) / (std + epsilon)

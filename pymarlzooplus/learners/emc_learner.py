@@ -281,6 +281,8 @@ class emcLearner:
             for j in range(1, batch.max_seq_length):
                 if not mask[i, j - 1]:
                     continue
+                # Project the flattened next state (S,) with a (D, S) NumPy matrix
+                # into the (D,) memory key; its stored return supervises transition j-1.
                 z = np.dot(ec_buffer.random_projection, batch["state"][i][j].flatten().cpu())
                 q = ec_buffer.peek(z, None, modify=False)
                 if q is not None:
@@ -307,6 +309,9 @@ class emcLearner:
         td_error = chosen_action_qvals - targets.detach()
 
         mask = mask.expand_as(td_error)
+        # Memory targets have shape (B, T, 1). A cache miss keeps the detached
+        # current prediction, giving zero auxiliary error; hits add a separate
+        # return-regression loss without gradients through the stored target.
         emdqn_td_error = qec_input_new.detach() - chosen_action_qvals
         emdqn_masked_td_error = emdqn_td_error * mask
 
@@ -460,7 +465,7 @@ class emcLearner:
         """
         to_cuda(self.mac, self.args.device)
         to_cuda(self.target_mac, self.args.device)
-        self.vdn_learner.cuda()
+        to_cuda(self.vdn_learner)
         if self.mixer is not None:
             to_cuda(self.mixer, self.args.device)
             to_cuda(self.target_mixer, self.args.device)

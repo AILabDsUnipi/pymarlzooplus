@@ -1,5 +1,3 @@
-"""Registry of agents used to construct algorithm components from configuration keys."""
-
 from pymarlzooplus.modules.agents.commformer_agent import commformerAgent
 from pymarlzooplus.modules.agents.magic_agent import magicAgent
 from pymarlzooplus.modules.agents.mlp_mat_agent import matMlpAgent

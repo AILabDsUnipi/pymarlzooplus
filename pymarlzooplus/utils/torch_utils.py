@@ -1,26 +1,28 @@
-"""Shared tensor operations used by learners, networks, and exploration modules."""
-
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Optional, Protocol, TypeVar, Union
+from typing import Any, Callable, Iterable, Optional, Protocol, TypeVar, Union, cast
 
 import torch as th
 from torch import Tensor, nn
 
 
-class _DeviceMovable(Protocol):
-    """Device-transfer interface implemented by tensors, modules, and controllers."""
+class _CudaMovable(Protocol):
+    """Default-CUDA transfer supported by tensors, modules, and learner/controller wrappers."""
 
     def cuda(self) -> Any:
         """Move to the default CUDA device, optionally returning the moved object."""
         ...
+
+
+class _DeviceMovable(Protocol):
+    """Explicit device transfer supported by tensors, modules, and episode batches."""
 
     def to(self, device: Union[str, th.device]) -> Any:
         """Move to the requested device, optionally returning the moved object."""
         ...
 
 
-_Movable = TypeVar("_Movable", bound=_DeviceMovable)
+_Movable = TypeVar("_Movable", bound=Union[_CudaMovable, _DeviceMovable])
 _Module = TypeVar("_Module", bound=nn.Module)
 
 
@@ -28,7 +30,10 @@ def to_cuda(module: _Movable, device: Optional[Union[str, th.device]] = None) ->
     """Move a tensor, module, or controller to CUDA or an explicitly selected device.
 
     Args:
-        module (_Movable): Object implementing ``cuda()`` and ``to(device)``.
+        module (_Movable): Object implementing the selected transfer method:
+            ``cuda()`` for the default destination, or ``to(device)`` for an
+            explicit destination. Only that method is required; learner wrappers
+            and episode batches need not expose the complete tensor interface.
         device (Optional[Union[str, th.device]]): Destination device. ``None`` uses
             ``cuda()``; an explicit CPU device moves the object back to CPU.
 
@@ -36,7 +41,11 @@ def to_cuda(module: _Movable, device: Optional[Union[str, th.device]] = None) ->
         _Movable: Moved object. Controllers whose transfer method returns ``None``
             are returned unchanged after their contained modules have been moved.
     """
-    moved = module.cuda() if device is None else module.to(device)
+    moved = (
+        cast(_CudaMovable, module).cuda()
+        if device is None
+        else cast(_DeviceMovable, module).to(device)
+    )
     return module if moved is None else moved
 
 

@@ -16,7 +16,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
-from pymarlzooplus.utils.torch_utils import huber_loss
+from pymarlzooplus.utils.torch_utils import huber_loss, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -239,6 +239,8 @@ class happoLearner:
 
         bs = batch.batch_size
         max_t = batch.max_seq_length
+        # One correction per episode transition, shape (B, T, 1). The product
+        # accumulates likelihood ratios only for agents already updated in this pass.
         factor = th.ones((bs, max_t - 1, 1), device=self.device)
 
         for agent_id in th.randperm(self.n_agents):
@@ -256,7 +258,7 @@ class happoLearner:
         Returns:
             None: No value is returned.
         """
-        [learner.cuda() for learner in self.learners]
+        [to_cuda(learner) for learner in self.learners]
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
@@ -603,6 +605,9 @@ class happoAgentLearner:
             th.clamp(ratios, 1 - self.args.ppo_clip_epsilon, 1 + self.args.ppo_clip_epsilon)
             * adv_targ
         )
+        # Multiply the clipped surrogate by the accumulated teammate correction.
+        # Detaching that factor prevents this actor loss from updating earlier actors;
+        # mask.sum() normalizes over valid transitions in this agent minibatch.
         pg_loss = (
             -(th.sum(factor.detach() * th.min(surr1, surr2), dim=-1, keepdim=True) * mask).sum()
             / mask.sum()
@@ -833,8 +838,8 @@ class happoAgentLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.critic.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.

@@ -124,6 +124,9 @@ class qplexMixer(nn.Module):
         adv_w_final = self.si_weight(states, actions)
         adv_w_final = adv_w_final.view(-1, self.n_agents)
 
+        # The value path already includes each selected utility once. The
+        # (lambda_i - 1) correction replaces that coefficient on its advantage;
+        # at a greedy action Q_i - max Q_i is zero. Sum N agents to (B*T,).
         if self.args.subtract_one_from_advantage_weights:
             adv_tot = th.sum(adv_q * (adv_w_final - 1.0), dim=1)
         else:
@@ -205,6 +208,8 @@ class qplexMixer(nn.Module):
         v = self.V(states)
         v = v.view(-1, self.n_agents)
 
+        # Apply the same positive affine transform to selected and maximal
+        # utilities so their ordering is preserved and the bias cancels in advantages.
         if self.args.use_mixer_state_weights:
             agent_qs = w_final * agent_qs + v
         if not is_v:
@@ -352,6 +357,8 @@ class qplexAdvantageWeights(nn.Module):
             x_key = th.abs(curr_head_key).repeat(1, self.n_agents) + 1e-10
             x_agents = F.sigmoid(curr_head_agents)
             x_action = F.sigmoid(curr_head_action)
+            # Each head contributes nonnegative state/action-conditioned weights
+            # of shape (B*T, N); summing heads retains nonnegative coefficients.
             weights = x_key * x_agents * x_action
             head_attend_weights.append(weights)
 

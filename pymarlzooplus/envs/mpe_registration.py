@@ -1,5 +1,3 @@
-"""Register bundled particle-world scenarios with Gym."""
-
 from gymnasium import register
 
 import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios

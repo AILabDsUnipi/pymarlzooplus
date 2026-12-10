@@ -1,5 +1,3 @@
-"""Register supported Level-Based Foraging configurations with Gym."""
-
 import warnings
 
 from gymnasium import register

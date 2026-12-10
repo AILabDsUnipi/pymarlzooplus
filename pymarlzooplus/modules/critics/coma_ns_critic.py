@@ -89,6 +89,8 @@ class comaNonSharedCritic(IndependentCritic):
                 q = self.critics[i](agent_inputs).view(bs, max_t, 1, self.n_actions)
             qs.append(q)
 
+        # Each focal-agent critic predicts all A counterfactual action values.
+        # Stack along N to produce (B, T, N, A), preserving the action axis.
         return th.cat(qs, dim=2)
 
     def _build_inputs(

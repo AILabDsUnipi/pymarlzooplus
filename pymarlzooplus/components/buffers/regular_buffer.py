@@ -8,6 +8,7 @@ import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.episode_storage import insert_episodes
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -200,9 +201,9 @@ class EpisodeBatch:
             None: No value is returned.
         """
         for k, v in self.data.transition_data.items():
-            self.data.transition_data[k] = v.to(device)
+            self.data.transition_data[k] = to_cuda(v, device)
         for k, v in self.data.episode_data.items():
-            self.data.episode_data[k] = v.to(device)
+            self.data.episode_data[k] = to_cuda(v, device)
         self.device = device
 
     def update(

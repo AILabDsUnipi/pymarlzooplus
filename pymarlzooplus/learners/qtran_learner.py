@@ -14,6 +14,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -256,6 +257,9 @@ class qtranLearner:
             )  # Don't use the target network and target agent max actions as per author's email
 
             # max_actions_qvals = th.gather(mac_out[:, :-1], dim=3, index=max_actions_current[:,:-1])
+            # At the decentralized greedy joint action, enforce sum_i Q_i - Q_joint
+            # + V = 0. Each term is (B*T, 1); detaching Q_joint confines this
+            # constraint to the individual utilities and the state-value correction.
             opt_error = (
                 max_actions_qvals[:, :-1].sum(dim=2).reshape(-1, 1) - max_joint_qs.detach() + vs
             )
@@ -273,6 +277,8 @@ class qtranLearner:
             nopt_values = (
                 chosen_action_qvals.sum(dim=2).reshape(-1, 1) - joint_qs.detach() + vs
             )  # Don't use target networks here either
+            # Other joint actions require sum_i Q_i - Q_joint + V >= 0. Clamping
+            # above zero penalizes only violations of this inequality.
             nopt_error = nopt_values.clamp(max=0)
             masked_nopt_error = nopt_error * mask.reshape(-1, 1)
             nopt_loss = (
@@ -344,11 +350,11 @@ class qtranLearner:
         Returns:
             None: No value is returned.
         """
-        self.mac.cuda()
-        self.target_mac.cuda()
+        to_cuda(self.mac)
+        to_cuda(self.target_mac)
         if self.mixer is not None:
-            self.mixer.cuda()
-            self.target_mixer.cuda()
+            to_cuda(self.mixer)
+            to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
