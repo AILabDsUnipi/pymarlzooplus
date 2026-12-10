@@ -358,7 +358,9 @@ class TestAtariObservations(unittest.TestCase):
                             all_other = color_mask(full_image, other, game, sprite_only=False)
                             expected[all_other] = 0
                             if not np.array_equal(view, expected):
-                                violations.append(f"step {tick}: {agent} has unexpected pixel changes")
+                                violations.append(
+                                    f"step {tick}: {agent} has unexpected pixel changes"
+                                )
                             removed_hud[agent] = max(
                                 removed_hud[agent], int(np.count_nonzero(all_other[:20]))
                             )
@@ -375,7 +377,9 @@ class TestAtariObservations(unittest.TestCase):
                                 np.zeros_like(own_mask),
                             )
                             if not np.array_equal(own_mask, reference):
-                                violations.append(f"step {tick}: {agent} has stale/missing sprite pixels")
+                                violations.append(
+                                    f"step {tick}: {agent} has stale/missing sprite pixels"
+                                )
                             position = centroid([full_image], own, game)
                             observations[agent].append({
                                 "step": tick,
@@ -389,7 +393,9 @@ class TestAtariObservations(unittest.TestCase):
                                 prefix = f"{game}-step{tick}-{agent}"
                                 save_rgb(prefix + "-full", full_image)
                                 save_rgb(prefix + "-partial", view)
-                                save_rgb(prefix + "-delivered", partial_obs[index].transpose(1, 2, 0))
+                                save_rgb(
+                                    prefix + "-delivered", partial_obs[index].transpose(1, 2, 0)
+                                )
                         if tick in (0, 1, 2, 6, 12, 24):
                             for index, frame in enumerate(full_trace.sources[-2:]):
                                 save_rgb(f"{game}-step{tick}-source{index}", frame)
@@ -437,7 +443,9 @@ class TestAtariObservations(unittest.TestCase):
         self.assertIsNotNone(env)
         found = False
         try:
-            actions = {int(value): index for index, value in enumerate(env.unwrapped.action_mapping)}
+            actions = {
+                int(value): index for index, value in enumerate(env.unwrapped.action_mapping)
+            }
             for seed in (2024, 7):
                 observations, _ = env.reset(seed=seed)
                 previous = next(iter(observations.values())).copy()

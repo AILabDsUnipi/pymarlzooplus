@@ -63,7 +63,9 @@ jobs:
           python -m pip check
           AutoROM -y
       - name: Verify controller identity and actual agent observations
-        run: python -m unittest tests.test_atari_observations -v 2>&1 | tee atari-evidence/audit.log
+        run: |
+          python -m unittest tests.test_pettingzoo_pixels tests.test_atari_observations -v \
+            2>&1 | tee atari-evidence/audit.log
       - name: Record versions
         if: always()
         run: |
