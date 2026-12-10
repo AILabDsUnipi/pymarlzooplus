@@ -3,8 +3,18 @@
 from importlib import import_module
 
 
-def ensure_gym_registration(key):
-    """Leave third-party Gym registrations to gym.make's module-prefixed loader."""
+def ensure_gym_registration(key: str) -> None:
+    """Register the selected bundled Gym family without loading unrelated families.
+
+    Args:
+        key (str): Configured environment ID, optionally prefixed by its package.
+            Legacy LBF/MPE/RWARE IDs select their corresponding registration module.
+
+    Returns:
+        None: Imports the selected registration module for its registration side
+        effects. Other IDs are left to ``gym.make`` and its module-prefixed loader.
+        Python's module cache prevents repeated imports from registering twice.
+    """
     if "lbforaging" in key:
         registration = "lbf_registration_v2" if "v2" in key else "lbf_registration"
     elif "mpe" in key:

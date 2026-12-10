@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from pymarlzooplus.components.buffers.episode_storage import insert_episodes
-
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch as th
+
+from pymarlzooplus.components.buffers.episode_storage import insert_episodes
 
 if TYPE_CHECKING:
     from numpy import ndarray

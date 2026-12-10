@@ -3,15 +3,6 @@
 
 from __future__ import annotations
 
-from pymarlzooplus.modules.auxiliary.maven_models import (
-    Discrim as Discrim,
-    RNNAggregator as RNNAggregator,
-)
-
-from pymarlzooplus.utils.checkpoint_utils import hard_update
-
-from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
-
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
@@ -25,7 +16,14 @@ from pymarlzooplus.components.buffers.per_buffer import (
     weight_episodes,
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.modules.auxiliary.maven_models import (
+    Discrim as Discrim,
+)
+from pymarlzooplus.modules.auxiliary.maven_models import (
+    RNNAggregator as RNNAggregator,
+)
 from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
+from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
 
 if TYPE_CHECKING:
     from numpy import ndarray

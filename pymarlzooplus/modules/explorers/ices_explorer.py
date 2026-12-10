@@ -1,12 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.modules.auxiliary.ices_models import (
-    icesBaselineStatePredictor as icesBaselineStatePredictor,
-    icesCvaeEncoder as icesCvaeEncoder,
-    icesCvaeDecoder as icesCvaeDecoder,
-    icesCvaeStatePredictor as icesCvaeStatePredictor,
-)
-
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Union
 
@@ -18,6 +11,18 @@ import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.modules.auxiliary.ices_models import (
+    icesBaselineStatePredictor as icesBaselineStatePredictor,
+)
+from pymarlzooplus.modules.auxiliary.ices_models import (
+    icesCvaeDecoder as icesCvaeDecoder,
+)
+from pymarlzooplus.modules.auxiliary.ices_models import (
+    icesCvaeEncoder as icesCvaeEncoder,
+)
+from pymarlzooplus.modules.auxiliary.ices_models import (
+    icesCvaeStatePredictor as icesCvaeStatePredictor,
+)
 from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
@@ -106,6 +111,12 @@ class icesExplorer:
     def _setup_optimizers(self) -> None:
         """Create deterministic-predictor optimizers and variational-inference optimizers for both
         world models.
+
+        The per-update decay reaches ``world_lr_decay_factor`` over the planned
+        episode count times the prediction horizon. Collection completes at least
+        one episode even when ``t_max`` is shorter than its limit, so the count is
+        floored at one before taking the reciprocal. Longer runs retain their
+        original schedule. Baseline optimizers use their separate fixed rate.
 
         Returns:
             None: No value is returned.

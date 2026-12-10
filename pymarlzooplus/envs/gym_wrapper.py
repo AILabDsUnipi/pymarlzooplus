@@ -11,8 +11,8 @@ from gymnasium.spaces import flatdim
 from gymnasium.utils.step_api_compatibility import step_api_compatibility
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
-from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.envs.gym_registration import ensure_gym_registration
+from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 
 if TYPE_CHECKING:
     from gymnasium import Env

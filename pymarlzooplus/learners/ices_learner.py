@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.utils.checkpoint_utils import hard_update
-
-from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
-
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +14,7 @@ from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
+from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
 
 if TYPE_CHECKING:
     from numpy import ndarray

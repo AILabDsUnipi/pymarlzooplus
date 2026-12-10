@@ -105,8 +105,8 @@ class TestTrainingTime(unittest.TestCase):
         self.clock.time.return_value = 1000000.0
         self.clock.perf_counter.side_effect = lambda: self.elapsed
         self.evaluate = mock.Mock()
-        from pymarlzooplus.components.training_setup import build_episode_scheme
         from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
+        from pymarlzooplus.components.training_setup import build_episode_scheme
 
         namespace = {
             "build_episode_scheme": build_episode_scheme,
@@ -216,6 +216,12 @@ class TestTrainingTime(unittest.TestCase):
         )
 
     def test_setup_failure_closes_environment_and_preserves_error(self) -> None:
+        """Release an already constructed runner when explorer initialization fails.
+
+        Returns:
+            None: Verifies the original error propagates, cleanup runs once, and
+            training never starts.
+        """
         error = RuntimeError("explorer setup failed")
         self.args.has_explorer = True
         self.args.explorer = "ices"
@@ -229,6 +235,12 @@ class TestTrainingTime(unittest.TestCase):
         self.learner.train.assert_not_called()
 
     def test_training_failure_and_interrupt_close_environment(self) -> None:
+        """Exercise cleanup for ordinary learner errors and user interrupts.
+
+        Returns:
+            None: Verifies the same exception object escapes after one cleanup call,
+            covering BaseException paths as well as ordinary exceptions.
+        """
         for error in (RuntimeError("learning failed"), KeyboardInterrupt()):
             with self.subTest(error=type(error).__name__):
                 self.runner.t_env = 0
@@ -240,6 +252,12 @@ class TestTrainingTime(unittest.TestCase):
                 self.runner.close_env.assert_called_once_with()
 
     def test_missing_checkpoint_closes_environment_before_returning(self) -> None:
+        """Keep the missing-checkpoint early return from leaking environment resources.
+
+        Returns:
+            None: Requires cleanup without policy training or starting its duration
+            clock, preserving the existing early-return behavior.
+        """
         self.args.checkpoint_path = str(Path(self.args.results_path) / "missing-checkpoint")
         self.run_sequential(self.args, self.logger)
         self.runner.close_env.assert_called_once_with()

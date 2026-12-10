@@ -3,14 +3,13 @@
 
 from __future__ import annotations
 
-from pymarlzooplus.modules.critics.independent_critic import IndependentCritic
-
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 import torch.nn as nn
 
+from pymarlzooplus.modules.critics.independent_critic import IndependentCritic
 from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
 
 if TYPE_CHECKING:

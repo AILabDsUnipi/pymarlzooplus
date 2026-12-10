@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.utils.checkpoint_utils import hard_update
-
-from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
-
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +14,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
+from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
 from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:

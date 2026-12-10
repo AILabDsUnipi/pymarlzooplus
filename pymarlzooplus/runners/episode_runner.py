@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
-
 import datetime
 from functools import partial
 from types import SimpleNamespace
@@ -10,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 import numpy as np
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.exploration_hooks import make_explorer_hooks
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
 
@@ -155,10 +154,13 @@ class EpisodeRunner:
         self.env.save_replay()
 
     def close_env(self) -> None:
-        """Close the underlying environment resources.
+        """Close the owned environment once, including repeated evaluation/finally cleanup.
+
+        Mark the runner closed before invoking the backend so later cleanup calls
+        cannot issue a second close against resources the backend has already released.
 
         Returns:
-            None: No value is returned.
+            None: Releases the environment's resources; subsequent calls are no-ops.
         """
         if getattr(self, "_closed", False):
             return

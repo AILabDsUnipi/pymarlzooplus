@@ -150,12 +150,19 @@ class TransformerController(basicController):
         return self.agent.get_values(ep_batch, t).reshape(-1, 1)
 
     def _evaluate_actions(
-        self, ep_batch: Union[EpisodeBatch, Dict[str, Any]], t: int, *evaluation_args
+        self,
+        ep_batch: Union[EpisodeBatch, Dict[str, Any]],
+        t: int,
+        *evaluation_args: int,
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """Evaluate the stored actions under the current policy for a learner update.
 
         Return flattened values, flattened action log probabilities, and mean action entropy.
         Availability masks exclude invalid actions from the policy distribution.
+        Optional positional arguments retain the selected transformer's scheduling
+        interface, such as CommFormer's current and total training-step counters.
+        ``evaluation_args`` contains those integer counters in the selected agent's
+        positional order; MAT supplies none.
 
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared

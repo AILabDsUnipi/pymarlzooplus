@@ -1,11 +1,36 @@
 """Experiment schema construction independent of runners and environments."""
 
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any, Dict, List, Tuple
+
 import torch as th
+
 from pymarlzooplus.components.data_processing.transforms import OneHot
 
 
-def build_episode_scheme(args, env_info):
-    """Return the standard PyMARL scheme, groups, and preprocessing transforms."""
+def build_episode_scheme(
+    args: SimpleNamespace, env_info: Dict[str, Any]
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int], Dict[str, Tuple[str, List[OneHot]]]]:
+    """Declare rollout/replay fields shared by runners, controllers, and learners.
+
+    Args:
+        args (SimpleNamespace): Merged configuration with ``n_agents``, explorer
+            settings, ``extra_in_buffer``, and policy/critic recurrence settings.
+            Unsupported recurrent-state entries are removed from
+            ``args.extra_in_buffer`` in place for feed-forward networks.
+        env_info (Dict[str, Any]): Environment-provided observation/state shapes
+            and action count. Integer shapes describe vectors; tuples describe
+            raw images or other structured observations.
+
+    Returns:
+        Tuple: Field schema, agent-group sizes, and the action-to-one-hot transform
+        mapping. The batch constructor adds batch/time axes, the ``filled`` mask,
+        and derived ``actions_onehot`` storage; this helper does not allocate data.
+        Actions use long indices, availability uses integers, and termination uses
+        uint8. Floating-point fields use EpisodeBatch's default dtype.
+    """
     scheme = {
         "state": {"vshape": env_info["state_shape"]},
         "obs": {"vshape": env_info["obs_shape"], "group": "agents"},
@@ -25,7 +50,7 @@ def build_episode_scheme(args, env_info):
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
 
-    # Add extra filed in buffer
+    # Add the optional fields consumed by on-policy learners.
     # These fields connect on-policy collection to later updates. Old log
     # probabilities and values are stored at collection time; recurrent states
     # allow HAPPO to initialize sampled training chunks.
@@ -48,5 +73,4 @@ def build_episode_scheme(args, env_info):
                 item for item in args.extra_in_buffer if item != "hidden_states_critic"
             ]
 
-    # Define buffer
     return scheme, groups, preprocess

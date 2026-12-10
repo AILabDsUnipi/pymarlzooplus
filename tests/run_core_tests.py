@@ -1,8 +1,7 @@
 """Run all CPU algorithm/component contracts without optional simulator dependencies."""
 
-import unittest
 import sys
-
+import unittest
 
 MODULES = (
     "tests.test_modular_components",
