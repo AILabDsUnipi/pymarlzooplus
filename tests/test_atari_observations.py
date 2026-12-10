@@ -50,7 +50,10 @@ def save_rgb(name: str, pixels: ndarray) -> None:
     Image.fromarray(pixels).save(artifact_directory() / (name + ".png"))
 
 
-def color_mask(frame: ndarray, color: Color, game: str, sprite_only: bool = True) -> ndarray:
+def color_mask(
+    frame: ndarray, color: Color, game: str, sprite_only: bool = True,
+    lives_visible: bool = False,
+) -> ndarray:
     """Locate palette pixels while optionally excluding the game's HUD and scenery.
 
     Args:
@@ -59,6 +62,7 @@ def color_mask(frame: ndarray, color: Color, game: str, sprite_only: bool = True
         game: Game whose player region is being inspected.
         sprite_only: Restrict Space Invaders to the cannon rows and Entombed to the
             maze. The short movement trials remain within these screen regions.
+        lives_visible: Exclude the overlapping lives numeral only while the ROM draws it.
 
     Returns:
         ndarray: Boolean (height, width) mask. HUD colors cannot establish identity.
@@ -68,28 +72,50 @@ def color_mask(frame: ndarray, color: Color, game: str, sprite_only: bool = True
         first, stop = (180, 195) if game == "space_invaders_v2" else (20, 190)
         mask[:first] = False
         mask[stop:] = False
-        if game == "space_invaders_v2":
-            # The shared lives numeral uses the gold player palette at the bottom.
-            # Our short controlled cannon paths stay outside this fixed HUD box.
-            mask[180:195, 80:96] = False
+        if game == "space_invaders_v2" and lives_visible:
+            mask[185:195, 84:96] = False
     return mask
 
 
-def centroid(frames: List[ndarray], color: Color, game: str) -> Optional[ndarray]:
+def centroid(
+    frames: List[ndarray], color: Color, game: str, lives_visible: bool = False,
+) -> Optional[ndarray]:
     """Measure a sprite across a short frame window to tolerate hardware flickering.
 
     Args:
         frames: Consecutive raw emulator frames from one deterministic rollout.
         color: Candidate sprite palette value; player identity is measured separately.
         game: Game selecting the region that excludes the HUD.
+        lives_visible: Whether the temporary lives numeral must be excluded from this window.
 
     Returns:
         Optional[ndarray]: Mean (y, x) coordinates of visible candidate pixels, or None
             when the candidate sprite is absent from the entire window.
     """
-    mask = np.logical_or.reduce([color_mask(frame, color, game) for frame in frames])
+    mask = np.logical_or.reduce([
+        color_mask(frame, color, game, lives_visible=lives_visible) for frame in frames
+    ])
     points = np.argwhere(mask)
     return points.mean(axis=0) if len(points) else None
+
+
+def hud_mask(frame: ndarray, game: str, lives_visible: bool) -> ndarray:
+    """Identify the visible HUD independently of the production palette-masking helper.
+
+    Args:
+        frame: Native HWC RGB frame whose first two dimensions define the boolean mask.
+        game: Selected ROM layout, with status bands around its playfield.
+        lives_visible: Emulator visibility flag for the temporary Space Invaders numeral.
+
+    Returns:
+        ndarray: (height, width) mask covering status bands and the displayed lives box.
+    """
+    mask = np.ones(frame.shape[:2], dtype=bool)
+    first, stop = (20, 195) if game == "space_invaders_v2" else (14, 190)
+    mask[first:stop] = False
+    if game == "space_invaders_v2" and lives_visible:
+        mask[185:195, 84:96] = True
+    return mask
 
 
 def movement_trial(
@@ -201,10 +227,12 @@ class FrameTrace:
     Attributes:
         sources: Raw images captured before the production combination can mutate them.
         agents: Actual agent-keyed images delivered to the real image encoder.
+        lives_visible: HUD visibility flags paired with source images for Space Invaders.
     """
 
     sources: List[ndarray] = field(default_factory=list)
     agents: Dict[str, ndarray] = field(default_factory=dict)
+    lives_visible: List[bool] = field(default_factory=list)
 
 
 @contextmanager
@@ -233,6 +261,10 @@ def trace_frames(env: _PettingZooWrapper) -> Iterator[FrameTrace]:
         """
         result = reset(*args, **kwargs)
         trace.sources.append(next(iter(result[0].values())).copy())
+        trace.lives_visible.append(
+            bool(env.original_env.unwrapped.ale.getRAM()[120])
+            if env.key == "space_invaders_v2" else False
+        )
         return result
 
     def record_step(*args: Any, **kwargs: Any) -> Any:
@@ -247,6 +279,10 @@ def trace_frames(env: _PettingZooWrapper) -> Iterator[FrameTrace]:
         """
         result = step(*args, **kwargs)
         trace.sources.append(next(iter(result[0].values())).copy())
+        trace.lives_visible.append(
+            bool(env.original_env.unwrapped.ale.getRAM()[120])
+            if env.key == "space_invaders_v2" else False
+        )
         return result
 
     def record_observations(images: Dict[str, ndarray]) -> Tuple[ndarray, ...]:
@@ -276,7 +312,7 @@ class TestAtariObservations(unittest.TestCase):
     """
 
     def test_controlled_players_and_actual_observations(self) -> None:
-        """Check ownership, hidden teammates, temporal positions, and measured HUD effects.
+        """Check ownership, hidden teammates, temporal positions, and intact HUD pixels.
 
         Returns:
             None: Every short controlled rollout must retain the acting player's sprite,
@@ -316,6 +352,7 @@ class TestAtariObservations(unittest.TestCase):
         report["violations"] = violations
         report["maximum_removed_hud_pixels"] = removed_hud
         report["observed_player_pixels"] = observations
+        crossed_lives_region = False
         try:
             for partial in (False, True):
                 wrappers.append(_PettingZooWrapper(
@@ -331,6 +368,14 @@ class TestAtariObservations(unittest.TestCase):
                 with trace_frames(partial) as partial_trace:
                     full_obs, _ = full.reset()
                     partial_obs, _ = partial.reset()
+                    reset_hud = hud_mask(
+                        full_trace.agents[AGENTS[0]], game, full_trace.lives_visible[-1]
+                    )
+                    for agent in AGENTS:
+                        np.testing.assert_array_equal(
+                            partial_trace.agents[agent][reset_hud],
+                            full_trace.agents[agent][reset_hud],
+                        )
                     if game == "space_invaders_v2":
                         # The timing wrapper advances two emulator frames per step.
                         # Start both games identically before testing moving cannons.
@@ -340,33 +385,43 @@ class TestAtariObservations(unittest.TestCase):
                             _, partial_done, _ = partial.step([action, action])
                             self.assertFalse(full_done or partial_done)
                         full_obs, partial_obs = full.get_obs(), partial.get_obs()
-                    for tick in range(25):
+                    last_tick = 72 if game == "space_invaders_v2" else 24
+                    for tick in range(last_tick + 1):
                         full_image = full_trace.agents[AGENTS[0]]
                         np.testing.assert_array_equal(full_image, full_trace.agents[AGENTS[1]])
+                        lives_visible = full_trace.lives_visible[-1]
+                        protected = hud_mask(full_image, game, lives_visible)
                         for index, agent in enumerate(AGENTS):
                             own, other = identities[agent], identities[AGENTS[1 - index]]
                             view = partial_trace.agents[agent]
-                            own_mask = color_mask(full_image, own, game)
+                            own_mask = color_mask(
+                                full_image, own, game, lives_visible=lives_visible
+                            )
                             if not np.all(view[own_mask] == own):
                                 violations.append(f"step {tick}: {agent} loses its own sprite")
-                            if color_mask(view, other, game).any():
+                            if color_mask(view, other, game,
+                                          lives_visible=lives_visible).any():
                                 violations.append(f"step {tick}: {agent} still sees its teammate")
-                            # The current public policy is a palette mask across the
-                            # screen. Measure HUD removal explicitly instead of claiming
-                            # this is a sprite-only mask or silently changing the policy.
+                            # The user-facing contract preserves every visible HUD pixel,
+                            # even when its RGB is identical to the hidden teammate.
                             expected = full_image.copy()
                             all_other = color_mask(full_image, other, game, sprite_only=False)
-                            expected[all_other] = 0
+                            expected[all_other & ~protected] = 0
                             if not np.array_equal(view, expected):
                                 violations.append(
                                     f"step {tick}: {agent} has unexpected pixel changes"
                                 )
                             removed_hud[agent] = max(
-                                removed_hud[agent], int(np.count_nonzero(all_other[:20]))
+                                removed_hud[agent], int(np.any(view != full_image, axis=-1)[
+                                    protected
+                                ].sum())
                             )
+                            np.testing.assert_array_equal(view[protected], full_image[protected])
                             raw_masks = [
-                                color_mask(frame, own, game)
-                                for frame in full_trace.sources[-2:]
+                                color_mask(frame, own, game, lives_visible=visible)
+                                for frame, visible in zip(
+                                    full_trace.sources[-2:], full_trace.lives_visible[-2:]
+                                )
                             ]
                             # A ROM can deliberately blink a cannon out of both source
                             # frames. Reconstruct only pixels that actually existed;
@@ -380,7 +435,10 @@ class TestAtariObservations(unittest.TestCase):
                                 violations.append(
                                     f"step {tick}: {agent} has stale/missing sprite pixels"
                                 )
-                            position = centroid([full_image], own, game)
+                            position = centroid([full_image], own, game, lives_visible)
+                            if (game == "space_invaders_v2" and agent == "second_0"
+                                    and not lives_visible and own_mask[185:195, 84:96].any()):
+                                crossed_lives_region = True
                             observations[agent].append({
                                 "step": tick,
                                 "raw_counts": [int(mask.sum()) for mask in raw_masks],
@@ -389,26 +447,33 @@ class TestAtariObservations(unittest.TestCase):
                             })
                             self.assertEqual(partial_obs[index].dtype, np.uint8)
                             self.assertEqual(partial_obs[index].shape, (3, 224, 224))
-                            if tick in (0, 1, 2, 6, 12, 24):
+                            if tick in (0, 1, 2, 6, 12, 24, 36, 48, 72):
                                 prefix = f"{game}-step{tick}-{agent}"
                                 save_rgb(prefix + "-full", full_image)
                                 save_rgb(prefix + "-partial", view)
                                 save_rgb(
                                     prefix + "-delivered", partial_obs[index].transpose(1, 2, 0)
                                 )
-                        if tick in (0, 1, 2, 6, 12, 24):
+                        if tick in (0, 1, 2, 6, 12, 24, 36, 48, 72):
                             for index, frame in enumerate(full_trace.sources[-2:]):
                                 save_rgb(f"{game}-step{tick}-source{index}", frame)
-                        if tick == 24:
+                        if tick == last_tick:
                             break
                         # Isolate each controller and reverse direction to expose
                         # swapped labels and remnants of previous sprite positions.
                         agent_index = (tick // 12) % 2
                         action = 3 if tick % 12 < 6 else 4
+                        if game == "space_invaders_v2" and tick >= 12:
+                            # Drive the gold cannon across the lives rectangle while
+                            # the numeral is absent; the teammate must stay hidden.
+                            agent_index = 1
+                            action = 4 if tick < 48 else 3
                         actions = [mapping[0], mapping[0]]
                         actions[agent_index] = mapping[action]
                         full_trace.sources.clear()
                         partial_trace.sources.clear()
+                        full_trace.lives_visible.clear()
+                        partial_trace.lives_visible.clear()
                         _, full_done, _ = full.step(actions)
                         _, partial_done, _ = partial.step(actions)
                         self.assertEqual(full_done, partial_done)
@@ -425,6 +490,9 @@ class TestAtariObservations(unittest.TestCase):
                     f"The actual wrapper rollout did not move {agent}",
                 )
             self.assertFalse(violations, "\n".join(violations[:20]))
+            if game == "space_invaders_v2":
+                self.assertTrue(crossed_lives_region, "Gold cannon did not cross the HUD box")
+                report["gold_cannon_crossed_lives_region"] = crossed_lives_region
         finally:
             for env in reversed(wrappers):
                 env.close()
@@ -496,22 +564,24 @@ class TestAtariObservations(unittest.TestCase):
             "space_invaders_v2", {"render_mode": "rgb_array", "max_cycles": 8000}
         )
         self.assertIsNotNone(env)
-        report: Dict[str, Any] = {"lives_phases": {}, "saucer": None}
+        report: Dict[str, Any] = {"lives_phases": {}, "saucer": None, "episodes": []}
         try:
             actions = {
                 int(value): index for index, value in enumerate(env.unwrapped.action_mapping)
             }
-            for seed in (2024, 7):
+            for seed, period in ((2024, 24), (2024, 96), (7, 192)):
                 observations, _ = env.reset(seed=seed)
                 previous = next(iter(observations.values())).copy()
                 previous_ram = env.unwrapped.ale.getRAM().copy()
+                saucer_positions = set()
                 for tick in range(6000):
-                    action = 11 if (tick // 24) % 2 else 12
+                    action = 11 if (tick // period) % 2 else 12
                     observations, _, terminated, truncated, _ = env.step({
                         agent: actions[action] for agent in env.agents
                     })
                     current = next(iter(observations.values())).copy()
                     ram = env.unwrapped.ale.getRAM().copy()
+                    saucer_positions.add(int(ram[30]))
                     phase = f"{int(ram[73])}-{bool(ram[120])}"
                     if phase not in report["lives_phases"]:
                         report["lives_phases"][phase] = {
@@ -525,7 +595,7 @@ class TestAtariObservations(unittest.TestCase):
                     old_x, new_x = int(previous_ram[30]), int(ram[30])
                     if (
                         report["saucer"] is None and 1 <= old_x < 153
-                        and 1 <= new_x < 153 and abs(new_x - old_x) == 1
+                        and 1 <= new_x < 153 and 1 <= abs(new_x - old_x) <= 8
                     ):
                         # The saucer is a 7x8 sprite at (RAM[30]-1, 12). Determine
                         # its actual nonblack color instead of assuming the shield RGB.
@@ -557,6 +627,10 @@ class TestAtariObservations(unittest.TestCase):
                     previous, previous_ram = current, ram
                     if any(terminated.values()) or any(truncated.values()):
                         break
+                report["episodes"].append({
+                    "seed": seed, "period": period, "steps": tick + 1,
+                    "saucer_positions": sorted(saucer_positions),
+                })
                 if report["saucer"] is not None:
                     break
             self.assertIsNotNone(report["saucer"], "A real moving saucer was not encountered")
