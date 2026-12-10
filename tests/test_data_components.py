@@ -1,0 +1,194 @@
+"""Selection, preprocessing, normalization, and episode-memory contracts."""
+
+import copy
+import unittest
+
+import numpy as np
+import torch
+
+from tests.component_helpers import (
+    assert_nested_equal,
+    buffers,
+    load_modules,
+    seed_everything,
+    small_args,
+)
+from tests.test_prioritized_replay import OneHot
+
+
+selectors, schedules, normalization, memory = load_modules(
+    "components.action_selection.selectors",
+    "components.action_selection.schedules",
+    "components.data_processing.normalization",
+    "components.buffers.emc_buffer",
+)
+
+
+class TestSelection(unittest.TestCase):
+    def setUp(self):
+        seed_everything()
+
+    def test_all_selectors_masked_sampling_and_input_ownership(self):
+        self.assertEqual(
+            set(selectors.REGISTRY), {"epsilon_greedy", "multinomial", "soft_policies"}
+        )
+        scores = torch.tensor([[[100.0, 0.1, 0.9], [0.2, 100.0, 0.8]]]).expand(100, -1, -1)
+        available = torch.tensor([[[0, 1, 1], [1, 0, 1]]]).expand(100, -1, -1)
+        for name in selectors.REGISTRY:
+            for evaluation in (False, True):
+                with self.subTest(selector=name, evaluation=evaluation):
+                    args = small_args(
+                        "happo" if name == "soft_policies" else "qmix",
+                        evaluation_epsilon=0,
+                        test_greedy=True,
+                    )
+                    selector = selectors.REGISTRY[name](args)
+                    # SoftPoliciesSelector receives already-masked probabilities from its controller.
+                    inputs = scores * available if name == "soft_policies" else scores.clone()
+                    original = inputs.clone()
+                    result = selector.select_action(inputs, available, 0, test_mode=evaluation)
+                    actions = result[0] if name == "soft_policies" else result
+                    self.assertTrue(available.gather(-1, actions.unsqueeze(-1)).all())
+                    torch.testing.assert_close(inputs, original, rtol=0, atol=0)
+                    if name == "soft_policies":
+                        expected = (inputs / inputs.sum(-1, keepdim=True)).gather(
+                            -1, actions.unsqueeze(-1)
+                        )
+                        torch.testing.assert_close(result[1], expected.squeeze(-1).log())
+                    elif evaluation:
+                        torch.testing.assert_close(actions, torch.full_like(actions, 2))
+
+    def test_ices_intrinsic_selection_and_evaluation_use_distinct_policies(self):
+        args = small_args("ices", epsilon_start=0, epsilon_finish=0, evaluation_epsilon=0)
+        selector = selectors.EpsilonGreedyActionSelector(args)
+        q = torch.tensor([[[10.0, 0.0, -10.0]]]).expand(32, 2, -1)
+        intrinsic = torch.tensor([[[-100.0, 100.0, -100.0]]]).expand_as(q)
+        available = torch.ones_like(q)
+        actions, entropy = selector.select_action(
+            q, available, 0, int_agent_inputs=intrinsic, int_ratio=1
+        )
+        torch.testing.assert_close(actions, torch.ones_like(actions))
+        self.assertTrue(torch.isfinite(entropy).all())
+        actions, _ = selector.select_action(
+            q, available, 0, test_mode=True, int_agent_inputs=intrinsic, int_ratio=1
+        )
+        torch.testing.assert_close(actions, torch.zeros_like(actions))
+        with self.assertRaisesRegex(ValueError, "intrinsic"):
+            selector.select_action(q, available, 0)
+
+    def test_schedules_end_at_the_floor_and_remain_monotonic(self):
+        for mode in ("linear", "exp"):
+            schedule = schedules.DecayThenFlatSchedule(1.0, 0.05, 100, decay=mode)
+            values = [schedule.eval(t) for t in (0, 10, 50, 100, 1000)]
+            self.assertEqual(values[0], 1)
+            self.assertAlmostEqual(values[-1], 0.05)
+            self.assertAlmostEqual(values[-2], 0.05)
+            self.assertTrue(all(left >= right for left, right in zip(values, values[1:])))
+
+
+class TestNormalization(unittest.TestCase):
+    def test_running_moments_match_population_statistics_across_partitions(self):
+        data = torch.tensor([[1.0, 9.0], [3.0, 7.0], [5.0, 5.0], [7.0, 3.0]])
+        for chunks in ((data,), (data[:1], data[1:3], data[3:])):
+            moments = normalization.RunningMeanStd(epsilon=0, shape=(2,))
+            for chunk in chunks:
+                moments.update(chunk)
+            torch.testing.assert_close(moments.mean, torch.tensor([4.0, 6.0]))
+            torch.testing.assert_close(moments.var, torch.tensor([5.0, 5.0]))
+            self.assertEqual(moments.count, 4)
+
+    def test_single_sample_normalization_is_finite(self):
+        moments = normalization.RunningMeanStd(epsilon=0, shape=(2,))
+        moments.update(torch.tensor([[2.0, 5.0]]))
+        torch.testing.assert_close(moments.var, torch.zeros(2))
+        self.assertTrue(torch.isfinite(moments.mean).all())
+
+    def test_popart_roundtrip_eval_freezes_statistics_and_reset_clears_history(self):
+        for per_element in (False, True):
+            normalizer = normalization.PopArt(2, beta=0.9, per_element_update=per_element)
+            values = torch.tensor([[2.0, -4.0], [6.0, 8.0]], requires_grad=True)
+            normalized = normalizer(values)
+            torch.testing.assert_close(normalizer.denormalize(normalized), values)
+            saved = copy.deepcopy(normalizer.state_dict())
+            normalizer(values * 100, train=False)
+            assert_nested_equal(self, normalizer.state_dict(), saved)
+            normalized.sum().backward()
+            self.assertTrue(torch.isfinite(values.grad).all())
+            self.assertFalse(any(p.requires_grad for p in normalizer.parameters()))
+            normalizer.reset_parameters()
+            self.assertEqual(normalizer.debiasing_term.item(), 0)
+            torch.testing.assert_close(normalizer.running_mean, torch.zeros(2))
+
+
+class TestEpisodeStorage(unittest.TestCase):
+    def setUp(self):
+        seed_everything()
+        self.scheme = {
+            "obs": {"vshape": 2, "group": "agents"},
+            "actions": {"vshape": (1,), "group": "agents", "dtype": torch.long},
+            "tag": {"vshape": (1,), "episode_const": True},
+        }
+        self.groups = {"agents": 2}
+        self.preprocess = {"actions": ("actions_onehot", [OneHot(3)])}
+
+    def batch(self, count=2):
+        return buffers.EpisodeBatch(self.scheme, self.groups, count, 4, preprocess=self.preprocess)
+
+    def test_update_preprocess_slicing_and_episode_constants(self):
+        batch = self.batch()
+        actions = torch.tensor([[[1], [2]], [[0], [1]]])
+        batch.update({"obs": torch.arange(8).reshape(2, 2, 2), "actions": actions}, ts=1)
+        batch.update({"tag": torch.tensor([[7.0], [9.0]])})
+        torch.testing.assert_close(
+            batch["actions_onehot"][:, 1],
+            torch.nn.functional.one_hot(actions.squeeze(-1), 3).float(),
+        )
+        torch.testing.assert_close(
+            batch["filled"][:, :, 0], torch.tensor([[0, 1, 0, 0], [0, 1, 0, 0]])
+        )
+        subset = batch[[1], 1:3]
+        self.assertEqual(subset.batch_size, 1)
+        self.assertEqual(subset.max_seq_length, 2)
+        torch.testing.assert_close(subset["obs"], batch["obs"][1:2, 1:3])
+        torch.testing.assert_close(subset["tag"], torch.tensor([[9.0]]))
+        self.assertEqual(batch.max_t_filled().item(), 1)
+        batch.to("cpu")
+        self.assertEqual(batch["obs"].device.type, "cpu")
+
+    def test_regular_replay_wraparound_retains_complete_episodes(self):
+        args = small_args("qmix", replay_burn_in_episodes=2)
+        replay = buffers.ReplayBuffer(
+            self.scheme, self.groups, args, 3, 4, preprocess=self.preprocess
+        )
+        first, second = self.batch(), self.batch()
+        first.update({"tag": [[0], [1]], "obs": torch.zeros(2, 4, 2, 2)})
+        second.update({"tag": [[2], [3]], "obs": torch.ones(2, 4, 2, 2)})
+        replay.insert_episode_batch(first)
+        self.assertFalse(replay.can_sample(3))
+        replay.insert_episode_batch(second)
+        self.assertEqual(replay.episodes_in_buffer, 3)
+        self.assertEqual(replay.buffer_index, 1)
+        sample = replay.sample(3)
+        self.assertEqual(set(sample["tag"].flatten().tolist()), {1, 2, 3})
+        self.assertTrue(sample["filled"].all())
+
+    def test_memory_lookup_keeps_best_return_and_evicts_least_recently_used(self):
+        store = memory.NearestNeighborMemory(2, 2, "test")
+        first, second, third = (np.array(x, dtype=np.float32) for x in ([0, 0], [2, 2], [4, 4]))
+        self.assertIsNone(store.peek(first, 0, False))
+        store.add(first, 2)
+        store.add(second, 4)
+        store.update_kdtree()
+        self.assertEqual(store.peek(first, 1, True), 2)
+        self.assertEqual(store.peek(first, 6, True), 6)
+        self.assertEqual(store.knn_value(first, 2), 5)
+        store.peek(first, 0, False)
+        store.add(third, 10)
+        store.update_kdtree()
+        self.assertIsNone(store.peek(second, 0, False))
+        self.assertEqual(store.peek(first, 0, False), 6)
+        self.assertEqual(store.peek(third, 0, False), 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

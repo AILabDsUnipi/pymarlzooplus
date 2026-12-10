@@ -1,0 +1,162 @@
+"""Mathematical contracts for all value mixers and their weighting networks."""
+
+import math
+import unittest
+
+import torch
+import torch.nn.functional as F
+
+from tests.component_helpers import ROOT, load_modules, make_case, seed_everything, small_args
+
+
+MIXER_MODULES = (
+    "vdn_mixer",
+    "qmix_mixer",
+    "maven_mixer",
+    "qplex_mixer",
+    "qplex_qatten_mixer",
+    "qtran_mixer",
+)
+vdn, qmix, maven, qplex, qatten, qtran = load_modules(
+    *("modules.mixers." + name for name in MIXER_MODULES)
+)
+
+
+class TestMixers(unittest.TestCase):
+    def setUp(self):
+        seed_everything()
+        self.qs = torch.randn(2, 4, 2, requires_grad=True)
+        self.states = torch.randn(2, 4, 6)
+        self.actions = F.one_hot(torch.randint(3, (2, 4, 2)), 3).float()
+
+    def test_every_mixer_module_is_covered(self):
+        paths = {p.stem for p in (ROOT / "pymarlzooplus/modules/mixers").glob("*_mixer.py")}
+        self.assertEqual(paths, set(MIXER_MODULES))
+
+    def test_vdn_is_exactly_additive_with_unit_gradients(self):
+        mixed = vdn.vdnMixer()(self.qs, self.states)
+        torch.testing.assert_close(mixed, self.qs.sum(-1, keepdim=True), rtol=0, atol=0)
+        mixed.sum().backward()
+        torch.testing.assert_close(self.qs.grad, torch.ones_like(self.qs))
+
+    def test_qmix_and_maven_are_monotonic_and_trainable(self):
+        for name in ("qmix", "maven"):
+            for depth in (1, 2):
+                with self.subTest(mixer=name, hypernet_layers=depth):
+                    args = small_args(name, hypernet_layers=depth)
+                    mixer = qmix.qmixMixer(args) if name == "qmix" else maven.mavenMixer(args)
+                    inputs = self.qs.detach().clone().requires_grad_()
+                    extras = (
+                        ()
+                        if name == "qmix"
+                        else (
+                            F.one_hot(torch.tensor([0, 1]), args.num_latent_skills)
+                            .float()
+                            .unsqueeze(1)
+                            .expand(-1, 4, -1),
+                        )
+                    )
+                    result = mixer(inputs, self.states, *extras)
+                    self.assertEqual(result.shape, (2, 4, 1))
+                    result.sum().backward()
+                    self.assertTrue(torch.all(inputs.grad >= 0))
+                    self.assertGreater(inputs.grad.sum().item(), 0)
+                    self.assertTrue(
+                        any(
+                            p.grad is not None and p.grad.abs().sum() > 0
+                            for p in mixer.parameters()
+                        )
+                    )
+                    self.assertTrue(
+                        all(
+                            torch.isfinite(p.grad).all()
+                            for p in mixer.parameters()
+                            if p.grad is not None
+                        )
+                    )
+
+    def test_qplex_advantage_is_zero_for_greedy_actions_and_nonpositive_otherwise(self):
+        for cls in (qplex.qplexMixer, qatten.qplexQattenMixer):
+            for attention in (False, True):
+                with self.subTest(mixer=cls.__name__, advantage_attention=attention):
+                    args = small_args(
+                        "emc",
+                        use_advantage_attention=attention,
+                        subtract_one_from_advantage_weights=False,
+                    )
+                    mixer = cls(args)
+                    zero = mixer(self.qs, self.states, self.actions, max_q_i=self.qs, is_v=False)
+                    adv = mixer(self.qs, self.states, self.actions, max_q_i=self.qs + 1, is_v=False)
+                    value = mixer(self.qs, self.states, is_v=True)
+                    if cls is qatten.qplexQattenMixer:
+                        zero, adv, value = zero[0], adv[0], value[0]
+                    torch.testing.assert_close(zero, torch.zeros_like(zero), rtol=0, atol=0)
+                    self.assertTrue(torch.all(adv <= 0))
+                    self.assertEqual(value.shape, (2, 4, 1))
+                    (value + adv).square().sum().backward()
+                    self.assertTrue(
+                        any(
+                            p.grad is not None and p.grad.abs().sum() > 0
+                            for p in mixer.parameters()
+                        )
+                    )
+
+    def test_advantage_weight_networks_are_positive_at_supported_depths(self):
+        for cls, depths in (
+            (qplex.qplexAdvantageWeights, (1, 2, 3)),
+            (qatten.qplexSimpleAdvantageWeights, (1, 2)),
+        ):
+            for depth in depths:
+                with self.subTest(network=cls.__name__, depth=depth):
+                    weights = cls(small_args("qplex", adv_hypernet_layers=depth))(
+                        self.states, self.actions
+                    )
+                    self.assertEqual(weights.shape, (8, 2))
+                    self.assertTrue(torch.isfinite(weights).all())
+                    self.assertTrue(torch.all(weights >= 0))
+
+    def test_qatten_attention_normalization_masking_and_diagnostics(self):
+        args = small_args(
+            "emc",
+            use_mixer_state_weights=False,
+            use_mixer_state_bias=False,
+            mask_inactive_agents_in_attention=True,
+        )
+        network = qatten.qplexAttentionWeights(args)
+        actions = torch.ones(2, 4, 2, dtype=torch.long)
+        actions[..., 0] = 0
+        weights, bias, penalty, entropies = network(self.qs, self.states, actions)
+        torch.testing.assert_close(weights[:, 0], torch.zeros(8), atol=1e-7, rtol=0)
+        torch.testing.assert_close(
+            weights.sum(-1), torch.full((8,), float(args.mixer_attention_heads))
+        )
+        torch.testing.assert_close(bias, torch.zeros_like(bias))
+        self.assertGreaterEqual(penalty.item(), 0)
+        self.assertEqual(len(entropies), args.mixer_attention_heads)
+        for entropy in entropies:
+            self.assertGreaterEqual(entropy.item(), -1e-6)
+            self.assertLessEqual(entropy.item(), math.log(args.n_agents) + 1e-6)
+
+    def test_qtran_architectures_separate_joint_actions_from_state_values(self):
+        for architecture in ("qtran_paper", "coma_critic"):
+            for size in ("small", "big"):
+                with self.subTest(architecture=architecture, size=size):
+                    case = make_case("qtran", qtran_arch=architecture, network_size=size)
+                    mixer = case.learner.mixer
+                    hidden = torch.randn(2, 5, 2, 8, requires_grad=True)
+                    actions = case.batch["actions_onehot"].clone().requires_grad_()
+                    q, value = mixer(case.batch, hidden, actions)
+                    changed_q, changed_value = mixer(case.batch, hidden, actions.roll(1, -1))
+                    self.assertEqual(q.shape, (10, 1))
+                    torch.testing.assert_close(value, changed_value, rtol=0, atol=0)
+                    self.assertFalse(torch.equal(q, changed_q))
+                    (q.square() + value.square()).sum().backward()
+                    self.assertTrue(torch.isfinite(actions.grad).all())
+                    self.assertGreater(actions.grad.abs().sum().item(), 0)
+                    if architecture == "qtran_paper":
+                        permuted, _ = mixer(case.batch, hidden.flip(2), actions.flip(2))
+                        torch.testing.assert_close(q, permuted)
+
+
+if __name__ == "__main__":
+    unittest.main()

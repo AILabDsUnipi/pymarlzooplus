@@ -1,0 +1,165 @@
+"""Intrinsic-reward, predictor, skill-policy, and explorer checkpoint contracts."""
+
+import copy
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+import torch
+from torch.distributions import Normal, kl_divergence
+
+from tests.component_helpers import (
+    EXPLORERS,
+    assert_nested_equal,
+    make_case,
+    seed_everything,
+)
+
+
+class TestExplorationComponents(unittest.TestCase):
+    def setUp(self):
+        seed_everything()
+
+    def test_all_explorer_registrations_have_cases(self):
+        self.assertEqual(set(EXPLORERS), {"eoi", "maven", "ices"})
+
+    def test_eoi_identity_probabilities_and_masked_action_overrides(self):
+        case = make_case("eoi", eoi_exploration_episode_prob=1, eoi_action_override_prob=1)
+        explorer = case.explorer
+        probabilities = explorer.eoi_net(torch.randn(5, 3))
+        torch.testing.assert_close(probabilities.sum(-1), torch.ones(5))
+        self.assertTrue(torch.all(probabilities >= 0))
+        data = {
+            "obs": case.batch["obs"][:, 0].numpy().copy(),
+            "avail_actions": np.tile(np.array([[0, 1, 0], [1, 0, 0]]), (2, 1, 1)),
+        }
+        original_observations = data["obs"].copy()
+        actions = torch.tensor([[1, 0], [1, 0]])
+        for t in (0, 1):
+            selected = explorer.select_actions(actions.clone(), t, False, data)
+            torch.testing.assert_close(selected, actions)
+        torch.testing.assert_close(explorer.select_actions(actions.clone(), 0, True, data), actions)
+        np.testing.assert_array_equal(data["obs"], original_observations)
+
+    def test_eoi_trains_all_valid_transitions_including_terminal_and_remainder(self):
+        case = make_case("eoi", eoi_batch_size=5)
+        case.batch["terminated"][0].zero_()
+        case.batch["terminated"][0, 1] = 1
+        case.batch["filled"][0, 3:] = 0
+        trainer = case.explorer.trainer.eoi_trainer
+        expected = np.concatenate(
+            (
+                case.batch["obs"][0, :2].reshape(-1, 3).numpy(),
+                case.batch["obs"][1, :4].reshape(-1, 3).numpy(),
+            )
+        )
+        with mock.patch.object(trainer, "train", wraps=trainer.train) as update:
+            case.explorer.train(case.batch)
+        self.assertEqual([len(c.args[0]) for c in update.call_args_list], [5, 5, 2])
+        actual = np.concatenate([call.args[0][:, :3] for call in update.call_args_list])
+        np.testing.assert_array_equal(actual, expected)
+        self.assertTrue(all(p.grad is None for p in case.explorer.ivf_tar.parameters()))
+
+    def test_eoi_checkpoint_restores_networks_and_both_optimizers(self):
+        case = make_case("eoi")
+        case.explorer.train(case.batch)
+        restored = make_case("eoi").explorer
+        with tempfile.TemporaryDirectory() as directory:
+            case.explorer.save_models(directory)
+            restored.load_models(directory)
+        for name in ("eoi_net", "ivf", "ivf_tar"):
+            assert_nested_equal(
+                self, vars(restored)[name].state_dict(), vars(case.explorer)[name].state_dict()
+            )
+        for name in ("optimizer_eoi", "optimizer_ivf"):
+            before = vars(case.explorer.trainer.eoi_trainer)[name].state_dict()
+            self.assertTrue(before["state"])
+            assert_nested_equal(self, vars(restored.trainer.eoi_trainer)[name].state_dict(), before)
+
+    def test_maven_skill_policy_sampling_learning_and_checkpoint(self):
+        case = make_case("maven", bandit_batch_size=2, bandit_update_epochs=1)
+        explorer = case.explorer
+        states = case.batch["state"][:, 0]
+        probabilities = explorer.policy(states)
+        torch.testing.assert_close(probabilities.sum(-1), torch.ones(2))
+        skills = explorer.sample(states)
+        self.assertEqual(skills.shape, (2, case.args.num_latent_skills))
+        self.assertTrue(torch.all((skills == 0) | (skills == 1)))
+        torch.testing.assert_close(skills.sum(-1), torch.ones(2))
+        before = [p.detach().clone() for p in explorer.policy.parameters()]
+        explorer.train(states, skills, [1.0, -1.0], 10)
+        self.assertTrue(
+            any(not torch.equal(p, q) for p, q in zip(before, explorer.policy.parameters()))
+        )
+        restored = make_case("maven", bandit_batch_size=2, bandit_update_epochs=1).explorer
+        with tempfile.TemporaryDirectory() as directory:
+            explorer.save_models(directory)
+            restored.load_models(directory)
+        assert_nested_equal(self, restored.policy.state_dict(), explorer.policy.state_dict())
+        assert_nested_equal(self, restored.optimizer.state_dict(), explorer.optimizer.state_dict())
+
+    def test_ices_divergence_preserves_its_documented_base_two_convention(self):
+        explorer = make_case("ices").explorer
+        # ICES explicitly uses a base-two log in its divergence score. Changing it
+        # to a natural log would change intrinsic rewards, not just refactor code.
+        zeros = torch.zeros(1, 2)
+        p_scale = torch.tensor([[1.0, 2.0]])
+        q_scale = torch.tensor([[2.0, 1.0]])
+        torch.testing.assert_close(
+            explorer._kl_div(zeros, p_scale, zeros, q_scale), torch.tensor([0.5625])
+        )
+        p_mean = torch.tensor([[0.0, 1.0], [-1.0, 0.5]])
+        q_mean = torch.tensor([[0.3, -1.0], [1.5, 2.0]])
+        p_scale = q_scale = torch.ones_like(p_mean)
+        # With equal scales the log term vanishes, so the standard Normal is an oracle.
+        expected = kl_divergence(Normal(p_mean, p_scale), Normal(q_mean, q_scale)).mean(-1)
+        torch.testing.assert_close(explorer._kl_div(p_mean, p_scale, q_mean, q_scale), expected)
+        torch.testing.assert_close(
+            explorer._kl_div(p_mean, p_scale, p_mean, p_scale), torch.zeros(2)
+        )
+
+    def test_cds_predictors_mask_gradients_and_restore_auxiliary_optimizer_state(self):
+        case = make_case("cds")
+        explorer = case.learner.explorer
+        for with_id in (False, True):
+            predictor = (
+                explorer.eval_predict_with_id if with_id else explorer.eval_predict_without_id
+            )
+            width = (
+                case.args.hidden_dim
+                + 3
+                + case.args.n_actions
+                + (case.args.n_agents if with_id else 0)
+            )
+            inputs = torch.randn(2, 4, width)
+            targets = torch.randn(2, 4, 3)
+            ids = torch.nn.functional.one_hot(torch.arange(4) % 2, 2).float().expand(2, -1, -1)
+            extra = (ids,) if with_id else ()
+            prediction = predictor(inputs, *extra)
+            expected = -(prediction - targets).square().sum(-1, keepdim=True)
+            torch.testing.assert_close(predictor.get_log_pi(inputs, targets, *extra), expected)
+            before = copy.deepcopy(predictor.state_dict())
+            predictor.update(inputs, targets, *extra, torch.zeros(2, 4, 1))
+            assert_nested_equal(self, predictor.state_dict(), before)
+            predictor.update(inputs, targets, *extra, torch.ones(2, 4, 1))
+            self.assertTrue(
+                any(not torch.equal(v, before[k]) for k, v in predictor.state_dict().items())
+            )
+        explorer.update_targets()
+        restored = make_case("cds").learner.explorer
+        with tempfile.TemporaryDirectory() as directory:
+            explorer.save_models(directory)
+            restored.load_models(directory)
+        for suffix in ("with_id", "without_id"):
+            live = vars(explorer)["eval_predict_" + suffix]
+            loaded = vars(restored)["eval_predict_" + suffix]
+            assert_nested_equal(self, loaded.state_dict(), live.state_dict())
+            assert_nested_equal(self, loaded.optimizer.state_dict(), live.optimizer.state_dict())
+            assert_nested_equal(
+                self, vars(restored)["target_predict_" + suffix].state_dict(), live.state_dict()
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

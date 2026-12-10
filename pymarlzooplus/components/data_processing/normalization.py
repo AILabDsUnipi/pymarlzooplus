@@ -61,7 +61,8 @@ class RunningMeanStd(object):
         """
         arr = arr.reshape(-1, arr.size(-1))
         batch_mean = th.mean(arr, dim=0)
-        batch_var = th.var(arr, dim=0)
+        # Merging moments requires population variance, including singleton batches.
+        batch_var = th.var(arr, dim=0, unbiased=False)
         batch_count = arr.shape[0]
         self.update_from_moments(batch_mean, batch_var, batch_count)
 

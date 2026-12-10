@@ -189,10 +189,13 @@ class maserLearner:
 
         # Calculate the Q-Values necessary for the target
         target_mac_out = []
-        self.target_mac.init_hidden(batch.batch_size)  # shape: (bs, n, hidden_size)
-        for t in range(batch.max_seq_length):
-            target_agent_outs = self.target_mac.forward(batch, t=t)  # shape: (bs, n, n_actions)
-            target_mac_out.append(target_agent_outs)  # shape: [t, (bs, n, n_actions)]
+        # Target values also supervise the distance/distillation losses below.
+        # None of those losses should accumulate gradients in the target policy.
+        with th.no_grad():
+            self.target_mac.init_hidden(batch.batch_size)  # shape: (bs, n, hidden_size)
+            for t in range(batch.max_seq_length):
+                target_agent_outs = self.target_mac.forward(batch, t=t)
+                target_mac_out.append(target_agent_outs)
 
         # We don't need the first timesteps Q-Value estimate for calculating targets
         target_ind_q = th.stack(target_mac_out[:-1], dim=1)  # Q-values

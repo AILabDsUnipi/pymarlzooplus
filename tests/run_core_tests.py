@@ -1,0 +1,28 @@
+"""Run all CPU algorithm/component contracts without optional simulator dependencies."""
+
+import unittest
+import sys
+
+
+MODULES = (
+    "tests.test_algorithm_matrix",
+    "tests.test_network_components",
+    "tests.test_mixers",
+    "tests.test_data_components",
+    "tests.test_exploration_components",
+    "tests.test_runners",
+    "tests.test_torch_utils",
+    "tests.test_proportional",
+    "tests.test_prioritized_replay",
+    "tests.test_ices_explorer",
+    "tests.test_algorithm_configs",
+    "tests.test_training_regressions",
+    "tests.test_checkpoint_regressions",
+    "tests.test_image_observations",
+)
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromNames(MODULES)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)

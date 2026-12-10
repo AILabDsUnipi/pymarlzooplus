@@ -1,0 +1,66 @@
+name: Algorithm contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "pymarlzooplus/**"
+      - "tests/**"
+      - "requirements.txt"
+      - ".github/workflows/test_algorithm_contracts.yml"
+  push:
+    branches: [main]
+    paths:
+      - "pymarlzooplus/**"
+      - "tests/**"
+      - "requirements.txt"
+      - ".github/workflows/test_algorithm_contracts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: algorithm-contracts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      algorithms: ${{ steps.catalog.outputs.algorithms }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Discover every shipped configuration and legacy QTRAN
+        id: catalog
+        run: echo "algorithms=$(python -m tests.algorithm_catalog)" >> "$GITHUB_OUTPUT"
+
+  algorithm:
+    name: ${{ matrix.algorithm }}
+    needs: discover
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        algorithm: ${{ fromJSON(needs.discover.outputs.algorithms) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: tests/requirements-core.txt
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r tests/requirements-core.txt
+      - name: Test actions, optimization, and checkpoint restoration
+        env:
+          ALGORITHM: ${{ matrix.algorithm }}
+        run: python -m unittest "tests.test_algorithm_matrix.Test_${ALGORITHM}" -v
