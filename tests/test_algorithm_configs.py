@@ -377,7 +377,9 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 self.assertEqual(learner.optimizer.defaults["eps"], 0.00003)
                 self.assertEqual(learner.eps_clip, 0.15)
                 with mock.patch.object(learner, 'ppo_update', wraps=learner.ppo_update) as update:
-                    with mock.patch.object(torch.nn.utils, 'clip_grad_norm_', wraps=torch.nn.utils.clip_grad_norm_) as clip:
+                    with mock.patch.object(
+                        torch.nn.utils, "clip_grad_norm_", wraps=torch.nn.utils.clip_grad_norm_
+                    ) as clip:
                         learner.train(batch, t_env=10, episode_num=0)
                 self.assertEqual(update.call_count, 2)
                 self.assertEqual(clip.call_count, 2)

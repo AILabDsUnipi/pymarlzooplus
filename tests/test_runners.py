@@ -402,7 +402,9 @@ class TestRunners(unittest.TestCase):
                         for connection in (*runner.parent_conns, *runner.worker_conns):
                             self.assertTrue(connection.connection.closed)
                     else:
-                        with mock.patch.object(runner.env, "close", wraps=runner.env.close) as close:
+                        with mock.patch.object(
+                            runner.env, "close", wraps=runner.env.close
+                        ) as close:
                             runner.close_env()
                             runner.close_env()
                             close.assert_called_once_with()

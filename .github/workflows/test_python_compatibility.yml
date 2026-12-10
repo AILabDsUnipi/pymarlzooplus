@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # Explicit bash enables pipefail, so tee never masks a failed install or test.
+    shell: bash
+
 concurrency:
   group: python-compatibility-${{ github.ref }}
   cancel-in-progress: true

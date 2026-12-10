@@ -13,10 +13,13 @@ python -m pip install -r tests/requirements-core.txt
 python -m tests.run_core_tests
 ```
 
-This setup supports core development on Python 3.11 and 3.12 without optional
-simulators. It does not imply that `pip install -e .` or all environments work on
-3.12: the full dependency probe failed on Pygame 2.3.0 from the pinned PettingZoo
-1.24.3 extras. See the [Python compatibility notes](../README.md#python-compatibility).
+The same tests run on Python 3.8-3.14; separate test files for each Python
+version are unnecessary. The compatibility workflow selects NumPy 1 below Python
+3.13 and NumPy 2 on Python 3.13/3.14, with an additional NumPy 2 job on Python 3.12.
+To reproduce a specific numerical stack, add `"numpy<2"` or `"numpy>=2,<3"` to the
+requirements installation command on a compatible interpreter. Full simulator
+support requires the environment and rendering jobs as well as this core suite.
+See the [Python compatibility notes](../README.md#python-compatibility).
 
 Run one algorithm independently, or list the configurations used by both tests and CI:
 
@@ -70,6 +73,50 @@ mixer is added without a behavioral case.
 The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
 shared simulator setup. Each algorithm still runs in a separate Python process;
 existing algorithm order, environment filters, and headless settings are retained.
+
+## Python, NumPy, rendering, and pixel compatibility
+
+`test_python_compatibility.yml` runs 23 independent jobs with fail-fast disabled:
+
+| Job family | Matrix | Checks |
+| --- | --- | --- |
+| Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; metrics and plots; branch coverage |
+| Pixels/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers |
+| Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all existing training cases, and training-to-plot integration |
+
+Python 3.15 is explicitly excluded. The matrix is an experiment until every
+required job passes; a dependency/build failure is not reported as an environment
+success. Every simulator case is retained, including the classic games, MPE,
+Waterworld, raw pixels, and encoded observations. Tests use the actual backends and
+ROMs; missing assets or unavailable rendering are failures in the integration jobs.
+
+`tests.test_pettingzoo_pixels` checks every output pixel for small deterministic
+frames, including values above 127 and sums that must saturate at 255 instead of
+wrapping. `tests.test_pettingzoo_rendering` verifies real Atari player palettes and
+actual reset/step images through the production wrapper. `tests.test_rendering_pixels`
+checks RGB ordering, vertical orientation, buffer ownership, and window closure.
+The full environment API suite additionally sets `PYMARL_REQUIRE_RENDERING=1` so
+wrappers that catch a display error and disable rendering cause a test failure.
+
+Run the focused checks after installing the appropriate dependencies:
+
+```bash
+python -m unittest tests.test_pettingzoo_pixels -v
+xvfb-run -a python -m unittest tests.test_rendering_pixels -v
+xvfb-run -a python -m unittest tests.test_pettingzoo_rendering -v
+PYMARL_REQUIRE_RENDERING=1 xvfb-run -a python -m unittest tests.test_envs_api -v
+```
+
+The last two commands require the complete environment dependencies, installed
+Atari ROMs, and an OpenCV build with display support. CI installs the package under
+Xvfb so its existing DISPLAY-based OpenCV selection chooses the GUI distribution.
+Artifacts include exact dependency versions and real PNG frames for visual review.
+Shell pipelines use `pipefail`; writing logs through `tee` cannot hide a failure.
+
+`tests.import_helpers.isolated_project_imports` restores only the project namespace
+when a fixture temporarily bypasses optional simulators. Native third-party
+modules remain cached, avoiding NumPy 2 FFT reinitialization errors. A fresh-process
+regression exercises this with a real scikit-learn KDTree and NumPy FFT import.
 
 ## Shared component contracts
 

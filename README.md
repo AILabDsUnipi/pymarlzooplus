@@ -85,26 +85,31 @@ series = {AAMAS '25}
 
 ## Python compatibility
 
-| Python version | Current validation and limits |
-| --- | --- |
-| 3.8–3.10 | Existing environment API workflows; algorithm training workflows use 3.8.18. |
-| 3.11 | Complete CPU algorithm/component suite and environment API workflow. |
-| 3.12 | Complete CPU suite; full simulator installation failed under the current CI setup and remains unvalidated. |
-| 3.13 and newer | Requires a NumPy 2 and simulator dependency migration. |
+Extended Python compatibility is under evaluation on the
+[`python-numpy-compatibility` branch](https://github.com/AILabDsUnipi/pymarlzooplus/tree/python-numpy-compatibility).
+A successful core test run alone does not establish full environment support.
 
-For core development on Python 3.12, use the CPU dependency setup in
-[tests/README.md](tests/README.md). A full-requirements CI probe failed while
-installing Pygame 2.3.0, pinned by `pettingzoo[all]==1.24.3`: no Python 3.12 wheel
-was selected, and the source build could not find `sdl2-config`. A passing CPU suite
-does not validate the full package installation, simulator startup, or CUDA.
+| Python version | Default dependency selection | Validation |
+| --- | --- | --- |
+| 3.8-3.11 | NumPy 1; existing PettingZoo 1.24.3 extras | Core, pixels, rendering, all environment APIs, training, and plotting |
+| 3.12 | NumPy 1; PettingZoo 1.24.3 with newer backend packages | Same checks; an additional core/pixel job tests NumPy 2 |
+| 3.13-3.14 | NumPy 2; PettingZoo 1.24.3 with newer backend packages and pygame-ce | Same checks; experimental until the complete matrix passes |
+| 3.15 | Excluded from this compatibility experiment | Not advertised or tested |
 
-Python 3.13 and newer require a dependency migration before they can be supported:
-the project currently requires `numpy<2`, and the final NumPy 1.x release
-[supports Python through 3.12](https://numpy.org/doc/stable/release/1.26.4-notes.html).
-PettingZoo [introduced Python 3.12 support in 1.25.0](https://pettingzoo.farama.org/release_notes/),
-which also dropped Python 3.8; subsequent releases moved MPE environments.
-Upgrading that stack requires checking environment IDs, wrappers, and numerical
-behavior rather than just changing the package's Python version metadata.
+Dependency markers select the stack during installation. Keeping the current
+PettingZoo game catalog avoids removing MPE and Waterworld, which disappeared from
+newer upstream releases. For Python 3.12 and newer, backend dependencies are listed
+explicitly instead of requesting the old extras that force Pygame 2.3.0 and Pymunk
+6.2.0. Pymunk remains below 7 because the retained environments use its older APIs.
+The pygame and pygame-ce distributions are selected on disjoint Python ranges;
+both expose the same `pygame` import and must not be installed together.
+
+The [compatibility workflow](.github/workflows/test_python_compatibility.yml) runs
+on Ubuntu 22.04 and saves dependency versions, coverage, test logs, and actual
+rendered PNG frames. Check every job for the exact branch commit before declaring
+a Python version supported. These CPU/Xvfb checks do not establish CUDA support,
+Windows/macOS compatibility, or research convergence. See
+[tests/README.md](tests/README.md) for individual test commands and coverage.
 
 ## Install locally
 Before installing PyMARLzoo+, we recommend creating a conda environment:
