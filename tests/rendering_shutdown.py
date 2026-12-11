@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import importlib
 import json
 import os
@@ -161,7 +162,9 @@ def exercise_shutdown(mode: str) -> List[object]:
     }), flush=True)
     owners.append(ShutdownWitness())
     if mode == "broken":
-        owners.append(BrokenFinalizer())
+        # Run this calibration after the program body, but before Python clears
+        # stderr/unraisablehook. Some versions suppress diagnostics later in exit.
+        atexit.register([BrokenFinalizer()].clear)
     return owners
 
 

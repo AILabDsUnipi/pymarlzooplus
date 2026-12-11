@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -117,6 +118,8 @@ class TestRenderingCleanup(unittest.TestCase):
         Returns:
             None: Both viewer types close through their actual handlers; images can reopen.
         """
+        from pyglet.event import EventDispatcher
+
         pixels = np.full((60, 80, 3), 127, dtype=np.uint8)
         for module_name in RENDERERS:
             with self.subTest(renderer=module_name):
@@ -124,7 +127,10 @@ class TestRenderingCleanup(unittest.TestCase):
                 viewer = module.Viewer(80, 60)
                 self.addCleanup(viewer.close)
                 window = viewer.window
-                with mock.patch.object(window, "dispatch_events", side_effect=window.on_close):
+                # Dispatch through Pyglet's handler stack: @window.event handlers
+                # are not the same callable as the default window.on_close method.
+                dispatch_close = partial(EventDispatcher.dispatch_event, window, "on_close")
+                with mock.patch.object(window, "dispatch_events", side_effect=dispatch_close):
                     self.assertIs(viewer.render(return_rgb_array=True), False)
                 viewer.close()
                 self.assert_window_closed(window)
@@ -135,7 +141,8 @@ class TestRenderingCleanup(unittest.TestCase):
                 image_viewer.close()
                 image_viewer.imshow(pixels)
                 window = image_viewer.window
-                with mock.patch.object(window, "dispatch_events", side_effect=window.on_close):
+                dispatch_close = partial(EventDispatcher.dispatch_event, window, "on_close")
+                with mock.patch.object(window, "dispatch_events", side_effect=dispatch_close):
                     image_viewer.imshow(pixels)
                 self.assertFalse(image_viewer.isopen)
                 self.assertIsNone(image_viewer.window)
