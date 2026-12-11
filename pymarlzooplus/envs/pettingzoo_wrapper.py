@@ -531,12 +531,13 @@ class ObservationPZ(object):
     ) -> Dict[str, ndarray]:
         """Combine Space Invaders frames and optionally hide the teammate's palette.
 
-        Keep the newer player and moving-shield positions while combining other flickering
-        objects with saturating RGB addition. Partial views hide the teammate only within
-        the playfield and retain the scores, bottom markers, and visible shared lives.
+        Keep the newer player, moving-shield, and flying-saucer positions while combining
+        other flickering objects with saturating RGB addition. A saucer absent from the
+        newer frame stays absent. Partial views hide the teammate only within the playfield
+        and retain the scores, bottom markers, visible shared lives, and current saucer.
 
         Args:
-            image_a (ndarray): Older uint8 RGB frame with shape (210, 160, 3). The three
+            image_a (ndarray): Older uint8 RGB frame with shape (210, 160, 3). The four
                 moving-object palettes are cleared in place before combination.
             image_b (ndarray): Newer uint8 RGB frame with shape (210, 160, 3), left unchanged.
             sensitivity (int): Maximum color difference tolerated when identifying flickering
@@ -550,13 +551,17 @@ class ObservationPZ(object):
             Dict[str, ndarray]: Independently owned HWC uint8 images for ``first_0`` (green)
                 and ``second_0`` (gold), with the original emulator shape.
         """
-        # Orange belongs to the moving shields, not the flying saucer. Clear shields
-        # and both cannons from the older frame to avoid trails at their previous positions.
+        # Orange identifies the moving shields; magenta identifies the flying saucer.
+        # Clear these and both cannons from the older frame so motion, disappearance,
+        # and overlaps cannot leave pixels from their previous positions.
         shield_rgb_values = [181, 83, 40]
+        saucer_rgb_values = [151, 25, 122]
         agent_1_rgb_values = [50, 132, 50]
         agent_2_rgb_values = [162, 134, 56]
         current_objects = np.zeros(image_b.shape[:2], dtype=bool)
-        for color in (shield_rgb_values, agent_1_rgb_values, agent_2_rgb_values):
+        for color in (
+            shield_rgb_values, saucer_rgb_values, agent_1_rgb_values, agent_2_rgb_values
+        ):
             image_a = self.replace_color(image_a, color, [0, 0, 0])
             current_objects |= np.all(image_b == color, axis=-1)
         # Calculate the absolute difference between images
@@ -578,9 +583,9 @@ class ObservationPZ(object):
         # Combine common areas with differences from both images
         combined_image = cv2.add(common_areas, differences_from_a)
         combined_image = cv2.add(combined_image, differences_from_b)
-        # Older projectiles can overlap a newer cannon or shield. Saturating their
-        # RGB sum would alter the current object's color and defeat exact teammate
-        # masking. These (height, width) positions therefore retain the newer RGB.
+        # Older projectiles can overlap a newer cannon, shield, or saucer. Saturating
+        # their RGB sum would distort the object and defeat exact teammate masking
+        # for cannons. These (height, width) positions therefore retain the newer RGB.
         combined_image[current_objects] = image_b[current_objects]
         # Scores occupy the top 20 rows; bottom markers start at row 195. The lives
         # numeral appears in the cannon row only during the ROM's HUD display phase.

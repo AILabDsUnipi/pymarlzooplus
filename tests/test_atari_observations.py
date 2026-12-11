@@ -553,15 +553,17 @@ class TestAtariObservations(unittest.TestCase):
         finally:
             env.close()
 
-    def test_space_invaders_hud_and_saucer_evidence(self) -> None:
-        """Record real HUD phases and a moving saucer independently of production labels.
+    def test_space_invaders_hud_and_saucer_use_latest_frame(self) -> None:
+        """Preserve a real moving saucer without stale pixels in full and partial views.
 
         The ROM's RAM locations are documented by OCAtari's Space Invaders decoder:
         https://github.com/k4ntz/OC_Atari/blob/master/ocatari/ram/spaceinvaders.py
         RAM is an independent test oracle here, not part of an agent observation.
 
         Returns:
-            None: Save raw frames, visible lives counts, and measured saucer trails.
+            None: Save raw frames, visible lives counts, and measured saucer masks.
+                Every moving pair must retain exactly the newer saucer pixels in both
+                agents' full and partial views, including the vacated sprite positions.
                 Failure to encounter a moving saucer is reported as an incomplete audit.
         """
         env = pettingzoo_make(
@@ -630,13 +632,36 @@ class TestAtariObservations(unittest.TestCase):
                                 "current_pixels": int(new_mask.sum()),
                                 "combined_pixels": int(retained.sum()),
                                 "stale_pixels": int((old_mask & ~new_mask & retained).sum()),
+                                "vacated_pixels": int((old_mask & ~new_mask).sum()),
                             }
-                            if (report["saucer"] is None or measurement["stale_pixels"]
-                                    > report["saucer"]["stale_pixels"]):
+                            # Select the largest actual displacement independently of
+                            # the implementation's success at removing its old pixels.
+                            if (report["saucer"] is None or measurement["vacated_pixels"]
+                                    > report["saucer"]["vacated_pixels"]):
                                 report["saucer"] = measurement
                                 save_rgb("space_invaders-saucer-previous", previous)
                                 save_rgb("space_invaders-saucer-current", current)
                                 save_rgb("space_invaders-saucer-combined", combined)
+                            for partial in (False, True):
+                                combiner.partial_observation = partial
+                                views = combiner.space_invaders_v2_get_combined_images(
+                                    previous.copy(), current.copy(),
+                                    lives_visible=bool(ram[120]),
+                                )
+                                for agent, view in views.items():
+                                    with self.subTest(seed=seed, step=tick, partial=partial,
+                                                      agent=agent):
+                                        np.testing.assert_array_equal(
+                                            np.all(view[:24] == color, axis=-1), new_mask,
+                                            err_msg="Combined saucer differs from its latest mask",
+                                        )
+                                        # Also reject old saucer pixels whose RGB was
+                                        # changed by overlap with another current object.
+                                        vacated = old_mask & ~new_mask
+                                        np.testing.assert_array_equal(
+                                            view[:24][vacated], current[:24][vacated],
+                                            err_msg="Vacated saucer pixels were not cleared",
+                                        )
                     previous, previous_ram = current, ram
                     if any(terminated.values()) or any(truncated.values()):
                         break

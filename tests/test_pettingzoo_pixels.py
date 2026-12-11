@@ -114,6 +114,41 @@ class TestPettingZooPixels(unittest.TestCase):
         for image in result.values():
             np.testing.assert_array_equal(image, np.full_like(first, 10))
 
+    def test_space_invaders_saucer_uses_only_current_pixels(self) -> None:
+        """Remove saucer trails without hiding its current sprite in either agent's view.
+
+        Returns:
+            None: Exact full-frame comparisons cover motion in both directions, a
+                stationary saucer, appearance, disappearance, and an older projectile
+                overlapping its current position. Nearby RGB values remain unchanged,
+                and the newer input frame retains its original pixels.
+        """
+        color = (151, 25, 122)
+        for old_x, new_x in ((20, 21), (21, 20), (20, 20), (None, 20), (20, None)):
+            for partial in (False, True):
+                with self.subTest(old_x=old_x, new_x=new_x, partial=partial):
+                    first = np.zeros((210, 160, 3), dtype=np.uint8)
+                    second = np.zeros_like(first)
+                    # Near-matching RGB and unchanged HUD pixels are not saucer pixels.
+                    first[14, 100] = second[14, 100] = (151, 25, 121)
+                    first[10, 5] = second[10, 5] = (50, 132, 50)
+                    first[10, 85] = second[10, 85] = (162, 134, 56)
+                    if old_x is not None:
+                        first[14:16, old_x:old_x + 3] = color
+                    if new_x is not None:
+                        second[14:16, new_x:new_x + 3] = color
+                        # The newer saucer must win over the old gray projectile,
+                        # even where saturating frame addition would change its RGB.
+                        first[14, new_x + 2] = (142, 142, 142)
+                    expected = second.copy()
+                    result = self.wrapper(partial).space_invaders_v2_get_combined_images(
+                        first, second
+                    )
+                    self.assert_rgb(result, expected.shape)
+                    for image in result.values():
+                        np.testing.assert_array_equal(image, expected)
+                    np.testing.assert_array_equal(second, expected)
+
     def test_current_object_colors_survive_old_projectiles(self) -> None:
         """Keep newer cannons and shields intact when old projectile pixels overlap them.
 

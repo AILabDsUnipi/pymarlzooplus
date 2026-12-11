@@ -139,6 +139,7 @@ as a visible character. The measured assignments are:
 | Space Invaders | `first_0`, green cannon | `(50, 132, 50)` |
 | Space Invaders | `second_0`, gold cannon | `(162, 134, 56)` |
 | Space Invaders | Orange moving shields | `(181, 83, 40)` |
+| Space Invaders | Magenta flying saucer | `(151, 25, 122)` |
 
 Paired full/partial wrappers then receive identical actions. Assertions check that
 partial views retain the acting player's pixels, remove the teammate's palette,
@@ -147,6 +148,12 @@ from the two source frames. If the ROM draws no character in either source frame
 the test requires its absence instead of inventing a position. Separate movement
 and visibility requirements prevent that condition from making the test vacuous.
 The moving-shield check also rejects stale shield positions after frame combination.
+The saucer audit derives its color from the real sprite at the independently decoded
+ROM position, then requires its mask to match the newer frame in both agents' full
+and partial views for every encountered moving pair. Vacated sprite positions must
+also match the newer frame, even when another object occupies those pixels. Exact
+synthetic cases additionally cover stationary saucers, appearance, disappearance,
+and projectile overlaps. Current saucer pixels remain visible to both agents.
 
 Partial observation masks apply only within each game's playfield. Top and bottom
 HUD bands remain identical to the full observation. Space Invaders temporarily draws
