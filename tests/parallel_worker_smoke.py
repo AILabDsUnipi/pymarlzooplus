@@ -168,11 +168,12 @@ class FaultEnvironment(ContractEnvironment):
         """
         marker = self.output / "closed-{}.txt".format(self.seed)
         assert not marker.exists(), "backend close called more than once"
-        marker.write_text("closed")
+        marker.write_text("closing")
         if self.mode == "close_hang" and self.seed == 1:
             time.sleep(120)
         self._fault("close")
         super().close()
+        marker.write_text("closed")
 
 
 def transport_worker(
@@ -233,7 +234,9 @@ def configured_runner(
     case.args.test_nepisode = 2
     case.args.worker_startup_timeout = 60.0
     case.args.worker_response_timeout = 10.0
-    case.args.worker_shutdown_timeout = 0.5
+    # Fault cases use a short grace period to exercise escalation. Successful
+    # processes retain the production budget for native interpreter finalization.
+    case.args.worker_shutdown_timeout = 5.0 if mode == "healthy" else 0.5
     return case, ParallelRunner.__new__(ParallelRunner)
 
 
@@ -374,7 +377,9 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
     if mode == "exit":
         assert "23" in error_text, error_text
     if mode in ("reset", "step", "render", "save_replay", "get_stats", "close"):
-        assert all((output / "closed-{}.txt".format(index)).exists() for index in range(2))
+        for index in range(2):
+            expected = "closing" if mode == "close" and index == 0 else "closed"
+            assert (output / "closed-{}.txt".format(index)).read_text() == expected
     return {"scenario": mode, "error": error_text, "elapsed": elapsed,
             "processes": len(runner.ps), "resources_closed": True}
 
@@ -425,7 +430,8 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
             runner.close_env()
     assert_closed(runner)
     assert all(process.exitcode == 0 for process in runner.ps)
-    assert all((output / "closed-{}.txt".format(index)).exists() for index in range(2))
+    assert all((output / "closed-{}.txt".format(index)).read_text() == "closed"
+               for index in range(2))
     return {"algorithm": algorithm, "returns": returns, "t_env": runner.t_env,
             "parameters_updated": True, "resources_closed": True}
 
