@@ -49,9 +49,9 @@ jobs:
           - {python: "3.10", numpy: "numpy<2", profile: default}
           - {python: "3.11", numpy: "numpy<2", profile: default}
           - {python: "3.12", numpy: "numpy<2", profile: default}
-          - {python: "3.13", numpy: "numpy>=2.1,<3", profile: default}
-          - {python: "3.14", numpy: "numpy>=2.3,<3", profile: default}
-          - {python: "3.12", numpy: "numpy>=2,<3", profile: numpy2}
+          - {python: "3.13", numpy: "numpy>=2.3.3,<2.4", profile: default}
+          - {python: "3.14", numpy: "numpy>=2.3.3,<2.4", profile: default}
+          - {python: "3.12", numpy: "numpy>=2,<2.4", profile: numpy2}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,7 +94,7 @@ jobs:
           retention-days: 14
 
   pixels:
-    name: Pixels and OpenGL / Python ${{ matrix.python }} / ${{ matrix.numpy }}
+    name: Pixels, Waterworld and OpenGL / Python ${{ matrix.python }} / ${{ matrix.numpy }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -107,9 +107,9 @@ jobs:
           - {python: "3.10", numpy: "numpy<2", profile: default}
           - {python: "3.11", numpy: "numpy<2", profile: default}
           - {python: "3.12", numpy: "numpy<2", profile: default}
-          - {python: "3.13", numpy: "numpy>=2.1,<3", profile: default}
-          - {python: "3.14", numpy: "numpy>=2.3,<3", profile: default}
-          - {python: "3.12", numpy: "numpy>=2,<3", profile: numpy2}
+          - {python: "3.13", numpy: "numpy>=2.3.3,<2.4", profile: default}
+          - {python: "3.14", numpy: "numpy>=2.3.3,<2.4", profile: default}
+          - {python: "3.12", numpy: "numpy>=2,<2.4", profile: numpy2}
     env:
       PYMARL_COMPAT_ARTIFACTS: compatibility-artifacts
     steps:
@@ -118,8 +118,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: tests/requirements-pixels.txt
-      - name: Install display and image dependencies
+          cache-dependency-path: |
+            tests/requirements-pixels.txt
+            tests/requirements-waterworld.txt
+      - name: Install display, image and Waterworld dependencies
         env:
           NUMPY_SPEC: ${{ matrix.numpy }}
         run: |
@@ -127,13 +129,18 @@ jobs:
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa
           python -m pip install --upgrade pip "setuptools<81" wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -r tests/requirements-pixels.txt "$NUMPY_SPEC"
+          python -m pip install -r tests/requirements-waterworld.txt "$NUMPY_SPEC"
           python -m pip check
       - name: Check exact Atari palette arithmetic and image preprocessing
         run: python -m unittest tests.test_pettingzoo_pixels -v
       - name: Check real OpenGL pixel buffers
         if: ${{ !cancelled() }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_pixels -v
+      - name: Check Waterworld reset, physics and both render modes
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p compatibility-artifacts
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_waterworld_compatibility -v 2>&1 | tee compatibility-artifacts/waterworld.log
       - name: Record dependency versions
         if: always()
         run: |

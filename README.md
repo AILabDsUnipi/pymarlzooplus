@@ -93,7 +93,7 @@ A successful core test run alone does not establish full environment support.
 | --- | --- | --- |
 | 3.8-3.11 | NumPy 1; existing PettingZoo 1.24.3 extras | Core, pixels, rendering, all environment APIs, training, and plotting |
 | 3.12 | NumPy 1; PettingZoo 1.24.3 with newer backend packages | Same checks; an additional core/pixel job tests NumPy 2 |
-| 3.13-3.14 | NumPy 2; PettingZoo 1.24.3 with newer backend packages and pygame-ce | Same checks; experimental until the complete matrix passes |
+| 3.13-3.14 | NumPy >=2.3.3,<2.4; PettingZoo 1.24.3 with newer backend packages and pygame-ce | Same checks; experimental until the complete matrix passes |
 | 3.15 | Excluded from this compatibility experiment | Not advertised or tested |
 
 Dependency markers select the stack during installation. Keeping the current
@@ -103,6 +103,13 @@ explicitly instead of requesting the old extras that force Pygame 2.3.0 and Pymu
 6.2.0. Pymunk remains below 7 because the retained environments use its older APIs.
 The pygame and pygame-ce distributions are selected on disjoint Python ranges;
 both expose the same `pygame` import and must not be installed together.
+
+NumPy stays below 2.4 because PettingZoo 1.24.3's Waterworld initializes velocity
+components as one-element arrays. NumPy 2.4 rejects the scalar conversion used by
+Pymunk, causing reset to fail. The NumPy 2.3 series provides Python 3.14 wheels
+starting with 2.3.3, so this constraint retains the pinned PettingZoo implementation
+without patching its physics or changing MARL algorithms. The extra NumPy 2 checks
+on Python 3.12 use the same upper bound. Revisit it when adopting an upstream fix.
 
 The [compatibility workflow](.github/workflows/test_python_compatibility.yml) runs
 on Ubuntu 22.04 and saves dependency versions, coverage, test logs, and actual

@@ -1,6 +1,6 @@
 # Install matched CPU torch/torchvision wheels before these dependencies.
 # No simulator or pretrained-model downloads are needed for the pixel contracts.
-numpy>=1.24,<3
+numpy>=1.24,<2.4
 gymnasium
 opencv-python-headless
 albumentations

@@ -3,8 +3,10 @@ gymnasium
 matplotlib
 # Preserve the existing numerical stack on older interpreters. NumPy 2 supplies
 # wheels for Python 3.13/3.14; CI also exercises it separately on Python 3.12.
+# NumPy 2.3.3 adds Python 3.14 wheels. Stay below 2.4 while PettingZoo 1.24.3
+# Waterworld passes one-element velocity arrays to Pymunk's scalar conversion.
 numpy<2; python_version < "3.13"
-numpy>=2.1,<3; python_version >= "3.13"
+numpy>=2.3.3,<2.4; python_version >= "3.13"
 PyYAML
 sacred
 six

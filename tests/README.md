@@ -15,9 +15,11 @@ python -m tests.run_core_tests
 
 The same tests run on Python 3.8-3.14; separate test files for each Python
 version are unnecessary. The compatibility workflow selects NumPy 1 below Python
-3.13 and NumPy 2 on Python 3.13/3.14, with an additional NumPy 2 job on Python 3.12.
-To reproduce a specific numerical stack, add `"numpy<2"` or `"numpy>=2,<3"` to the
-requirements installation command on a compatible interpreter. Full simulator
+3.13 and NumPy >=2.3.3,<2.4 on Python 3.13/3.14, with an additional NumPy 2 job on
+Python 3.12. To reproduce a numerical stack, add `"numpy<2"` or `"numpy>=2,<2.4"`
+to the requirements installation command; use `"numpy>=2.3.3,<2.4"` on Python
+3.13/3.14. The upper bound avoids Waterworld's scalar-conversion error with NumPy
+2.4 while retaining PettingZoo 1.24.3 unchanged. Full simulator
 support requires the environment and rendering jobs as well as this core suite.
 See the [Python compatibility notes](../README.md#python-compatibility).
 
@@ -81,7 +83,7 @@ existing algorithm order, environment filters, and headless settings are retaine
 | Job family | Matrix | Checks |
 | --- | --- | --- |
 | Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; metrics and plots; branch coverage |
-| Pixels/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers |
+| Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, Waterworld reset/steps and RGB/human rendering |
 | Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
 
 Python 3.15 is explicitly excluded. The matrix is an experiment until every
@@ -184,6 +186,21 @@ masked per-agent views, and the actual resized CHW observations saved as RGB PNG
 The older rendering smoke artifacts come from the original environment's renderer;
 those screenshots do not show the partial-observation mask. SDL dummy mode validates
 RGB observations here; the separate Xvfb jobs validate display rendering.
+
+`tests.test_waterworld_compatibility` exercises the unchanged PettingZoo 1.24.3
+backend through the production environment factory. Two seeds must reset with
+finite two-component velocities for evaders and poison objects, advance their
+positions during real physics steps, and produce finite agent observations and
+rewards. It checks actual RGB frames and a human-mode window under Xvfb, including
+window cleanup. This catches the NumPy 2.4 array-to-scalar failure during reset;
+the test does not replace the simulator or convert its velocities itself.
+The focused checks run in the eight Pixels/Waterworld/OpenGL jobs and save a JSON
+report plus PNG frames alongside the numerical-stack versions. To run them alone:
+
+```bash
+python -m pip install -r tests/requirements-waterworld.txt
+xvfb-run -a python -m unittest tests.test_waterworld_compatibility -v
+```
 
 `tests.import_helpers.isolated_project_imports` restores only the project namespace
 when a fixture temporarily bypasses optional simulators. Native third-party
