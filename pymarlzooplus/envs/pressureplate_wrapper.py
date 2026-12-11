@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 
 import gymnasium as gym
 import numpy as np
-from gymnasium.utils.step_api_compatibility import step_api_compatibility
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
+from pymarlzooplus.utils.episode_utils import apply_time_limit, episode_end_info
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -48,34 +48,23 @@ class TimeLimitPressurePlate(GymTimeLimit):
 
     def step(
         self, action: Union[int, Sequence[int], ndarray]
-    ) -> Tuple[Any, List[float], List[bool], Dict[str, Any]]:
-        """Advance the underlying environment and end the episode when its step budget is
-        exhausted.
-
-        Normalize the legacy Gym step result while retaining this adapter's existing termination
-        and information conventions.
+    ) -> Tuple[Any, Any, Union[bool, List[bool]], Dict[str, Any]]:
+        """Advance the backend and preserve terminal versus external-limit endings.
 
         Args:
-            action (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            action: Discrete action or joint actions in the backend's agent order.
 
         Returns:
-            Tuple[Any, List[float], List[bool], Dict[str, Any]]: Tuple containing
-                ``observations``, ``rewards``, ``terminations``, ``infos`` in that order.
+            Tuple: Final observations and rewards, scalar or per-agent stop flags,
+            and copied backend diagnostics. ``TimeLimit.truncated`` identifies a
+            truncation-only team ending; native terminal states take precedence.
+            Observations retain their original shapes and remain available for
+            bootstrapping even when the external step budget has been exhausted.
         """
         assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
-        observations, rewards, terminations, infos = step_api_compatibility(
-            self.env.step(action), output_truncation_bool=False
-        )
-
+        result = self.env.step(action)
         self._elapsed_steps += 1
-        infos["TimeLimit.truncated"] = (
-            False  # fake var, there is no truncation in PressurePlate
-        )
-        if self._elapsed_steps >= self._max_episode_steps:
-            terminations = [True] * len(terminations)
-
-        return observations, rewards, terminations, infos
+        return apply_time_limit(result, self._elapsed_steps >= self._max_episode_steps)
 
 
 PRESSUREPLATE_KEY_CHOICES = [
@@ -212,7 +201,7 @@ class _PressurePlateWrapper(MultiAgentEnv):
         Returns:
             Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
                 reward and terminal flag in cooperative mode, or per-agent rewards/flags where
-                supported, followed by environment diagnostics.
+                supported, followed by ``episode_limit`` metadata for truncation-only endings.
         """
 
         if self.render_bool is True:
@@ -234,7 +223,9 @@ class _PressurePlateWrapper(MultiAgentEnv):
         # "self._elapsed_steps >= self._max_episode_steps" is True
         done = all(terminations)
 
-        return float(reward), done, {}
+        # Truncations stop collection while preserving the learner bootstrap value.
+        truncated = self._info["TimeLimit.truncated"]
+        return float(reward), bool(done), episode_end_info(done and not truncated, truncated)
 
     def get_obs(self) -> Union[ndarray, Sequence[ndarray]]:
         """Return the current observations in the environment's agent order.

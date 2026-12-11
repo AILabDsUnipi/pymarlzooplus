@@ -246,9 +246,9 @@ class CaptureTarget(gym.Env):
     ) -> Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]:
         """Move agents, then move uncaptured targets, and return shared capture rewards.
 
-        Targets either move randomly or choose evasive moves. Completion is reported on capture
-        or the step limit; the Gymnasium truncation list retains the existing false
-        placeholders.
+        Targets either move randomly or choose evasive moves. Capture is a terminal
+        state; the external interaction budget produces per-agent truncation flags.
+        Both flags may be set when capture occurs on the last allowed transition.
 
         Args:
             actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
@@ -258,8 +258,8 @@ class CaptureTarget(gym.Env):
 
         Returns:
             Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]: Tuple containing
-                ``self.get_obs(debug)``, ``[r] * self.n_agent``, ``int(won or self.step_n >=
-                self.terminate_step)``, ``[False] * self.n_agent``, ``{}`` in that order.
+                final observations, per-agent capture rewards, capture termination,
+                per-agent external-budget truncation, and diagnostics in that order.
         """
         self.step_n += 1
         assert len(actions) == self.n_agent
@@ -296,8 +296,8 @@ class CaptureTarget(gym.Env):
         return (
             self.get_obs(debug),
             [r] * self.n_agent,
-            int(won or self.step_n >= self.terminate_step),
-            [False] * self.n_agent,  # Truncated just for compatibility with gymnasium
+            int(won),
+            [self.step_n >= self.terminate_step] * self.n_agent,
             {},
         )
 

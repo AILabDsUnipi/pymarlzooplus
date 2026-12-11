@@ -1056,8 +1056,10 @@ class ForagingEnv(Env):
 
         nobs, nreward, ndone, ninfo = self._make_gym_obs()
 
-        # Just for support with gymnasium
-        truncated = [False] * len(ndone)
+        # Food exhaustion ends the task; the interaction budget only stops collection.
+        # Keep _game_over for simulator bookkeeping and preserve the final observation.
+        ndone = [bool(self.field.sum() == 0)] * len(ndone)
+        truncated = [self.current_step >= self._max_episode_steps] * len(ndone)
 
         return nobs, nreward, ndone, truncated, ninfo
 

@@ -10,6 +10,7 @@ from gymnasium.utils import seeding
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.env_utils import pettingzoo_make
+from pymarlzooplus.utils.episode_utils import episode_end_info
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 
 if TYPE_CHECKING:
@@ -60,17 +61,19 @@ class TimeLimitPZ(object):
         self._obs_wrapper = None
 
     def timelimit_step(
-        self, actions: Union[int, Sequence[int], ndarray]
+        self, actions: Dict[str, Union[int, float, ndarray]]
     ) -> Tuple[Any, Any, Dict[str, Any], Any, Any]:
         """Advance a logical joint action, synchronizing multiple Atari frames when required.
 
         Entombed and Space Invaders need game-specific substeps to align agent actions and
         observations. Accumulate rewards across those substeps, stop on termination/truncation,
-        and count each underlying step toward the time limit.
+        and count each underlying step toward the time limit. The limit is checked
+        after every backend transition, including intermediate Atari substeps. Final
+        images retain the ordinary observation processing for bootstrap estimates.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: Agent-keyed native actions. Scalars select discrete moves;
+                array actions retain the selected backend's continuous action shape.
 
         Returns:
             Tuple[Any, Any, Dict[str, Any], Any, Any]: Tuple containing ``observations``,
@@ -79,6 +82,7 @@ class TimeLimitPZ(object):
         assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
 
         infos = {}
+        observations_combined = False
 
         if self._key == "entombed_cooperative_v3":
             # In this step, agent 1 is moving
@@ -88,7 +92,7 @@ class TimeLimitPZ(object):
                 previous_terminations_,
                 previous_truncations_,
                 _,
-            ) = self.env.step(actions)
+            ) = self._step_with_limit(actions)
             previous_terminations__all = any(
                 [termination for termination in previous_terminations_.values()]
             )
@@ -98,7 +102,9 @@ class TimeLimitPZ(object):
 
             if previous_terminations__all is False and previous_truncations__all is False:
                 # In this step, agent 2 is moving
-                observations_, rewards_, terminations_, truncations_, _ = self.env.step(actions)
+                observations_, rewards_, terminations_, truncations_, _ = (
+                    self._step_with_limit(actions)
+                )
                 terminations__all = any([termination for termination in terminations_.values()])
                 truncations__all = any([truncation for truncation in truncations_.values()])
 
@@ -113,7 +119,7 @@ class TimeLimitPZ(object):
                         previous_terminations,
                         previous_truncations,
                         _,
-                    ) = self.env.step(no_actions)
+                    ) = self._step_with_limit(no_actions)
                     previous_obs = list(previous_observations.values())[0]
                     previous_terminations_all = any(
                         [termination for termination in previous_terminations.values()]
@@ -124,8 +130,8 @@ class TimeLimitPZ(object):
 
                     if previous_terminations_all is False and previous_truncations_all is False:
                         # Second no action
-                        observations, rewards, terminations, truncations, infos = self.env.step(
-                            no_actions
+                        observations, rewards, terminations, truncations, infos = (
+                            self._step_with_limit(no_actions)
                         )
                         current_obs = list(observations.values())[1]
 
@@ -136,6 +142,7 @@ class TimeLimitPZ(object):
                             )
                         )
 
+                        observations_combined = True
                         rewards = {
                             reward_key: sum(
                                 [reward, reward_, previous_reward, previous_reward_]
@@ -155,10 +162,8 @@ class TimeLimitPZ(object):
                             )
                         }
 
-                        self._elapsed_steps += 4
                     else:  # Third step termination case
-                        # In this case, we don't really care about observations
-                        # since it's the last step (due to termination)
+                        # Keep the final observation for truncation bootstrapping.
                         observations = previous_observations
                         rewards = {
                             reward_key: sum([reward_, previous_reward, previous_reward_])
@@ -171,10 +176,8 @@ class TimeLimitPZ(object):
                         }
                         terminations = previous_terminations
                         truncations = previous_truncations
-                        self._elapsed_steps += 3
                 else:  # Second step termination case
-                    # In this case, we don't really care about observations
-                    # since it's the last step (due to termination)
+                    # Keep the final observation for truncation bootstrapping.
                     observations = observations_
                     rewards = {
                         reward_key: sum([reward_, previous_reward_])
@@ -184,15 +187,12 @@ class TimeLimitPZ(object):
                     }
                     terminations = terminations_
                     truncations = truncations_
-                    self._elapsed_steps += 2
             else:  # First step termination case
-                # In this case, we don't really care about observations
-                # since it's the last step (due to termination)
+                # Keep the final observation for truncation bootstrapping.
                 observations = previous_observations_
                 rewards = previous_rewards_
                 terminations = previous_terminations_
                 truncations = previous_truncations_
-                self._elapsed_steps += 1
 
         elif self._key == "space_invaders_v2":
             # After extensive investigation, we found out that the "move" actions should be applied at the first step
@@ -212,7 +212,7 @@ class TimeLimitPZ(object):
                 previous_terminations,
                 previous_truncations,
                 _,
-            ) = self.env.step(move_actions)
+            ) = self._step_with_limit(move_actions)
             previous_obs = list(previous_observations.values())[0]
             previous_terminations_all = any(
                 [termination for termination in previous_terminations.values()]
@@ -223,7 +223,7 @@ class TimeLimitPZ(object):
 
             if previous_terminations_all is False and previous_truncations_all is False:
                 # Perform no action and get the next state which is not full due to flickering
-                observations, rewards, terminations, truncations, infos = self.env.step(
+                observations, rewards, terminations, truncations, infos = self._step_with_limit(
                     fire_actions
                 )
                 current_obs = list(observations.values())[1]
@@ -236,6 +236,7 @@ class TimeLimitPZ(object):
                     lives_visible=bool(self.env.unwrapped.ale.getRAM()[120]),
                 )
 
+                observations_combined = True
                 rewards = {
                     reward_key: sum([reward, previous_reward])
                     for (reward_key, reward, previous_reward) in zip(
@@ -243,26 +244,57 @@ class TimeLimitPZ(object):
                     )
                 }
 
-                self._elapsed_steps += 2
-
             else:  # First step termination case
-                # In this case, we don't really care about observations
-                # since it's the last step (due to termination)
+                # Keep the final observation for truncation bootstrapping.
                 observations = previous_observations
                 rewards = previous_rewards
                 terminations = previous_terminations
                 truncations = previous_truncations
-                self._elapsed_steps += 1
 
         else:
-            observations, rewards, terminations, truncations, infos = self.env.step(actions)
-            self._elapsed_steps += 1
+            observations, rewards, terminations, truncations, infos = self._step_with_limit(actions)
 
-        infos["TimeLimit.truncated"] = any([truncation for truncation in truncations.values()])
+        # An ending on an intermediate Atari substep still needs the same palette
+        # masking as ordinary observations. Use only frames actually returned by the
+        # backend; never step a finished environment or substitute a reset image.
+        if not observations_combined and self._key in (
+            "entombed_cooperative_v3", "space_invaders_v2"
+        ):
+            first = observations["first_0"].copy()
+            second = observations["second_0"].copy()
+            if self._key == "entombed_cooperative_v3":
+                observations = self._obs_wrapper.entombed_cooperative_v3_get_combined_images(
+                    first, second
+                )
+            else:
+                observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
+                    first, second, lives_visible=bool(self.env.unwrapped.ale.getRAM()[120])
+                )
+        infos = dict(infos)
+        infos["TimeLimit.truncated"] = any(truncations.values())
 
+        return observations, rewards, terminations, truncations, infos
+
+    def _step_with_limit(
+        self, actions: Dict[str, Union[int, float, ndarray]]
+    ) -> Tuple[
+        Dict[str, ndarray], Dict[str, float], Dict[str, bool], Dict[str, bool], Dict[str, Any]
+    ]:
+        """Apply one backend transition and mark external-budget truncation.
+
+        Args:
+            actions: Agent-keyed native actions for this single backend step.
+
+        Returns:
+            Tuple: Final agent observations, rewards, native terminal flags,
+            truncation flags, and backend diagnostics. Only truncation flags are
+            copied and changed at the cap; a simultaneous native terminal is kept.
+        """
+        assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
+        observations, rewards, terminations, truncations, infos = self.env.step(actions)
+        self._elapsed_steps += 1
         if self._elapsed_steps >= self._max_episode_steps:
-            terminations = {key: True for key in terminations.keys()}
-
+            truncations = {agent: True for agent in truncations}
         return observations, rewards, terminations, truncations, infos
 
     def reset(
@@ -1122,7 +1154,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         Returns:
             Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
                 reward and terminal flag in cooperative mode, or per-agent rewards/flags where
-                supported, followed by environment diagnostics.
+                supported, followed by ``episode_limit`` metadata for truncation-only endings.
         """
 
         # Fix the actions' type
@@ -1159,13 +1191,13 @@ class _PettingZooWrapper(MultiAgentEnv):
         if self.sum_rewards is True:  # The case of fully cooperative tasks
             # Add all rewards together
             reward = float(sum(rewards.values()))
-            # 'done' is True if there is at least a single truncation or termination
-            done = any([termination for termination in terminations.values()]) or any(
-                [truncation for truncation in truncations.values()]
-            )
-            # Keep only 'TimeLimit.truncated' in 'self._info'
-            self._info = {"TimeLimit.truncated": self._info["TimeLimit.truncated"]}
-            return reward, done, {}
+            # Preserve the existing any-agent team-stop rule. Only genuine terminal
+            # states remove the final observation's contribution to learner targets.
+            terminated = any(terminations.values())
+            truncated = any(truncations.values())
+            done = terminated or truncated
+            self._info = {"TimeLimit.truncated": truncated}
+            return reward, done, episode_end_info(terminated, truncated)
 
         else:  # The case of non-fully cooperative tasks
             # Handle the observation format. It should return a dictionary in the format of PettingZoo.

@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import os
 import random
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import gymnasium as gym
 import numpy as np
 from gymnasium import ObservationWrapper, spaces
 from gymnasium.spaces import flatdim
-from gymnasium.utils.step_api_compatibility import step_api_compatibility
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.gym_registration import ensure_gym_registration
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
+from pymarlzooplus.utils.episode_utils import apply_time_limit, episode_end_info
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -50,33 +50,23 @@ class TimeLimit(GymTimeLimit):
 
     def timelimit_step(
         self, action: Union[int, Sequence[int], ndarray]
-    ) -> Tuple[Any, float, bool, Dict[str, Any]]:
-        """Normalize a Gym step result and mark time-limit truncation when the configured horizon
-        is reached.
+    ) -> Tuple[Any, Any, Union[bool, List[bool]], Dict[str, Any]]:
+        """Advance the backend and preserve terminal versus external-limit endings.
 
         Args:
-            action (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            action: Discrete action or joint actions in the backend's agent order.
 
         Returns:
-            Tuple[Any, float, bool, Dict[str, Any]]: Tuple containing ``observation``,
-                ``reward``, ``done``, ``info`` in that order.
+            Tuple: Final observations and rewards, scalar or per-agent stop flags,
+            and copied backend diagnostics. ``TimeLimit.truncated`` identifies a
+            truncation-only team ending; native terminal states take precedence.
+            Observations retain their original shapes and remain available for
+            bootstrapping even when the external step budget has been exhausted.
         """
         assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
-        observation, reward, done, info = step_api_compatibility(
-            self.env.step(action), output_truncation_bool=False
-        )
-
-        # Add 'TimeLimit.truncated' in 'info' if it doesn't contain it
-        if "TimeLimit.truncated" not in info:
-            info["TimeLimit.truncated"] = False
-
+        result = self.env.step(action)
         self._elapsed_steps += 1
-        if self._elapsed_steps >= self._max_episode_steps:
-            info["TimeLimit.truncated"] = not all(done) if type(done) is list else not done
-            done = len(observation) * [True]
-
-        return observation, reward, done, info
+        return apply_time_limit(result, self._elapsed_steps >= self._max_episode_steps)
 
 
 class FlattenObservation(ObservationWrapper):
@@ -305,7 +295,7 @@ class _GymmaWrapper(MultiAgentEnv):
         Returns:
             Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
                 reward and terminal flag in cooperative mode, or per-agent rewards/flags where
-                supported, followed by environment diagnostics.
+                supported, followed by ``episode_limit`` metadata for truncation-only endings.
         """
 
         if self.render_bool is True:
@@ -335,7 +325,9 @@ class _GymmaWrapper(MultiAgentEnv):
             done = all(done)
             assert isinstance(done, bool), f"type(done): {type(done)}"
 
-        return float(reward), done, {}
+        # Truncations stop collection while preserving the learner bootstrap value.
+        truncated = self._info["TimeLimit.truncated"]
+        return float(reward), bool(done), episode_end_info(done and not truncated, truncated)
 
     def filter_actions(
         self, actions: Union[int, Sequence[int], ndarray]

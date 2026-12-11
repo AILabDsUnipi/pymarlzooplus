@@ -1340,15 +1340,14 @@ class Warehouse(gym.Env):
             self._cur_inactive_steps += 1
         self._cur_steps += 1
 
-        if (
-            self.max_inactivity_steps and self._cur_inactive_steps >= self.max_inactivity_steps
-        ) or (self.max_steps and self._cur_steps >= self.max_steps):
-            dones = self.n_agents * [True]
-        else:
-            dones = self.n_agents * [False]
-
-        # Just for support with gymnasium
-        truncated = [False] * len(dones)
+        # Shelf requests are replenished, so this is a continuing task. Interaction
+        # and inactivity budgets stop collection without making the last state terminal.
+        limit_reached = bool(
+            (self.max_inactivity_steps and self._cur_inactive_steps >= self.max_inactivity_steps)
+            or (self.max_steps and self._cur_steps >= self.max_steps)
+        )
+        dones = [False] * self.n_agents
+        truncated = [limit_reached] * self.n_agents
 
         new_obs = [self._make_obs(agent) for agent in self.agents]
         info = {}

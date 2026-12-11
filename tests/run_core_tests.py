@@ -13,6 +13,7 @@ MODULES = (
     "tests.test_data_components",
     "tests.test_exploration_components",
     "tests.test_runners",
+    "tests.test_episode_endings",
     "tests.test_torch_utils",
     "tests.test_proportional",
     "tests.test_prioritized_replay",

@@ -286,6 +286,32 @@ when a fixture temporarily bypasses optional simulators. Native third-party
 modules remain cached, avoiding NumPy 2 FFT reinitialization errors. A fresh-process
 regression exercises this with a real scikit-learn KDTree and NumPy FFT import.
 
+## Episode endings and bootstrap observations
+
+`test_episode_endings` covers modern and legacy Gym flags, scalar/agent-vector
+broadcasting, nested limits, and native-terminal precedence in the CPU suite.
+`test_environment_endings` passes controlled transitions through all six production
+wrapper families, including every intermediate Atari substep, final player masks,
+HUD preservation, and the noncooperative PettingZoo dictionary interface.
+`test_runner_endings` uses real episode/parallel runners, spawned OS workers, replay
+insertion/sampling, and a real QMIX update. A controlled target value distinguishes
+reward-only terminal targets from bootstrapped truncation targets; final observations,
+parameter updates, finite values, and worker cleanup are asserted independently.
+These checks run in all eight Python/NumPy pixel-job configurations.
+
+The full environment jobs additionally run `test_real_environment_endings` with real
+Box Pushing, Capture Target, LBF v2, RWARE v1, Pressure Plate, Overcooked, and Atari
+ROMs. Bundled collection budgets report truncation; real task completion wins when
+it coincides with a cap. Overcooked's native task horizon retains terminal semantics.
+Legacy backends must provide `TimeLimit.truncated` to identify a timeout: an adapter
+does not guess that an undocumented `done` flag is truncation from its timing alone.
+The existing PyMARL `(reward, done, info)` interface is unchanged; `episode_limit`
+in `info` identifies truncation-only endings for both runners' replay masks.
+
+CI saves `episode-endings.log` and the numerical/cleanup reports under
+`episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
+a previous full run to finish while a subsequent correction is tested.
+
 ## Shared component contracts
 
 The public experiment API, registries, runner/controller/learner methods, and

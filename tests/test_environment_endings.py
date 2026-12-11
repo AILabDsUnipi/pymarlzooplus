@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
+from tests.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
+
+
+class TestEnvironmentEndings(unittest.TestCase):
+    """Follow controlled backend endings through the actual public wrapper step methods."""
+
+    def test_all_gym_wrappers_preserve_native_and_external_endings(self) -> None:
+        """Require every Gym adapter to preserve final observations and bootstrap metadata.
+
+        Returns:
+            None: Legacy/modern APIs, native termination/truncation, coincident
+            terminal/cap events, and ordinary continuing transitions are covered.
+        """
+        for kind in ("gymma", "boxpushing", "capturetarget", "pressureplate", "overcooked"):
+            for legacy in (False, True):
+                for mode in ("continuing", "terminal", "truncated", "both"):
+                    for limit in (2, 5):
+                        with self.subTest(kind=kind, legacy=legacy, mode=mode, limit=limit):
+                            environment = make_wrapped_ending(
+                                kind, mode, legacy=legacy, limit=limit
+                            )
+                            try:
+                                environment.reset()
+                                reward, done, info = environment.step([0, 0])
+                                self.assertEqual(
+                                    (reward, done, info), (1.0, False, {"episode_limit": False})
+                                )
+                                reward, done, info = environment.step([0, 0])
+                                terminal = mode in ("terminal", "both")
+                                truncated = mode in ("truncated", "both") or limit == 2
+                                self.assertEqual(reward, 1.0)
+                                self.assertEqual(done, terminal or truncated)
+                                self.assertEqual(
+                                    info, {"episode_limit": truncated and not terminal}
+                                )
+                                np.testing.assert_array_equal(
+                                    np.asarray(environment.get_obs()), [[2, 0, 0], [2, 1, 0]]
+                                )
+                            finally:
+                                environment.close()
+                            self.assertTrue(environment.original_env.closed)
+
+    def test_external_cap_can_end_before_any_native_event(self) -> None:
+        """Keep the observation from an externally capped transition, before native completion.
+
+        Returns:
+            None: All Gym wrappers report a truncation and keep timestep-one data.
+        """
+        for kind in ("gymma", "boxpushing", "capturetarget", "pressureplate", "overcooked"):
+            with self.subTest(kind=kind):
+                environment = make_wrapped_ending(kind, "terminal", limit=1)
+                try:
+                    environment.reset()
+                    _, done, info = environment.step([0, 0])
+                    self.assertTrue(done)
+                    self.assertEqual(info, {"episode_limit": True})
+                    np.testing.assert_array_equal(np.asarray(environment.get_obs())[:, 0], [1, 1])
+                finally:
+                    environment.close()
+
+    def test_pettingzoo_preserves_any_agent_endings_and_noncooperative_api(self) -> None:
+        """Pass PettingZoo dictionaries through its real cooperative/noncooperative handoff.
+
+        Returns:
+            None: One agent can end cooperative collection, genuine terminals win
+            ties with truncations, and noncooperative callers retain separate flags.
+        """
+        for terminal in (False, True):
+            for truncated in (False, True):
+                for capped in (False, True):
+                    for cooperative in (False, True):
+                        with self.subTest(terminal=terminal, truncated=truncated,
+                                          capped=capped, cooperative=cooperative):
+                            backend = ParallelEndingBackend(
+                                terminal_at=1 if terminal else None,
+                                truncated_at=1 if truncated else None, first_only=True,
+                            )
+                            time_limit = TimeLimitPZ(backend, "fixture", 1 if capped else 5)
+                            time_limit.reset()
+                            wrapper = _PettingZooWrapper.__new__(_PettingZooWrapper)
+                            wrapper.sum_rewards = cooperative
+                            wrapper._is_image = False
+                            wrapper._agent_prefix = list(backend.possible_agents)
+                            wrapper.step_function = time_limit.timelimit_step
+                            reward, done, info = wrapper.step([0, 0])
+                            if cooperative:
+                                self.assertEqual(reward, 2.0)
+                                self.assertEqual(done, terminal or truncated or capped)
+                                self.assertEqual(
+                                    info, {"episode_limit": (truncated or capped) and not terminal}
+                                )
+                            else:
+                                self.assertEqual(done, {"first_0": terminal, "second_0": False})
+                                self.assertEqual(info["truncations"], {
+                                    "first_0": truncated or capped, "second_0": capped,
+                                })
+                            np.testing.assert_array_equal(wrapper.get_obs()["first_0"], [1, 0, 0])
+                            time_limit.close()
+
+    def test_every_atari_substep_keeps_a_processed_final_observation(self) -> None:
+        """Stop Atari inside action synchronization without extra steps or unmasked final views.
+
+        Returns:
+            None: Both games retain final timestep pixels, exact rewards, player
+            masks and HUD colors for native endings and wrapper-imposed limits.
+        """
+        for key, substeps in (("entombed_cooperative_v3", 4), ("space_invaders_v2", 2)):
+            for ending_at in range(1, substeps + 1):
+                for mode in ("terminal", "truncated", "cap"):
+                    for partial in (False, True):
+                        with self.subTest(key=key, ending_at=ending_at, mode=mode, partial=partial):
+                            backend = ParallelEndingBackend(
+                                terminal_at=ending_at if mode == "terminal" else None,
+                                truncated_at=ending_at if mode == "truncated" else None, image=True,
+                            )
+                            wrapper = TimeLimitPZ(backend, key, ending_at if mode == "cap" else 100)
+                            images = ObservationPZ.__new__(ObservationPZ)
+                            images.partial_observation = partial
+                            wrapper._obs_wrapper = images
+                            wrapper.reset()
+                            obs, rewards, terminal, truncated, _ = wrapper.timelimit_step(
+                                {"first_0": 0, "second_0": 0}
+                            )
+                            self.assertEqual(backend.t, ending_at)
+                            self.assertEqual(wrapper._elapsed_steps, ending_at)
+                            self.assertEqual(
+                                rewards, {a: float(ending_at) for a in backend.possible_agents}
+                            )
+                            self.assertEqual(any(terminal.values()), mode == "terminal")
+                            self.assertEqual(any(truncated.values()), mode != "terminal")
+                            # The normal two-frame Space Invaders path adds differing
+                            # background pixels; an interrupted single frame keeps its value.
+                            marker = (3 if key == "space_invaders_v2" and ending_at == 2
+                                      else ending_at)
+                            for agent, frame in obs.items():
+                                self.assertEqual(frame.shape, (210, 160, 3))
+                                self.assertEqual(frame.dtype, np.uint8)
+                                self.assertEqual(int(frame[100, 100, 0]), marker)
+                                row = (30 if agent == "first_0" else 40) if substeps == 4 else (
+                                    50 if agent == "first_0" else 60
+                                )
+                                self.assertEqual(bool(frame[row, 30].any()), not partial)
+                                self.assertTrue(
+                                    frame[5, row].any(), "Matching HUD pixels must survive"
+                                )
+                            wrapper.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

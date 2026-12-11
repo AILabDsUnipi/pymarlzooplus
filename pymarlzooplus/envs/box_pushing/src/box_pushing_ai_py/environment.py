@@ -272,9 +272,9 @@ class BoxPushing(gym.Env):
 
         Returns:
             Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]: Tuple containing
-                ``observations``, ``[rewards] * self.n_agent``, ``int(terminate or
-                self.count_step == self.terminate_step)``, ``[False] * self.n_agent``, ``{}`` in
-                that order.
+                final observations, per-agent rewards, box-delivery termination,
+                per-agent external-budget truncation, and diagnostics in that order.
+                A delivery on the last allowed step still represents a terminal state.
         """
 
         rewards = -0.1
@@ -352,8 +352,8 @@ class BoxPushing(gym.Env):
         return (
             observations,
             [rewards] * self.n_agent,
-            int(terminate or self.count_step == self.terminate_step),
-            [False] * self.n_agent,  # Just for compatibility with gymnasium
+            int(terminate),
+            [self.count_step >= self.terminate_step] * self.n_agent,
             {},
         )
 

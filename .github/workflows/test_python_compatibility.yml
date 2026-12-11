@@ -22,7 +22,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: python-compatibility-${{ github.ref }}
+  group: python-compatibility-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -138,8 +138,14 @@ jobs:
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa
           python -m pip install --upgrade pip "setuptools<81" wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -r tests/requirements-waterworld.txt "$NUMPY_SPEC"
+          python -m pip install -r tests/requirements-waterworld.txt \
+            -r tests/requirements-core.txt "$NUMPY_SPEC"
           python -m pip check
+      - name: Check episode endings through wrappers, replay and real workers
+        run: |
+          mkdir -p compatibility-artifacts
+          python -m unittest tests.test_environment_endings tests.test_runner_endings -v \
+            2>&1 | tee compatibility-artifacts/episode-endings.log
       - name: Check exact Atari palette arithmetic and image preprocessing
         run: python -m unittest tests.test_pettingzoo_pixels -v
       - name: Check real OpenGL pixel buffers
@@ -270,6 +276,14 @@ jobs:
       - name: Check renderer cleanup with the complete dependency stack
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
+      - name: Check episode endings with real simulators and Atari ROMs
+        if: >-
+          ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest \
+            tests.test_environment_endings tests.test_runner_endings \
+            tests.test_real_environment_endings -v \
+            2>&1 | tee compatibility-artifacts/episode-endings.log
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
