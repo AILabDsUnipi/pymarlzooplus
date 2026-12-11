@@ -79,12 +79,13 @@ existing algorithm order, environment filters, and headless settings are retaine
 
 ## Python, NumPy, rendering, and pixel compatibility
 
-`test_python_compatibility.yml` runs 23 independent jobs with fail-fast disabled:
+`test_python_compatibility.yml` runs 31 independent jobs with fail-fast disabled:
 
 | Job family | Matrix | Checks |
 | --- | --- | --- |
 | Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics and plots; branch coverage |
 | Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, Waterworld reset/steps and RGB/human rendering |
+| Frozen encoders | Same eight combinations | Contiguous/strided embedding regression; real ResNet18, SlimSAM and CLIP weights; feature values/order, minibatching, unchanged pixels and gradient-free inference |
 | Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
 
 Python 3.15 is explicitly excluded. The matrix is an experiment until every
@@ -99,6 +100,26 @@ module's default QMIX filter is never used to stand in for the complete matrix.
 and CLIP weights to check finite float32 features, minibatch consistency, agent
 ordering, and preservation of the input pixels. These checks require public model
 downloads; their weights are not replaced with test doubles.
+
+`tests.test_image_encoder_layouts` runs in the core suite and encoder jobs. Its
+controlled tensors reproduce the former SlimSAM `.view()` failure for transposed,
+channels-last, and sliced embeddings. Exact NumPy references verify that `.reshape()`
+preserves feature values and agent order for singleton and larger batches, including
+local environment encoding and centralized parent-runner encoding. The real SlimSAM
+test separately compares delivered vectors with the model's actual embeddings in
+logical channel/row/column order. It retains the existing checks for all three models.
+The eight dedicated encoder jobs finish independently of long simulator training and
+upload logs, resolved versions and `image-encoders.json` with shape/stride evidence.
+The full-package jobs still rerun the model tests alongside simulator dependencies.
+
+```bash
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r tests/requirements-encoders.txt "numpy<2"
+python -m unittest tests.test_image_encoder_layouts tests.test_frozen_image_encoders -v
+```
+
+Select the NumPy constraint for the interpreter as described above; Python 3.13/3.14
+require `"numpy>=2.3.3,<2.4"` for these checks.
 
 `python -m unittest tests.test_sacred_compatibility -v` checks the temporary
 `pkgutil.find_loader` bridge against loader identity, missing modules, namespace

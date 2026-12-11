@@ -275,19 +275,23 @@ class ImageEncoder(nn.Module):
 
         return observation
 
-    def sam_predict(
-        self, observation: Union[ndarray, Sequence[ndarray]]
-    ) -> Union[ndarray, Sequence[ndarray]]:
-        """observation: np.array of shape [batch_size, height, width, 3]
+    def sam_predict(self, observation: ndarray) -> ndarray:
+        """Encode RGB images into one flattened, frozen SlimSAM feature vector each.
 
         Args:
-            observation (Union[ndarray, Sequence[ndarray]]): Input image or image batch;
-                preprocessing converts the environment channel ordering into the encoder input
-                ordering.
+            observation (ndarray): RGB image batch shaped ``[B, H, W, 3]``, normally
+                uint8 environment pixels. The configured processor prepares the model's
+                channel-first input without modifying the caller's images.
 
         Returns:
-            Union[ndarray, Sequence[ndarray]]: observation: np.array of shape [batch_size,
-                height, width, 3]
+            ndarray: CPU features shaped ``[B, C * H_e * W_e]``, where ``C, H_e, W_e``
+                are the embedding channel and spatial dimensions. Batch order and logical
+                channel/row/column order are preserved, regardless of tensor strides.
+                Values retain the model's output dtype (float32 for the configured model).
+                Inference records no gradients; flattening may copy incompatible layouts.
+
+        Raises:
+            AssertionError: The input is not a four-dimensional NumPy RGB batch.
         """
 
         assert isinstance(observation, np.ndarray), (
@@ -303,7 +307,10 @@ class ImageEncoder(nn.Module):
         with torch.no_grad():
             observation = self.image_encoder.get_image_embeddings(pixel_values=observation)
             bs = observation.shape[0]
-            observation = observation.view((bs, -1)).detach().cpu().numpy()
+            # [B, C, H_e, W_e] -> [B, C*H_e*W_e]. Some SlimSAM implementations
+            # return strided embeddings; reshape preserves feature order and copies
+            # only when their layout cannot be flattened as a view.
+            observation = observation.reshape(bs, -1).detach().cpu().numpy()
 
         return observation
 

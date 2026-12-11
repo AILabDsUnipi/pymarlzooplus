@@ -1,0 +1,8 @@
+# Install matched CPU torch/torchvision wheels separately, as in production CI.
+# This subset exercises real pretrained models without optional simulators.
+# The workflow applies the same Python-dependent NumPy constraints as the package.
+numpy>=1.24,<2.4
+albumentations
+transformers
+opencv-python-headless
+pillow

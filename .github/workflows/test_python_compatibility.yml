@@ -157,6 +157,61 @@ jobs:
           path: compatibility-artifacts/
           retention-days: 14
 
+  encoders:
+    name: Frozen encoders / Python ${{ matrix.python }} / ${{ matrix.numpy }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {python: "3.8", numpy: "numpy<2", profile: default}
+          - {python: "3.9", numpy: "numpy<2", profile: default}
+          - {python: "3.10", numpy: "numpy<2", profile: default}
+          - {python: "3.11", numpy: "numpy<2", profile: default}
+          - {python: "3.12", numpy: "numpy<2", profile: default}
+          - {python: "3.13", numpy: "numpy>=2.3.3,<2.4", profile: default}
+          - {python: "3.14", numpy: "numpy>=2.3.3,<2.4", profile: default}
+          - {python: "3.12", numpy: "numpy>=2,<2.4", profile: numpy2}
+    env:
+      PYMARL_COMPAT_ARTIFACTS: compatibility-artifacts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: tests/requirements-encoders.txt
+      - name: Install pretrained encoder dependencies
+        id: encoder_install
+        env:
+          NUMPY_SPEC: ${{ matrix.numpy }}
+        run: |
+          python -m pip install --upgrade pip "setuptools<81" wheel
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r tests/requirements-encoders.txt "$NUMPY_SPEC"
+          python -m pip check
+      - name: Check strided embeddings and exact agent ordering
+        run: |
+          mkdir -p compatibility-artifacts
+          python -m unittest tests.test_image_encoder_layouts -v 2>&1 | tee compatibility-artifacts/embedding-layouts.log
+      - name: Check real ResNet18, SlimSAM and CLIP features
+        if: ${{ !cancelled() && steps.encoder_install.outcome == 'success' }}
+        run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
+      - name: Record encoder dependency versions
+        if: always()
+        run: |
+          mkdir -p compatibility-artifacts
+          python --version > compatibility-artifacts/python-version.txt
+          python -m pip freeze > compatibility-artifacts/dependency-versions.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: encoders-python-${{ matrix.python }}-${{ matrix.profile }}
+          path: compatibility-artifacts/
+          retention-days: 14
+
   environments:
     name: All environments and training / Python ${{ matrix.python }}
     runs-on: ubuntu-22.04
