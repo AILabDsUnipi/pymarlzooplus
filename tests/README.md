@@ -49,7 +49,7 @@ mixer is added without a behavioral case.
 | Exploration and auxiliary models | EOI identity/value networks and complete transition batches; MAVEN skill policy; CDS predictors and optimizers; ICES divergence convention, world models, intrinsic rewards, Pyro isolation, and resumed updates |
 | Buffers and data | EpisodeBatch transforms/slices, replay wraparound/burn-in, PER distributions/weights/priorities, EMC memory lookup/eviction, terminal and padding masks |
 | Selectors and normalization | All 3 selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
-| Runners | Production episode/parallel loops and worker protocol, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
+| Runners | Production episode/parallel loops, actual spawned-worker errors and bounded cleanup, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
@@ -334,6 +334,46 @@ CI saves `episode-endings.log` and the numerical/cleanup reports under
 `episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
 a previous full run to finish while a subsequent correction is tested.
 
+## Parallel worker failures and cleanup
+
+ParallelRunner uses a local `spawn` context without changing the application's global
+multiprocessing setting. Every worker reports readiness; the parent closes its unused
+child-side pipe copy immediately after spawning. Each operation has a tagged response,
+including `render` and `save_replay`. Remote exceptions include the worker index,
+command, and traceback. All workers are monitored while responses are consumed in the
+original batch-slot order.
+
+Three positive finite configuration values control waiting: `worker_startup_timeout`
+(300 seconds), `worker_response_timeout` (120 seconds), and `worker_shutdown_timeout`
+(5 seconds). Response budgets start when a command is submitted. Increase these
+explicitly for unusually slow simulators or model initialization. One I/O thread per
+worker handles full pipe sends/receives so a blocked write or partially transmitted
+image cannot bypass the parent's deadline. Policy selection, batch updates, replay,
+and learner calculations remain on their existing execution path.
+
+Failures close the owned worker group, including partially initialized runners.
+Shutdown first requests backend cleanup, then uses bounded terminate/kill escalation
+for workers that remain stuck. An incomplete rollout is not returned for replay.
+Cleanup is idempotent and reports backend close errors or surviving resources.
+
+`tests.test_parallel_workers` uses fresh interpreters and actual spawned processes.
+It injects initialization/reset/step/metadata/render/replay/statistics/close exceptions,
+partial startup, abrupt process death, parent EOF, hangs, interruption, a full outgoing
+pipe, and a partial incoming message. The POSIX case also verifies killing a worker
+that ignores SIGTERM. Successful QMIX, MAVEN, EOI, HAPPO, MAT, and CommFormer rollouts
+retain observation ordering, final-state/termination masks, returns, evaluation counts,
+large payload bytes, and real optimizer updates. Every scenario checks processes,
+parent I/O threads, pipes, and repeated cleanup.
+
+```bash
+python -m unittest tests.test_parallel_workers -v
+```
+
+These tests run first in the CPU suite across all eight Python/NumPy combinations,
+and repeat with the complete dependency stack on Python 3.8-3.14. CI retains
+`parallel-workers/` reports and stdout/stderr. An outer subprocess deadline protects
+the test workflow if the production timeout behavior regresses.
+
 ## Shared component contracts
 
 The public experiment API, registries, runner/controller/learner methods, and
@@ -378,6 +418,7 @@ python -m coverage xml --rcfile=tests/coverage.ini
 
 The reports identify untested lines and branches; covering every registered component
 does not imply 100% branch coverage or validate convergence on research benchmarks.
-The fast suite runs on CPU. Runner protocol tests use threads with real pipes and
-bounded waits; existing simulator workflows cover actual subprocess startup and
-environment integration. CUDA execution still requires a GPU-equipped environment.
+The fast suite runs on CPU. Algorithm-specific runner contracts use threads with real
+pipes; separate worker lifecycle tests use actual spawned OS processes. Existing
+simulator workflows cover environment integration. CUDA execution still requires a
+GPU-equipped environment.

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import datetime
-import time
+import math
+import traceback
+import warnings
+from concurrent.futures import TimeoutError as FutureTimeout
 from functools import partial
 from multiprocessing.connection import Connection
 from time import monotonic
@@ -20,7 +23,7 @@ from typing import (
 
 import numpy as np
 import torch as th
-from torch.multiprocessing import Pipe, Process
+from torch.multiprocessing import get_context
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
@@ -28,8 +31,11 @@ from pymarlzooplus.utils.env_utils import check_env_installation
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.worker_utils import WorkerChannel, WorkerError
 
 if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+
     from torch import Tensor
 
     from pymarlzooplus.components.data_processing.transforms import Transform
@@ -86,11 +92,19 @@ class ParallelRunner:
         self.args = args
         self.logger = logger
         self.batch_size = self.args.batch_size_run
-
-        # Enable multithreading access to GPU
-        # Check if the start method is set to spawn, if not set it to spawn
-        if th.multiprocessing.get_start_method(allow_none=True) is None:
-            th.multiprocessing.set_start_method("spawn")
+        self.parent_conns: List[Connection] = []
+        self.worker_conns: List[Connection] = []
+        self.ps: List[BaseProcess] = []
+        self._channels: List[WorkerChannel] = []
+        self._closed: bool = False
+        self.worker_startup_timeout: float = self._timeout("worker_startup_timeout", 300.0)
+        self.worker_response_timeout: float = self._timeout("worker_response_timeout", 120.0)
+        self.worker_shutdown_timeout: float = self._timeout("worker_shutdown_timeout", 5.0)
+        if self.batch_size < 1:
+            raise ValueError("batch_size_run must be positive")
+        # A local spawn context supports CUDA and consistent pipe ownership without
+        # changing the application's global multiprocessing start method.
+        context = get_context("spawn")
 
         # In case of pettingzoo and centralized image encoding, initialize image encoder here
         image_encoder = None
@@ -111,40 +125,41 @@ class ParallelRunner:
             self.args.env_args["given_observation_space"] = image_encoder.observation_space
             self.logger.console_logger.info(image_encoder.print_info)
 
-        # Make subprocesses for the envs
-        self.parent_conns, self.worker_conns = zip(*[Pipe() for _ in range(self.batch_size)])
-        env_fn = env_REGISTRY[self.args.env]
-        env_args = [self.args.env_args.copy() for _ in range(self.batch_size)]
-        for i in range(self.batch_size):
-            # Give each worker a distinct deterministic seed while retaining the
-            # experiment seed as the starting point for the worker set.
-            env_args[i]["seed"] += i
-
-        self.ps = [
-            Process(
-                target=env_worker,
-                args=(
-                    worker_conn,
-                    CloudpickleWrapper(partial(env_fn, **env_arg)),
-                    image_encoder,
-                ),
-            )
-            for env_arg, worker_conn in zip(env_args, self.worker_conns)
-        ]
-
-        for p in self.ps:
-            p.daemon = True
-            p.start()
-
-        # Get info from environment to be printed
-        self.parent_conns[0].send(("get_print_info", None))
-        time.sleep(5)  # Wait a little to initialize the environment and get the print info
-        print_info = self.parent_conns[0].recv()
-        if print_info != "None" and print_info is not None:
-            self.logger.console_logger.info(print_info)
-        self.parent_conns[0].send(("get_env_info", None))
-        self.env_info = self.parent_conns[0].recv()
-        self.episode_limit = self.env_info["episode_limit"]
+        # ---------------- Worker creation and readiness ---------------- #
+        try:
+            env_fn = env_REGISTRY[self.args.env]
+            for index in range(self.batch_size):
+                parent_conn, worker_conn = context.Pipe()
+                self.parent_conns.append(parent_conn)
+                self.worker_conns.append(worker_conn)
+                env_arg = self.args.env_args.copy()
+                env_arg["seed"] += index
+                process = context.Process(
+                    target=env_worker,
+                    args=(worker_conn, CloudpickleWrapper(partial(env_fn, **env_arg)),
+                          image_encoder),
+                    daemon=True,
+                )
+                process.start()
+                self.ps.append(process)
+                # The child has its own handle after spawn. Keeping this copy open
+                # would suppress EOF when that child crashes or closes its endpoint.
+                worker_conn.close()
+                self._channels.append(WorkerChannel(
+                    parent_conn, index, self.worker_startup_timeout,
+                ))
+            ready = [self._receive(index) for index in range(self.batch_size)]
+            self.env_info = ready[0]["env_info"]
+            self.episode_limit = self.env_info["episode_limit"]
+            print_info = ready[0]["print_info"]
+            if print_info != "None" and print_info is not None:
+                self.logger.console_logger.info(print_info)
+        except BaseException:
+            # run_sequential cannot enter its finally block until this constructor
+            # returns. Partially created worker groups therefore clean up here.
+            self._abort_workers()
+            raise
+        # -------------- End Worker creation and readiness -------------- #
 
         self.t = 0
         self.t_env = 0
@@ -153,6 +168,130 @@ class ParallelRunner:
         self.train_stats = {}
         self.test_stats = {}
         self.log_train_stats_t = -100000
+
+    def _timeout(self, name: str, default: float) -> float:
+        """Validate a finite positive worker budget before any process starts.
+
+        Args:
+            name: Configuration field naming the initialization, response, or close budget.
+            default: Backward-compatible value for callers constructing args directly.
+
+        Returns:
+            float: Deadline duration in seconds; None, infinity, and zero are rejected.
+
+        Raises:
+            ValueError: The supplied value does not define a finite positive duration.
+        """
+        raw = getattr(self.args, name, default)
+        try:
+            value = float(raw)
+        except (ValueError, TypeError) as error:
+            raise ValueError("{} must be a positive finite number".format(name)) from error
+        if isinstance(raw, bool) or not math.isfinite(value) or value <= 0:
+            raise ValueError("{} must be a positive finite number".format(name))
+        return value
+
+    def _abort_workers(self, primary: Optional[BaseException] = None) -> None:
+        """Clean up after a primary failure without replacing its diagnostic traceback.
+
+        Args:
+            primary: Original failure, optionally augmented with the worker's exit code.
+
+        Returns:
+            None: Secondary cleanup failures are reported while the caller reraises
+            the original worker, controller, or interruption exception.
+        """
+        try:
+            self.close_env()
+        except BaseException as error:
+            warnings.warn("Parallel worker cleanup failed: {}".format(error), RuntimeWarning)
+        if isinstance(primary, WorkerError) and 0 <= primary.worker_id < len(self.ps):
+            code = self.ps[primary.worker_id].exitcode
+            primary.args = ("{}\nWorker exit code after cleanup: {}".format(primary, code),)
+
+    def _check_workers(self) -> None:
+        """Detect failures in any worker, including one later in batch order.
+
+        Returns:
+            None: All owned workers are alive and have no completed error response.
+
+        Raises:
+            WorkerError: A remote operation failed or a process exited unexpectedly.
+        """
+        for index, (process, channel) in enumerate(zip(self.ps, self._channels)):
+            pending = channel.pending
+            alive = process.is_alive()
+            if not alive and pending is not None and not pending.done():
+                # Let the I/O thread collect an already-sent traceback before falling
+                # back to the exit code. This wait is bounded even for a partial frame.
+                try:
+                    pending.result(timeout=0.05)
+                except FutureTimeout:
+                    pass
+                except WorkerError:
+                    pass
+            if pending is not None and pending.done() and pending.exception() is not None:
+                raise pending.exception()
+            if not alive:
+                raise WorkerError(index, channel.command or "idle", "Process exited with code {}"
+                                  .format(process.exitcode))
+
+    def _send(self, index: int, command: str, data: Any = None) -> None:
+        """Submit an ordered worker operation without waiting on the pipe itself.
+
+        Args:
+            index: Fixed worker/batch index.
+            command: Operation whose reply will be consumed through _receive.
+            data: Command-specific payload, including joint actions for step.
+
+        Returns:
+            None: Starts the response deadline at submission, not at sequential receipt.
+
+        Raises:
+            Exception: Worker/protocol failure; all owned workers are cleaned up first.
+        """
+        try:
+            if self._closed:
+                raise RuntimeError("ParallelRunner is closed")
+            self._check_workers()
+            self._channels[index].send(command, data, self.worker_response_timeout)
+        except BaseException as error:
+            self._abort_workers(error)
+            raise
+
+    def _receive(self, index: int) -> Any:
+        """Wait for a complete response while monitoring all workers and its deadline.
+
+        Args:
+            index: Original worker index; response completion order never reorders batches.
+
+        Returns:
+            Any: Operation-specific metadata, observations, transition data, or acknowledgement.
+
+        Raises:
+            WorkerError: Remote error, unexpected exit, or exceeded response deadline.
+            Exception: Interruption/protocol failure; owned workers are cleaned up first.
+        """
+        try:
+            if self._closed:
+                raise RuntimeError("ParallelRunner is closed")
+            channel = self._channels[index]
+            while True:
+                self._check_workers()
+                if channel.pending is None:
+                    raise RuntimeError("No response is pending for worker {}".format(index))
+                if channel.pending.done():
+                    return channel.take_result()
+                remaining = channel.deadline - monotonic()
+                if remaining <= 0:
+                    raise WorkerError(index, channel.command or "idle", "Response timed out")
+                try:
+                    channel.pending.result(timeout=min(remaining, 0.05))
+                except FutureTimeout:
+                    continue
+        except BaseException as error:
+            self._abort_workers(error)
+            raise
 
     def setup(
         self,
@@ -214,45 +353,66 @@ class ParallelRunner:
         """Ask the first environment worker to save its replay.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Returns after the worker confirms its replay was saved successfully.
         """
-        self.parent_conns[0].send(("save_replay", None))
+        self._send(0, "save_replay")
+        self._receive(0)
 
     def close_env(self) -> None:
         """Shut down owned environment workers and close both ends of their pipes.
 
-        A normal close request lets each worker release its backend. All workers
-        share a five-second grace period; remaining live processes are terminated
-        and joined with a further one-second timeout per process. Broken pipes from
-        already exited workers do not prevent cleanup of the remaining workers.
-        Repeated calls are no-ops, including evaluation followed by outer cleanup.
+        Close requests are queued through I/O threads so a full pipe cannot block
+        shutdown. All workers share the configured grace period, then group-wide
+        one-second terminate and kill budgets. I/O threads are joined before pipe
+        handles are released. Repeated calls after successful cleanup are no-ops.
 
         Returns:
-            None: Marks this runner closed, requests worker shutdown, and releases
-            its pipe handles. It does not affect processes owned by other runners.
+            None: Releases only this runner's processes, I/O threads, and pipe handles.
+
+        Raises:
+            WorkerError: A backend close failed or a process/I/O thread survived cleanup.
         """
-        if getattr(self, "_closed", False):
+        if getattr(self, "_resources_closed", False):
             return
         self._closed = True
-        for parent_conn in self.parent_conns:
-            try:
-                parent_conn.send(("close", None))
-            except (BrokenPipeError, EOFError, OSError):
-                pass  # The worker may already have exited after an environment error.
-        # Use one grace-period deadline for the whole worker group, rather than
-        # waiting five seconds again for every unresponsive environment.
-        deadline = monotonic() + 5.0
-        for worker in self.ps:
-            worker.join(timeout=max(0.0, deadline - monotonic()))
-        for worker in self.ps:
-            if worker.is_alive():
-                worker.terminate()
-        for worker in self.ps:
-            worker.join(timeout=1.0)
-        # Retained pipe handles can keep captured subprocess output open even when
-        # training has raised an error; close both endpoints after worker cleanup.
-        for connection in (*self.parent_conns, *self.worker_conns):
-            connection.close()
+        replies = [channel.request_close() for process, channel in zip(self.ps, self._channels)
+                   if process.is_alive()]
+        interrupted = None
+        try:
+            deadline = monotonic() + getattr(self, "worker_shutdown_timeout", 5.0)
+            for worker in self.ps:
+                worker.join(timeout=max(0.0, deadline - monotonic()))
+        except BaseException as error:
+            interrupted = error
+        finally:
+            # Escalation affects only owned processes. A worker stuck inside native
+            # code or ignoring SIGTERM must not hold the experiment open indefinitely.
+            for operation in ("terminate", "kill"):
+                for worker in self.ps:
+                    if worker.is_alive():
+                        getattr(worker, operation)()
+                deadline = monotonic() + 1.0
+                for worker in self.ps:
+                    worker.join(timeout=max(0.0, deadline - monotonic()))
+            for channel in self._channels:
+                channel.stop()
+            deadline = monotonic() + 1.0
+            threads_closed = [channel.join(deadline - monotonic())
+                              for channel in self._channels]
+            for connection in (*self.parent_conns, *self.worker_conns):
+                connection.close()
+        alive = [index for index, worker in enumerate(self.ps) if worker.is_alive()]
+        self._resources_closed = not alive and all(threads_closed)
+        if interrupted is not None:
+            raise interrupted
+        if not self._resources_closed:
+            raise WorkerError(-1, "close", "Surviving workers {}; I/O stopped {}"
+                              .format(alive, threads_closed))
+        for reply in replies:
+            if reply.done() and reply.exception() is not None:
+                error = reply.exception()
+                if not isinstance(error, WorkerError) or not error.transport:
+                    raise error
 
     def reset(self) -> Dict[str, Any]:
         """Reset workers and controller state, then store and return the initial pre-transition
@@ -265,8 +425,8 @@ class ParallelRunner:
         self.batch = self.new_batch()
 
         # Reset the envs
-        for parent_conn in self.parent_conns:
-            parent_conn.send(("reset", None))
+        for index in range(self.batch_size):
+            self._send(index, "reset")
 
         # Reset hidden states
         self.mac.init_hidden(batch_size=self.batch_size)
@@ -274,8 +434,8 @@ class ParallelRunner:
         pre_transition_data = {"state": [], "avail_actions": [], "obs": []}
 
         # Get the obs, state and avail_actions back
-        for parent_conn in self.parent_conns:
-            data = parent_conn.recv()
+        for index in range(self.batch_size):
+            data = self._receive(index)
             pre_transition_data["state"].append(data["state"])
             pre_transition_data["avail_actions"].append(data["avail_actions"])
             pre_transition_data["obs"].append(data["obs"])
@@ -302,7 +462,7 @@ class ParallelRunner:
 
         return pre_transition_data
 
-    def run(self, test_mode: bool = False) -> Tuple[None, List[int]]:
+    def run(self, test_mode: bool = False) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
         Args:
@@ -310,10 +470,30 @@ class ParallelRunner:
                 the training environment-step counter. Defaults to ``False``.
 
         Returns:
-            Tuple[None, List[int]]: ``(batch, episode_returns)`` with initial and final
+            Tuple[EpisodeBatch, List[float]]: ``(batch, episode_returns)`` with initial and final
                 observations stored.  The stored terminated flag distinguishes genuine terminal
                 transitions from time-limit endings so value learners can retain the intended
                 bootstrap term.
+
+        Raises:
+            Exception: Collection or worker communication fails; all owned workers
+                are cleaned up and the incomplete batch is not returned for replay.
+        """
+        try:
+            return self._run_episode(test_mode)
+        except BaseException:
+            self._abort_workers()
+            raise
+
+    def _run_episode(self, test_mode: bool) -> Tuple[EpisodeBatch, List[float]]:
+        """Collect the existing synchronized rollout under run's cleanup boundary.
+
+        Args:
+            test_mode: Select evaluation actions/statistics without advancing t_env.
+
+        Returns:
+            Tuple: Complete EpisodeBatch and per-worker episode returns in fixed
+            batch order, including the final bootstrap-only observation position.
         """
         pre_transition_data = self.reset()
 
@@ -361,11 +541,8 @@ class ParallelRunner:
                     if not terminated[
                         idx
                     ]:  # Only send the actions to the env if it hasn't terminated
-                        parent_conn.send(("step", cpu_actions[action_idx]))
+                        self._send(idx, "step", cpu_actions[action_idx])
                     action_idx += 1  # actions is not a list over every env
-                    # Rendering
-                    if idx == 0 and test_mode and self.args.render:
-                        parent_conn.send(("render", None))
 
             # Update envs_not_terminated
             envs_not_terminated = [b_idx for b_idx, termed in enumerate(terminated) if not termed]
@@ -391,7 +568,7 @@ class ParallelRunner:
             # Receive data back for each unterminated env
             for idx, parent_conn in enumerate(self.parent_conns):
                 if not terminated[idx]:
-                    data = parent_conn.recv()
+                    data = self._receive(idx)
                     # Remaining data for this current timestep
                     post_transition_data["reward"].append((data["reward"],))
 
@@ -415,10 +592,15 @@ class ParallelRunner:
                     pre_transition_data["avail_actions"].append(data["avail_actions"])
                     pre_transition_data["obs"].append(data["obs"])
 
-            # Get print info for all env
-            for idx, parent_conn in enumerate(self.parent_conns):
-                parent_conn.send(("get_print_info", None))
-                print_info = parent_conn.recv()
+            # Acknowledging side effects keeps render/save failures attached to the
+            # correct command, rather than consuming them as the next step's reply.
+            if 0 in envs_not_terminated and test_mode and self.args.render:
+                self._send(0, "render")
+                self._receive(0)
+            for idx in range(self.batch_size):
+                self._send(idx, "get_print_info")
+            for idx in range(self.batch_size):
+                print_info = self._receive(idx)
                 if print_info != "None" and print_info is not None:
                     self.logger.console_logger.info(print_info)
 
@@ -439,12 +621,12 @@ class ParallelRunner:
             self.t_env += self.env_steps_this_run
 
         # Get stats back for each env
-        for parent_conn in self.parent_conns:
-            parent_conn.send(("get_stats", None))
+        for index in range(self.batch_size):
+            self._send(index, "get_stats")
 
         env_stats = []
-        for parent_conn in self.parent_conns:
-            env_stat = parent_conn.recv()
+        for index in range(self.batch_size):
+            env_stat = self._receive(index)
             env_stats.append(env_stat)
 
         cur_stats = self.test_stats if test_mode else self.train_stats
@@ -496,86 +678,114 @@ class ParallelRunner:
         stats.clear()
 
 
-def env_worker(remote: Connection, env_fn: CloudpickleWrapper, image_encoder: str) -> None:
-    """Serve environment lifecycle and stepping requests on one pipe.
+def _worker_observation(
+    env: MultiAgentEnv, image_encoder: Optional[ImageEncoder], stepping: bool,
+) -> Dict[str, Any]:
+    """Collect the successor inputs without changing existing image/vector layouts.
 
     Args:
-        remote (Connection): Worker endpoint receiving command/data pairs from
-            ParallelRunner.
-        env_fn (CloudpickleWrapper): Cloudpickle-wrapped environment factory.
-        image_encoder (str): Optional encoder used to convert worker observations. Step
-            responses contain both current transition outcomes and next-state inputs.
-            Closing shuts down the environment and pipe before leaving the loop.
+        env: Initialized environment owned by this worker.
+        image_encoder: Optional shared frozen encoder supplied by the runner.
+        stepping: Step observations wrap the image dictionary in a one-element tuple;
+            reset observations already have the encoder's expected input layout.
 
     Returns:
-        None: No value is returned.
+        Dict: State, availability mask, and per-agent observations in environment
+        order. Encoded agent vectors concatenate to one float32 centralized state.
     """
-    # Make environment
-    env = env_fn.x()
+    avail_actions = env.get_avail_actions()
+    state = env.get_state()
+    obs = env.get_obs()
+    if image_encoder is not None:
+        obs = image_encoder.observation(obs[0] if stepping else obs)
+        # Agent-major vectors (agents, features) flatten to the same centralized
+        # state as before; no policy/replay tensor calculation changes here.
+        state = np.concatenate(obs, axis=0).astype(np.float32)
+    return {"state": state, "avail_actions": avail_actions, "obs": obs}
 
-    while True:
-        cmd, data = remote.recv()
-        if cmd == "step":
-            actions = data
-            # Take a step in the environment
-            reward, terminated, env_info = env.step(actions)
-            # Return the observations, avail_actions and state to make the next action
-            avail_actions = env.get_avail_actions()
-            state = env.get_state()
-            obs = env.get_obs()
-            if image_encoder is not None:
-                # 'obs' is tuple with a single element - a dictionary of observations, so we keep only this
-                obs = image_encoder.observation(obs[0])
-                state = np.concatenate(obs, axis=0).astype(
-                    np.float32
-                )  # Concatenate the encoded observations (vectors)
-            remote.send(
-                {
-                    # Data for the next timestep needed to pick an action
-                    "state": state,
-                    "avail_actions": avail_actions,
-                    "obs": obs,
-                    # Rest of the data for the current timestep
-                    "reward": reward,
-                    "terminated": terminated,
-                    "info": env_info,
-                }
-            )
-        elif cmd == "reset":
-            env.reset()
-            avail_actions = env.get_avail_actions()
-            state = env.get_state()
-            obs = env.get_obs()
-            if image_encoder is not None:
-                # 'obs' is tuple with a single element - a dictionary of observations, so we let it as is since
-                # the observations are in this format when coming from reset
-                obs = image_encoder.observation(obs)
-                # Concatenate the encoded observations (vectors)
-                state = np.concatenate(obs, axis=0).astype(np.float32)
-            remote.send({"state": state, "avail_actions": avail_actions, "obs": obs})
-        elif cmd == "close":
-            env.close()
-            remote.close()
-            break
-        elif cmd == "get_env_info":
-            remote.send(env.get_env_info())
-        elif cmd == "get_stats":
-            remote.send(env.get_stats())
-        elif cmd == "render":
-            env.render()
-        elif cmd == "save_replay":
-            env.save_replay()
-        elif cmd == "get_print_info":
-            print_info = env.get_print_info()
-            if print_info is None:
-                remote.send("None")
+
+def _worker_print_info(env: MultiAgentEnv) -> Optional[str]:
+    """Format the backend diagnostic using the existing experiment-log convention.
+
+    Args:
+        env: Environment providing optional human-readable rendering/setup information.
+
+    Returns:
+        Optional[str]: Timestamped diagnostic, or None when no information is available.
+    """
+    print_info = env.get_print_info()
+    if print_info is None:
+        return None
+    current_time = datetime.datetime.now().strftime("%H:%M:%S")
+    return f"\n[INFO {current_time}] parallel_runner " + print_info
+
+
+def env_worker(
+    remote: Connection, env_fn: CloudpickleWrapper, image_encoder: Optional[ImageEncoder],
+) -> None:
+    """Serve acknowledged operations and report remote failures before releasing resources.
+
+    Args:
+        remote: Child-owned pipe endpoint, with no retained parent endpoint in the child.
+        env_fn: Serialized factory; initialization failures are reported before any rollout.
+        image_encoder: Optional shared observation encoder with the existing input contract.
+
+    Returns:
+        None: Sends one ready response and one tagged response per command. Errors
+        carry text tracebacks instead of potentially unpickleable backend exceptions.
+        Environment and pipe cleanup run on command errors, parent EOF, and interruption.
+    """
+    env: Optional[MultiAgentEnv] = None
+    command = "initialize"
+    try:
+        env = env_fn.x()
+        ready = {"env_info": env.get_env_info(), "print_info": _worker_print_info(env)}
+        remote.send({"command": command, "data": ready, "error": None})
+        while True:
+            command, data = remote.recv()
+            if command == "step":
+                reward, terminated, env_info = env.step(data)
+                payload = _worker_observation(env, image_encoder, stepping=True)
+                payload.update(reward=reward, terminated=terminated, info=env_info)
+            elif command == "reset":
+                env.reset()
+                payload = _worker_observation(env, image_encoder, stepping=False)
+            elif command == "get_env_info":
+                payload = env.get_env_info()
+            elif command == "get_stats":
+                payload = env.get_stats()
+            elif command == "get_print_info":
+                payload = _worker_print_info(env)
+            elif command == "render":
+                env.render()
+                payload = None
+            elif command == "save_replay":
+                env.save_replay()
+                payload = None
+            elif command == "close":
+                # Detach ownership before close: a failing close is reported once,
+                # and the finally block must not invoke a non-idempotent backend twice.
+                closing_env, env = env, None
+                closing_env.close()
+                payload = None
             else:
-                # Simulate the message format of the logger defined in _logging.py
-                current_time = datetime.datetime.now().strftime("%H:%M:%S")
-                print_info = f"\n[INFO {current_time}] parallel_runner " + print_info
-                remote.send(print_info)
-        else:
-            raise NotImplementedError
+                raise NotImplementedError("Unknown worker command: {}".format(command))
+            remote.send({"command": command, "data": payload, "error": None})
+            if command == "close":
+                return
+    except BaseException:
+        # Send before backend cleanup: even a broken/hanging close must not conceal
+        # the original reset/step/initialization traceback from the parent.
+        try:
+            remote.send({"command": command, "data": None, "error": traceback.format_exc()})
+        except (BrokenPipeError, EOFError, OSError):
+            pass  # The parent has already exited or is terminating this worker.
+    finally:
+        try:
+            if env is not None:
+                env.close()
+        finally:
+            remote.close()
 
 
 class CloudpickleWrapper:

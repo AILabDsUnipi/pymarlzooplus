@@ -6,6 +6,11 @@ mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/ag
 env: "sc2" # Environment wrapper; override with --env-config because the legacy sc2 placeholder is not registered. Options: gymma, pettingzoo, overcooked, pressureplate, capturetarget, boxpushing
 env_args: {} # Arguments for the environment
 batch_size_run: 1 # Number of environments to run in parallel
+# Finite wall-clock limits for parallel environment workers, in seconds.
+# Raise these explicitly for slow simulator/model startup or expensive environment steps.
+worker_startup_timeout: 300
+worker_response_timeout: 120
+worker_shutdown_timeout: 5
 test_nepisode: 20 # Number of episodes to test for
 test_interval: 2000 # Test after {} timesteps have passed
 log_interval: 2000 # Log summary of stats after every {} timesteps

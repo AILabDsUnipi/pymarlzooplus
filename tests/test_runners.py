@@ -1,9 +1,3 @@
-"""Exercise production collection loops and worker messages with a deterministic environment.
-
-Parallel workers use threads and real pipes here for portable, bounded tests. The existing
-simulator workflows continue to exercise OS subprocess startup and optional environments.
-"""
-
 from __future__ import annotations
 
 import threading
@@ -11,7 +5,7 @@ import unittest
 from contextlib import contextmanager
 from multiprocessing import Pipe
 from types import ModuleType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterator, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional, Sequence, Tuple, Union
 from unittest import mock
 
 import numpy as np
@@ -170,16 +164,20 @@ class BoundedConnection:
         connection (Connection): Wrapped endpoint; send/close retain pipe semantics.
     """
 
-    def __init__(self, connection: Connection) -> None:
+    def __init__(self, connection: Connection, owns_connection: bool = True) -> None:
         """Retain the pipe endpoint whose receive wait will be bounded.
 
         Args:
             connection (Connection): Endpoint owned by this wrapper.
+            owns_connection (bool): Close the actual handle when this proxy closes.
+                Thread fixtures transfer ownership to a child proxy without duplicating
+                an OS handle; real subprocess ownership is tested separately.
 
         Returns:
             None: Stores the endpoint without reading or writing it.
         """
         self.connection = connection
+        self.owns_connection = owns_connection
 
     def recv(self) -> Any:
         """Read the next worker-protocol message within the test timeout.
@@ -211,7 +209,42 @@ class BoundedConnection:
         Returns:
             None: The underlying connection becomes closed.
         """
-        self.connection.close()
+        if self.owns_connection:
+            self.connection.close()
+
+
+class ThreadWorker(threading.Thread):
+    """Host the real worker loop in fast CPU contracts with explicit endpoint ownership.
+
+    Args:
+        target: Production env_worker entry point.
+        args: Child connection, serialized environment factory, and optional encoder.
+        daemon: Match production lifetime settings for the test-hosted worker.
+    """
+
+    def __init__(self, target: Callable[..., None], args: Tuple[Any, ...], daemon: bool) -> None:
+        """Give the worker an owning proxy distinct from the parent's non-owning copy.
+
+        Args:
+            target: Function serving the production request/reply protocol.
+            args: Worker arguments whose first element wraps the real pipe endpoint.
+            daemon: Whether the test thread should be a daemon.
+
+        Returns:
+            None: Prepares a thread; normal Thread.start performs the actual launch.
+        """
+        child = BoundedConnection(args[0].connection)
+        super().__init__(target=target, args=(child, *args[1:]), daemon=daemon)
+
+    @property
+    def exitcode(self) -> Optional[int]:
+        """Expose the successful-exit convention needed by the real runner monitor.
+
+        Returns:
+            Optional[int]: None while running, otherwise zero. Abrupt process exits
+            and termination are exercised by the separate spawned-worker regressions.
+        """
+        return None if self.is_alive() else 0
 
 
 def bounded_pipe() -> Tuple[BoundedConnection, BoundedConnection]:
@@ -221,7 +254,8 @@ def bounded_pipe() -> Tuple[BoundedConnection, BoundedConnection]:
         Tuple[BoundedConnection, BoundedConnection]: Parent and worker endpoints
         suitable for the production runner's messaging interface.
     """
-    return tuple(BoundedConnection(connection) for connection in Pipe())
+    parent, worker = Pipe()
+    return BoundedConnection(parent), BoundedConnection(worker, owns_connection=False)
 
 
 @contextmanager
@@ -253,34 +287,33 @@ def runner_case(
         episode_module, parallel_module = load_modules(
             "runners.episode_runner", "runners.parallel_runner"
         )
-    with mock.patch.object(parallel_module, 'Process', threading.Thread):
-        with mock.patch.object(parallel_module, 'Pipe', bounded_pipe):
-            with mock.patch.object(parallel_module, 'time', SimpleNamespace(sleep=lambda _: None)):
-                cls = parallel_module.ParallelRunner if parallel else episode_module.EpisodeRunner
-                runner = cls(case.args, Logger())
-                scheme = {
-                    key: value
-                    for key, value in case.batch.scheme.items()
-                    if key not in ("filled", "actions_onehot")
-                }
-                runner.setup(
-                    scheme,
-                    {"agents": case.args.n_agents},
-                    {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
-                    case.mac,
-                    case.explorer,
-                )
-                try:
-                    yield case, runner
-                finally:
-                    runner.close_env()
-                    if parallel:
-                        for worker in runner.ps:
-                            worker.join(timeout=5)
-                            if worker.is_alive():
-                                raise AssertionError("Environment worker did not shut down")
-                        for connection in runner.parent_conns:
-                            connection.close()
+    context = SimpleNamespace(Process=ThreadWorker, Pipe=bounded_pipe)
+    with mock.patch.object(parallel_module, 'get_context', return_value=context):
+        cls = parallel_module.ParallelRunner if parallel else episode_module.EpisodeRunner
+        runner = cls(case.args, Logger())
+        scheme = {
+            key: value
+            for key, value in case.batch.scheme.items()
+            if key not in ("filled", "actions_onehot")
+        }
+        runner.setup(
+            scheme,
+            {"agents": case.args.n_agents},
+            {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
+            case.mac,
+            case.explorer,
+        )
+        try:
+            yield case, runner
+        finally:
+            runner.close_env()
+            if parallel:
+                for worker in runner.ps:
+                    worker.join(timeout=5)
+                    if worker.is_alive():
+                        raise AssertionError("Environment worker did not shut down")
+                for connection in runner.parent_conns:
+                    connection.close()
 
 
 class TestRunners(unittest.TestCase):
@@ -408,35 +441,6 @@ class TestRunners(unittest.TestCase):
                             runner.close_env()
                             runner.close_env()
                             close.assert_called_once_with()
-
-    def test_cleanup_tolerates_dead_workers_and_terminates_stuck_workers(self) -> None:
-        """Exercise bounded cleanup when a pipe is broken and another worker stays alive.
-
-        Returns:
-            None: Checks termination is limited to the stuck worker and all pipe
-            endpoints close exactly once despite a repeated cleanup request.
-        """
-        with runner_case("qmix", parallel=True) as (_, real_runner):
-            runner = type(real_runner).__new__(type(real_runner))
-            runner.parent_conns = (mock.Mock(), mock.Mock())
-            runner.worker_conns = (mock.Mock(), mock.Mock())
-            runner.parent_conns[0].send.side_effect = BrokenPipeError("worker exited")
-            exited, stuck = mock.Mock(), mock.Mock()
-            exited.is_alive.return_value = False
-            stuck.is_alive.return_value = True
-            runner.ps = [exited, stuck]
-            runner.close_env()
-            runner.close_env()
-            exited.terminate.assert_not_called()
-            stuck.terminate.assert_called_once_with()
-            for worker in runner.ps:
-                self.assertEqual(worker.join.call_count, 2)
-                for call in worker.join.call_args_list:
-                    self.assertGreaterEqual(call.kwargs["timeout"], 0)
-                    self.assertLessEqual(call.kwargs["timeout"], 5)
-            for connection in (*runner.parent_conns, *runner.worker_conns):
-                connection.close.assert_called_once_with()
-
 
 if __name__ == "__main__":
     unittest.main()
