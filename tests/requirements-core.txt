@@ -8,4 +8,6 @@ coverage>=7
 matplotlib
 pandas
 sacred
+# Match the runtime requirement declared by the installed package.
+setuptools<81
 rich

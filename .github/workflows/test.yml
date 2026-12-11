@@ -25,7 +25,6 @@ jobs:
         run: |
           sudo apt-get install -y python3-opengl
           pip install -r requirements.txt
-          pip install opencv-python-headless
           AutoROM -y
 
       - name: Run tests # For now we will run only the tests about the envs API. Later we will use a self-hosted runner to run the full test suite.

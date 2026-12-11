@@ -11,6 +11,7 @@ from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.rendering_utils import RGBFrameViewer
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -257,6 +258,7 @@ class _OvercookedWrapper(MultiAgentEnv):
         self._obs = None
         self._info = None
         self.internal_print_info = None
+        self._frame_viewer: Optional[RGBFrameViewer] = None
 
         # Check the consistency between the 'render_bool' and the display capabilities of the machine
         self.render_capable = True
@@ -296,11 +298,6 @@ class _OvercookedWrapper(MultiAgentEnv):
 
         # Define the action space
         self.action_space = self._env.action_space.n
-
-        # Needed for rendering
-        import cv2
-
-        self.cv2 = cv2
 
     def get_print_info(self) -> Optional[str]:
         """Return the environment description used in experiment logging.
@@ -506,7 +503,11 @@ class _OvercookedWrapper(MultiAgentEnv):
         return self.n_agents
 
     def render(self) -> None:
-        """Render the current environment state through the underlying environment.
+        """Display the backend's RGB frame in this wrapper's lazily owned SDL window.
+
+        The frame is already RGB with shape (height, width, 3). Displaying it does
+        not change policy observations or require an OpenCV GUI build. User closure
+        disables further display, and backend failures retain the existing diagnostic.
 
         Returns:
             None: No value is returned.
@@ -514,9 +515,9 @@ class _OvercookedWrapper(MultiAgentEnv):
         if self.render_capable is True:
             try:
                 image = self._env.render()
-                image = self.cv2.cvtColor(image, self.cv2.COLOR_BGR2RGB)
-                self.cv2.imshow("Overcooked", image)
-                self.cv2.waitKey(1)
+                if getattr(self, "_frame_viewer", None) is None:
+                    self._frame_viewer = RGBFrameViewer("Overcooked")
+                self.render_capable = self._frame_viewer.show(image)
             except (Exception, SystemExit) as e:
                 self.internal_print_info = (
                     "\n\n###########################################################"
@@ -527,12 +528,18 @@ class _OvercookedWrapper(MultiAgentEnv):
                 self.render_capable = False
 
     def close(self) -> None:
-        """Release the underlying environment and any rendering resources.
+        """Release the wrapper window before the backend can shut down its graphics.
 
         Returns:
-            None: Closes the wrapped environment or rendering resources.
+            None: Repeatedly safe viewer cleanup followed by backend cleanup, even
+                if releasing the viewer raises an exception.
         """
-        self._env.close()
+        try:
+            viewer = getattr(self, "_frame_viewer", None)
+            if viewer is not None:
+                viewer.close()
+        finally:
+            self._env.close()
 
     def seed(self) -> Optional[int]:
         """Return the seed currently stored by this adapter.

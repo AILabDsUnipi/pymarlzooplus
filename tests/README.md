@@ -84,9 +84,9 @@ existing algorithm order, environment filters, and headless settings are retaine
 | Job family | Matrix | Checks |
 | --- | --- | --- |
 | Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics, rendering and plotting-test independence; branch coverage |
-| Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, native-window cleanup and interpreter shutdown, Waterworld reset/steps and RGB/human rendering |
+| Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL/SDL pixels, native-window cleanup and interpreter shutdown, Waterworld reset/steps and RGB/human rendering |
 | Frozen encoders | Same eight combinations | Contiguous/strided embedding regression; real ResNet18, SlimSAM and CLIP weights; feature values/order, minibatching, unchanged pixels and gradient-free inference |
-| Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
+| Environments | Python 3.8-3.14 | Clean wheel installation and dependency metadata, `pip check`, installed Sacred experiment, Atari ROMs, all existing environment API cases, real Atari palettes, exact Overcooked/PettingZoo display pixels, all pretrained encoders, all existing training cases, and training-to-plot integration |
 
 Python 3.15 is explicitly excluded. The matrix is an experiment until every
 required job passes; a dependency/build failure is not reported as an environment
@@ -190,18 +190,39 @@ before/after PNGs, subprocess stdout/stderr and `renderer-cleanup/verification.j
 The full environment API suite additionally sets `PYMARL_REQUIRE_RENDERING=1` so
 wrappers that catch a display error and disable rendering cause a test failure.
 
+`tests.test_frame_viewer` reads actual SDL renderer pixels for asymmetric RGB frames,
+including negative strides and resized images. It verifies input ownership, separate
+windows, unrelated events and display surfaces, partial initialization, user closure,
+and explicit/interrupted/normal-exit cleanup in subprocesses. No global Pygame quit
+is allowed to close unrelated windows. The real Overcooked and PettingZoo integration
+tests compare native frames against the displayed pixels and verify that rendering
+does not modify policy observations. These checks use `opencv-python-headless`.
+
 Run the focused checks after installing the appropriate dependencies:
 
 ```bash
 python -m unittest tests.test_pettingzoo_pixels -v
 xvfb-run -a python -m unittest tests.test_rendering_pixels tests.test_rendering_cleanup -v
-xvfb-run -a python -m unittest tests.test_pettingzoo_rendering -v
+xvfb-run -a python -m unittest tests.test_frame_viewer -v
+xvfb-run -a python -m unittest tests.test_overcooked_rendering tests.test_pettingzoo_rendering -v
 PYMARL_REQUIRE_RENDERING=1 xvfb-run -a python -m unittest tests.test_envs_api -v
 ```
 
 The last two commands require the complete environment dependencies, installed
-Atari ROMs, and an OpenCV build with display support. CI installs the package under
-Xvfb so its existing DISPLAY-based OpenCV selection chooses the GUI distribution.
+Atari ROMs, and an X display supplied by Xvfb. OpenCV stays headless; Pygame displays
+the RGB-array frames. Package dependencies no longer vary with `DISPLAY`.
+
+Each full environment job builds wheels with `DISPLAY` unset and under Xvfb, then
+installs the former into a fresh virtual environment. Current build tools and CPU
+PyTorch wheels are installed first; no Setuptools or NumPy compatibility pins are
+pre-applied. The package's own requirements must select the supported runtime stack.
+`tests/installation_smoke.py` runs from outside the checkout, verifies the imported
+package origin, identical wheel/installed dependency metadata, `setuptools<81`, and
+exactly one headless OpenCV distribution. It also executes a real Sacred experiment
+and checks its result and persisted scalar metric. `pip check` validates the resolved
+dependency graph. The `installation-python-*` artifacts publish this evidence and
+the focused SDL/Overcooked/PettingZoo display results before the long API/training jobs.
+
 Artifacts include exact dependency versions and real PNG frames for visual review.
 The `environments-smoke-python-*` artifacts appear before the longer training matrix
 finishes, so installation, API, palette, display, and encoder failures can be reviewed

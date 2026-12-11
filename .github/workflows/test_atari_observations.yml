@@ -15,7 +15,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: atari-observations-${{ github.ref }}
+  group: atari-observations-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

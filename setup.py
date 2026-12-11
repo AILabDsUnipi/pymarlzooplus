@@ -1,18 +1,7 @@
-"""Package metadata, dependencies, and console entry points for PyMARLZoo+."""
-
-import os
-
 from setuptools import find_packages, setup
 
 with open("requirements.txt") as f:
     required = f.read().splitlines()
-
-# Check if the DISPLAY environment variable is set and install the corresponding OpenCV version
-if "DISPLAY" in os.environ:
-    opencv_pack = "opencv-python"
-else:
-    opencv_pack = "opencv-python-headless"
-required.append(opencv_pack)
 
 setup(
     name="pymarlzooplus",

@@ -12,6 +12,7 @@ from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.env_utils import pettingzoo_make
 from pymarlzooplus.utils.episode_utils import episode_end_info
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.rendering_utils import RGBFrameViewer
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space
@@ -826,6 +827,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         self.np_random = None
         self.step_function = None
         self.internal_print_info = None
+        self._frame_viewer: Optional[RGBFrameViewer] = None
 
         # Check the consistency between the 'render_mode' and the display capabilities of the machine
         self.render_capable = True
@@ -1526,7 +1528,11 @@ class _PettingZooWrapper(MultiAgentEnv):
         return self.get_obs(), self.get_state()
 
     def render(self) -> None:
-        """Render the current environment state through the underlying environment.
+        """Display RGB-array backends in an owned SDL window, retaining native human mode.
+
+        RGB frames keep their (height, width, 3) channel order; policy observations
+        are not modified. The window is created only on an explicit render call.
+        Native human-mode backends continue to manage their own rendering.
 
         Returns:
             None: No value is returned.
@@ -1536,11 +1542,9 @@ class _PettingZooWrapper(MultiAgentEnv):
                 if self.render_mode != "human":  # otherwise it is already rendered
                     # Get image
                     env_image = self.original_env.render()
-                    # Convert RGB to BGR
-                    env_image = cv2.cvtColor(env_image, cv2.COLOR_RGB2BGR)
-                    # Render
-                    cv2.imshow(f"Environment: {self.key}", env_image)
-                    cv2.waitKey(1)
+                    if getattr(self, "_frame_viewer", None) is None:
+                        self._frame_viewer = RGBFrameViewer(f"Environment: {self.key}")
+                    self.render_capable = self._frame_viewer.show(env_image)
             except (Exception, SystemExit) as e:
                 self.internal_print_info = (
                     "\n\n###########################################################"
@@ -1568,12 +1572,18 @@ class _PettingZooWrapper(MultiAgentEnv):
         return self.n_agents
 
     def close(self) -> None:
-        """Release the underlying environment and any rendering resources.
+        """Release the wrapper window before the backend can shut down its graphics.
 
         Returns:
-            None: Closes the wrapped environment or rendering resources.
+            None: Repeatedly safe viewer cleanup followed by backend cleanup, even
+                if releasing the viewer raises an exception.
         """
-        self._env.close()
+        try:
+            viewer = getattr(self, "_frame_viewer", None)
+            if viewer is not None:
+                viewer.close()
+        finally:
+            self._env.close()
 
     def seed(self) -> Optional[int]:
         """Return the seed currently stored by this adapter.

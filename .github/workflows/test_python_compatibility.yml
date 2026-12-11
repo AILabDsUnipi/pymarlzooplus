@@ -65,7 +65,7 @@ jobs:
         env:
           NUMPY_SPEC: ${{ matrix.numpy }}
         run: |
-          python -m pip install --upgrade pip "setuptools<81" wheel
+          python -m pip install --upgrade pip setuptools wheel
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-core.txt "$NUMPY_SPEC"
           python -m pip check
@@ -137,12 +137,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa
-          python -m pip install --upgrade pip "setuptools<81" wheel
+          python -m pip install --upgrade pip setuptools wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-waterworld.txt \
             -r tests/requirements-core.txt pytest "$NUMPY_SPEC"
           python -m pip check
+      - name: Check real RGB display, window ownership and shutdown
+        run: |
+          mkdir -p compatibility-artifacts
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_frame_viewer -v \
+            2>&1 | tee compatibility-artifacts/frame-viewer.log
       - name: Check episode endings through wrappers, replay and real workers
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p compatibility-artifacts
           python -m unittest tests.test_environment_endings tests.test_runner_endings -v \
@@ -209,7 +215,7 @@ jobs:
         env:
           NUMPY_SPEC: ${{ matrix.numpy }}
         run: |
-          python -m pip install --upgrade pip "setuptools<81" wheel
+          python -m pip install --upgrade pip setuptools wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-encoders.txt "$NUMPY_SPEC"
           python -m pip check
@@ -258,14 +264,40 @@ jobs:
           mkdir -p compatibility-artifacts
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa python3-opengl cmake swig build-essential libsdl2-dev
-      - name: Install the complete package
+      - name: Build with and without a display and install in a fresh environment
         id: install
         run: |
-          python -m pip install --upgrade pip "setuptools<81" wheel
-          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          xvfb-run -a python -m pip install -e . 2>&1 | tee compatibility-artifacts/install.log
-          python -m pip install pytest
-          python -m pip check
+          python -m pip install --upgrade pip setuptools wheel
+          wheel_root="$RUNNER_TEMP/pymarl-wheels"
+          mkdir -p "$wheel_root/no-display" "$wheel_root/with-display"
+          env -u DISPLAY python -m pip wheel --no-deps --no-cache-dir . \
+            --wheel-dir "$wheel_root/no-display" 2>&1 | tee compatibility-artifacts/build-no-display.log
+          xvfb-run -a python -m pip wheel --no-deps --no-cache-dir . \
+            --wheel-dir "$wheel_root/with-display" 2>&1 | tee compatibility-artifacts/build-with-display.log
+          venv_dir="$RUNNER_TEMP/pymarl-install"
+          python -m venv "$venv_dir"
+          echo "$venv_dir/bin" >> "$GITHUB_PATH"
+          # Start from current build tools. Runtime requirements must supply any
+          # compatibility constraints; CI must not repair the package metadata.
+          "$venv_dir/bin/python" -m pip install --upgrade pip setuptools wheel
+          "$venv_dir/bin/python" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          env -u DISPLAY "$venv_dir/bin/python" -m pip install "$wheel_root/no-display/"*.whl \
+            2>&1 | tee compatibility-artifacts/install.log
+          "$venv_dir/bin/python" -m pip check
+          "$venv_dir/bin/python" -m pip install pytest
+      - name: Verify installed metadata, one OpenCV and a real Sacred experiment
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          check_dir="$RUNNER_TEMP/pymarl-install-check"
+          mkdir -p "$check_dir"
+          cp tests/installation_smoke.py "$check_dir/installation_smoke.py"
+          cd "$check_dir"
+          python installation_smoke.py \
+            --without-display "$RUNNER_TEMP/pymarl-wheels/no-display" \
+            --with-display "$RUNNER_TEMP/pymarl-wheels/with-display" \
+            --source "$GITHUB_WORKSPACE" \
+            --output "$GITHUB_WORKSPACE/compatibility-artifacts/installation" \
+            2>&1 | tee "$GITHUB_WORKSPACE/compatibility-artifacts/installation.log"
       - name: Install Atari ROMs
         id: roms
         run: |
@@ -281,6 +313,32 @@ jobs:
       - name: Check renderer cleanup with the complete dependency stack
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
+      - name: Check real RGB windows and Overcooked display with headless OpenCV
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest \
+            tests.test_frame_viewer tests.test_overcooked_rendering -v \
+            2>&1 | tee compatibility-artifacts/frame-viewer.log
+      - name: Check real Atari palettes and rendered PettingZoo frames
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
+      - name: Upload clean-install and display evidence before long training jobs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installation-python-${{ matrix.python }}
+          path: |
+            compatibility-artifacts/installation/
+            compatibility-artifacts/installation.log
+            compatibility-artifacts/install.log
+            compatibility-artifacts/build-*.log
+            compatibility-artifacts/frame-viewer/
+            compatibility-artifacts/frame-viewer.log
+            compatibility-artifacts/pettingzoo-rendering.log
+            compatibility-artifacts/*.png
+            compatibility-artifacts/dependency-versions.txt
+            compatibility-artifacts/pip-check.txt
+          retention-days: 14
       - name: Check episode endings with real simulators and Atari ROMs
         if: >-
           ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
@@ -305,9 +363,6 @@ jobs:
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
-      - name: Check real Atari palettes and rendered PettingZoo frames
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
       - name: Test all pretrained image encoders
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log

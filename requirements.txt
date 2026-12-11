@@ -9,6 +9,9 @@ numpy<2; python_version < "3.13"
 numpy>=2.3.3,<2.4; python_version >= "3.13"
 PyYAML
 sacred
+# Sacred 0.8.7 imports pkg_resources at runtime. Keep the compatibility-tested
+# Setuptools range in package metadata so ordinary installs work without CI setup.
+setuptools<81
 six
 tensorboard-logger
 pandas
@@ -43,6 +46,7 @@ rware>1.0.3
 lbforaging>1.1.1
 
 # For PettingZoo
+opencv-python-headless
 torchvision
 albumentations
 transformers

@@ -132,8 +132,11 @@ class TestPettingZooRendering(unittest.TestCase):
                         save_frame(key + ("-partial" if partial else "-full"), frame)
                         # The public render method catches backend errors during normal
                         # training. Treat its disabled flag as a hard failure in this test.
+                        before_render = np.stack(env.get_obs()).copy()
                         env.render()
                         self.assertTrue(env.render_capable, env.internal_print_info)
+                        np.testing.assert_array_equal(env._frame_viewer.read_pixels(), frame)
+                        np.testing.assert_array_equal(np.stack(env.get_obs()), before_render)
                         _, done, _ = env.step([0] * env.n_agents)
                         observations, state = env.get_obs(), env.get_state()
                         if done:
