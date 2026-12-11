@@ -6,9 +6,10 @@ from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 ## 'n_agns' (int) is the number of agents in the environment.
 ## 'n_acts' (int) is the number of actions available to each agent (all the agents have the same actions).
 ## 'reward' (float) is the sum of all agents' rewards.
-## 'done' (bool) is False if at least an agent's done is False.
-## 'extra_info' (dict) typically is an empty dictionary.
-## 'info' (dict) contains only 'TimeLimit.truncated' (bool) which is False if at least an agent's truncated is False.
+## 'done' (bool) stops collection: Gym adapters use all-agent endings, PettingZoo any-agent.
+## 'extra_info["episode_limit"]' (bool) is True for truncation without team termination.
+## A learner bootstraps from the final observation when 'episode_limit' is True.
+## 'info["TimeLimit.truncated"]' (bool) records backend/wrapper truncation diagnostics.
 ## 'obs' (tuple) contains numpy arrays, each of which corresponds to an agent:
 ##               a) In the case of encoding the images, the shape of each observation is (cnn_features_dim,),
 ##                  as defined by the argument 'cnn_features_dim' (default is 128).
@@ -158,9 +159,9 @@ env.close()
 ## 'common_observation_space' (bool) whether the observations is the shame for all agents
 ## - 'reward' (dict) is returned as provided by PettingZoo,
 ##                   where each element is either np.int64, int, np.float64, or float.
-## - 'done' (dict) is returned as provided by PettingZoo, where each element is bool.
-## - 'info' (dict) contains 'TimeLimit.truncated' (bool) which is False if at least an agent's truncated is False,
-##                 as well as 'truncations' and 'infos' dictionaries as returned by PettingZoo.
+## - 'done' (dict) contains PettingZoo's native per-agent terminal flags (bool).
+## - 'info["TimeLimit.truncated"]' (bool) is True if any agent has truncated.
+## - 'info' also contains per-agent 'truncations' and backend 'infos' dictionaries.
 ## - 'obs' (dict) is returned in the same format as given by PettingZoo (i.e, the same keys), but in case of images:
 ##                a) If images are encoded (i.e., 'trainable_cnn' is True), the shape of each
 ##                   observation (np.ndarray) is (cnn_features_dim,) as defined by the argument
@@ -208,7 +209,8 @@ while not done:
     actions = env.sample_actions()
     # Apply an environment step
     reward, done, info = env.step(actions)
-    done = all([agent_done for agent_done in done.values()])
+    # A time limit ends collection without changing native terminal flags.
+    done = all(terminal or info["truncations"][agent] for agent, terminal in done.items())
     obs = env.get_obs()
     state = env.get_state()
 # Terminate the environment

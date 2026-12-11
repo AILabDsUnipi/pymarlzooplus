@@ -262,7 +262,9 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
         Observations retain per-agent ordering, and centralized state either
         concatenates vector features or stacks agent image tensors. Strict CI mode
-        fails if a wrapper disables rendering. Owned environments close after each
+        fails if a wrapper disables rendering. Episode-limit metadata distinguishes
+        bootstrappable truncations from terminal states, and collection must stop
+        within the advertised logical step budget. Owned environments close after each
         case, including assertion failures, before the next simulator is constructed.
 
         Returns:
@@ -307,6 +309,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         assert state.shape == (n_agns, *obs_shape)
 
                     done = False
+                    rollout_steps = 0
                     # Run an episode
                     while not done:
                         # Render the environment (optional)
@@ -326,14 +329,22 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
                         # Apply an environment step
                         reward, done, extra_info = env.step(actions)
+                        rollout_steps += 1
+                        self.assertLessEqual(rollout_steps, env.episode_limit)
                         assert isinstance(reward, float)
                         assert isinstance(done, bool)
                         assert isinstance(extra_info, dict)
-                        assert len(extra_info) == 0
+                        self.assertEqual(set(extra_info), {"episode_limit"})
+                        self.assertIsInstance(extra_info["episode_limit"], bool)
 
                         info = env.get_info()
                         assert "TimeLimit.truncated" in list(info.keys())
                         assert isinstance(info["TimeLimit.truncated"], bool)
+                        if extra_info["episode_limit"]:
+                            self.assertTrue(done)
+                            self.assertTrue(info["TimeLimit.truncated"])
+                        if not done:
+                            self.assertFalse(extra_info["episode_limit"])
 
                         obs = env.get_obs()
                         state = env.get_state()
@@ -380,7 +391,9 @@ class TestEnvironmentsAPI(unittest.TestCase):
         """Check agent-keyed observations, rewards, and termination for other games.
 
         Validate advertised vector/image dimensions, action metadata, agent ordering,
-        and truncation flags throughout an episode. Strict CI mode requires rendering
+        and truncation flags throughout an episode. Stop when every agent has either
+        terminated or truncated, within the advertised logical step budget. Strict
+        CI mode requires rendering
         to remain enabled, and cleanup releases each simulator even on a failed check.
 
         Returns:
@@ -489,6 +502,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
                     check_obs_state(_obs, _state)
 
                     done = False
+                    rollout_steps = 0
                     # Run an episode
                     while not done:
                         # Render the environment (optional)
@@ -512,6 +526,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
                         # Apply an environment step
                         reward, done, info = env.step(actions)
+                        rollout_steps += 1
+                        self.assertLessEqual(rollout_steps, env.episode_limit)
                         # Check the rewards
                         assert isinstance(reward, dict)
                         assert len(reward) == n_agns
@@ -549,7 +565,12 @@ class TestEnvironmentsAPI(unittest.TestCase):
                             [_truncation for _truncation in info["truncations"].values()]
                         )
 
-                        done = all([agent_done for agent_done in done.values()])
+                        # The non-cooperative API exposes native terminations and
+                        # truncations separately. Both reasons stop collection.
+                        done = all(
+                            terminal or info["truncations"][agent]
+                            for agent, terminal in done.items()
+                        )
                         _obs = env.get_obs()
                         _state = env.get_state()
                         check_obs_state(_obs, _state)

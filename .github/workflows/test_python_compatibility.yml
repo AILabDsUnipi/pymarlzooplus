@@ -130,6 +130,7 @@ jobs:
           cache-dependency-path: |
             tests/requirements-pixels.txt
             tests/requirements-waterworld.txt
+            tests/requirements-core.txt
       - name: Install display, image and Waterworld dependencies
         env:
           NUMPY_SPEC: ${{ matrix.numpy }}
@@ -291,6 +292,16 @@ jobs:
           python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
             -k 'inactivity or time_limit' -q \
             2>&1 | tee -a compatibility-artifacts/episode-endings.log
+      - name: Upload focused episode-ending evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: episode-endings-python-${{ matrix.python }}
+          path: |
+            compatibility-artifacts/episode-endings.log
+            compatibility-artifacts/episode-endings/
+            compatibility-artifacts/dependency-versions.txt
+          retention-days: 14
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
