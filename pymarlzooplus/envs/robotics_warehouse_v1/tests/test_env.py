@@ -301,7 +301,7 @@ def test_inactivity_1(env_0: Warehouse) -> None:
     assert truncated == [True]
 
 
-@pytest.mark.parametrize("time_limit,", [1, 100, 200])
+@pytest.mark.parametrize("time_limit", [1, 100, 200])
 def test_time_limit(time_limit: int) -> None:
     """Check exact step-budget truncation while preserving nonterminal warehouse states.
 
