@@ -29,12 +29,14 @@ def env_single_agent() -> Warehouse:
 
 @pytest.fixture
 def env_0() -> Warehouse:
-    """Create the controlled environment fixture used to isolate the following layout, movement, or
-    reward checks.
+    """Place one requested shelf immediately before delivery for inactivity-limit checks.
+
+    Requests are distinct and include the carried shelf exactly once. Replacing only
+    one randomly selected queue entry can duplicate that shelf, causing another
+    delivery on the next NOOP and unexpectedly restarting the inactivity counter.
 
     Returns:
-        Warehouse: Warehouse fixture configured for the following movement, delivery, or
-            wrapper assertions.
+        Warehouse: One-agent layout with ten-step inactivity budget and unique requests.
     """
     env = Warehouse(3, 8, 3, 1, 0, 1, 5, 10, None, RewardType.GLOBAL)
     env.reset()
@@ -48,7 +50,7 @@ def env_0() -> Warehouse:
 
     env.agents[0].carrying_shelf = env.shelfs[0]
 
-    env.request_queue[0] = env.shelfs[0]
+    env.request_queue = env.shelfs[:len(env.request_queue)]
     env._recalc_grid()
     return env
 
@@ -291,8 +293,11 @@ def test_inactivity_1(env_0: Warehouse) -> None:
 
     _, reward, _, _, _ = env.step([Action.FORWARD])
     assert reward[0] == pytest.approx(1.0)
+    # Once the sole requested delivery is complete, these steps must be inactive.
+    assert env.agents[0].carrying_shelf not in env.request_queue
     for i in range(9):
-        _, _, terminated, truncated, _ = env.step([Action.NOOP])
+        _, reward, terminated, truncated, _ = env.step([Action.NOOP])
+        assert reward == [0.0]
         assert terminated == [False]
         assert truncated == [False]
 
