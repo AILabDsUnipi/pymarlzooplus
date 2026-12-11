@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 def _game_loop(env: ForagingEnv, render: bool) -> None:
-    """Run one foraging episode with sampled legal actions and optional rendering.
+    """Run one foraging episode until task completion or collection-budget truncation.
 
     Args:
         env (ForagingEnv): Underlying environment whose transition state, spaces, and
@@ -39,7 +39,7 @@ def _game_loop(env: ForagingEnv, render: bool) -> None:
     while not done:
         actions = env.action_space.sample()
 
-        nobs, nreward, ndone, _ = env.step(actions)
+        nobs, nreward, terminated, truncated, _ = env.step(actions)
         if sum(nreward) > 0:
             print(nreward)
 
@@ -47,7 +47,8 @@ def _game_loop(env: ForagingEnv, render: bool) -> None:
             env.render()
             time.sleep(0.5)
 
-        done = np.all(ndone)
+        # Stop on either native completion or exhaustion of the collection budget.
+        done = bool(np.all(np.logical_or(terminated, truncated)))
     # print(env.players[0].score, env.players[1].score)
 
 

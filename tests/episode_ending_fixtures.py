@@ -216,7 +216,9 @@ class ParallelEndingBackend:
         """
         if self.image:
             frame = np.zeros((210, 160, 3), dtype=np.uint8)
-            frame[100, 100] = [self.t, 0, 0]
+            # A gray increment of twenty survives OpenCV grayscale quantization;
+            # a one-level red-only increment can round down to a zero difference.
+            frame[100, 100] = [20 * self.t] * 3
             for row, color in ((30, [232, 232, 74]), (40, [197, 124, 238]),
                                (50, [162, 134, 56]), (60, [50, 132, 50])):
                 frame[row, 30] = color

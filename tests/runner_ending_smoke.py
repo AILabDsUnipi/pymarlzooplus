@@ -45,7 +45,12 @@ def run_scenario(parallel: bool, mode: str) -> Dict[str, object]:
     """
     seed_everything()
     count = 2 if parallel else 1
-    case = make_case("qmix", batch_size_run=count, batch_size=count, episode_limit=2, render=False)
+    # Keep raw unit rewards and the controlled value in the same units so the
+    # numerical oracle isolates terminal masking from reward/return normalization.
+    case = make_case(
+        "qmix", batch_size_run=count, batch_size=count, episode_limit=2, render=False,
+        standardise_rewards=False, standardise_returns=False,
+    )
     case.args.env = "ending_fixture"
     case.args.env_args = dict(kind="gymma", mode=mode, seed=0, limit=2)
     case.args.test_nepisode = count

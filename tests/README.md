@@ -297,7 +297,8 @@ HUD preservation, and the noncooperative PettingZoo dictionary interface.
 insertion/sampling, and a real QMIX update. A controlled target value distinguishes
 reward-only terminal targets from bootstrapped truncation targets; final observations,
 parameter updates, finite values, and worker cleanup are asserted independently.
-These checks run in all eight Python/NumPy pixel-job configurations.
+These checks run in all eight Python/NumPy pixel-job configurations, alongside
+the bundled warehouse inactivity/step-budget regressions.
 
 The full environment jobs additionally run `test_real_environment_endings` with real
 Box Pushing, Capture Target, LBF v2, RWARE v1, Pressure Plate, Overcooked, and Atari

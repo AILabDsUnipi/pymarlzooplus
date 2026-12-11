@@ -142,7 +142,7 @@ class TestEnvironmentEndings(unittest.TestCase):
                             for agent, frame in obs.items():
                                 self.assertEqual(frame.shape, (210, 160, 3))
                                 self.assertEqual(frame.dtype, np.uint8)
-                                self.assertEqual(int(frame[100, 100, 0]), marker)
+                                self.assertEqual(int(frame[100, 100, 0]), 20 * marker)
                                 row = (30 if agent == "first_0" else 40) if substeps == 4 else (
                                     50 if agent == "first_0" else 60
                                 )

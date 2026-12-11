@@ -254,7 +254,7 @@ def test_obs_space_2() -> None:
 
 
 def test_inactivity_0(env_0: Warehouse) -> None:
-    """Check inactivity under the specified environment configuration and action sequence.
+    """Check inactivity truncation without turning the continuing task into a terminal state.
 
     Args:
         env_0 (Warehouse): Warehouse fixture initialized with the agent count and layout
@@ -265,14 +265,16 @@ def test_inactivity_0(env_0: Warehouse) -> None:
     """
     env = env_0
     for i in range(9):
-        _, _, done, _, _ = env.step([Action.NOOP])
-        assert done == [False]
-    _, _, done, _, _ = env.step([Action.NOOP])
-    assert done == [True]
+        _, _, terminated, truncated, _ = env.step([Action.NOOP])
+        assert terminated == [False]
+        assert truncated == [False]
+    _, _, terminated, truncated, _ = env.step([Action.NOOP])
+    assert terminated == [False]
+    assert truncated == [True]
 
 
 def test_inactivity_1(env_0: Warehouse) -> None:
-    """Check inactivity under the specified environment configuration and action sequence.
+    """Check inactivity truncation without turning the continuing task into a terminal state.
 
     Args:
         env_0 (Warehouse): Warehouse fixture initialized with the agent count and layout
@@ -283,22 +285,25 @@ def test_inactivity_1(env_0: Warehouse) -> None:
     """
     env = env_0
     for i in range(4):
-        _, _, done, _, _ = env.step([Action.NOOP])
-        assert done == [False]
+        _, _, terminated, truncated, _ = env.step([Action.NOOP])
+        assert terminated == [False]
+        assert truncated == [False]
 
     _, reward, _, _, _ = env.step([Action.FORWARD])
     assert reward[0] == pytest.approx(1.0)
     for i in range(9):
-        _, _, done, _, _ = env.step([Action.NOOP])
-        assert done == [False]
+        _, _, terminated, truncated, _ = env.step([Action.NOOP])
+        assert terminated == [False]
+        assert truncated == [False]
 
-    _, _, done, _, _ = env.step([Action.NOOP])
-    assert done == [True]
+    _, _, terminated, truncated, _ = env.step([Action.NOOP])
+    assert terminated == [False]
+    assert truncated == [True]
 
 
 @pytest.mark.parametrize("time_limit,", [1, 100, 200])
 def test_time_limit(time_limit: int) -> None:
-    """Check time limit under the specified environment configuration and action sequence.
+    """Check exact step-budget truncation while preserving nonterminal warehouse states.
 
     Args:
         time_limit (int): Maximum number of environment transitions before the episode is
@@ -322,15 +327,17 @@ def test_time_limit(time_limit: int) -> None:
     _ = env.reset()
 
     for _ in range(time_limit - 1):
-        _, _, done, _, _ = env.step(env.action_space.sample())
-        assert done == 10 * [False]
+        _, _, terminated, truncated, _ = env.step(env.action_space.sample())
+        assert terminated == 10 * [False]
+        assert truncated == 10 * [False]
 
-    _, _, done, _, _ = env.step(env.action_space.sample())
-    assert done == 10 * [True]
+    _, _, terminated, truncated, _ = env.step(env.action_space.sample())
+    assert terminated == 10 * [False]
+    assert truncated == 10 * [True]
 
 
 def test_inactivity_2(env_0: Warehouse) -> None:
-    """Check inactivity under the specified environment configuration and action sequence.
+    """Check inactivity truncation without turning the continuing task into a terminal state.
 
     Args:
         env_0 (Warehouse): Warehouse fixture initialized with the agent count and layout
@@ -341,16 +348,20 @@ def test_inactivity_2(env_0: Warehouse) -> None:
     """
     env = env_0
     for i in range(9):
-        _, _, done, _, _ = env.step([Action.NOOP])
-        assert done == [False]
-    _, _, done, _, _ = env.step([Action.NOOP])
-    assert done == [True]
+        _, _, terminated, truncated, _ = env.step([Action.NOOP])
+        assert terminated == [False]
+        assert truncated == [False]
+    _, _, terminated, truncated, _ = env.step([Action.NOOP])
+    assert terminated == [False]
+    assert truncated == [True]
     env.reset()
     for i in range(9):
-        _, _, done, _, _ = env.step([Action.NOOP])
-        assert done == [False]
-    _, _, done, _, _ = env.step([Action.NOOP])
-    assert done == [True]
+        _, _, terminated, truncated, _ = env.step([Action.NOOP])
+        assert terminated == [False]
+        assert truncated == [False]
+    _, _, terminated, truncated, _ = env.step([Action.NOOP])
+    assert terminated == [False]
+    assert truncated == [True]
 
 
 def test_fast_obs_0() -> None:

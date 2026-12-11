@@ -139,13 +139,16 @@ jobs:
           python -m pip install --upgrade pip "setuptools<81" wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-waterworld.txt \
-            -r tests/requirements-core.txt "$NUMPY_SPEC"
+            -r tests/requirements-core.txt pytest "$NUMPY_SPEC"
           python -m pip check
       - name: Check episode endings through wrappers, replay and real workers
         run: |
           mkdir -p compatibility-artifacts
           python -m unittest tests.test_environment_endings tests.test_runner_endings -v \
             2>&1 | tee compatibility-artifacts/episode-endings.log
+          python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
+            -k 'inactivity or time_limit' -q \
+            2>&1 | tee -a compatibility-artifacts/episode-endings.log
       - name: Check exact Atari palette arithmetic and image preprocessing
         run: python -m unittest tests.test_pettingzoo_pixels -v
       - name: Check real OpenGL pixel buffers
@@ -260,6 +263,7 @@ jobs:
           python -m pip install --upgrade pip "setuptools<81" wheel
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           xvfb-run -a python -m pip install -e . 2>&1 | tee compatibility-artifacts/install.log
+          python -m pip install pytest
           python -m pip check
       - name: Install Atari ROMs
         id: roms
@@ -284,6 +288,9 @@ jobs:
             tests.test_environment_endings tests.test_runner_endings \
             tests.test_real_environment_endings -v \
             2>&1 | tee compatibility-artifacts/episode-endings.log
+          python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
+            -k 'inactivity or time_limit' -q \
+            2>&1 | tee -a compatibility-artifacts/episode-endings.log
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
