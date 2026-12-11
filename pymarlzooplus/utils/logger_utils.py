@@ -12,8 +12,9 @@ from rich.logging import RichHandler
 from rich.panel import Panel
 from rich.table import Table
 from rich.traceback import install as install_rich_traceback
-from sacred.utils import apply_backspaces_and_linefeeds
 from torch import Tensor
+
+from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -353,7 +354,11 @@ def captured_filter(text: str) -> str:
             observer.
 
     Returns:
-        str: Remove ANSI color/control sequences from text captured by Sacred.
+        str: Cleaned text. Sacred's filter is imported lazily after preparing its
+            optional-dependency lookup, so standalone logger imports stay usable.
     """
+    prepare_sacred_import()
+    from sacred.utils import apply_backspaces_and_linefeeds
+
     text = apply_backspaces_and_linefeeds(text)
     return re.compile(r"\x1b\[[0-9;]*[mK]").sub("", text)

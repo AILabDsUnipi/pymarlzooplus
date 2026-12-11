@@ -37,6 +37,8 @@ env:
 jobs:
   core:
     name: Core / Python ${{ matrix.python }} / ${{ matrix.numpy }}
+    env:
+      PYMARL_COMPAT_ARTIFACTS: compatibility-artifacts
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -91,6 +93,7 @@ jobs:
             dependency-versions.txt
             coverage.xml
             coverage-html/
+            compatibility-artifacts/sacred/
           retention-days: 14
 
   pixels:

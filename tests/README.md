@@ -51,6 +51,7 @@ mixer is added without a behavioral case.
 | Selectors and normalization | All 3 selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
 | Runners | Production episode/parallel loops and worker protocol, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
+| Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
 `test_training_regressions`, `test_checkpoint_regressions`, `test_prioritized_replay`,
 `test_proportional`, `test_algorithm_configs`, `test_ices_explorer`,
@@ -82,7 +83,7 @@ existing algorithm order, environment filters, and headless settings are retaine
 
 | Job family | Matrix | Checks |
 | --- | --- | --- |
-| Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; metrics and plots; branch coverage |
+| Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics and plots; branch coverage |
 | Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, Waterworld reset/steps and RGB/human rendering |
 | Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
 
@@ -98,6 +99,18 @@ module's default QMIX filter is never used to stand in for the complete matrix.
 and CLIP weights to check finite float32 features, minibatch consistency, agent
 ordering, and preservation of the input pixels. These checks require public model
 downloads; their weights are not replaced with test doubles.
+
+`python -m unittest tests.test_sacred_compatibility -v` checks the temporary
+`pkgutil.find_loader` bridge against loader identity, missing modules, namespace
+specs, cached modules without specs, and exception chaining. Fresh subprocesses
+exercise both the interpreter's native API state and a deliberately removed
+attribute, so older Python jobs also exercise the fallback. The real public entry
+point runs QMIX with the existing deterministic two-agent environment fixture;
+the runner, replay, optimizer, Sacred observer, capture, checkpointing and plotting
+are unchanged. Assertions check finite persisted metrics, changed checkpoint
+weights and environment closure. This focused test does not replace the real
+simulator training jobs. The core compatibility artifacts retain both subprocesses'
+logs, configurations, metrics, checkpoints and verification reports under `sacred/`.
 
 `tests.test_pettingzoo_pixels` checks every output pixel for deterministic
 frames, including values above 127 and sums that must saturate at 255 instead of

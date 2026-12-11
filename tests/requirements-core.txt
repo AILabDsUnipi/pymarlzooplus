@@ -7,3 +7,5 @@ scikit-learn
 coverage>=7
 matplotlib
 pandas
+sacred
+rich

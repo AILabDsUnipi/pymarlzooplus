@@ -12,17 +12,15 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch as th
 import yaml
-from sacred import SETTINGS, Experiment
-from sacred.observers import FileStorageObserver
 
 from pymarlzooplus.run import run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
+from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
 
 if TYPE_CHECKING:
     from sacred.run import Run
 
 
-SETTINGS["CAPTURE_MODE"] = "fd"  # set to "no" if you want to see stdout/stderr in the console
 logger = get_logger(name="pymarlzooplus")
 
 
@@ -231,6 +229,13 @@ def pymarlzooplus(params: Dict[str, Any]) -> None:
             preserving its original cause.
     """
     try:
+        # Sacred probes optional packages during import; prepare its compatibility
+        # bridge first, and keep experiment dependencies local to API invocation.
+        prepare_sacred_import()
+        from sacred import SETTINGS, Experiment
+        from sacred.observers import FileStorageObserver
+
+        SETTINGS["CAPTURE_MODE"] = "fd"
         algo_params = None
         if isinstance(params, dict):
             params, algo_params = format_params(params)

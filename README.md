@@ -111,6 +111,15 @@ starting with 2.3.3, so this constraint retains the pinned PettingZoo implementa
 without patching its physics or changing MARL algorithms. The extra NumPy 2 checks
 on Python 3.12 use the same upper bound. Revisit it when adopting an upstream fix.
 
+Sacred 0.8.7 still calls `pkgutil.find_loader`, which Python 3.14 removed. Before
+importing Sacred, the experiment entry point, training setup, and captured-output
+filter call `utils/sacred_utils.py` to restore that attribute only when it is absent.
+The temporary adapter uses `importlib.util.find_spec` and preserves the old loader
+return value and `ImportError` behavior. Existing implementations remain untouched;
+the official Sacred package is retained. Remove the adapter when the supported
+upstream release no longer needs it. Importing the public package alone does not
+install the adapter or import Sacred.
+
 The [compatibility workflow](.github/workflows/test_python_compatibility.yml) runs
 on Ubuntu 22.04 and saves dependency versions, coverage, test logs, and actual
 rendered PNG frames. Check every job for the exact branch commit before declaring

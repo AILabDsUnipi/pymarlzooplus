@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import importlib
+import importlib.machinery
+import json
+import os
+import pkgutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType
+from unittest import mock
+
+from pymarlzooplus.utils.sacred_utils import _find_loader, prepare_sacred_import
+
+
+class TestSacredLookup(unittest.TestCase):
+    """Check loader lookup semantics without importing Sacred or optional backends."""
+
+    def test_existing_lookup_is_preserved(self) -> None:
+        """Leave native implementations and caller-installed replacements untouched.
+
+        Returns:
+            None: Assertions fail if preparation replaces an existing attribute.
+        """
+        existing = getattr(pkgutil, "find_loader", object())
+        with mock.patch.object(pkgutil, "find_loader", existing, create=True):
+            prepare_sacred_import()
+            self.assertIs(pkgutil.find_loader, existing)
+
+    def test_missing_lookup_is_restored_once(self) -> None:
+        """Install the bridge only when missing, and preserve its identity on reuse.
+
+        Returns:
+            None: The original pkgutil namespace is restored after the test.
+        """
+        with mock.patch.dict(pkgutil.__dict__):
+            pkgutil.__dict__.pop("find_loader", None)
+            prepare_sacred_import()
+            self.assertIs(pkgutil.find_loader, _find_loader)
+            prepare_sacred_import()
+            self.assertIs(pkgutil.find_loader, _find_loader)
+
+    def test_existing_builtin_and_missing_modules(self) -> None:
+        """Return real loaders for available modules and None for an absent module.
+
+        Returns:
+            None: Assertions distinguish loaders from ModuleSpec objects.
+        """
+        for name in ("sys", "json", "json.decoder"):
+            with self.subTest(module=name):
+                self.assertIs(_find_loader(name), importlib.util.find_spec(name).loader)
+        self.assertIsNone(_find_loader("_pymarl_sacred_missing_dependency_"))
+
+    def test_discovery_does_not_execute_target(self) -> None:
+        """Locate a module containing failing code without executing that code.
+
+        Returns:
+            None: Temporary import paths and files are released after discovery.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            name = "_pymarl_sacred_unexecuted_"
+            Path(directory, name + ".py").write_text("raise RuntimeError('executed')\n")
+            with mock.patch.object(sys, "path", [directory] + sys.path):
+                importlib.invalidate_caches()
+                self.assertIsNotNone(_find_loader(name))
+                self.assertNotIn(name, sys.modules)
+
+    def test_namespace_and_custom_loader_results(self) -> None:
+        """Preserve None namespace loaders and the identity of extension loaders.
+
+        Returns:
+            None: Assertions check the loader field rather than spec truthiness.
+        """
+        for loader in (None, object()):
+            spec = importlib.machinery.ModuleSpec("extension", loader)
+            with self.subTest(loader=loader), mock.patch(
+                "importlib.util.find_spec", return_value=spec
+            ):
+                self.assertIs(_find_loader("extension"), loader)
+
+    def test_lookup_errors_are_chained_as_import_errors(self) -> None:
+        """Retain the error category Sacred catches for optional package discovery.
+
+        Returns:
+            None: Every translated exception preserves its original cause.
+        """
+        for error_type in (ImportError, AttributeError, TypeError, ValueError):
+            error = error_type("probe failure")
+            with self.subTest(error=error_type), mock.patch(
+                "importlib.util.find_spec", side_effect=error
+            ):
+                with self.assertRaisesRegex(ImportError, "probe failure") as raised:
+                    _find_loader("extension")
+                self.assertIs(raised.exception.__cause__, error)
+
+    def test_cached_module_without_spec(self) -> None:
+        """Match pkgutil's ImportError for legacy modules with no import metadata.
+
+        Returns:
+            None: The temporary cached module is removed after the assertion.
+        """
+        name = "_pymarl_sacred_no_spec_"
+        with mock.patch.dict(sys.modules, {name: ModuleType(name)}):
+            with self.assertRaises(ImportError) as raised:
+                _find_loader(name)
+            self.assertIsInstance(raised.exception.__cause__, ValueError)
+
+    def test_relative_names_and_unrelated_errors(self) -> None:
+        """Reject relative names without swallowing unexpected finder failures.
+
+        Returns:
+            None: Assertions preserve the legacy failure boundaries.
+        """
+        with self.assertRaisesRegex(ImportError, "Relative module name"):
+            _find_loader(".relative")
+        with mock.patch("importlib.util.find_spec", side_effect=RuntimeError("finder")):
+            with self.assertRaisesRegex(RuntimeError, "finder"):
+                _find_loader("extension")
+
+
+class TestSacredRuntime(unittest.TestCase):
+    """Exercise first imports and persistent experiments in fresh bounded processes."""
+
+    def test_logger_first_import_and_lazy_package(self) -> None:
+        """Exercise the logger as the first Sacred user with the old API removed.
+
+        Returns:
+            None: Child failure includes its captured output in the test report.
+        """
+        code = """
+import pkgutil
+import sys
+pkgutil.__dict__.pop('find_loader', None)
+import pymarlzooplus
+from pymarlzooplus.utils.logger_utils import captured_filter
+assert 'sacred' not in sys.modules
+assert not hasattr(pkgutil, 'find_loader')
+assert captured_filter('\\x1b[31mhello\\x1b[0m') == 'hello'
+from sacred.utils import module_exists
+from types import ModuleType
+assert module_exists('json')
+assert not module_exists('_pymarl_sacred_absent_')
+sys.modules['_pymarl_sacred_cached_'] = ModuleType('_pymarl_sacred_cached_')
+assert module_exists('_pymarl_sacred_cached_')
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=90
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_real_experiments_and_qmix_training(self) -> None:
+        """Verify native and missing-API startup, metrics, files, and learned weights.
+
+        Returns:
+            None: Each child runs real Sacred and QMIX with a deterministic test
+                environment. CI retains its logs, JSON files, and checkpoints.
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(os.environ.get("PYMARL_COMPAT_ARTIFACTS", temporary)) / "sacred"
+            for mode in ("native", "missing"):
+                with self.subTest(lookup=mode):
+                    directory = base / mode
+                    directory.mkdir(parents=True, exist_ok=True)
+                    result = subprocess.run(
+                        [sys.executable, "-m", "tests.sacred_smoke", str(directory), mode],
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                    )
+                    (directory / "smoke.log").write_text(
+                        result.stdout + result.stderr, encoding="utf-8"
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    report = json.loads((directory / "verified.json").read_text())
+                    self.assertTrue(report["weights_changed"])
+                    self.assertTrue(report["environment_closed"])
+                    self.assertEqual(report["experiment_result"], 0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

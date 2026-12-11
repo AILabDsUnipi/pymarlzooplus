@@ -12,9 +12,6 @@ from types import SimpleNamespace as SN
 from typing import TYPE_CHECKING, Any, Dict, Union
 
 import torch as th
-from sacred.observers import (
-    FileStorageObserver,  # This is for finding the results' path
-)
 
 from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
 from pymarlzooplus.components.buffers.per_buffer import (
@@ -31,6 +28,7 @@ from pymarlzooplus.utils.config_utils import validate_algorithm_config
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
+from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
 from pymarlzooplus.utils.training_utils import build_episode_scheme
@@ -56,6 +54,10 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     Returns:
         None: No value is returned.
     """
+
+    # Direct users of run() need the same import preparation as the public API.
+    prepare_sacred_import()
+    from sacred.observers import FileStorageObserver
 
     # --------------------------- Experiment configuration and logging --------------------------- #
     # Locate the Sacred output directory shared by checkpoints, logs, and plots.
