@@ -76,6 +76,11 @@ jobs:
       - name: Test metrics and plot rendering
         if: ${{ !cancelled() }}
         run: python -m unittest tests.test_plot_metrics -v
+      - name: Check plotting test isolation and execution order
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p compatibility-artifacts/plot-integration
+          python -m unittest tests.test_plot_integration_isolation -v 2>&1 | tee compatibility-artifacts/plot-integration/isolation.log
       - name: Record versions and coverage
         if: always()
         run: |
@@ -94,6 +99,7 @@ jobs:
             coverage.xml
             coverage-html/
             compatibility-artifacts/sacred/
+            compatibility-artifacts/plot-integration/
           retention-days: 14
 
   pixels:
@@ -272,6 +278,19 @@ jobs:
           name: environments-smoke-python-${{ matrix.python }}
           path: compatibility-artifacts/
           retention-days: 14
+      - name: Test training-to-plot integration
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_plots_utils -v 2>&1 | tee compatibility-artifacts/plots.log
+      - name: Upload training-to-plot evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plots-python-${{ matrix.python }}
+          path: |
+            compatibility-artifacts/plots.log
+            compatibility-artifacts/plot-integration/
+            compatibility-artifacts/dependency-versions.txt
+          retention-days: 14
       - name: Test all algorithms through the full training framework
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: |
@@ -285,9 +304,6 @@ jobs:
             fi
           done < compatibility-artifacts/training-algorithms.txt
           exit "$status"
-      - name: Test training-to-plot integration
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_plots_utils -v 2>&1 | tee compatibility-artifacts/plots.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

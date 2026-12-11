@@ -83,7 +83,7 @@ existing algorithm order, environment filters, and headless settings are retaine
 
 | Job family | Matrix | Checks |
 | --- | --- | --- |
-| Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics and plots; branch coverage |
+| Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics, rendering and plotting-test independence; branch coverage |
 | Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, Waterworld reset/steps and RGB/human rendering |
 | Frozen encoders | Same eight combinations | Contiguous/strided embedding regression; real ResNet18, SlimSAM and CLIP weights; feature values/order, minibatching, unchanged pixels and gradient-free inference |
 | Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
@@ -120,6 +120,34 @@ python -m unittest tests.test_image_encoder_layouts tests.test_frozen_image_enco
 
 Select the NumPy constraint for the interpreter as described above; Python 3.13/3.14
 require `"numpy>=2.3.3,<2.4"` for these checks.
+
+`tests.test_plot_integration_isolation` runs the actual plotting integration test
+methods in default order, reversed order and benchmark-only mode. It uses explicit
+deterministic Sacred-format input fixtures and real plotting functions, checks that
+shared inputs remain byte-for-byte unchanged, and rejects missing tasks, algorithms,
+repetitions and failed runs. Deliberately disabled plotting calls must fail even when
+stale plots or newly generated aggregate directories already exist. These fast checks
+run in all eight core compatibility jobs and save `order-verification.json` plus plots.
+
+`tests.test_plots_utils` retains real search/training in shared class setup: both
+algorithms, both PettingZoo environments, three seeds and the existing search budgets.
+It runs from an isolated temporary launcher so result numbering and old repository
+outputs cannot affect the tests. Each test owns fresh outputs; the benchmark explicitly
+generates its own per-environment pickles. All expected PNGs are decoded and checked,
+and aggregate metadata must include every algorithm and repetition. The default
+unittest loader is used without a custom order. Training-to-plot integration runs
+before the long algorithm loop and uploads separate `plots-python-*` artifacts.
+Temporary files are cleaned up after archiving when CI is enabled.
+
+```bash
+python -m unittest tests.test_plot_integration_isolation -v
+xvfb-run -a python -m unittest tests.test_plots_utils -v
+```
+
+To reuse a complete existing Sacred input tree explicitly, set `PYMARL_PLOT_INPUTS`
+to its `sacred` directory. This bypasses training only; all completeness checks and
+fresh plotting still run. The standalone benchmark is selected with
+`python -m unittest tests.test_plots_utils.TestPlotUtilsIntegration.test_benchmark_average_plot -v`.
 
 `python -m unittest tests.test_sacred_compatibility -v` checks the temporary
 `pkgutil.find_loader` bridge against loader identity, missing modules, namespace
