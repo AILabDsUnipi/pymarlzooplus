@@ -33,9 +33,12 @@ except ImportError as e:
     )
 
 
+from pymarlzooplus.utils.rendering_utils import close_viewer_window, finalize_viewer_window
+
 if TYPE_CHECKING:
     from numpy import ndarray
     from pyglet.canvas import Display
+    from pyglet.window import Window
 
 
 RAD2DEG = 57.29577951308232
@@ -74,7 +77,15 @@ class Viewer(object):
             current renderer.
         display (Optional[bool]): Whether to enable the named diagnostic, rendering,
             recomputation, or plotting behavior. Defaults to ``None``.
+
+    Attributes:
+        window (Optional[Window]): Owned native window; None before allocation
+            and after successful closure. Explicit close() releases its GL context.
+        isopen (bool): Whether the viewer currently has an open rendering window.
     """
+
+    window: Optional[Window]
+    isopen: bool
 
     def __init__(self, width: float, height: float, display: Optional[bool] = None) -> None:
         """Create the rendering window, pixel/world dimensions, and persistent draw state.
@@ -90,35 +101,43 @@ class Viewer(object):
         Returns:
             None: Initializes the instance in place.
         """
+        self.window = None
+        self.isopen = False
         display = get_display(display)
 
         self.width = width
         self.height = height
-        self.window = pyglet.window.Window(width=width, height=height, display=display)
-        self.window.on_close = self.window_closed_by_user
-        self.isopen = True
-        self.geoms = []
-        self.onetime_geoms = []
-        self.transform = Transform()
+        try:
+            self.window = pyglet.window.Window(width=width, height=height, display=display)
+            self.window.on_close = self.window_closed_by_user
+            self.isopen = True
+            self.geoms = []
+            self.onetime_geoms = []
+            self.transform = Transform()
 
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        except BaseException:
+            # A failed GL setup can leave an allocated window and callback cycle.
+            self.close()
+            raise
 
     def close(self) -> None:
-        """Close the viewer window and release its rendering resources.
+        """Release the native window once and clear the viewer's open state.
 
         Returns:
-            None: Closes the wrapped environment or rendering resources.
+            None: Safe for repeated calls and incomplete initialization. Native
+                errors propagate and retain the window reference for retry.
         """
-        self.window.close()
+        close_viewer_window(self)
 
     def window_closed_by_user(self) -> None:
-        """Handle the window-close event and update the viewer's open state.
+        """Release the native window when the user requests closure.
 
         Returns:
-            None: No value is returned.
+            None: Uses the same repeatable cleanup as explicit environment closure.
         """
-        self.isopen = False
+        self.close()
 
     def set_bounds(self, left: float, right: float, bottom: float, top: float) -> None:
         """Map the supplied world-coordinate rectangle onto the viewer's pixel dimensions.
@@ -190,13 +209,17 @@ class Viewer(object):
                 recomputation, or plotting behavior. Defaults to ``False``.
 
         Returns:
-            Union[ndarray, bool]: RGB pixels when requested; otherwise None for the particle
-                renderer or the viewer open-state flag for the grid renderers.
+            Union[ndarray, bool]: RGB pixels when requested, otherwise the open-state
+                flag. Returns False if the window closes before or during this frame.
         """
+        if self.window is None:
+            return False
         glClearColor(1, 1, 1, 1)
         self.window.clear()
         self.window.switch_to()
         self.window.dispatch_events()
+        if self.window is None:
+            return False
         self.transform.enable()
         for geom in self.geoms:
             geom.render()
@@ -322,12 +345,13 @@ class Viewer(object):
         return arr[::-1, :, 0:3]
 
     def __del__(self) -> None:
-        """Close any remaining viewer window when the object is finalized.
+        """Close during garbage collection while avoiding OpenGL at interpreter exit.
 
         Returns:
-            None: No value is returned.
+            None: Explicit close() owns normal cleanup; this is a fallback for
+                abandoned viewers only while Python's runtime is still usable.
         """
-        self.close()
+        finalize_viewer_window(self)
 
 
 def _add_attrs(geom: Geom, attrs: Sequence[Attr]) -> None:
@@ -937,7 +961,15 @@ class SimpleImageViewer(object):
             recomputation, or plotting behavior. Defaults to ``None``.
         maxwidth (int): Minimum collection size or maximum rendered width allowed by the
             operation. Defaults to ``500``.
+
+    Attributes:
+        window (Optional[Window]): Owned native window; None before allocation
+            and after successful closure. Explicit close() releases its GL context.
+        isopen (bool): Whether the viewer currently has an open rendering window.
     """
+
+    window: Optional[Window]
+    isopen: bool
 
     def __init__(self, display: Optional[bool] = None, maxwidth: int = 500) -> None:
         """Initialize lazy window creation and display configuration.
@@ -997,12 +1029,12 @@ class SimpleImageViewer(object):
 
             @self.window.event
             def on_close() -> None:
-                """Mark the image viewer as closed when the window receives a close event.
+                """Release the image window when the user requests closure.
 
                 Returns:
-                    None: No value is returned.
+                    None: Shares the repeatable explicit-close path.
                 """
-                self.isopen = False
+                self.close()
 
         assert len(arr.shape) == 3, "You passed in an image with the wrong number shape"
         image = pyglet.image.ImageData(
@@ -1015,23 +1047,25 @@ class SimpleImageViewer(object):
         self.window.clear()
         self.window.switch_to()
         self.window.dispatch_events()
+        if self.window is None:
+            return
         texture.blit(0, 0)  # draw
         self.window.flip()
 
     def close(self) -> None:
-        """Close the viewer window and release its rendering resources.
+        """Release the native window once and clear the viewer's open state.
 
         Returns:
-            None: Closes the wrapped environment or rendering resources.
+            None: Safe for repeated calls and incomplete initialization. Native
+                errors propagate and retain the window reference for retry.
         """
-        if self.isopen:
-            self.window.close()
-            self.isopen = False
+        close_viewer_window(self)
 
     def __del__(self) -> None:
-        """Close any remaining viewer window when the object is finalized.
+        """Close during garbage collection while avoiding OpenGL at interpreter exit.
 
         Returns:
-            None: No value is returned.
+            None: Explicit close() owns normal cleanup; this is a fallback for
+                abandoned viewers only while Python's runtime is still usable.
         """
-        self.close()
+        finalize_viewer_window(self)

@@ -61,6 +61,10 @@ class CaptureTarget(gym.Env):
             observation noise. Defaults to ``0.0``.
         agent_trans_noise (float): Probability or magnitude of the configured transition or
             observation noise. Defaults to ``0.1``.
+
+    Attributes:
+        viewer (Optional[rendering.Viewer]): Owned renderer, created lazily and
+            released by close(). Closing preserves the task state for later reuse.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"], "video.frames_per_second": 50}
@@ -149,7 +153,7 @@ class CaptureTarget(gym.Env):
         assert self.n_target == 1 and self.n_agent > 1
 
         self.obs_one_hot = obs_one_hot
-        self.viewer = None
+        self.viewer: Optional[rendering.Viewer] = None
 
         # Create the seed object to control the randomness of the environment reset()
         self._seed = 1  # Default seed
@@ -503,6 +507,24 @@ class CaptureTarget(gym.Env):
         # fix translations which moved positions out of bound.
         X, Y = np.split(positions, 2, axis=1)
         return np.concatenate([X % self.x_len, Y % self.y_len], axis=1)
+
+    def close(self) -> None:
+        """Release this environment's viewer before Python tears down OpenGL.
+
+        Returns:
+            None: Closes any existing window and clears the viewer reference.
+                Safe before the first render, after partial initialization, and
+                when called repeatedly through Gymnasium/PyMARL wrappers.
+
+        Raises:
+            BaseException: Viewer cleanup errors propagate; the reference remains
+                available for retry. A later render can create a fresh viewer
+                after successful closure without changing the environment state.
+        """
+        viewer = getattr(self, "viewer", None)
+        if viewer is not None:
+            viewer.close()
+            self.viewer = None
 
     def render(self, mode: str = "human") -> Union[ndarray, bool]:
         """Lazily create the viewer and render the current world, optionally returning RGB pixels.

@@ -84,7 +84,7 @@ existing algorithm order, environment filters, and headless settings are retaine
 | Job family | Matrix | Checks |
 | --- | --- | --- |
 | Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics, rendering and plotting-test independence; branch coverage |
-| Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, Waterworld reset/steps and RGB/human rendering |
+| Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL buffers, native-window cleanup and interpreter shutdown, Waterworld reset/steps and RGB/human rendering |
 | Frozen encoders | Same eight combinations | Contiguous/strided embedding regression; real ResNet18, SlimSAM and CLIP weights; feature values/order, minibatching, unchanged pixels and gradient-free inference |
 | Environments | Python 3.8-3.14 | Install the complete package, `pip check`, Atari ROMs, all existing environment API cases, real Atari palettes, PettingZoo rendering, all pretrained encoders, all existing training cases, and training-to-plot integration |
 
@@ -170,6 +170,23 @@ alone does not establish player identity: matching colors also appear in the HUD
 checks RGB ordering, vertical orientation, buffer ownership, and window closure.
 It also renders SimpleCrypto's four-channel message colors as RGB while preserving
 the complete communication state; message channels must not become display alpha.
+`tests.test_rendering_cleanup` checks Capture Target and Box Pushing through their
+real public wrappers, plus both geometry and image viewers. It requires native
+window deregistration and released OpenGL contexts after closure, supports repeated
+close calls and partial initialization, preserves backend errors for explicit retry,
+and compares exact RGB frames before closing and after reopening the same state.
+User-close handlers must stop rendering once the context has been destroyed.
+
+Fresh subprocesses render six real windows each and exercise explicit cleanup,
+interruption cleanup and actual interpreter shutdown with abandoned viewers.
+Assertions inspect complete stderr, not only exit codes: ignored destructor errors
+fail even when Python exits successfully. A deliberately broken finalizer verifies
+that this diagnostic check works. Its expected traceback is retained separately in
+`renderer-cleanup/broken.stderr.log`; it is not a production cleanup failure.
+The eight Pixels/Waterworld/OpenGL configurations run these checks, and the full
+simulator jobs repeat them with the complete dependency stack. Artifacts retain
+before/after PNGs, subprocess stdout/stderr and `renderer-cleanup/verification.json`.
+
 The full environment API suite additionally sets `PYMARL_REQUIRE_RENDERING=1` so
 wrappers that catch a display error and disable rendering cause a test failure.
 
@@ -177,7 +194,7 @@ Run the focused checks after installing the appropriate dependencies:
 
 ```bash
 python -m unittest tests.test_pettingzoo_pixels -v
-xvfb-run -a python -m unittest tests.test_rendering_pixels -v
+xvfb-run -a python -m unittest tests.test_rendering_pixels tests.test_rendering_cleanup -v
 xvfb-run -a python -m unittest tests.test_pettingzoo_rendering -v
 PYMARL_REQUIRE_RENDERING=1 xvfb-run -a python -m unittest tests.test_envs_api -v
 ```

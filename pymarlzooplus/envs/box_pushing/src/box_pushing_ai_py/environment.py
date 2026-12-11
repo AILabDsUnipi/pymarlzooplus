@@ -47,6 +47,10 @@ class BoxPushing(gym.Env):
         kwargs (Any): Additional named options forwarded to the wrapped implementation or
             configuration builder. Accepted for interface compatibility; this implementation
             does not read it directly.
+
+    Attributes:
+        viewer (Optional[rendering.Viewer]): Owned renderer, created lazily and
+            released by close(). Closing preserves the task state for later reuse.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"], "video.frames_per_second": 50}
@@ -100,7 +104,7 @@ class BoxPushing(gym.Env):
         self.terminate_step = terminate_step
         self.pushing_big_box = False
 
-        self.viewer = None
+        self.viewer: Optional[rendering.Viewer] = None
 
         self.single_small_box = 0.0
         self.both_small_box = 0.0
@@ -439,6 +443,24 @@ class BoxPushing(gym.Env):
         self.old_observations = observations
 
         return observations
+
+    def close(self) -> None:
+        """Release this environment's viewer before Python tears down OpenGL.
+
+        Returns:
+            None: Closes any existing window and clears the viewer reference.
+                Safe before the first render, after partial initialization, and
+                when called repeatedly through Gymnasium/PyMARL wrappers.
+
+        Raises:
+            BaseException: Viewer cleanup errors propagate; the reference remains
+                available for retry. A later render can create a fresh viewer
+                after successful closure without changing the environment state.
+        """
+        viewer = getattr(self, "viewer", None)
+        if viewer is not None:
+            viewer.close()
+            self.viewer = None
 
     def render(self, mode: str = "human") -> Union[ndarray, bool]:
         """Lazily create the viewer and render the current world, optionally returning RGB pixels.

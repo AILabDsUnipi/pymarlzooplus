@@ -145,6 +145,11 @@ jobs:
       - name: Check real OpenGL pixel buffers
         if: ${{ !cancelled() }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_pixels -v
+      - name: Check renderer cleanup and interpreter shutdown
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p compatibility-artifacts
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
       - name: Check Waterworld reset, physics and both render modes
         if: ${{ !cancelled() }}
         run: |
@@ -262,6 +267,9 @@ jobs:
           python --version > compatibility-artifacts/python-version.txt
           python -m pip freeze > compatibility-artifacts/dependency-versions.txt
           python -m pip check > compatibility-artifacts/pip-check.txt
+      - name: Check renderer cleanup with the complete dependency stack
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
