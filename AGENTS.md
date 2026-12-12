@@ -80,6 +80,10 @@ compatibility re-exports. Existing formatting uses a 100-character line length.
   start of the statement. Use trailing commas in multiline argument lists.
 - Keep a string and its `.format(...)` call together. If the enclosing call is too
   long, break around its arguments instead of placing `.format` on a detached line.
+- Keep short parameter-specific comments beside the parameter they describe,
+  especially in configuration files. Include units and relevant constraints there
+  when they fit within 100 columns. Put longer explanations directly above that
+  parameter; reserve shared comment blocks for guidance that applies to the group.
 - Lay out multiline collections with one logical item per line. Keep each small
   tuple or related value group together when it fits, and avoid deeply aligned
   continuation columns that make nesting hard to follow.
