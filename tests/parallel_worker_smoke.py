@@ -22,7 +22,13 @@ from pymarlzooplus.runners import parallel_runner as runner_module
 from pymarlzooplus.runners.parallel_runner import CloudpickleWrapper, ParallelRunner
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.worker_utils import WorkerError
-from tests.component_helpers import Logger, make_case, seed_everything, train_case
+from tests.component_helpers import (
+    Logger,
+    make_case,
+    policy_parameters,
+    seed_everything,
+    train_case,
+)
 from tests.test_prioritized_replay import OneHot
 from tests.test_runners import ContractEnvironment
 
@@ -411,12 +417,18 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
             assert batch["terminated"].sum().item() == expected_terminal
             for name in case.args.extra_in_buffer:
                 assert torch.isfinite(batch[name]).all(), name
-            before = [parameter.detach().clone() for parameter in case.mac.parameters()]
+            # HAPPO's public controller delegates collection to independently trained
+            # per-agent policies; its template weights are intentionally unchanged.
+            # Use the same live-policy selection as the algorithm contract suite.
+            parameters = policy_parameters(case)
+            before = [parameter.detach().clone() for parameter in parameters]
             case.batch = batch
             train_case(case)
-            parameters = list(case.mac.parameters())
+            parameters = policy_parameters(case)
             assert all(torch.isfinite(parameter).all() for parameter in parameters)
             assert any(not torch.equal(old, new) for old, new in zip(before, parameters))
+            gradients = [parameter.grad for parameter in parameters if parameter.grad is not None]
+            assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
             _, evaluation_returns = runner.run(test_mode=True)
             assert evaluation_returns == [2.0, 4.0] and runner.t_env == 6
             runner.save_replay()
