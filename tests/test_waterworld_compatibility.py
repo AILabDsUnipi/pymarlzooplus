@@ -38,11 +38,18 @@ class TestWaterworldCompatibility(unittest.TestCase):
         Raises:
             AssertionError: The production factory cannot construct Waterworld.
         """
-        env = pettingzoo_make("waterworld_v4", {
-            "render_mode": render_mode, "max_cycles": 32,
-            "n_pursuers": 2, "n_evaders": 2, "n_poisons": 2,
-            "n_coop": 2, "n_sensors": 8,
-        })
+        env = pettingzoo_make(
+            "waterworld_v4",
+            {
+                "render_mode": render_mode,
+                "max_cycles": 32,
+                "n_pursuers": 2,
+                "n_evaders": 2,
+                "n_poisons": 2,
+                "n_coop": 2,
+                "n_sensors": 8,
+            },
+        )
         if env is None:
             raise AssertionError("Waterworld factory returned no environment")
         return env
@@ -84,8 +91,10 @@ class TestWaterworldCompatibility(unittest.TestCase):
         """
         directory = self.artifact_directory()
         report = {
-            "numpy": np.__version__, "pettingzoo": version("pettingzoo"),
-            "pymunk": version("pymunk"), "seeds": [],
+            "numpy": np.__version__,
+            "pettingzoo": version("pettingzoo"),
+            "pymunk": version("pymunk"),
+            "seeds": [],
         }
         env = self.make_environment("rgb_array")
         try:
@@ -106,8 +115,11 @@ class TestWaterworldCompatibility(unittest.TestCase):
                 initial_positions = np.asarray([obj.body.position for obj in objects])
                 for _ in range(16):
                     actions = {
-                        agent: np.full(env.action_space(agent).shape, 0.25,
-                                       dtype=env.action_space(agent).dtype)
+                        agent: np.full(
+                            env.action_space(agent).shape,
+                            0.25,
+                            dtype=env.action_space(agent).dtype,
+                        )
                         for agent in env.agents
                     }
                     observations, rewards, terminated, truncated, _ = env.step(actions)
@@ -124,16 +136,21 @@ class TestWaterworldCompatibility(unittest.TestCase):
                 self.assertEqual(frame.shape[-1], 3)
                 self.assertGreater(int(frame.max()), int(frame.min()))
                 Image.fromarray(frame).save(directory / f"waterworld-seed{seed}.png")
-                report["seeds"].append({
-                    "seed": seed, "steps": 16, "rgb_shape": list(frame.shape),
-                    "initial_velocities": velocities.tolist(),
-                    "initial_positions": initial_positions.tolist(),
-                    "final_positions": final_positions.tolist(),
-                })
+                report["seeds"].append(
+                    {
+                        "seed": seed,
+                        "steps": 16,
+                        "rgb_shape": list(frame.shape),
+                        "initial_velocities": velocities.tolist(),
+                        "initial_positions": initial_positions.tolist(),
+                        "final_positions": final_positions.tolist(),
+                    }
+                )
         finally:
             env.close()
             (directory / "waterworld.json").write_text(
-                json.dumps(report, indent=2), encoding="utf-8"
+                json.dumps(report, indent=2),
+                encoding="utf-8",
             )
 
     def test_human_render_and_close(self) -> None:
@@ -147,11 +164,15 @@ class TestWaterworldCompatibility(unittest.TestCase):
         try:
             env.reset(seed=7)
             for _ in range(2):
-                env.step({
-                    agent: np.zeros(env.action_space(agent).shape,
-                                    dtype=env.action_space(agent).dtype)
-                    for agent in env.agents
-                })
+                env.step(
+                    {
+                        agent: np.zeros(
+                            env.action_space(agent).shape,
+                            dtype=env.action_space(agent).dtype,
+                        )
+                        for agent in env.agents
+                    }
+                )
             env.render()
             surface = pygame.display.get_surface()
             self.assertIsNotNone(surface)

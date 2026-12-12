@@ -43,8 +43,12 @@ def write_fixture(
                 results["training_time_seconds"] = [float(10 + seed)]
                 results["training_time_seconds_T"] = [300]
                 write_results(path, results)
-                config = {"name": algorithm, "env_args": {"key": environment},
-                          "seed": seed, "test_fixture": "synthetic"}
+                config = {
+                    "name": algorithm,
+                    "env_args": {"key": environment},
+                    "seed": seed,
+                    "test_fixture": "synthetic",
+                }
                 (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
                 (path / "run.json").write_text(json.dumps({"status": status}), encoding="utf-8")
                 (path / "plots").mkdir()
@@ -61,8 +65,11 @@ def snapshot_files(root: Path) -> Dict[str, str]:
     Returns:
         Dict[str, str]: Relative filenames mapped to SHA-256 content hashes.
     """
-    return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in root.rglob("*") if path.is_file()}
+    return {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
 
 
 class TestPlotIntegrationIsolation(unittest.TestCase):
@@ -96,14 +103,20 @@ class TestPlotIntegrationIsolation(unittest.TestCase):
         before = snapshot_files(self.root)
         names = unittest.defaultTestLoader.getTestCaseNames(integration.TestPlotUtilsIntegration)
         self.assertEqual(names[0], "test_benchmark_average_plot")
-        scenarios = {"default": names, "reversed": list(reversed(names)),
-                     "benchmark_only": ["test_benchmark_average_plot"]}
+        scenarios = {
+            "default": names,
+            "reversed": list(reversed(names)),
+            "benchmark_only": ["test_benchmark_average_plot"],
+        }
         report = {"input_source": "deterministic Sacred-format fixtures", "scenarios": {}}
         with mock.patch.dict(os.environ, {"PYMARL_PLOT_INPUTS": str(self.root)}), mock.patch.object(
-            integration, "generate_training_results",
+            integration,
+            "generate_training_results",
             side_effect=AssertionError("Unexpected training"),
         ), mock.patch.object(
-            integration, "preserve_plot_evidence", wraps=integration.preserve_plot_evidence
+            integration,
+            "preserve_plot_evidence",
+            wraps=integration.preserve_plot_evidence,
         ) as archives:
             for label, methods in scenarios.items():
                 with self.subTest(order=label):
@@ -126,7 +139,8 @@ class TestPlotIntegrationIsolation(unittest.TestCase):
             destination = Path(artifacts) / "plot-integration"
             destination.mkdir(parents=True, exist_ok=True)
             (destination / "order-verification.json").write_text(
-                json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                json.dumps(report, indent=2) + "\n",
+                encoding="utf-8",
             )
 
     def test_partial_or_failed_training_inputs_are_rejected(self) -> None:
@@ -163,7 +177,8 @@ class TestPlotIntegrationIsolation(unittest.TestCase):
         )
         for method, function in cases:
             with self.subTest(method=method), mock.patch.dict(
-                os.environ, {"PYMARL_PLOT_INPUTS": str(self.root)}
+                os.environ,
+                {"PYMARL_PLOT_INPUTS": str(self.root)},
             ), mock.patch.object(integration, function, return_value=None):
                 output = io.StringIO()
                 suite = unittest.TestSuite([integration.TestPlotUtilsIntegration(method)])

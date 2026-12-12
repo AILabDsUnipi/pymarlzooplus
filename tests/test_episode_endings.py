@@ -22,7 +22,9 @@ class TestEpisodeEndings(unittest.TestCase):
                 for capped in (False, True):
                     for representation in (bool, list, tuple, np.asarray):
                         with self.subTest(
-                            terminal=terminal, truncated=truncated, cap=capped,
+                            terminal=terminal,
+                            truncated=truncated,
+                            cap=capped,
                             representation=representation,
                         ):
                             term = (terminal if representation is bool
@@ -33,7 +35,8 @@ class TestEpisodeEndings(unittest.TestCase):
                             reward = [1.0, 2.0]
                             source = {"metric": 7, "TimeLimit.truncated": False}
                             obs, rew, done, info = apply_time_limit(
-                                (observation, reward, term, trunc, source), capped
+                                (observation, reward, term, trunc, source),
+                                capped,
                             )
                             expected_stop = terminal or truncated or capped
                             expected_bootstrap = (truncated or capped) and not terminal
@@ -60,13 +63,15 @@ class TestEpisodeEndings(unittest.TestCase):
             for capped in (False, True):
                 with self.subTest(done=done, truncated=truncated, cap=capped):
                     first = apply_time_limit(
-                        (None, 1, done, {"TimeLimit.truncated": truncated}), capped
+                        (None, 1, done, {"TimeLimit.truncated": truncated}),
+                        capped,
                     )
                     second = apply_time_limit(first, capped)
                     self.assertEqual(first, second)
                     self.assertEqual(first[2], done or capped)
                     self.assertEqual(
-                        first[3]["TimeLimit.truncated"], truncated or (capped and not done)
+                        first[3]["TimeLimit.truncated"],
+                        truncated or (capped and not done),
                     )
 
     def test_agent_flags_keep_all_agent_gym_aggregation(self) -> None:

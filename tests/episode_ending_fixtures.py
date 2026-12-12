@@ -25,7 +25,11 @@ class EndingBackend(gym.Env):
     """
 
     def __init__(
-        self, mode: str, seed: int = 0, legacy: bool = False, overcooked: bool = False
+        self,
+        mode: str,
+        seed: int = 0,
+        legacy: bool = False,
+        overcooked: bool = False,
     ) -> None:
         """Initialize two agents with three features and three actions each.
 
@@ -66,7 +70,10 @@ class EndingBackend(gym.Env):
         return observations
 
     def reset(
-        self, *, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+        self,
+        *,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, Dict[str, Any]]:
         """Start at timestep zero while retaining the fixture's worker identifier.
 
@@ -114,8 +121,11 @@ class EndingBackend(gym.Env):
 
 
 def make_wrapped_ending(
-    kind: str = "gymma", mode: str = "truncated", seed: int = 0,
-    legacy: bool = False, limit: int = 2,
+    kind: str = "gymma",
+    mode: str = "truncated",
+    seed: int = 0,
+    legacy: bool = False,
+    limit: int = 2,
 ) -> MultiAgentEnv:
     """Wire a controlled backend into unchanged production adapter methods.
 
@@ -136,7 +146,9 @@ def make_wrapped_ending(
         "boxpushing": ("boxpushing_wrapper", "_BoxPushingWrapper", "TimeLimitBP"),
         "capturetarget": ("capturetarget_wrapper", "_CaptureTargetWrapper", "TimeLimitCT"),
         "pressureplate": (
-            "pressureplate_wrapper", "_PressurePlateWrapper", "TimeLimitPressurePlate"
+            "pressureplate_wrapper",
+            "_PressurePlateWrapper",
+            "TimeLimitPressurePlate",
         ),
         "overcooked": ("overcooked_wrapper", "_OvercookedWrapper", "TimeLimitOvercooked"),
     }
@@ -184,8 +196,11 @@ class ParallelEndingBackend:
     possible_agents = ("first_0", "second_0")
 
     def __init__(
-        self, terminal_at: Optional[int] = None, truncated_at: Optional[int] = None,
-        image: bool = False, first_only: bool = False,
+        self,
+        terminal_at: Optional[int] = None,
+        truncated_at: Optional[int] = None,
+        image: bool = False,
+        first_only: bool = False,
     ) -> None:
         """Configure independent native stopping events and a quiet Atari HUD.
 
@@ -219,16 +234,24 @@ class ParallelEndingBackend:
             # A gray increment of twenty survives OpenCV grayscale quantization;
             # a one-level red-only increment can round down to a zero difference.
             frame[100, 100] = [20 * self.t] * 3
-            for row, color in ((30, [232, 232, 74]), (40, [197, 124, 238]),
-                               (50, [162, 134, 56]), (60, [50, 132, 50])):
+            for row, color in (
+                (30, [232, 232, 74]),
+                (40, [197, 124, 238]),
+                (50, [162, 134, 56]),
+                (60, [50, 132, 50]),
+            ):
                 frame[row, 30] = color
                 frame[5, row] = color
             return {agent: frame.copy() for agent in self.possible_agents}
-        return {agent: np.asarray([self.t, i, 0], dtype=np.float32)
-                for i, agent in enumerate(self.possible_agents)}
+        return {
+            agent: np.asarray([self.t, i, 0], dtype=np.float32)
+            for i, agent in enumerate(self.possible_agents)
+        }
 
     def reset(
-        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+        self,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
         """Reset the controlled backend without replacing its stopping configuration.
 
@@ -259,10 +282,14 @@ class ParallelEndingBackend:
         terminal = self.terminal_at is not None and self.t >= self.terminal_at
         truncated = self.truncated_at is not None and self.t >= self.truncated_at
         self.ended = terminal or truncated
-        terminals = {a: terminal and (not self.first_only or i == 0)
-                     for i, a in enumerate(self.possible_agents)}
-        truncations = {a: truncated and (not self.first_only or i == 0)
-                       for i, a in enumerate(self.possible_agents)}
+        terminals = {
+            a: terminal and (not self.first_only or i == 0)
+            for i, a in enumerate(self.possible_agents)
+        }
+        truncations = {
+            a: truncated and (not self.first_only or i == 0)
+            for i, a in enumerate(self.possible_agents)
+        }
         rewards = {agent: 1.0 for agent in self.possible_agents}
         return self.observations(), rewards, terminals, truncations, {}
 

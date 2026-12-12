@@ -74,16 +74,29 @@ def generate_training_results(directory: Path) -> Path:
         filter(None, (str(PROJECT_ROOT), environment.get("PYTHONPATH", "")))
     )
     command = [
-        sys.executable, str(directory / "search.py"), "run", "--config",
-        str(PROJECT_ROOT / "tests" / "search.config.yaml"), "--yes", "--no-plot",
-        "--seeds", str(SEARCH_SEEDS), "locally", "--cpus", "1",
+        sys.executable,
+        str(directory / "search.py"),
+        "run",
+        "--config",
+        str(PROJECT_ROOT / "tests" / "search.config.yaml"),
+        "--yes",
+        "--no-plot",
+        "--seeds",
+        str(SEARCH_SEEDS),
+        "locally",
+        "--cpus",
+        "1",
     ]
     # Each test creates its own aggregates; search must not generate prerequisites.
     log_path = directory / "search.log"
     with log_path.open("w", encoding="utf-8") as log:
         with subprocess.Popen(
-            command, cwd=str(directory), env=environment, stdout=log,
-            stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
+            command,
+            cwd=str(directory),
+            env=environment,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=os.name == "posix",
         ) as process:
             try:
                 returncode = process.wait(timeout=3600)
@@ -100,14 +113,17 @@ def generate_training_results(directory: Path) -> Path:
                     else:
                         subprocess.run(
                             ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                            check=False, capture_output=True, timeout=15,
+                            check=False,
+                            capture_output=True,
+                            timeout=15,
                         )
                         process.wait(timeout=10)
                 raise
     if returncode != 0:
         raise RuntimeError(
             "search.py failed with exit code {}:\n{}".format(
-                returncode, log_path.read_text(encoding="utf-8")[-12000:]
+                returncode,
+                log_path.read_text(encoding="utf-8")[-12000:],
             )
         )
     return directory / "results" / "sacred"
@@ -138,7 +154,9 @@ def validate_training_results(root: Path) -> Dict[Tuple[str, str], List[Path]]:
                 key=lambda path: int(path.name),
             )
             assert len(paths) == SEARCH_SEEDS, "Expected {} completed runs in {}, found {}".format(
-                SEARCH_SEEDS, parent, len(paths)
+                SEARCH_SEEDS,
+                parent,
+                len(paths),
             )
             for path in paths:
                 for filename in ("config.json", "run.json", "info.json"):
@@ -228,13 +246,17 @@ class TestPlotUtilsIntegration(unittest.TestCase):
                 paths_to_results=[
                     self.source_root / algorithm / environment for algorithm, _ in ALGORITHMS
                 ],
-                algo_names=labels, env_name=environment, path_to_save=str(output),
-                plot_train=False, plot_legend_bool=True,
+                algo_names=labels,
+                env_name=environment,
+                path_to_save=str(output),
+                plot_train=False,
+                plot_legend_bool=True,
             )
             for metric in ("return_mean", "normalized_return_mean"):
                 self.assert_png(output / (metric + "_env=" + environment + ".png"))
             with (output / ("best_rewards_env=" + environment + ".csv")).open(
-                newline="", encoding="utf-8"
+                newline="",
+                encoding="utf-8",
             ) as file:
                 rows = csv.DictReader(file)
                 self.assertEqual(rows.fieldnames[1:], labels)
@@ -287,8 +309,10 @@ class TestPlotUtilsIntegration(unittest.TestCase):
         pickles = self.prepare_aggregates(self.output_root / "inputs")
         output = self.output_root / "benchmark"
         plot_average_per_algo_for_all_tasks_of_a_benchmark(
-            paths_to_pickle_results=pickles, plot_title="PettingZoo",
-            path_to_save=str(output), plot_legend_bool=True,
+            paths_to_pickle_results=pickles,
+            plot_title="PettingZoo",
+            path_to_save=str(output),
+            plot_legend_bool=True,
         )
         self.assert_png(output / "benchmark=PettingZoo.png")
 

@@ -102,12 +102,18 @@ class TestRenderingCleanup(unittest.TestCase):
                     partial.__del__()
                     self.assertIsNone(partial.window)
                 baseline = set(pyglet.app.windows)
-                with mock.patch.object(module.pyglet.window, "Window",
-                                       side_effect=RuntimeError("allocation failed")):
+                with mock.patch.object(
+                    module.pyglet.window,
+                    "Window",
+                    side_effect=RuntimeError("allocation failed"),
+                ):
                     with self.assertRaisesRegex(RuntimeError, "allocation failed"):
                         module.Viewer(80, 60)
-                with mock.patch.object(module, "glEnable",
-                                       side_effect=RuntimeError("GL setup failed")):
+                with mock.patch.object(
+                    module,
+                    "glEnable",
+                    side_effect=RuntimeError("GL setup failed"),
+                ):
                     with self.assertRaisesRegex(RuntimeError, "GL setup failed"):
                         module.Viewer(80, 60)
                 self.assertEqual(set(pyglet.app.windows), baseline)
@@ -227,8 +233,10 @@ class TestRenderingCleanup(unittest.TestCase):
                     self.addCleanup(viewer.close)
                     window = viewer.window
                     with mock.patch.object(window, "close", wraps=window.close) as native_close:
-                        with mock.patch("pymarlzooplus.utils.rendering_utils.sys.is_finalizing",
-                                        return_value=True):
+                        with mock.patch(
+                            "pymarlzooplus.utils.rendering_utils.sys.is_finalizing",
+                            return_value=True,
+                        ):
                             viewer.__del__()
                         native_close.assert_not_called()
                         self.assertIs(viewer.window, window)
@@ -249,7 +257,9 @@ class TestRenderingCleanup(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-m", "tests.rendering_shutdown", mode],
             cwd=str(Path(__file__).resolve().parents[1]),
-            capture_output=True, text=True, timeout=90,
+            capture_output=True,
+            text=True,
+            timeout=90,
         )
         artifacts = os.environ.get("PYMARL_COMPAT_ARTIFACTS")
         if artifacts:
@@ -275,8 +285,11 @@ class TestRenderingCleanup(unittest.TestCase):
                     result.stderr,
                     r"UNRAISABLE_RENDERER_CLEANUP|Exception ignored|sys\.meta_path|Traceback",
                 )
-                lines = [line for line in result.stdout.splitlines()
-                         if line.startswith("RENDERING_SHUTDOWN ")]
+                lines = [
+                    line
+                    for line in result.stdout.splitlines()
+                    if line.startswith("RENDERING_SHUTDOWN ")
+                ]
                 self.assertEqual(len(lines), 1)
                 report = json.loads(lines[0].split(" ", 1)[1])
                 self.assertEqual(report["owned_windows"], 6)

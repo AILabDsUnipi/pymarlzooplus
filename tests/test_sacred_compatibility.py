@@ -77,7 +77,8 @@ class TestSacredLookup(unittest.TestCase):
         for loader in (None, object()):
             spec = importlib.machinery.ModuleSpec("extension", loader)
             with self.subTest(loader=loader), mock.patch(
-                "importlib.util.find_spec", return_value=spec
+                "importlib.util.find_spec",
+                return_value=spec,
             ):
                 self.assertIs(_find_loader("extension"), loader)
 
@@ -90,7 +91,8 @@ class TestSacredLookup(unittest.TestCase):
         for error_type in (ImportError, AttributeError, TypeError, ValueError):
             error = error_type("probe failure")
             with self.subTest(error=error_type), mock.patch(
-                "importlib.util.find_spec", side_effect=error
+                "importlib.util.find_spec",
+                side_effect=error,
             ):
                 with self.assertRaisesRegex(ImportError, "probe failure") as raised:
                     _find_loader("extension")
@@ -147,7 +149,10 @@ sys.modules['_pymarl_sacred_cached_'] = ModuleType('_pymarl_sacred_cached_')
 assert module_exists('_pymarl_sacred_cached_')
 """
         result = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, timeout=90
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=90,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -171,7 +176,8 @@ assert module_exists('_pymarl_sacred_cached_')
                         timeout=180,
                     )
                     (directory / "smoke.log").write_text(
-                        result.stdout + result.stderr, encoding="utf-8"
+                        result.stdout + result.stderr,
+                        encoding="utf-8",
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     report = json.loads((directory / "verified.json").read_text())

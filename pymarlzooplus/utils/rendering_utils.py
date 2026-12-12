@@ -142,9 +142,14 @@ class RGBFrameViewer:
         """
         if not self.isopen:
             return False
-        if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
-                or frame.ndim != 3 or frame.shape[2] != 3
-                or frame.shape[0] == 0 or frame.shape[1] == 0):
+        if (
+            not isinstance(frame, np.ndarray)
+            or frame.dtype != np.uint8
+            or frame.ndim != 3
+            or frame.shape[2] != 3
+            or frame.shape[0] == 0
+            or frame.shape[1] == 0
+        ):
             raise ValueError("RGB frames must have nonempty (height, width, 3) uint8 pixels")
 
         import pygame

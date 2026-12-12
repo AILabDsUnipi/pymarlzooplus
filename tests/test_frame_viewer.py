@@ -126,8 +126,11 @@ class TestFrameViewer(unittest.TestCase):
         """
         viewer = RGBFrameViewer("Failure cleanup")
         self.addCleanup(viewer.close)
-        for frame in (np.zeros((2, 3)), np.zeros((2, 3, 3)),
-                      np.zeros((0, 3, 3), dtype=np.uint8)):
+        for frame in (
+            np.zeros((2, 3)),
+            np.zeros((2, 3, 3)),
+            np.zeros((0, 3, 3), dtype=np.uint8),
+        ):
             with self.assertRaises(ValueError):
                 viewer.show(frame)
             self.assertIsNone(viewer.window)
@@ -148,7 +151,8 @@ class TestFrameViewer(unittest.TestCase):
             return window
 
         with mock.patch("pygame._sdl2.video.Window", side_effect=create_window), mock.patch(
-            "pygame._sdl2.video.Renderer", side_effect=RuntimeError("renderer unavailable")
+            "pygame._sdl2.video.Renderer",
+            side_effect=RuntimeError("renderer unavailable"),
         ):
             with self.assertRaisesRegex(RuntimeError, "renderer unavailable"):
                 viewer.show(pattern())
@@ -228,7 +232,9 @@ class TestFrameViewer(unittest.TestCase):
         for mode in ("explicit", "interrupted", "abandoned"):
             result = subprocess.run(
                 [sys.executable, "-m", "tests.rgb_viewer_shutdown", mode],
-                capture_output=True, text=True, timeout=60,
+                capture_output=True,
+                text=True,
+                timeout=60,
             )
             root = os.environ.get("PYMARL_COMPAT_ARTIFACTS")
             if root:
@@ -238,8 +244,11 @@ class TestFrameViewer(unittest.TestCase):
                 (output / (mode + ".stderr.log")).write_text(result.stderr, encoding="utf-8")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotRegex(result.stderr, r"Exception ignored|Traceback|Segmentation fault")
-            lines = [line for line in result.stdout.splitlines()
-                     if line.startswith("RGB_VIEWERS_CLOSED ")]
+            lines = [
+                line
+                for line in result.stdout.splitlines()
+                if line.startswith("RGB_VIEWERS_CLOSED ")
+            ]
             self.assertEqual(len(lines), 1, result.stdout + result.stderr)
             report = json.loads(lines[0].split(" ", 1)[1])
             self.assertEqual(report, {"mode": mode, "closed": 2})

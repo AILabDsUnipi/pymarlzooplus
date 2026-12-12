@@ -48,7 +48,8 @@ class TimeLimitBP(GymTimeLimit):
         self._elapsed_steps = None
 
     def step(
-        self, actions: Union[int, Sequence[int], ndarray]
+        self,
+        actions: Union[int, Sequence[int], ndarray],
     ) -> Tuple[Any, Any, Union[bool, List[bool]], Dict[str, Any]]:
         """Advance the backend and preserve terminal versus external-limit endings.
 

@@ -51,7 +51,10 @@ def save_rgb(name: str, pixels: ndarray) -> None:
 
 
 def color_mask(
-    frame: ndarray, color: Color, game: str, sprite_only: bool = True,
+    frame: ndarray,
+    color: Color,
+    game: str,
+    sprite_only: bool = True,
     lives_visible: bool = False,
 ) -> ndarray:
     """Locate palette pixels while optionally excluding the game's HUD and scenery.
@@ -78,7 +81,10 @@ def color_mask(
 
 
 def centroid(
-    frames: List[ndarray], color: Color, game: str, lives_visible: bool = False,
+    frames: List[ndarray],
+    color: Color,
+    game: str,
+    lives_visible: bool = False,
 ) -> Optional[ndarray]:
     """Measure a sprite across a short frame window to tolerate hardware flickering.
 
@@ -92,9 +98,9 @@ def centroid(
         Optional[ndarray]: Mean (y, x) coordinates of visible candidate pixels, or None
             when the candidate sprite is absent from the entire window.
     """
-    mask = np.logical_or.reduce([
-        color_mask(frame, color, game, lives_visible=lives_visible) for frame in frames
-    ])
+    mask = np.logical_or.reduce(
+        [color_mask(frame, color, game, lives_visible=lives_visible) for frame in frames]
+    )
     points = np.argwhere(mask)
     return points.mean(axis=0) if len(points) else None
 
@@ -119,7 +125,11 @@ def hud_mask(frame: ndarray, game: str, lives_visible: bool) -> ndarray:
 
 
 def movement_trial(
-    env: ParallelEnv, game: str, seed: int, agent: Optional[str], action: int
+    env: ParallelEnv,
+    game: str,
+    seed: int,
+    agent: Optional[str],
+    action: int,
 ) -> List[ndarray]:
     """Replay a fixed start with exactly one controller changed from the NOOP baseline.
 
@@ -194,10 +204,14 @@ def identify_players(game: str, report: Dict[str, Any]) -> Dict[str, Color]:
                             None if before is None or after is None
                             else float(np.linalg.norm(after - before))
                         )
-                    measurements.append({
-                        "agent": agent, "seed": seed, "ale_action": action,
-                        "displacements_in_palette_order": distances,
-                    })
+                    measurements.append(
+                        {
+                            "agent": agent,
+                            "seed": seed,
+                            "ale_action": action,
+                            "displacements_in_palette_order": distances,
+                        }
+                    )
                     if any(value is None for value in distances):
                         continue
                     winner = int(np.argmax(distances))
@@ -328,11 +342,15 @@ class TestAtariObservations(unittest.TestCase):
                     self.check_wrapper_views(game, identities, details)
                 finally:
                     (artifact_directory() / "observation-semantics.json").write_text(
-                        json.dumps(report, indent=2), encoding="utf-8"
+                        json.dumps(report, indent=2),
+                        encoding="utf-8",
                     )
 
     def check_wrapper_views(
-        self, game: str, identities: Dict[str, Color], report: Dict[str, Any]
+        self,
+        game: str,
+        identities: Dict[str, Color],
+        report: Dict[str, Any],
     ) -> None:
         """Compare paired full/partial environments following identical action sequences.
 
@@ -355,21 +373,30 @@ class TestAtariObservations(unittest.TestCase):
         crossed_lives_region = False
         try:
             for partial in (False, True):
-                wrappers.append(_PettingZooWrapper(
-                    key=game, seed=2024, time_limit=512, render_mode="rgb_array",
-                    partial_observation=partial, trainable_cnn=True,
-                    centralized_image_encoding=False,
-                ))
+                wrappers.append(
+                    _PettingZooWrapper(
+                        key=game,
+                        seed=2024,
+                        time_limit=512,
+                        render_mode="rgb_array",
+                        partial_observation=partial,
+                        trainable_cnn=True,
+                        centralized_image_encoding=False,
+                    )
+                )
             full, partial = wrappers
-            mapping = {int(value): index for index, value in enumerate(
-                full.original_env.unwrapped.action_mapping
-            )}
+            mapping = {
+                int(value): index
+                for index, value in enumerate(full.original_env.unwrapped.action_mapping)
+            }
             with trace_frames(full) as full_trace:
                 with trace_frames(partial) as partial_trace:
                     full_obs, _ = full.reset()
                     partial_obs, _ = partial.reset()
                     reset_hud = hud_mask(
-                        full_trace.agents[AGENTS[0]], game, full_trace.lives_visible[-1]
+                        full_trace.agents[AGENTS[0]],
+                        game,
+                        full_trace.lives_visible[-1],
                     )
                     for agent in AGENTS:
                         np.testing.assert_array_equal(
@@ -395,12 +422,19 @@ class TestAtariObservations(unittest.TestCase):
                             own, other = identities[agent], identities[AGENTS[1 - index]]
                             view = partial_trace.agents[agent]
                             own_mask = color_mask(
-                                full_image, own, game, lives_visible=lives_visible
+                                full_image,
+                                own,
+                                game,
+                                lives_visible=lives_visible,
                             )
                             if not np.all(view[own_mask] == own):
                                 violations.append(f"step {tick}: {agent} loses its own sprite")
-                            if color_mask(view, other, game,
-                                          lives_visible=lives_visible).any():
+                            if color_mask(
+                                view,
+                                other,
+                                game,
+                                lives_visible=lives_visible,
+                            ).any():
                                 violations.append(f"step {tick}: {agent} still sees its teammate")
                             # The user-facing contract preserves every visible HUD pixel,
                             # even when its RGB is identical to the hidden teammate.
@@ -412,15 +446,15 @@ class TestAtariObservations(unittest.TestCase):
                                     f"step {tick}: {agent} has unexpected pixel changes"
                                 )
                             removed_hud[agent] = max(
-                                removed_hud[agent], int(np.any(view != full_image, axis=-1)[
-                                    protected
-                                ].sum())
+                                removed_hud[agent],
+                                int(np.any(view != full_image, axis=-1)[protected].sum()),
                             )
                             np.testing.assert_array_equal(view[protected], full_image[protected])
                             raw_masks = [
                                 color_mask(frame, own, game, lives_visible=visible)
                                 for frame, visible in zip(
-                                    full_trace.sources[-2:], full_trace.lives_visible[-2:]
+                                    full_trace.sources[-2:],
+                                    full_trace.lives_visible[-2:],
                                 )
                             ]
                             # A ROM can deliberately blink a cannon out of both source
@@ -440,15 +474,21 @@ class TestAtariObservations(unittest.TestCase):
                                 for source_index, frame in enumerate(full_trace.sources[-2:]):
                                     save_rgb(prefix + f"-source{source_index}", frame)
                             position = centroid([full_image], own, game, lives_visible)
-                            if (game == "space_invaders_v2" and agent == "second_0"
-                                    and not lives_visible and own_mask[185:195, 84:96].any()):
+                            if (
+                                game == "space_invaders_v2"
+                                and agent == "second_0"
+                                and not lives_visible
+                                and own_mask[185:195, 84:96].any()
+                            ):
                                 crossed_lives_region = True
-                            observations[agent].append({
-                                "step": tick,
-                                "raw_counts": [int(mask.sum()) for mask in raw_masks],
-                                "combined_count": int(own_mask.sum()),
-                                "centroid_yx": None if position is None else position.tolist(),
-                            })
+                            observations[agent].append(
+                                {
+                                    "step": tick,
+                                    "raw_counts": [int(mask.sum()) for mask in raw_masks],
+                                    "combined_count": int(own_mask.sum()),
+                                    "centroid_yx": None if position is None else position.tolist(),
+                                }
+                            )
                             self.assertEqual(partial_obs[index].dtype, np.uint8)
                             self.assertEqual(partial_obs[index].shape, (3, 224, 224))
                             if tick in (0, 1, 2, 6, 12, 24, 36, 48, 72):
@@ -456,7 +496,8 @@ class TestAtariObservations(unittest.TestCase):
                                 save_rgb(prefix + "-full", full_image)
                                 save_rgb(prefix + "-partial", view)
                                 save_rgb(
-                                    prefix + "-delivered", partial_obs[index].transpose(1, 2, 0)
+                                    prefix + "-delivered",
+                                    partial_obs[index].transpose(1, 2, 0),
                                 )
                         if tick in (0, 1, 2, 6, 12, 24, 36, 48, 72):
                             for index, frame in enumerate(full_trace.sources[-2:]):
@@ -490,7 +531,8 @@ class TestAtariObservations(unittest.TestCase):
                 ]
                 self.assertGreater(len(positions), 10, f"Too few visible frames for {agent}")
                 self.assertGreater(
-                    max(positions) - min(positions), 1.0,
+                    max(positions) - min(positions),
+                    1.0,
                     f"The actual wrapper rollout did not move {agent}",
                 )
             self.assertFalse(violations, "\n".join(violations[:20]))
@@ -524,9 +566,9 @@ class TestAtariObservations(unittest.TestCase):
                 for tick in range(2400):
                     # Sweep and fire using ALE meanings resolved to minimal API actions.
                     action = 11 if (tick // 24) % 2 else 12
-                    observations, _, terminated, truncated, _ = env.step({
-                        agent: actions[action] for agent in env.agents
-                    })
+                    observations, _, terminated, truncated, _ = env.step(
+                        {agent: actions[action] for agent in env.agents}
+                    )
                     current = next(iter(observations.values())).copy()
                     old_mask = np.all(previous[150:180] == color, axis=-1)
                     new_mask = np.all(current[150:180] == color, axis=-1)
@@ -534,13 +576,15 @@ class TestAtariObservations(unittest.TestCase):
                         combiner = ObservationPZ.__new__(ObservationPZ)
                         combiner.partial_observation = False
                         combined = combiner.space_invaders_v2_get_combined_images(
-                            previous.copy(), current.copy()
+                            previous.copy(),
+                            current.copy(),
                         )["first_0"]
                         save_rgb("space_invaders-shields-previous", previous)
                         save_rgb("space_invaders-shields-current", current)
                         save_rgb("space_invaders-shields-combined", combined)
                         np.testing.assert_array_equal(
-                            np.all(combined[150:180] == color, axis=-1), new_mask
+                            np.all(combined[150:180] == color, axis=-1),
+                            new_mask,
                         )
                         found = True
                         break
@@ -567,11 +611,15 @@ class TestAtariObservations(unittest.TestCase):
                 Failure to encounter a moving saucer is reported as an incomplete audit.
         """
         env = pettingzoo_make(
-            "space_invaders_v2", {"render_mode": "rgb_array", "max_cycles": 8000}
+            "space_invaders_v2",
+            {"render_mode": "rgb_array", "max_cycles": 8000},
         )
         self.assertIsNotNone(env)
         report: Dict[str, Any] = {
-            "lives_phases": {}, "saucer": None, "episodes": [], "moving_saucer_pairs": 0,
+            "lives_phases": {},
+            "saucer": None,
+            "episodes": [],
+            "moving_saucer_pairs": 0,
         }
         try:
             actions = {
@@ -593,11 +641,16 @@ class TestAtariObservations(unittest.TestCase):
                     phase = f"{int(ram[73])}-{bool(ram[120])}"
                     if phase not in report["lives_phases"]:
                         report["lives_phases"][phase] = {
-                            "seed": seed, "step": tick, "flag": int(ram[120]),
+                            "seed": seed,
+                            "step": tick,
+                            "flag": int(ram[120]),
                             "cannon_x": [int(ram[28]), int(ram[29])],
-                            "gold_hud_pixels": int(np.all(
-                                current[185:195, 84:96] == (162, 134, 56), axis=-1
-                            ).sum()),
+                            "gold_hud_pixels": int(
+                                np.all(
+                                    current[185:195, 84:96] == (162, 134, 56),
+                                    axis=-1,
+                                ).sum()
+                            ),
                         }
                         save_rgb("space_invaders-lives-" + phase, current)
                     old_x, new_x = int(previous_ram[30]), int(ram[30])
@@ -608,26 +661,37 @@ class TestAtariObservations(unittest.TestCase):
                         # The saucer is a 7x8 sprite at (RAM[30]-1, 12). Determine
                         # its actual nonblack color instead of assuming the shield RGB.
                         crop = current[12:20, new_x - 1:new_x + 6]
-                        colors, counts = np.unique(crop.reshape(-1, 3), axis=0,
-                                                   return_counts=True)
+                        colors, counts = np.unique(
+                            crop.reshape(-1, 3),
+                            axis=0,
+                            return_counts=True,
+                        )
                         counts[np.all(colors == 0, axis=-1)] = 0
                         color = colors[int(np.argmax(counts))]
                         old_mask = np.all(previous[:24] == color, axis=-1)
                         new_mask = np.all(current[:24] == color, axis=-1)
-                        if (counts.max() and old_mask.any() and new_mask.any()
-                                and not np.array_equal(old_mask, new_mask)):
+                        if (
+                            counts.max()
+                            and old_mask.any()
+                            and new_mask.any()
+                            and not np.array_equal(old_mask, new_mask)
+                        ):
                             # RAM and rendering can update on different emulator phases.
                             # Require actual RGB movement, rather than only a changed x.
                             combiner = ObservationPZ.__new__(ObservationPZ)
                             combiner.partial_observation = False
                             combined = combiner.space_invaders_v2_get_combined_images(
-                                previous.copy(), current.copy()
+                                previous.copy(),
+                                current.copy(),
                             )["first_0"]
                             retained = np.all(combined[:24] == color, axis=-1)
                             report["moving_saucer_pairs"] += 1
                             measurement = {
-                                "seed": seed, "step": tick, "color": color.tolist(),
-                                "old_x": old_x, "new_x": new_x,
+                                "seed": seed,
+                                "step": tick,
+                                "color": color.tolist(),
+                                "old_x": old_x,
+                                "new_x": new_x,
                                 "old_pixels": int(old_mask.sum()),
                                 "current_pixels": int(new_mask.sum()),
                                 "combined_pixels": int(retained.sum()),
@@ -636,8 +700,13 @@ class TestAtariObservations(unittest.TestCase):
                             }
                             # Select the largest actual displacement independently of
                             # the implementation's success at removing its old pixels.
-                            if (report["saucer"] is None or measurement["vacated_pixels"]
-                                    > report["saucer"]["vacated_pixels"]):
+                            if (
+                                report["saucer"] is None
+                                or (
+                                    measurement["vacated_pixels"]
+                                    > report["saucer"]["vacated_pixels"]
+                                )
+                            ):
                                 report["saucer"] = measurement
                                 save_rgb("space_invaders-saucer-previous", previous)
                                 save_rgb("space_invaders-saucer-current", current)
@@ -645,36 +714,48 @@ class TestAtariObservations(unittest.TestCase):
                             for partial in (False, True):
                                 combiner.partial_observation = partial
                                 views = combiner.space_invaders_v2_get_combined_images(
-                                    previous.copy(), current.copy(),
+                                    previous.copy(),
+                                    current.copy(),
                                     lives_visible=bool(ram[120]),
                                 )
                                 for agent, view in views.items():
-                                    with self.subTest(seed=seed, step=tick, partial=partial,
-                                                      agent=agent):
+                                    with self.subTest(
+                                        seed=seed,
+                                        step=tick,
+                                        partial=partial,
+                                        agent=agent,
+                                    ):
                                         np.testing.assert_array_equal(
-                                            np.all(view[:24] == color, axis=-1), new_mask,
+                                            np.all(view[:24] == color, axis=-1),
+                                            new_mask,
                                             err_msg="Combined saucer differs from its latest mask",
                                         )
                                         # Also reject old saucer pixels whose RGB was
                                         # changed by overlap with another current object.
                                         vacated = old_mask & ~new_mask
                                         np.testing.assert_array_equal(
-                                            view[:24][vacated], current[:24][vacated],
+                                            view[:24][vacated],
+                                            current[:24][vacated],
                                             err_msg="Vacated saucer pixels were not cleared",
                                         )
                     previous, previous_ram = current, ram
                     if any(terminated.values()) or any(truncated.values()):
                         break
-                report["episodes"].append({
-                    "seed": seed, "period": period, "steps": tick + 1,
-                    "saucer_positions": sorted(saucer_positions),
-                })
+                report["episodes"].append(
+                    {
+                        "seed": seed,
+                        "period": period,
+                        "steps": tick + 1,
+                        "saucer_positions": sorted(saucer_positions),
+                    }
+                )
                 if report["saucer"] is not None:
                     break
             self.assertIsNotNone(report["saucer"], "A real moving saucer was not encountered")
         finally:
             (artifact_directory() / "space-invaders-hud-saucer.json").write_text(
-                json.dumps(report, indent=2), encoding="utf-8"
+                json.dumps(report, indent=2),
+                encoding="utf-8",
             )
             env.close()
 

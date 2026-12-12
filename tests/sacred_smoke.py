@@ -94,7 +94,9 @@ def verify_training(directory: Path) -> bool:
     # Only the simulator and output root are substituted. Sacred, capture, logging,
     # episode collection, replay, optimizer updates, checkpointing and plots are real.
     with mock.patch.dict(REGISTRY, {"gymma": make_environment}), mock.patch.object(
-        main, "get_caller_path", return_value=str(directory)
+        main,
+        "get_caller_path",
+        return_value=str(directory),
     ):
         pymarlzooplus(params)
 
@@ -142,7 +144,9 @@ def verify_experiment(directory: Path) -> float:
     experiment.observers.append(FileStorageObserver(str(directory / "experiment")))
     experiment.main(experiment_body)
     result = experiment.run(
-        named_configs=["short"], config_updates={"rate": 0.25}, options={"--capture": "fd"}
+        named_configs=["short"],
+        config_updates={"rate": 0.25},
+        options={"--capture": "fd"},
     )
     saved = directory / "experiment" / str(result._id)
     record = json.loads((saved / "run.json").read_text())
@@ -165,7 +169,13 @@ if __name__ == "__main__":
     closed = verify_training(output)
     value = verify_experiment(output)
     (output / "verified.json").write_text(
-        json.dumps({"weights_changed": True, "environment_closed": closed,
-                    "experiment_result": value}, indent=2),
+        json.dumps(
+            {
+                "weights_changed": True,
+                "environment_closed": closed,
+                "experiment_result": value,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )

@@ -83,7 +83,8 @@ class TestPettingZooRendering(unittest.TestCase):
             path = Path(directory)
             path.mkdir(parents=True, exist_ok=True)
             (path / "atari-player-palettes.json").write_text(
-                json.dumps(observations_report, indent=2), encoding="utf-8"
+                json.dumps(observations_report, indent=2),
+                encoding="utf-8",
             )
 
     def test_real_image_wrappers_and_display(self) -> None:
@@ -123,7 +124,8 @@ class TestPettingZooRendering(unittest.TestCase):
                             self.assertGreater(int(observation.max()), 0)
                         self.assertEqual(state.dtype, np.float32)
                         np.testing.assert_array_equal(
-                            state, np.stack(observations).astype(np.float32)
+                            state,
+                            np.stack(observations).astype(np.float32),
                         )
                         frame = env.original_env.render()
                         self.assertEqual(frame.dtype, np.uint8)

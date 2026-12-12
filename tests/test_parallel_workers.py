@@ -32,7 +32,9 @@ class TestParallelWorkers(unittest.TestCase):
             process = subprocess.Popen(
                 [sys.executable, "-m", "tests.parallel_worker_smoke", group, str(output)],
                 cwd=str(Path(__file__).resolve().parents[1]),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
                 start_new_session=os.name == "posix",
             )
             try:
@@ -73,8 +75,10 @@ class TestParallelWorkers(unittest.TestCase):
             actual spawned-worker rollouts and keep evaluation counters unchanged.
         """
         report = self.run_group("rollouts")
-        self.assertEqual({row["algorithm"] for row in report},
-                         {"qmix", "maven", "eoi", "happo", "mat_dec", "commformer"})
+        self.assertEqual(
+            {row["algorithm"] for row in report},
+            {"qmix", "maven", "eoi", "happo", "mat_dec", "commformer"},
+        )
         self.assertTrue(all(row["parameters_updated"] for row in report))
         self.assertTrue(all(row["returns"] == [2.0, 4.0] and row["t_env"] == 6 for row in report))
 

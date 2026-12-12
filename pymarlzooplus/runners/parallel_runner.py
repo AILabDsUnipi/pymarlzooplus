@@ -136,8 +136,11 @@ class ParallelRunner:
                 env_arg["seed"] += index
                 process = context.Process(
                     target=env_worker,
-                    args=(worker_conn, CloudpickleWrapper(partial(env_fn, **env_arg)),
-                          image_encoder),
+                    args=(
+                        worker_conn,
+                        CloudpickleWrapper(partial(env_fn, **env_arg)),
+                        image_encoder,
+                    ),
                     daemon=True,
                 )
                 process.start()
@@ -145,9 +148,9 @@ class ParallelRunner:
                 # The child has its own handle after spawn. Keeping this copy open
                 # would suppress EOF when that child crashes or closes its endpoint.
                 worker_conn.close()
-                self._channels.append(WorkerChannel(
-                    parent_conn, index, self.worker_startup_timeout,
-                ))
+                self._channels.append(
+                    WorkerChannel(parent_conn, index, self.worker_startup_timeout)
+                )
             ready = [self._receive(index) for index in range(self.batch_size)]
             self.env_info = ready[0]["env_info"]
             self.episode_limit = self.env_info["episode_limit"]
@@ -230,11 +233,15 @@ class ParallelRunner:
                     pass
                 except WorkerError:
                     pass
+
             if pending is not None and pending.done() and pending.exception() is not None:
                 raise pending.exception()
             if not alive:
-                raise WorkerError(index, channel.command or "idle", "Process exited with code {}"
-                                  .format(process.exitcode))
+                raise WorkerError(
+                    index,
+                    channel.command or "idle",
+                    "Process exited with code {}".format(process.exitcode),
+                )
 
     def _send(self, index: int, command: str, data: Any = None) -> None:
         """Submit an ordered worker operation without waiting on the pipe itself.
@@ -375,8 +382,11 @@ class ParallelRunner:
         if getattr(self, "_resources_closed", False):
             return
         self._closed = True
-        replies = [channel.request_close() for process, channel in zip(self.ps, self._channels)
-                   if process.is_alive()]
+        replies = [
+            channel.request_close()
+            for process, channel in zip(self.ps, self._channels)
+            if process.is_alive()
+        ]
         interrupted = None
         try:
             deadline = monotonic() + getattr(self, "worker_shutdown_timeout", 5.0)
@@ -397,8 +407,9 @@ class ParallelRunner:
             for channel in self._channels:
                 channel.stop()
             deadline = monotonic() + 1.0
-            threads_closed = [channel.join(deadline - monotonic())
-                              for channel in self._channels]
+            threads_closed = [
+                channel.join(deadline - monotonic()) for channel in self._channels
+            ]
             for connection in (*self.parent_conns, *self.worker_conns):
                 connection.close()
         alive = [index for index, worker in enumerate(self.ps) if worker.is_alive()]
@@ -406,8 +417,11 @@ class ParallelRunner:
         if interrupted is not None:
             raise interrupted
         if not self._resources_closed:
-            raise WorkerError(-1, "close", "Surviving workers {}; I/O stopped {}"
-                              .format(alive, threads_closed))
+            raise WorkerError(
+                -1,
+                "close",
+                "Surviving workers {}; I/O stopped {}".format(alive, threads_closed),
+            )
         for reply in replies:
             if reply.done() and reply.exception() is not None:
                 error = reply.exception()
@@ -679,7 +693,9 @@ class ParallelRunner:
 
 
 def _worker_observation(
-    env: MultiAgentEnv, image_encoder: Optional[ImageEncoder], stepping: bool,
+    env: MultiAgentEnv,
+    image_encoder: Optional[ImageEncoder],
+    stepping: bool,
 ) -> Dict[str, Any]:
     """Collect the successor inputs without changing existing image/vector layouts.
 
@@ -721,7 +737,9 @@ def _worker_print_info(env: MultiAgentEnv) -> Optional[str]:
 
 
 def env_worker(
-    remote: Connection, env_fn: CloudpickleWrapper, image_encoder: Optional[ImageEncoder],
+    remote: Connection,
+    env_fn: CloudpickleWrapper,
+    image_encoder: Optional[ImageEncoder],
 ) -> None:
     """Serve acknowledged operations and report remote failures before releasing resources.
 

@@ -175,7 +175,8 @@ class TestSamEmbeddingLayouts(unittest.TestCase):
                     actual = encoder.observation(observations)
                     self.assertIsInstance(actual, tuple)
                     np.testing.assert_array_equal(
-                        np.stack(actual), self.expected(ids, "channels_last")
+                        np.stack(actual),
+                        self.expected(ids, "channels_last"),
                     )
                     expected_batches = [min(batch_size, 3 - i) for i in range(0, 3, batch_size)]
                     self.assertEqual(

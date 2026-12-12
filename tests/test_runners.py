@@ -436,7 +436,9 @@ class TestRunners(unittest.TestCase):
                             self.assertTrue(connection.connection.closed)
                     else:
                         with mock.patch.object(
-                            runner.env, "close", wraps=runner.env.close
+                            runner.env,
+                            "close",
+                            wraps=runner.env.close,
                         ) as close:
                             runner.close_env()
                             runner.close_env()

@@ -62,7 +62,8 @@ class TimeLimitPZ(object):
         self._obs_wrapper = None
 
     def timelimit_step(
-        self, actions: Dict[str, Union[int, float, ndarray]]
+        self,
+        actions: Dict[str, Union[int, float, ndarray]],
     ) -> Tuple[Any, Any, Dict[str, Any], Any, Any]:
         """Advance a logical joint action, synchronizing multiple Atari frames when required.
 
@@ -231,7 +232,8 @@ class TimeLimitPZ(object):
 
                 # Combine the two states to get the full state after applying the actions
                 observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
-                    previous_obs, current_obs,
+                    previous_obs,
+                    current_obs,
                     # The lives numeral temporarily occupies the cannon row. The ROM
                     # flag distinguishes a visible numeral from a cannon crossing it.
                     lives_visible=bool(self.env.unwrapped.ale.getRAM()[120]),
@@ -259,17 +261,21 @@ class TimeLimitPZ(object):
         # masking as ordinary observations. Use only frames actually returned by the
         # backend; never step a finished environment or substitute a reset image.
         if not observations_combined and self._key in (
-            "entombed_cooperative_v3", "space_invaders_v2"
+            "entombed_cooperative_v3",
+            "space_invaders_v2",
         ):
             first = observations["first_0"].copy()
             second = observations["second_0"].copy()
             if self._key == "entombed_cooperative_v3":
                 observations = self._obs_wrapper.entombed_cooperative_v3_get_combined_images(
-                    first, second
+                    first,
+                    second,
                 )
             else:
                 observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
-                    first, second, lives_visible=bool(self.env.unwrapped.ale.getRAM()[120])
+                    first,
+                    second,
+                    lives_visible=bool(self.env.unwrapped.ale.getRAM()[120]),
                 )
         infos = dict(infos)
         infos["TimeLimit.truncated"] = any(truncations.values())
@@ -277,9 +283,14 @@ class TimeLimitPZ(object):
         return observations, rewards, terminations, truncations, infos
 
     def _step_with_limit(
-        self, actions: Dict[str, Union[int, float, ndarray]]
+        self,
+        actions: Dict[str, Union[int, float, ndarray]],
     ) -> Tuple[
-        Dict[str, ndarray], Dict[str, float], Dict[str, bool], Dict[str, bool], Dict[str, Any]
+        Dict[str, ndarray],
+        Dict[str, float],
+        Dict[str, bool],
+        Dict[str, bool],
+        Dict[str, Any],
     ]:
         """Apply one backend transition and mark external-budget truncation.
 
@@ -559,8 +570,12 @@ class ObservationPZ(object):
         return observation
 
     def space_invaders_v2_get_combined_images(
-        self, image_a: ndarray, image_b: ndarray, sensitivity: int = 0,
-        *, lives_visible: bool = False,
+        self,
+        image_a: ndarray,
+        image_b: ndarray,
+        sensitivity: int = 0,
+        *,
+        lives_visible: bool = False,
     ) -> Dict[str, ndarray]:
         """Combine Space Invaders frames and optionally hide the teammate's palette.
 
@@ -593,7 +608,10 @@ class ObservationPZ(object):
         agent_2_rgb_values = [162, 134, 56]
         current_objects = np.zeros(image_b.shape[:2], dtype=bool)
         for color in (
-            shield_rgb_values, saucer_rgb_values, agent_1_rgb_values, agent_2_rgb_values
+            shield_rgb_values,
+            saucer_rgb_values,
+            agent_1_rgb_values,
+            agent_2_rgb_values,
         ):
             image_a = self.replace_color(image_a, color, [0, 0, 0])
             current_objects |= np.all(image_b == color, axis=-1)
@@ -625,10 +643,16 @@ class ObservationPZ(object):
         # Protecting its rectangle unconditionally would expose a cannon crossing it.
         protected = ((185, 195, 84, 96),) if lives_visible else ()
         agent_1_obs_ = self.mask_player_palette(
-            combined_image, agent_2_rgb_values, (20, 195), protected
+            combined_image,
+            agent_2_rgb_values,
+            (20, 195),
+            protected,
         )
         agent_2_obs_ = self.mask_player_palette(
-            combined_image, agent_1_rgb_values, (20, 195), protected
+            combined_image,
+            agent_1_rgb_values,
+            (20, 195),
+            protected,
         )
 
         if self.partial_observation is True:
@@ -639,7 +663,9 @@ class ObservationPZ(object):
         return obs
 
     def entombed_cooperative_v3_get_combined_images(
-        self, image_a: ndarray, image_b: ndarray
+        self,
+        image_a: ndarray,
+        image_b: ndarray,
     ) -> Dict[str, ndarray]:
         """Combine alternating Entombed frames into synchronized observations for both agents.
 
@@ -675,11 +701,15 @@ class ObservationPZ(object):
         # The maze occupies rows 14:190 in the native 210x160 image. Matching colors
         # in the status bands above and below it must remain visible to both players.
         agent_1_obs_ = self.mask_player_palette(
-            combined_image, yellow_rgb_values, (14, 190)
+            combined_image,
+            yellow_rgb_values,
+            (14, 190),
         )
         # second_0 controls yellow, so its partial view hides the purple teammate.
         agent_2_obs_ = self.mask_player_palette(
-            combined_image, purple_rgb_values, (14, 190)
+            combined_image,
+            purple_rgb_values,
+            (14, 190),
         )
 
         if self.partial_observation is True:
@@ -1500,7 +1530,8 @@ class _PettingZooWrapper(MultiAgentEnv):
                 )
             elif self.key == "space_invaders_v2":
                 obs = self._env.space_invaders_v2_get_combined_images(
-                    previous_obs, current_obs,
+                    previous_obs,
+                    current_obs,
                     lives_visible=bool(self.original_env.unwrapped.ale.getRAM()[120]),
                 )
             else:

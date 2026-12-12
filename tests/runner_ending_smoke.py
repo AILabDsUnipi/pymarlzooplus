@@ -16,7 +16,9 @@ from tests.test_prioritized_replay import OneHot
 
 
 def constant_target(
-    module: torch.nn.Module, inputs: Tuple[torch.Tensor, ...], output: torch.Tensor
+    module: torch.nn.Module,
+    inputs: Tuple[torch.Tensor, ...],
+    output: torch.Tensor,
 ) -> torch.Tensor:
     """Set a known target value while retaining the real live network and optimizer.
 
@@ -48,14 +50,22 @@ def run_scenario(parallel: bool, mode: str) -> Dict[str, object]:
     # Keep raw unit rewards and the controlled value in the same units so the
     # numerical oracle isolates terminal masking from reward/return normalization.
     case = make_case(
-        "qmix", batch_size_run=count, batch_size=count, episode_limit=2, render=False,
-        standardise_rewards=False, standardise_returns=False,
+        "qmix",
+        batch_size_run=count,
+        batch_size=count,
+        episode_limit=2,
+        render=False,
+        standardise_rewards=False,
+        standardise_returns=False,
     )
     case.args.env = "ending_fixture"
     case.args.env_args = dict(kind="gymma", mode=mode, seed=0, limit=2)
     case.args.test_nepisode = count
-    scheme = {key: value for key, value in case.batch.scheme.items()
-              if key not in ("filled", "actions_onehot")}
+    scheme = {
+        key: value
+        for key, value in case.batch.scheme.items()
+        if key not in ("filled", "actions_onehot")
+    }
     groups = {"agents": case.args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])}
     runner_class = ParallelRunner if parallel else EpisodeRunner
@@ -102,9 +112,14 @@ def run_scenario(parallel: bool, mode: str) -> Dict[str, object]:
         assert all(not process.is_alive() and process.exitcode == 0 for process in runner.ps)
     else:
         assert runner.env.original_env.closed
-    return {"runner": "parallel" if parallel else "episode", "mode": mode,
-            "final_terminal": int(terminal), "mean_target": reported_mean,
-            "parameters_updated": True, "resources_closed": True}
+    return {
+        "runner": "parallel" if parallel else "episode",
+        "mode": mode,
+        "final_terminal": int(terminal),
+        "mean_target": reported_mean,
+        "parameters_updated": True,
+        "resources_closed": True,
+    }
 
 
 def main() -> None:

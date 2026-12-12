@@ -13,7 +13,8 @@ StepResult = Union[
 
 
 def apply_time_limit(
-    result: StepResult, limit_reached: bool
+    result: StepResult,
+    limit_reached: bool,
 ) -> Tuple[Any, Any, Union[bool, List[bool]], Dict[str, Any]]:
     """Normalize a Gym transition without losing its reason for ending.
 
@@ -54,7 +55,8 @@ def apply_time_limit(
         raise ValueError("An environment step must return four or five values")
 
     terminal_flags, truncation_flags = np.broadcast_arrays(
-        np.asarray(terminated, dtype=bool), np.asarray(truncated, dtype=bool)
+        np.asarray(terminated, dtype=bool),
+        np.asarray(truncated, dtype=bool),
     )
     if terminal_flags.ndim > 1 or terminal_flags.size == 0:
         raise ValueError("Episode flags must be scalars or nonempty agent vectors")

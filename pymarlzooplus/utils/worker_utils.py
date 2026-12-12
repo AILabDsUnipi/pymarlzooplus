@@ -24,7 +24,11 @@ class WorkerError(RuntimeError):
     """
 
     def __init__(
-        self, worker_id: int, command: str, detail: str, transport: bool = False,
+        self,
+        worker_id: int,
+        command: str,
+        detail: str,
+        transport: bool = False,
     ) -> None:
         """Store failure context without attempting to pickle a backend exception.
 
@@ -40,9 +44,9 @@ class WorkerError(RuntimeError):
         self.worker_id: int = worker_id
         self.command: str = command
         self.transport: bool = transport
-        super().__init__("Environment worker {} failed during {}:\n{}".format(
-            worker_id, command, detail,
-        ))
+        super().__init__(
+            "Environment worker {} failed during {}:\n{}".format(worker_id, command, detail)
+        )
 
 
 class WorkerChannel:
@@ -66,7 +70,10 @@ class WorkerChannel:
     """
 
     def __init__(
-        self, connection: Connection, worker_id: int, startup_timeout: float,
+        self,
+        connection: Connection,
+        worker_id: int,
+        startup_timeout: float,
     ) -> None:
         """Start reading the worker's explicit initialization response.
 
@@ -85,8 +92,10 @@ class WorkerChannel:
         self.deadline: float = monotonic() + startup_timeout
         self._requests: Queue[Optional[Tuple[str, Any, Future]]] = Queue()
         self._thread: Thread = Thread(
-            target=self._communicate, args=(self.pending,),
-            name="pymarl-worker-io-{}".format(worker_id), daemon=True,
+            target=self._communicate,
+            args=(self.pending,),
+            name="pymarl-worker-io-{}".format(worker_id),
+            daemon=True,
         )
         self._thread.start()
 
@@ -137,9 +146,15 @@ class WorkerChannel:
                     return
         except BaseException as error:
             if not future.done():
-                failure = error if isinstance(error, WorkerError) else WorkerError(
-                    self.worker_id, command, "{}: {}".format(type(error).__name__, error),
-                    transport=True,
+                failure = (
+                    error
+                    if isinstance(error, WorkerError)
+                    else WorkerError(
+                        self.worker_id,
+                        command,
+                        "{}: {}".format(type(error).__name__, error),
+                        transport=True,
+                    )
                 )
                 future.set_exception(failure)
 

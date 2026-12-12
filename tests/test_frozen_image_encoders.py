@@ -116,7 +116,8 @@ class TestFrozenImageEncoders(unittest.TestCase):
                         directory = Path(artifacts)
                         directory.mkdir(parents=True, exist_ok=True)
                         (directory / "image-encoders.json").write_text(
-                            json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                            json.dumps(report, indent=2) + "\n",
+                            encoding="utf-8",
                         )
 
 

@@ -23,7 +23,9 @@ class TestRunnerEndings(unittest.TestCase):
         process = subprocess.Popen(
             [sys.executable, "-m", "tests.runner_ending_smoke"],
             cwd=str(Path(__file__).resolve().parents[1]),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
             start_new_session=os.name == "posix",
         )
         try:

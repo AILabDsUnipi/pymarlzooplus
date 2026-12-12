@@ -154,12 +154,18 @@ def exercise_shutdown(mode: str) -> List[object]:
         assert all(window not in pyglet.app.windows for window in windows)
         assert all(window.context is None for window in windows)
 
-    print("RENDERING_SHUTDOWN " + json.dumps({
-        "mode": mode,
-        "frames": frames,
-        "owned_windows": len(windows),
-        "open_owned_windows": sum(window in pyglet.app.windows for window in windows),
-    }), flush=True)
+    print(
+        "RENDERING_SHUTDOWN "
+        + json.dumps(
+            {
+                "mode": mode,
+                "frames": frames,
+                "owned_windows": len(windows),
+                "open_owned_windows": sum(window in pyglet.app.windows for window in windows),
+            }
+        ),
+        flush=True,
+    )
     owners.append(ShutdownWitness())
     if mode == "broken":
         # Run this calibration after the program body, but before Python clears

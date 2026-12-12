@@ -91,7 +91,8 @@ class TestPettingZooPixels(unittest.TestCase):
         for partial in (False, True):
             with self.subTest(partial=partial):
                 result = self.wrapper(partial).space_invaders_v2_get_combined_images(
-                    first.copy(), second.copy()
+                    first.copy(),
+                    second.copy(),
                 )
                 self.assert_rgb(result, first.shape)
                 for agent, hidden in (("first_0", (190, 121)), ("second_0", (190, 31))):
@@ -109,7 +110,9 @@ class TestPettingZooPixels(unittest.TestCase):
         first = np.full((2, 3, 3), 10, dtype=np.uint8)
         second = np.full_like(first, 11)
         result = self.wrapper(False).space_invaders_v2_get_combined_images(
-            first, second, sensitivity=1
+            first,
+            second,
+            sensitivity=1,
         )
         for image in result.values():
             np.testing.assert_array_equal(image, np.full_like(first, 10))
@@ -142,7 +145,8 @@ class TestPettingZooPixels(unittest.TestCase):
                         first[14, new_x + 2] = (142, 142, 142)
                     expected = second.copy()
                     result = self.wrapper(partial).space_invaders_v2_get_combined_images(
-                        first, second
+                        first,
+                        second,
                     )
                     self.assert_rgb(result, expected.shape)
                     for image in result.values():
@@ -169,12 +173,14 @@ class TestPettingZooPixels(unittest.TestCase):
         first[190, 30] = (50, 132, 50)
         first[190, 120] = (162, 134, 56)
         full = self.wrapper(False).space_invaders_v2_get_combined_images(
-            first.copy(), second.copy()
+            first.copy(),
+            second.copy(),
         )
         for image in full.values():
             np.testing.assert_array_equal(image, second)
         partial = self.wrapper(True).space_invaders_v2_get_combined_images(
-            first.copy(), second.copy()
+            first.copy(),
+            second.copy(),
         )
         self.assertFalse(partial["first_0"][190, 121].any())
         np.testing.assert_array_equal(partial["first_0"][190, 31], second[190, 31])
@@ -198,7 +204,8 @@ class TestPettingZooPixels(unittest.TestCase):
             for reverse in (False, True):
                 with self.subTest(partial=partial, reverse=reverse):
                     frames = (second.copy(), first.copy()) if reverse else (
-                        first.copy(), second.copy()
+                        first.copy(),
+                        second.copy(),
                     )
                     result = self.wrapper(partial).entombed_cooperative_v3_get_combined_images(
                         *frames
@@ -226,14 +233,18 @@ class TestPettingZooPixels(unittest.TestCase):
         for visible in (False, True):
             with self.subTest(lives_visible=visible):
                 result = self.wrapper(True).space_invaders_v2_get_combined_images(
-                    frame.copy(), frame.copy(), lives_visible=visible
+                    frame.copy(),
+                    frame.copy(),
+                    lives_visible=visible,
                 )
                 expected = frame.copy()
                 if not visible:
                     expected[185:195, 84:96] = 0
                 np.testing.assert_array_equal(result["first_0"], expected)
-                np.testing.assert_array_equal(result["second_0"][185:195, 84:96],
-                                              frame[185:195, 84:96])
+                np.testing.assert_array_equal(
+                    result["second_0"][185:195, 84:96],
+                    frame[185:195, 84:96],
+                )
 
     def test_raw_preprocessing_preserves_rgb_values_and_state_order(self) -> None:
         """Exercise real image preprocessing and the wrapper's float32 state boundary.

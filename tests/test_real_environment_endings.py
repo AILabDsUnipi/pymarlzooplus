@@ -49,8 +49,13 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                     final = np.asarray(environment.get_obs())
                     self.assertEqual(final.shape[0], environment.n_agents)
                     self.assertTrue(np.isfinite(final).all())
-                    report.append({"environment": key, "episode_limit": True,
-                                   "observation_shape": list(final.shape)})
+                    report.append(
+                        {
+                            "environment": key,
+                            "episode_limit": True,
+                            "observation_shape": list(final.shape),
+                        }
+                    )
                     # Force only the task-completion predicate/state, retaining real
                     # stepping and flag production on the same budget boundary.
                     if kind in ("boxpushing", "capturetarget") or "lbforaging" in key:
@@ -107,8 +112,12 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             for partial in (False, True):
                 with self.subTest(game=key, partial=partial):
                     environment = REGISTRY["pettingzoo"](
-                        key=key, time_limit=budget, seed=7, partial_observation=partial,
-                        trainable_cnn=True, image_encoder_use_cuda=False,
+                        key=key,
+                        time_limit=budget,
+                        seed=7,
+                        partial_observation=partial,
+                        trainable_cnn=True,
+                        image_encoder_use_cuda=False,
                         centralized_image_encoding=False,
                     )
                     try:

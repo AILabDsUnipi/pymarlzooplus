@@ -21,7 +21,9 @@ class TestOvercookedRendering(unittest.TestCase):
             and owned-window cleanup are required with headless OpenCV installed.
         """
         environment = REGISTRY["overcooked"](
-            key="cramped_room", time_limit=5, render=True,
+            key="cramped_room",
+            time_limit=5,
+            render=True,
         )
         try:
             environment.reset()

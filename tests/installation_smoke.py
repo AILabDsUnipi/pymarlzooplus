@@ -33,7 +33,9 @@ def wheel_requirements(directory: Path) -> List[str]:
 
 
 def verify_installation(
-    without_display: Path, with_display: Path, source: Path,
+    without_display: Path,
+    with_display: Path,
+    source: Path,
 ) -> Dict[str, object]:
     """Validate the actual installed wheel and its resolved runtime dependency graph.
 
@@ -57,23 +59,33 @@ def verify_installation(
     installed = sorted(str(Requirement(item))
                        for item in importlib.metadata.requires("pymarlzooplus") or [])
     assert installed == expected, (installed, expected)
-    setuptools_requirements = [Requirement(item) for item in installed
-                               if Requirement(item).name == "setuptools"]
+    setuptools_requirements = [
+        Requirement(item) for item in installed if Requirement(item).name == "setuptools"
+    ]
     assert len(setuptools_requirements) == 1
     assert not setuptools_requirements[0].specifier.contains("81")
     assert Version(importlib.metadata.version("setuptools")) < Version("81")
-    opencv_names = {"opencv-python", "opencv-python-headless", "opencv-contrib-python",
-                    "opencv-contrib-python-headless"}
+    opencv_names = {
+        "opencv-python",
+        "opencv-python-headless",
+        "opencv-contrib-python",
+        "opencv-contrib-python-headless",
+    }
     opencv = sorted(distribution.metadata["Name"].lower().replace("_", "-")
                     for distribution in importlib.metadata.distributions()
                     if distribution.metadata["Name"].lower().replace("_", "-") in opencv_names)
     assert opencv == ["opencv-python-headless"], opencv
     assert re.search(r"GUI:\s+NONE", cv2.getBuildInformation()), cv2.getBuildInformation()
-    return {"python": sys.version, "package_origin": str(origin),
-            "display_independent_metadata": True, "opencv_distributions": opencv,
-            "setuptools": importlib.metadata.version("setuptools"),
-            "opencv": cv2.__version__, "numpy": importlib.metadata.version("numpy"),
-            "sacred": importlib.metadata.version("sacred")}
+    return {
+        "python": sys.version,
+        "package_origin": str(origin),
+        "display_independent_metadata": True,
+        "opencv_distributions": opencv,
+        "setuptools": importlib.metadata.version("setuptools"),
+        "opencv": cv2.__version__,
+        "numpy": importlib.metadata.version("numpy"),
+        "sacred": importlib.metadata.version("sacred"),
+    }
 
 
 def run_sacred_experiment(output: Path) -> Dict[str, object]:

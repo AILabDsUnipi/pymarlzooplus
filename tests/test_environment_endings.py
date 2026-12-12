@@ -24,13 +24,17 @@ class TestEnvironmentEndings(unittest.TestCase):
                     for limit in (2, 5):
                         with self.subTest(kind=kind, legacy=legacy, mode=mode, limit=limit):
                             environment = make_wrapped_ending(
-                                kind, mode, legacy=legacy, limit=limit
+                                kind,
+                                mode,
+                                legacy=legacy,
+                                limit=limit,
                             )
                             try:
                                 environment.reset()
                                 reward, done, info = environment.step([0, 0])
                                 self.assertEqual(
-                                    (reward, done, info), (1.0, False, {"episode_limit": False})
+                                    (reward, done, info),
+                                    (1.0, False, {"episode_limit": False}),
                                 )
                                 reward, done, info = environment.step([0, 0])
                                 terminal = mode in ("terminal", "both")
@@ -38,10 +42,12 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 self.assertEqual(reward, 1.0)
                                 self.assertEqual(done, terminal or truncated)
                                 self.assertEqual(
-                                    info, {"episode_limit": truncated and not terminal}
+                                    info,
+                                    {"episode_limit": truncated and not terminal},
                                 )
                                 np.testing.assert_array_equal(
-                                    np.asarray(environment.get_obs()), [[2, 0, 0], [2, 1, 0]]
+                                    np.asarray(environment.get_obs()),
+                                    [[2, 0, 0], [2, 1, 0]],
                                 )
                             finally:
                                 environment.close()
@@ -76,11 +82,16 @@ class TestEnvironmentEndings(unittest.TestCase):
             for truncated in (False, True):
                 for capped in (False, True):
                     for cooperative in (False, True):
-                        with self.subTest(terminal=terminal, truncated=truncated,
-                                          capped=capped, cooperative=cooperative):
+                        with self.subTest(
+                            terminal=terminal,
+                            truncated=truncated,
+                            capped=capped,
+                            cooperative=cooperative,
+                        ):
                             backend = ParallelEndingBackend(
                                 terminal_at=1 if terminal else None,
-                                truncated_at=1 if truncated else None, first_only=True,
+                                truncated_at=1 if truncated else None,
+                                first_only=True,
                             )
                             time_limit = TimeLimitPZ(backend, "fixture", 1 if capped else 5)
                             time_limit.reset()
@@ -94,13 +105,18 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 self.assertEqual(reward, 2.0)
                                 self.assertEqual(done, terminal or truncated or capped)
                                 self.assertEqual(
-                                    info, {"episode_limit": (truncated or capped) and not terminal}
+                                    info,
+                                    {"episode_limit": (truncated or capped) and not terminal},
                                 )
                             else:
                                 self.assertEqual(done, {"first_0": terminal, "second_0": False})
-                                self.assertEqual(info["truncations"], {
-                                    "first_0": truncated or capped, "second_0": capped,
-                                })
+                                self.assertEqual(
+                                    info["truncations"],
+                                    {
+                                        "first_0": truncated or capped,
+                                        "second_0": capped,
+                                    },
+                                )
                             np.testing.assert_array_equal(wrapper.get_obs()["first_0"], [1, 0, 0])
                             time_limit.close()
 
@@ -118,7 +134,8 @@ class TestEnvironmentEndings(unittest.TestCase):
                         with self.subTest(key=key, ending_at=ending_at, mode=mode, partial=partial):
                             backend = ParallelEndingBackend(
                                 terminal_at=ending_at if mode == "terminal" else None,
-                                truncated_at=ending_at if mode == "truncated" else None, image=True,
+                                truncated_at=ending_at if mode == "truncated" else None,
+                                image=True,
                             )
                             wrapper = TimeLimitPZ(backend, key, ending_at if mode == "cap" else 100)
                             images = ObservationPZ.__new__(ObservationPZ)
@@ -131,7 +148,8 @@ class TestEnvironmentEndings(unittest.TestCase):
                             self.assertEqual(backend.t, ending_at)
                             self.assertEqual(wrapper._elapsed_steps, ending_at)
                             self.assertEqual(
-                                rewards, {a: float(ending_at) for a in backend.possible_agents}
+                                rewards,
+                                {a: float(ending_at) for a in backend.possible_agents},
                             )
                             self.assertEqual(any(terminal.values()), mode == "terminal")
                             self.assertEqual(any(truncated.values()), mode != "terminal")
@@ -148,7 +166,8 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 )
                                 self.assertEqual(bool(frame[row, 30].any()), not partial)
                                 self.assertTrue(
-                                    frame[5, row].any(), "Matching HUD pixels must survive"
+                                    frame[5, row].any(),
+                                    "Matching HUD pixels must survive",
                                 )
                             wrapper.close()
 

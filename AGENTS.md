@@ -72,6 +72,21 @@ Keep ordering consistent within each group. Use the same grouping inside
 optional dependency eager merely to reorder imports. Preserve aliases and documented
 compatibility re-exports. Existing formatting uses a 100-character line length.
 
+## Line breaking and spacing
+
+- Keep short calls and signatures on one line when they fit clearly within 100
+  columns. When splitting them, put each argument or parameter on its own line,
+  indent continuations by four spaces, and align the closing delimiter with the
+  start of the statement. Use trailing commas in multiline argument lists.
+- Keep a string and its `.format(...)` call together. If the enclosing call is too
+  long, break around its arguments instead of placing `.format` on a detached line.
+- Lay out multiline collections with one logical item per line. Keep each small
+  tuple or related value group together when it fits, and avoid deeply aligned
+  continuation columns that make nesting hard to follow.
+- Use blank lines between distinct logical stages, not between every statement.
+  Review the rendered diff for wrapping and indentation, including tests and
+  fixtures; staying under the line-length limit alone is not sufficient.
+
 ## Numerical and lifecycle contracts
 
 - Preserve action-availability masks, filled/padding masks, bootstrap observations,

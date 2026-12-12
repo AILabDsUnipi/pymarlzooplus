@@ -44,7 +44,11 @@ class FaultEnvironment(ContractEnvironment):
     """
 
     def __init__(
-        self, seed: int, mode: str, output: str, time_limit: bool = False,
+        self,
+        seed: int,
+        mode: str,
+        output: str,
+        time_limit: bool = False,
     ) -> None:
         """Record process identity, then initialize or deliberately fail/hang.
 
@@ -183,7 +187,9 @@ class FaultEnvironment(ContractEnvironment):
 
 
 def transport_worker(
-    remote: Connection, env_fn: CloudpickleWrapper, image_encoder: Optional[ImageEncoder],
+    remote: Connection,
+    env_fn: CloudpickleWrapper,
+    image_encoder: Optional[ImageEncoder],
 ) -> None:
     """Exercise actual full-pipe writes and incomplete framed reads in the parent.
 
@@ -219,7 +225,9 @@ def transport_worker(
 
 
 def configured_runner(
-    mode: str, output: Path, algorithm: str = "qmix",
+    mode: str,
+    output: Path,
+    algorithm: str = "qmix",
 ) -> Tuple[Any, ParallelRunner]:
     """Prepare real controller/learner components and an inspectable uninitialized runner.
 
@@ -235,8 +243,12 @@ def configured_runner(
     output.mkdir(parents=True, exist_ok=True)
     case = make_case(algorithm, batch_size_run=2, batch_size=2, render=True)
     case.args.env = "worker_fault_fixture"
-    case.args.env_args = dict(seed=0, mode=mode, output=str(output),
-                              time_limit=algorithm in ("mat_dec", "commformer"))
+    case.args.env_args = dict(
+        seed=0,
+        mode=mode,
+        output=str(output),
+        time_limit=algorithm in ("mat_dec", "commformer"),
+    )
     case.args.test_nepisode = 2
     case.args.worker_startup_timeout = 60.0
     case.args.worker_response_timeout = 10.0
@@ -256,11 +268,18 @@ def setup_runner(case: Any, runner: ParallelRunner) -> None:
     Returns:
         None: Installs the original EpisodeBatch schema and real algorithm components.
     """
-    scheme = {key: value for key, value in case.batch.scheme.items()
-              if key not in ("filled", "actions_onehot")}
-    runner.setup(scheme, {"agents": case.args.n_agents},
-                 {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
-                 case.mac, case.explorer)
+    scheme = {
+        key: value
+        for key, value in case.batch.scheme.items()
+        if key not in ("filled", "actions_onehot")
+    }
+    runner.setup(
+        scheme,
+        {"agents": case.args.n_agents},
+        {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
+        case.mac,
+        case.explorer,
+    )
 
 
 def assert_closed(runner: ParallelRunner) -> None:
@@ -276,8 +295,11 @@ def assert_closed(runner: ParallelRunner) -> None:
     assert all(not process.is_alive() for process in runner.ps)
     assert all(connection.closed for connection in (*runner.parent_conns, *runner.worker_conns))
     assert all(channel.join(0) for channel in runner._channels)
-    assert not [thread for thread in threading.enumerate()
-                if thread.name.startswith("pymarl-worker-io-")]
+    assert not [
+        thread
+        for thread in threading.enumerate()
+        if thread.name.startswith("pymarl-worker-io-")
+    ]
     assert not active_children(), active_children()
 
 
@@ -367,10 +389,23 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
             runner.close_env()
     elapsed = time.monotonic() - started
     assert_closed(runner)
-    assert elapsed < (20.0 if mode in ("startup_hang", "initialize", "get_env_info",
-                                     "get_print_info", "partial_start") else 8.0), elapsed
-    if mode in ("initialize", "get_env_info", "get_print_info", "reset", "step",
-                "render", "save_replay", "get_stats", "close", "mixed"):
+    assert elapsed < (
+        20.0
+        if mode in ("startup_hang", "initialize", "get_env_info", "get_print_info", "partial_start")
+        else 8.0
+    ), elapsed
+    if mode in (
+        "initialize",
+        "get_env_info",
+        "get_print_info",
+        "reset",
+        "step",
+        "render",
+        "save_replay",
+        "get_stats",
+        "close",
+        "mixed",
+    ):
         command = "step" if mode == "mixed" else mode
         assert "injected {} failure".format(command) in error_text, error_text
         assert "Traceback" in error_text and "ValueError" in error_text, error_text
@@ -386,8 +421,13 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
         for index in range(2):
             expected = "closing" if mode == "close" and index == 0 else "closed"
             assert (output / "closed-{}.txt".format(index)).read_text() == expected
-    return {"scenario": mode, "error": error_text, "elapsed": elapsed,
-            "processes": len(runner.ps), "resources_closed": True}
+    return {
+        "scenario": mode,
+        "error": error_text,
+        "elapsed": elapsed,
+        "processes": len(runner.ps),
+        "resources_closed": True,
+    }
 
 
 def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
@@ -442,10 +482,17 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
             runner.close_env()
     assert_closed(runner)
     assert all(process.exitcode == 0 for process in runner.ps)
-    assert all((output / "closed-{}.txt".format(index)).read_text() == "closed"
-               for index in range(2))
-    return {"algorithm": algorithm, "returns": returns, "t_env": runner.t_env,
-            "parameters_updated": True, "resources_closed": True}
+    assert all(
+        (output / "closed-{}.txt".format(index)).read_text() == "closed"
+        for index in range(2)
+    )
+    return {
+        "algorithm": algorithm,
+        "returns": returns,
+        "t_env": runner.t_env,
+        "parameters_updated": True,
+        "resources_closed": True,
+    }
 
 
 def main(group: str, output: Path) -> None:
@@ -460,25 +507,47 @@ def main(group: str, output: Path) -> None:
     """
     output.mkdir(parents=True, exist_ok=True)
     if group == "faults":
-        modes = ["initialize", "get_env_info", "get_print_info", "partial_start",
-                 "reset", "step", "render", "save_replay", "get_stats", "close",
-                 "exit", "idle_kill", "parent_eof", "hang", "ignore_term", "mixed", "interrupt",
-                 "startup_hang", "close_hang", "blocked_send"]
+        modes = [
+            "initialize",
+            "get_env_info",
+            "get_print_info",
+            "partial_start",
+            "reset",
+            "step",
+            "render",
+            "save_replay",
+            "get_stats",
+            "close",
+            "exit",
+            "idle_kill",
+            "parent_eof",
+            "hang",
+            "ignore_term",
+            "mixed",
+            "interrupt",
+            "startup_hang",
+            "close_hang",
+            "blocked_send",
+        ]
         if os.name == "posix":
             modes.append("partial_reply")
         report = []
         for mode in modes:
             print("FAULT " + mode, flush=True)
             report.append(fault_scenario(mode, output))
-            (output / "verification.json").write_text(json.dumps(report, indent=2),
-                                                       encoding="utf-8")
+            (output / "verification.json").write_text(
+                json.dumps(report, indent=2),
+                encoding="utf-8",
+            )
     else:
         report = []
         for name in ("qmix", "maven", "eoi", "happo", "mat_dec", "commformer"):
             print("ROLLOUT " + name, flush=True)
             report.append(healthy_scenario(name, output))
-            (output / "verification.json").write_text(json.dumps(report, indent=2),
-                                                       encoding="utf-8")
+            (output / "verification.json").write_text(
+                json.dumps(report, indent=2),
+                encoding="utf-8",
+            )
     (output / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report))
 
