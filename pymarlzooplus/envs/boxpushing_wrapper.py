@@ -254,16 +254,17 @@ class _BoxPushingWrapper(MultiAgentEnv):
         return self._obs
 
     def get_obs_agent(self, agent_id: int) -> ndarray:
-        """Return the current observation for the selected agent.
+        """Return one agent's cached observation after reset or step.
 
         Args:
-            agent_id (int): Zero-based index identifying the selected agent or player.
+            agent_id (int): Zero-based position in the joint-action and observation order.
 
         Returns:
-            ndarray: Selected agent observation; adapters without this accessor raise
-                NotImplementedError.
+            ndarray: The same array as ``get_obs()[agent_id]``, with its existing
+                feature shape and dtype. No preprocessing or copy is performed;
+                callers must treat the returned cache as read-only.
         """
-        raise self._obs[agent_id]
+        return self._obs[agent_id]
 
     def get_obs_size(self) -> Union[int, Tuple[int, ...]]:
         """Return the observation feature dimension or image shape advertised to the runner.

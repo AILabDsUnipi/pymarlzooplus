@@ -157,6 +157,11 @@ jobs:
           python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
             -k 'inactivity or time_limit' -q \
             2>&1 | tee -a compatibility-artifacts/episode-endings.log
+      - name: Check per-agent observation values, shapes and ownership
+        if: ${{ !cancelled() }}
+        run: |
+          python -m unittest tests.test_observation_accessors -v \
+            2>&1 | tee compatibility-artifacts/observation-accessors.log
       - name: Check exact Atari palette arithmetic and image preprocessing
         run: python -m unittest tests.test_pettingzoo_pixels -v
       - name: Check real OpenGL pixel buffers

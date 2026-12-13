@@ -1264,15 +1264,31 @@ class _PettingZooWrapper(MultiAgentEnv):
         return self._obs
 
     def get_obs_agent(self, agent_id: int) -> ndarray:
-        """Return the current observation for the selected agent.
+        """Select one cached observation using the wrapper's joint-action order.
+
+        Call after reset or step. Agent-keyed observations use the names recorded
+        from ``possible_agents``; locally processed images already use that order
+        in their per-agent tuple. Centralized encoding is deferred to the parent
+        runner, so a worker can expose only the raw frame it currently holds.
 
         Args:
-            agent_id (int): Zero-based index identifying the selected agent or player.
+            agent_id (int): Zero-based position in ``get_agent_prefix()``.
 
         Returns:
-            ndarray: Selected agent observation; adapters without this accessor raise
-                NotImplementedError.
+            ndarray: Cached vector/features ``(features,)``, preprocessed CNN image
+                ``(channels, height, width)``, or deferred RGB frame ``(height, width, 3)``.
+                Dtype and storage are preserved without copying or running an encoder.
+                Callers must treat the returned cache as read-only.
+
+        Raises:
+            KeyError: The selected agent is absent from the current backend observations.
         """
+        if isinstance(self._obs, dict):
+            return self._obs[self._agent_prefix[agent_id]]
+        if self._is_image and self.centralized_image_encoding:
+            # A worker transports one agent-keyed RGB dictionary inside a tuple;
+            # that outer tuple is a payload envelope, not the agent axis.
+            return self._obs[0][self._agent_prefix[agent_id]]
         return self._obs[agent_id]
 
     def get_obs_size(self) -> Union[int, Tuple[int, ...]]:

@@ -314,6 +314,13 @@ broadcasting, nested limits, and native-terminal precedence in the CPU suite.
 `test_environment_endings` passes controlled transitions through all six production
 wrapper families, including every intermediate Atari substep, final player masks,
 HUD preservation, and the noncooperative PettingZoo dictionary interface.
+`test_observation_accessors` checks all six wrappers after reset, step and repeated
+reset. It verifies exact per-agent values, shapes, dtypes and cache ownership, with
+reversed PettingZoo dictionary ordering, unequal vector sizes, raw CNN images,
+frozen features and deferred centralized-encoder RGB frames. The eight Python/NumPy
+pixel jobs run these checks and save `observation-accessors.log`. The real simulator
+API suite also checks every agent accessor after reset and each step, including
+final observations, alongside its existing rendering and state checks.
 `test_runner_endings` uses real episode/parallel runners, spawned OS workers, replay
 insertion/sampling, and a real QMIX update. A controlled target value distinguishes
 reward-only terminal targets from bootstrapped truncation targets; final observations,

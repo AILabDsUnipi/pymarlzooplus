@@ -4,7 +4,7 @@ import os
 import time
 import traceback
 import unittest
-from typing import TYPE_CHECKING, Sequence, Union
+from typing import TYPE_CHECKING, Dict, Sequence, Union
 
 import numpy as np
 
@@ -27,11 +27,41 @@ from tests.config import (
 if TYPE_CHECKING:
     from numpy import ndarray
 
+    from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
+
 
 class TestEnvironmentsAPI(unittest.TestCase):
     """Exercise observation, state, action, and termination contracts across supported
     environments.
     """
+
+    def assert_agent_observations(
+        self,
+        environment: MultiAgentEnv,
+        observations: Union[Sequence[ndarray], Dict[str, ndarray]],
+    ) -> None:
+        """Check per-agent accessors against real simulator observations without copying.
+
+        Args:
+            environment: Public wrapper after reset or a transition, including the final one.
+            observations: Agent-ordered tuple or PettingZoo agent-keyed observation mapping.
+
+        Returns:
+            None: Every agent must expose the same array, shape and dtype as get_obs.
+                Dictionary keys follow the backend's stable possible_agents ordering.
+        """
+        for agent_id in range(environment.get_n_agents()):
+            if isinstance(observations, dict):
+                agent = environment.get_agent_prefix()[agent_id]
+                expected = observations[agent]
+            else:
+                expected = observations[agent_id]
+            observation = environment.get_obs_agent(agent_id)
+            self.assertIsInstance(observation, np.ndarray)
+            self.assertIs(observation, expected)
+            self.assertEqual(observation.shape, expected.shape)
+            self.assertEqual(observation.dtype, expected.dtype)
+            np.testing.assert_array_equal(observation, expected)
 
     # noinspection PyUnresolvedReferences
     # noinspection PyDictCreation
@@ -293,6 +323,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
                     # Reset the environment
                     obs, state = env.reset()
+                    self.assert_agent_observations(env, obs)
                     assert isinstance(obs, tuple)
                     assert len(obs) == n_agns
                     obs_shape = obs[0].shape
@@ -348,6 +379,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
                         obs = env.get_obs()
                         state = env.get_state()
+                        self.assert_agent_observations(env, obs)
                         assert isinstance(obs, tuple)
                         assert len(obs) == n_agns
                         obs_shape = obs[0].shape
@@ -431,6 +463,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
 
                     # Reset the environment
                     _obs, _state = env.reset()
+                    self.assert_agent_observations(env, _obs)
 
                     def check_obs_state(
                         obs: Union[ndarray, Sequence[ndarray]],
@@ -573,6 +606,7 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         )
                         _obs = env.get_obs()
                         _state = env.get_state()
+                        self.assert_agent_observations(env, _obs)
                         check_obs_state(_obs, _state)
 
                     completed.append(name)
