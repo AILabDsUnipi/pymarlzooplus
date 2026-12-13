@@ -27,6 +27,15 @@ unrelated work already present in the checkout.
 - Prefer accurate concrete types, `Optional`, `Union`, and typed containers over
   `Any`. Use `Any` only at genuinely heterogeneous configuration, checkpoint, or
   extension boundaries; describe the expected contents in the docstring.
+- Prefer explicit attribute access and declared interfaces so required fields and
+  methods are visible to readers and tooling. Initialize owned attributes and
+  resolve configuration defaults during setup, then access them directly.
+- Minimize `getattr` and `hasattr`. Reserve them for genuinely optional external
+  capabilities or documented backward-compatibility boundaries, and explain why
+  an attribute may be absent. Required fields should fail clearly when missing;
+  do not silently substitute defaults that hide misspellings or incomplete setup.
+  Do not replace these calls with `__dict__`, `vars`, or broad exception handling
+  merely to reduce their count; make the underlying contract explicit instead.
 - Preserve Python 3.8 compatibility. Follow the existing `typing` conventions and
   use postponed annotations and `TYPE_CHECKING` for imports needed only by types,
   particularly when an import would create a cycle or load an optional dependency.

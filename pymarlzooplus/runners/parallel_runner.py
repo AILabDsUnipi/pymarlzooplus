@@ -104,6 +104,8 @@ class ParallelRunner:
         self.worker_startup_timeout: float = self._timeout("worker_startup_timeout", 300.0)
         self.worker_response_timeout: float = self._timeout("worker_response_timeout", 120.0)
         self.worker_shutdown_timeout: float = self._timeout("worker_shutdown_timeout", 5.0)
+        # Older direct runner callers may omit this setting. Resolve its default at
+        # this configuration boundary; runtime code uses the validated attribute directly.
         self.worker_torch_num_threads: int = validate_torch_num_threads(
             getattr(args, "worker_torch_num_threads", 1),
             "worker_torch_num_threads",
