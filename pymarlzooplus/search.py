@@ -1,23 +1,58 @@
 from __future__ import annotations
 
-import multiprocessing
 import os
 import random
+import shlex
+import signal
 import subprocess
+import sys
+import time
+from dataclasses import dataclass
 from itertools import product
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Sequence, TextIO
 
 import click
 import yaml
-
-from pymarlzooplus.utils.plot_utils import plot_multiple_experiment_results
 
 if TYPE_CHECKING:
     from click import Context
 
 
-_CPU_COUNT = multiprocessing.cpu_count() - 1
 MAIN_PY_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "main.py")
+_SHUTDOWN_TIMEOUT = 5.0  # Seconds allowed for interrupted training processes to exit.
+
+
+@dataclass
+class SearchContext:
+    """Share prepared search inputs explicitly between the Click commands.
+
+    Args:
+        combinations: Ordered argument bundles, including hypergroup and seed overrides.
+        config: Loaded YAML mapping containing grids and optional plotting settings.
+        plot: Whether locally should produce aggregate plots after every experiment succeeds.
+        yes: Whether locally should omit its interactive launch confirmation.
+
+    Attributes:
+        combinations: Each entry describes one experiment; single indexes this list only.
+        config: Original heterogeneous configuration, owned by this CLI invocation.
+        plot: Plotting preference shared with the locally command.
+        yes: Confirmation preference shared with the locally command.
+    """
+
+    combinations: List[List[str]]
+    config: Dict[str, Any]
+    plot: bool
+    yes: bool
+
+
+def _default_cpus() -> int:
+    """Reserve one logical CPU when possible while permitting single-core machines.
+
+    Returns:
+        int: At least one concurrent experiment. os.cpu_count may return None when
+            the operating system cannot determine the count, which also selects one.
+    """
+    return max(1, (os.cpu_count() or 1) - 1)
 
 
 def _flatten_lists(_object: Iterable[Any]) -> Iterator[Any]:
@@ -38,8 +73,10 @@ def _flatten_lists(_object: Iterable[Any]) -> Iterator[Any]:
 
 
 def _compute_combinations(
-    config: Dict[str, Any], shuffle: bool, seeds: Sequence[int]
-) -> List[List[Any]]:
+    config: Dict[str, Any],
+    shuffle: bool,
+    seeds: int,
+) -> List[List[str]]:
     """Build command-line combinations for independent grids, groups, and seeds.
 
     Each grouped mapping contributes one inseparable option bundle. Hypergroup
@@ -50,10 +87,10 @@ def _compute_combinations(
         config (Dict[str, Any]): Search configuration or expanded parameter combinations
             passed between Click subcommands.
         shuffle (bool): Whether to randomize the order of generated experiment combinations.
-        seeds (Sequence[int]): Random seeds used to repeat each experiment configuration.
+        seeds (int): Number of repetitions, using integer seeds from zero to seeds - 1.
 
     Returns:
-        List[List[Any]]: Cartesian products of the search option values, optionally
+        List[List[str]]: Cartesian products of the search option values, optionally
             shuffled.
     """
     combinations = []
@@ -90,17 +127,142 @@ def _compute_combinations(
     return configs
 
 
-def work(cmd: str) -> int:
-    """Execute a space-delimited training command without a shell and return its exit code.
+def _build_command(combination: Sequence[str]) -> List[str]:
+    """Build training argv without reinterpreting spaces, quotes or shell metacharacters.
 
     Args:
-        cmd (str): Experiment command executed by the subprocess worker.
+        combination: Configuration flags and Sacred overrides for one experiment.
+
+    Returns:
+        List[str]: The current Python executable, main.py, configuration flags, the
+            Sacred 'with' delimiter, and overrides. Each input remains one argument.
+    """
+    options = [argument for argument in combination if argument.startswith("--")]
+    overrides = [argument for argument in combination if not argument.startswith("--")]
+    return [sys.executable, MAIN_PY_PATH, *options, "with", *overrides]
+
+
+def _stop_processes(processes: Sequence[subprocess.Popen]) -> None:
+    """Stop owned experiments and their workers, then reap every direct child.
+
+    Args:
+        processes: Processes started by this launcher that remain registered as active.
+
+    Returns:
+        None: POSIX process groups receive SIGTERM and then SIGKILL after a shared grace
+            period. Windows uses taskkill /T to include descendants before reaping parents.
+
+    Raises:
+        OSError: The operating system refuses process cleanup.
+        subprocess.TimeoutExpired: A child remains unreaped even after forced termination.
+    """
+    if not processes:
+        return
+    if os.name == "nt":
+        # Windows terminate() affects only the direct process; /T includes environment
+        # workers. Restrict taskkill to the PIDs created and retained by this invocation.
+        for process in processes:
+            if process.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=_SHUTDOWN_TIMEOUT,
+                    check=False,
+                )
+                if process.poll() is None:
+                    process.kill()
+            process.wait(timeout=_SHUTDOWN_TIMEOUT)
+        return
+
+    # Each experiment has its own session/process group, so signals cannot reach
+    # another search or the invoking terminal. Signal all groups before waiting.
+    for process in processes:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # The process group already exited between polling and signaling.
+    deadline = time.monotonic() + _SHUTDOWN_TIMEOUT
+    try:
+        for process in processes:
+            try:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                break
+    finally:
+        # A parent may exit before its environment workers. Kill the group even if
+        # the parent's return code is available, then collect each direct child.
+        for process in processes:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for process in processes:
+            process.wait(timeout=_SHUTDOWN_TIMEOUT)
+
+
+def _run_commands(commands: Sequence[Sequence[str]], cpus: int) -> List[int]:
+    """Run a bounded number of experiments while retaining ownership of their processes.
+
+    Args:
+        commands: Argument vectors in search order; subprocesses inherit stdout and stderr.
+        cpus: Positive maximum number of concurrent experiments, independent of each
+            experiment's parallel environment count and PyTorch thread settings.
+
+    Returns:
+        List[int]: Exit statuses in input order. Nonzero exits do not prevent the remaining
+            combinations from running; the calling CLI reports the complete failure list.
+
+    Raises:
+        ValueError: cpus is not a positive integer.
+        click.ClickException: A process cannot start; already-started experiments are stopped.
+        KeyboardInterrupt: The user interrupts the search; active experiments are stopped.
+    """
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
+        raise ValueError("cpus must be a positive integer")
+    active: Dict[int, subprocess.Popen] = {}
+    statuses = [0] * len(commands)
+    next_index = 0
+    try:
+        while next_index < len(commands) or active:
+            while next_index < len(commands) and len(active) < cpus:
+                try:
+                    active[next_index] = subprocess.Popen(
+                        list(commands[next_index]),
+                        shell=False,
+                        start_new_session=os.name != "nt",
+                    )
+                except OSError as error:
+                    raise click.ClickException(
+                        f"Cannot start combination {next_index}: {error}"
+                    ) from error
+                next_index += 1
+            for index, process in list(active.items()):
+                status = process.poll()
+                if status is not None:
+                    statuses[index] = status
+                    del active[index]
+            if active:
+                time.sleep(0.05)
+    finally:
+        _stop_processes(list(active.values()))
+    return statuses
+
+
+def work(cmd: Sequence[str]) -> int:
+    """Run one argument vector with the same cleanup contract as a local search.
+
+    Args:
+        cmd: Executable and individual arguments, without shell quoting or string splitting.
 
     Returns:
         int: Subprocess exit status; zero indicates successful completion.
+
+    Raises:
+        click.ClickException: The subprocess cannot start.
+        KeyboardInterrupt: Interrupted execution, after the owned process is stopped.
     """
-    cmd = cmd.split(" ")
-    return subprocess.call(cmd, shell=False)
+    return _run_commands([cmd], cpus=1)[0]
 
 
 @click.group()
@@ -117,80 +279,106 @@ def cli() -> None:
 @click.option("--config", type=click.File(), default="config.yaml")
 @click.option("--shuffle/--no-shuffle", default=True)
 @click.option("--yes", is_flag=True, default=False, help="Skip confirmation prompt")
-@click.option("--seeds", default=3, show_default=True, help="How many seeds to run")
+@click.option(
+    "--seeds",
+    type=click.IntRange(min=1),
+    default=3,
+    show_default=True,
+    help="How many seeds to run",
+)
 @click.option("--plot/--no-plot", default=True, help="Whether to plot results after running")
 @click.pass_context
 def run(
-    ctx: Context, config: Dict[str, Any], shuffle: bool, seeds: Sequence[int], plot: bool, yes: bool
+    ctx: Context,
+    config: TextIO,
+    shuffle: bool,
+    seeds: int,
+    plot: bool,
+    yes: bool,
 ) -> None:
     """Load the search YAML and store combinations, plotting options, and confirmation settings in
     Click context.
 
     Args:
         ctx (Context): Click invocation context shared with the selected subcommand.
-        config (Dict[str, Any]): Search configuration or expanded parameter combinations
-            passed between Click subcommands.
+        config (TextIO): YAML file opened and owned by Click.
         shuffle (bool): Whether to randomize the order of generated experiment combinations.
-        seeds (Sequence[int]): Random seeds used to repeat each experiment configuration.
-        plot (bool): Whether to enable the named diagnostic, rendering, recomputation, or
-            plotting behavior.
+        seeds (int): Positive number of seed repetitions for every parameter setting.
+        plot (bool): Whether locally should generate plots after a successful search.
         yes (bool): Whether to run the selected experiment commands without the interactive
             prompt.
 
     Returns:
-        None: No value is returned.
+        None: Stores an explicitly typed SearchContext for the selected subcommand.
+
+    Raises:
+        click.BadParameter: YAML is invalid or lacks the two required grid mappings.
+        click.ClickException: The grid produces no experiments.
     """
-    config = yaml.load(config, Loader=yaml.FullLoader)
-    combos = _compute_combinations(config, shuffle, seeds)
+    try:
+        settings = yaml.safe_load(config)
+    except yaml.YAMLError as error:
+        raise click.BadParameter(str(error), param_hint="--config") from error
+    if not isinstance(settings, dict) or any(
+        not isinstance(settings.get(key), dict) for key in ("grid-search", "grid-search-groups")
+    ):
+        raise click.BadParameter(
+            "Expected 'grid-search' and 'grid-search-groups' mappings.",
+            param_hint="--config",
+        )
+    combos = _compute_combinations(settings, shuffle, seeds)
     if len(combos) == 0:
-        click.echo("No valid combinations. Aborted!")
-        exit(1)
-    ctx.obj = (combos, config, plot, yes)
+        raise click.ClickException("No valid combinations. Aborted!")
+    ctx.obj = SearchContext(combos, settings, plot, yes)
 
 
 @run.command()
 @click.option(
     "--cpus",
-    default=_CPU_COUNT,
+    type=click.IntRange(min=1),
+    default=_default_cpus,
     show_default=True,
     help="How many processes to run in parallel",
 )
 @click.pass_obj
-def locally(obj: Dict[str, Any], cpus: int) -> None:
-    """Execute prepared experiment commands in a local multiprocessing pool.
+def locally(obj: SearchContext, cpus: int) -> None:
+    """Execute the prepared search with bounded concurrency and explicit process ownership.
 
     Args:
-        obj (Dict[str, Any]): Prepared combinations, YAML settings, plotting flag, and
-            confirmation flag.
-        cpus (int): Maximum number of concurrent worker processes. After the subprocesses
+        obj (SearchContext): Prepared combinations, YAML settings and CLI preferences.
+        cpus (int): Maximum number of concurrent training subprocesses. After the subprocesses
             return, optional aggregate plots are generated from the configured Sacred
             directories. Plotting failures are reported separately.
 
     Returns:
-        None: No value is returned.
+        None: Prints exit statuses and optionally plots results after all runs succeed.
+
+    Raises:
+        click.ClickException: Launching fails or one or more experiments exit unsuccessfully.
+        click.Abort: The user declines confirmation or interrupts the search.
     """
-    (combos, config, plot, yes) = obj
-    configs = [
-        f"python {MAIN_PY_PATH} "
-        + " ".join([c for c in combo if c.startswith("--")])
-        + " with "
-        + " ".join([c for c in combo if not c.startswith("--")])
-        for combo in combos
-    ]
-    if not yes:
+    config = obj.config
+    commands = [_build_command(combo) for combo in obj.combinations]
+    if not obj.yes:
         click.confirm(
-            f"There are {click.style(str(len(combos)), fg='red')} combinations of configurations "
+            f"There are {click.style(str(len(commands)), fg='red')} combinations of configurations "
             "(taking into account the number of seeds). "
             f"Up to {cpus} will run in parallel. "
             "Continue?",
             abort=True,
         )
-    pool = multiprocessing.Pool(processes=cpus)
-    print(pool.map(work, configs))
+    statuses = _run_commands(commands, cpus)
+    click.echo(f"Experiment exit codes: {statuses}")
+    failures = [f"{index} (exit {status})" for index, status in enumerate(statuses) if status != 0]
+    if failures:
+        raise click.ClickException("Failed combinations: " + ", ".join(failures))
 
-    if plot and "plotting" in config:
+    if obj.plot and "plotting" in config:
         print("\nHyperparameter search finished. Triggering plots...")
         try:
+            # Plotting dependencies are unnecessary for command generation or --no-plot.
+            from pymarlzooplus.utils.plot_utils import plot_multiple_experiment_results
+
             plot_config = config["plotting"]
 
             base_sacred_path = os.path.expanduser(plot_config["base_sacred_path"])
@@ -199,11 +387,14 @@ def locally(obj: Dict[str, Any], cpus: int) -> None:
 
             if "--config" not in config.get("grid-search", {}):
                 print(
-                    "\nError: 'grid-search' block must contain '--config' list to auto-generate plots. Skipping plotting."
+                    "\nError: 'grid-search' must contain '--config' to auto-generate plots. "
+                    "Skipping plotting."
                 )
                 return
 
             algo_configs = config["grid-search"]["--config"]
+            if not isinstance(algo_configs, list):
+                algo_configs = [algo_configs]
 
             legend_map = plot_config.get("algorithm_legend_map", {})
 
@@ -235,41 +426,45 @@ def locally(obj: Dict[str, Any], cpus: int) -> None:
 
         except KeyError as e:
             print(
-                f"\nError in 'plotting' config: Missing key {e}. Please ensure 'base_sacred_path', 'base_save_path', and 'env_name' are set."
+                f"\nError in 'plotting' config: Missing key {e}. Ensure 'base_sacred_path', "
+                "'base_save_path', and 'env_name' are set."
             )
         except Exception as e:
             print(f"\nAn error occurred during plotting: {e}. Skipping plotting.")
     else:
-        print("\nHyperparameter search finished. No 'plotting' section in config, skipping plots.")
+        print("\nHyperparameter search finished. Plotting is disabled or not configured.")
 
 
 @run.command()
 @click.argument(
     "index",
-    type=int,
+    type=click.IntRange(min=0),
 )
 @click.pass_obj
-def single(combos: List[Dict[str, Any]], index: int) -> None:
-    """Execute the indexed entry from a supplied list of command-line combinations.
+def single(obj: SearchContext, index: int) -> None:
+    """Execute exactly one entry from the same ordered grid used by locally.
 
     Args:
-        combos (List[Dict[str, Any]]): Sequence whose selected entry contains the experiment
-            arguments.
-        index (int): Zero-based position of the combination to execute.
+        obj (SearchContext): Prepared combinations and search preferences supplied by run.
+        index (int): Nonnegative position in the expanded, optionally shuffled grid.
 
     Returns:
-        None: No value is returned.
-    """
+        None: Prints the command and completes only if the selected experiment succeeds.
 
-    config = combos[index]
-    cmd = (
-        f"python {MAIN_PY_PATH} "
-        + " ".join([c for c in config if c.startswith("--")])
-        + " with "
-        + " ".join([c for c in config if not c.startswith("--")])
-    )
-    print(cmd)
-    work(cmd)
+    Raises:
+        click.BadParameter: index is outside the expanded grid.
+        click.ClickException: The selected subprocess cannot start or exits unsuccessfully.
+    """
+    if index >= len(obj.combinations):
+        raise click.BadParameter(
+            f"Must be below {len(obj.combinations)} for this search.",
+            param_hint="INDEX",
+        )
+    cmd = _build_command(obj.combinations[index])
+    click.echo(shlex.join(cmd))  # Display only; execution receives the original argv list.
+    status = work(cmd)
+    if status != 0:
+        raise click.ClickException(f"Combination {index} failed with exit status {status}")
 
 
 if __name__ == "__main__":

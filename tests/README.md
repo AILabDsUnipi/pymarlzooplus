@@ -53,6 +53,28 @@ mixer is added without a behavioral case.
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
+`test_search_launcher` exercises both search CLI commands with real subprocesses.
+It checks indexed selection, seed expansion, paths and values containing spaces,
+the active interpreter, concurrent-job limits, failure statuses, invalid arguments,
+confirmation, plotting after success, and cleanup after launch errors or interruption.
+The interruption fixture also starts an environment-worker stand-in that ignores
+SIGTERM on POSIX, so the test verifies descendant cleanup and forced termination.
+These tests run before the core suite in all eight Python/NumPy combinations and
+belong to `tests.run_core_tests`. Windows additionally runs them on Python 3.8 and
+3.14 to exercise path handling and `taskkill /T` process-tree cleanup.
+
+Search commands keep their existing `run ... single INDEX` and `run ... locally`
+interface. `--seeds` and `--cpus` require positive integers; `single` indices are
+zero-based positions in the expanded, optionally shuffled grid. `--cpus` limits
+concurrent experiments, independently of each experiment's environment workers and
+PyTorch threads. A local search completes its grid, reports failed indices and
+returns a nonzero status if any child fails; automatic plotting then does not run.
+The focused checks can also run with only Click and PyYAML installed:
+
+```bash
+python -m unittest tests.test_search_launcher -v
+```
+
 `test_training_regressions`, `test_checkpoint_regressions`, `test_prioritized_replay`,
 `test_proportional`, `test_algorithm_configs`, `test_ices_explorer`,
 `test_image_observations`, and `test_torch_utils` remain part of the full suite.

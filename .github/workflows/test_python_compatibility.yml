@@ -71,6 +71,11 @@ jobs:
           python -m pip check
       - name: Compile every Python module
         run: python -m compileall -q pymarlzooplus tests
+      - name: Check search launcher commands and process cleanup
+        run: |
+          mkdir -p compatibility-artifacts/search-launcher
+          python -m unittest tests.test_search_launcher -v \
+            2>&1 | tee compatibility-artifacts/search-launcher/launcher.log
       - name: Test every algorithm and component
         run: python -m coverage run --rcfile=tests/coverage.ini -m tests.run_core_tests
       - name: Test metrics and plot rendering
@@ -101,7 +106,29 @@ jobs:
             compatibility-artifacts/sacred/
             compatibility-artifacts/plot-integration/
             compatibility-artifacts/parallel-workers/
+            compatibility-artifacts/search-launcher/
           retention-days: 14
+
+  search-windows:
+    name: Search launcher / Windows / Python ${{ matrix.python }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install launcher dependencies
+        run: python -m pip install click PyYAML
+      - name: Check commands, paths and Windows process-tree cleanup
+        run: python -m unittest tests.test_search_launcher -v
 
   pixels:
     name: Pixels, Waterworld and OpenGL / Python ${{ matrix.python }} / ${{ matrix.numpy }}

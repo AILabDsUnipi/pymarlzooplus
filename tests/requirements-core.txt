@@ -3,6 +3,7 @@
 numpy>=1.24,<2.4
 cloudpickle
 PyYAML
+click
 pyro-ppl
 scikit-learn
 coverage>=7
