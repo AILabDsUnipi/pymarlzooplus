@@ -516,7 +516,7 @@ class _OvercookedWrapper(MultiAgentEnv):
         if self.render_capable is True:
             try:
                 image = self._env.render()
-                if getattr(self, "_frame_viewer", None) is None:
+                if self._frame_viewer is None:
                     self._frame_viewer = RGBFrameViewer("Overcooked")
                 self.render_capable = self._frame_viewer.show(image)
             except (Exception, SystemExit) as e:
@@ -536,9 +536,8 @@ class _OvercookedWrapper(MultiAgentEnv):
                 if releasing the viewer raises an exception.
         """
         try:
-            viewer = getattr(self, "_frame_viewer", None)
-            if viewer is not None:
-                viewer.close()
+            if self._frame_viewer is not None:
+                self._frame_viewer.close()
         finally:
             self._env.close()
 

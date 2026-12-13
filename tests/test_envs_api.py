@@ -316,8 +316,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         env.render()
                         if os.environ.get("PYMARL_REQUIRE_RENDERING") == "1":
                             self.assertTrue(
-                                getattr(env, "render_capable", True),
-                                getattr(env, "internal_print_info", "Rendering was disabled"),
+                                env.render_capable,
+                                env.internal_print_info,
                             )
 
                         # Insert the policy's actions here
@@ -509,8 +509,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         env.render()
                         if os.environ.get("PYMARL_REQUIRE_RENDERING") == "1":
                             self.assertTrue(
-                                getattr(env, "render_capable", True),
-                                getattr(env, "internal_print_info", "Rendering was disabled"),
+                                env.render_capable,
+                                env.internal_print_info,
                             )
 
                         # Insert the policy's actions here
@@ -622,7 +622,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                 env = None
                 try:
                     # Initialize environment
-                    env = env_REGISTRY[params["env"]](**params["env_args"]).original_env
+                    wrapper = env_REGISTRY[params["env"]](**params["env_args"])
+                    env = wrapper.original_env
 
                     # Get agents prefix
                     agents_prefix = [agent_prefix for agent_prefix in env.possible_agents]
@@ -640,8 +641,8 @@ class TestEnvironmentsAPI(unittest.TestCase):
                         env.render()
                         if os.environ.get("PYMARL_REQUIRE_RENDERING") == "1":
                             self.assertTrue(
-                                getattr(env, "render_capable", True),
-                                getattr(env, "internal_print_info", "Rendering was disabled"),
+                                wrapper.render_capable,
+                                wrapper.internal_print_info,
                             )
 
                         # Get environment data

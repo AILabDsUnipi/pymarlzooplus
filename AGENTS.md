@@ -34,6 +34,8 @@ unrelated work already present in the checkout.
   capabilities or documented backward-compatibility boundaries, and explain why
   an attribute may be absent. Required fields should fail clearly when missing;
   do not silently substitute defaults that hide misspellings or incomplete setup.
+  Do not invent compatibility fallbacks for hypothetical callers; require the
+  current configuration schema unless legacy support is explicitly established.
   Do not replace these calls with `__dict__`, `vars`, or broad exception handling
   merely to reduce their count; make the underlying contract explicit instead.
 - Preserve Python 3.8 compatibility. Follow the existing `typing` conventions and

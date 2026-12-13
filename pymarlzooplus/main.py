@@ -54,6 +54,7 @@ def my_main(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         None: No value is returned.
 
     Raises:
+        KeyError: A required thread setting is absent from the resolved configuration.
         ValueError: Either PyTorch thread limit is not a positive integer. No runner
             or model is constructed before these configuration checks succeed.
     """
@@ -62,7 +63,7 @@ def my_main(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     # Sacred has now applied every override. Configure this process before model
     # construction; spawned environments apply their independent limit themselves.
     for name in ("torch_num_threads", "worker_torch_num_threads"):
-        config[name] = validate_torch_num_threads(config.get(name, 1), name)
+        config[name] = validate_torch_num_threads(config[name], name)
     th.set_num_threads(config["torch_num_threads"])
 
     # Setting the random seed throughout the modules.

@@ -110,6 +110,9 @@ class CaptureTarget(gym.Env):
             None: Initializes the instance in place.
         """
 
+        # Establish resource ownership before task validation or allocation can fail.
+        self.viewer: Optional[rendering.Viewer] = None
+
         # env generic settings
         self.n_target = n_target
         self.n_agent = n_agent
@@ -153,7 +156,6 @@ class CaptureTarget(gym.Env):
         assert self.n_target == 1 and self.n_agent > 1
 
         self.obs_one_hot = obs_one_hot
-        self.viewer: Optional[rendering.Viewer] = None
 
         # Create the seed object to control the randomness of the environment reset()
         self._seed = 1  # Default seed
@@ -521,9 +523,8 @@ class CaptureTarget(gym.Env):
                 available for retry. A later render can create a fresh viewer
                 after successful closure without changing the environment state.
         """
-        viewer = getattr(self, "viewer", None)
-        if viewer is not None:
-            viewer.close()
+        if self.viewer is not None:
+            self.viewer.close()
             self.viewer = None
 
     def render(self, mode: str = "human") -> Union[ndarray, bool]:

@@ -195,7 +195,7 @@ def transport_worker(
     remote: Connection,
     env_fn: CloudpickleWrapper,
     image_encoder: Optional[ImageEncoder],
-    worker_torch_num_threads: int = 1,
+    worker_torch_num_threads: int,
 ) -> None:
     """Exercise actual full-pipe writes and incomplete framed reads in the parent.
 
@@ -453,11 +453,10 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
     output = root / algorithm
     case, runner = configured_runner("healthy", output, algorithm)
     worker_threads = 1 if algorithm == "qmix" else 2
-    if algorithm == "qmix":
-        # Older programmatic callers omit the new key; retain their one-thread default.
-        vars(case.args).pop("worker_torch_num_threads", None)
-    else:
+    if algorithm != "qmix":
         case.args.worker_torch_num_threads = worker_threads
+    # QMIX retains the value loaded from default.yaml; other cases override it explicitly.
+    assert case.args.worker_torch_num_threads == worker_threads
     previous_threads = torch.get_num_threads()
     torch.set_num_threads(3)
     with mock.patch.dict(REGISTRY, {case.args.env: FaultEnvironment}):
@@ -525,15 +524,16 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
     }
 
 
-def invalid_thread_settings(root: Path) -> List[Dict[str, object]]:
-    """Reject invalid worker limits before allocating processes, pipes, or I/O threads.
+def invalid_worker_settings(root: Path) -> List[Dict[str, object]]:
+    """Reject invalid or missing worker settings before allocating native resources.
 
     Args:
         root: Dedicated evidence directory; rejected constructors must leave no worker
             initialization markers here.
 
     Returns:
-        List[Dict[str, object]]: One verified report per invalid configuration value.
+        List[Dict[str, object]]: Reports for nine invalid thread counts and four missing
+        required fields. Every rejected constructor supports repeated resource cleanup.
 
     Raises:
         AssertionError: Validation occurs too late, leaks resources, changes the parent's
@@ -560,7 +560,36 @@ def invalid_thread_settings(root: Path) -> List[Dict[str, object]]:
         assert not runner._channels
         assert_closed(runner)
         assert torch.get_num_threads() == parent_threads
-        report.append({"value": repr(value), "resources_closed": True})
+        report.append({"value": repr(value), "error": "ValueError", "resources_closed": True})
+
+    case.args.worker_torch_num_threads = 1
+    for name in (
+        "worker_startup_timeout",
+        "worker_response_timeout",
+        "worker_shutdown_timeout",
+        "worker_torch_num_threads",
+    ):
+        # Deliberately omit one declared setting to reproduce an incomplete direct caller.
+        incomplete = SimpleNamespace(**vars(case.args))
+        delattr(incomplete, name)
+        runner = ParallelRunner.__new__(ParallelRunner)
+        with mock.patch.dict(REGISTRY, {case.args.env: FaultEnvironment}), mock.patch.object(
+            runner_module,
+            "get_context",
+            side_effect=AssertionError("Missing worker setting reached process creation"),
+        ):
+            try:
+                runner.__init__(incomplete, Logger())
+            except AttributeError as error:
+                assert name in str(error), error
+            else:
+                raise AssertionError("Accepted missing worker setting: " + name)
+        assert not runner.ps and not runner.parent_conns and not runner.worker_conns
+        assert not runner._channels
+        assert_closed(runner)
+        assert torch.get_num_threads() == parent_threads
+        report.append({"missing": name, "error": "AttributeError", "resources_closed": True})
+
     assert not list(root.glob("started-*.txt"))
     return report
 
@@ -610,7 +639,7 @@ def main(group: str, output: Path) -> None:
                 encoding="utf-8",
             )
     elif group == "threads":
-        report = invalid_thread_settings(output)
+        report = invalid_worker_settings(output)
     else:
         report = []
         for name in ("qmix", "maven", "eoi", "happo", "mat_dec", "commformer"):

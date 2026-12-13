@@ -61,6 +61,7 @@ class EpisodeRunner:
 
         self.args = args
         self.logger = logger
+        self._closed: bool = False
         self.batch_size = self.args.batch_size_run
         assert self.batch_size == 1
 
@@ -162,7 +163,7 @@ class EpisodeRunner:
         Returns:
             None: Releases the environment's resources; subsequent calls are no-ops.
         """
-        if getattr(self, "_closed", False):
+        if self._closed:
             return
         self._closed = True
         self.env.close()

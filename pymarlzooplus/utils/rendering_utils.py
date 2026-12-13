@@ -29,7 +29,8 @@ def close_viewer_window(viewer: _WindowOwner) -> None:
     """Release an owned window once, including partially initialized viewers.
 
     Args:
-        viewer (_WindowOwner): Geometry or image viewer whose window must close.
+        viewer (_WindowOwner): Geometry or image viewer whose declared window state
+            exists even before its constructor runs.
 
     Returns:
         None: Clears the window reference and marks the viewer closed. Repeated
@@ -39,7 +40,7 @@ def close_viewer_window(viewer: _WindowOwner) -> None:
         BaseException: Any native cleanup failure or interruption is propagated.
             The window reference is retained for a subsequent explicit retry.
     """
-    window = getattr(viewer, "window", None)
+    window = viewer.window
     # Detach before native cleanup can dispatch callbacks. Do not rely on isopen:
     # a user-close event can mark a viewer closed while its window still exists.
     viewer.window = None
@@ -116,6 +117,8 @@ class RGBFrameViewer:
         window = self.window
         remaining = []
         for event in pygame.event.get():
+            # Only window-associated Pygame events carry this optional external field.
+            # Keep application and device events available to their own consumers.
             if getattr(event, "window", None) is window:
                 if event.type == pygame.WINDOWCLOSE:
                     self.close()

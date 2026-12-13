@@ -88,6 +88,8 @@ class BoxPushing(gym.Env):
             None: Initializes the instance in place.
         """
 
+        # Establish resource ownership before task validation or allocation can fail.
+        self.viewer: Optional[rendering.Viewer] = None
         self.n_agent = n_agent
 
         # "move forward, turn left, turn right, stay"
@@ -103,8 +105,6 @@ class BoxPushing(gym.Env):
 
         self.terminate_step = terminate_step
         self.pushing_big_box = False
-
-        self.viewer: Optional[rendering.Viewer] = None
 
         self.single_small_box = 0.0
         self.both_small_box = 0.0
@@ -457,9 +457,8 @@ class BoxPushing(gym.Env):
                 available for retry. A later render can create a fresh viewer
                 after successful closure without changing the environment state.
         """
-        viewer = getattr(self, "viewer", None)
-        if viewer is not None:
-            viewer.close()
+        if self.viewer is not None:
+            self.viewer.close()
             self.viewer = None
 
     def render(self, mode: str = "human") -> Union[ndarray, bool]:

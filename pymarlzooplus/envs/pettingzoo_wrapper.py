@@ -1573,7 +1573,7 @@ class _PettingZooWrapper(MultiAgentEnv):
                 if self.render_mode != "human":  # otherwise it is already rendered
                     # Get image
                     env_image = self.original_env.render()
-                    if getattr(self, "_frame_viewer", None) is None:
+                    if self._frame_viewer is None:
                         self._frame_viewer = RGBFrameViewer(f"Environment: {self.key}")
                     self.render_capable = self._frame_viewer.show(env_image)
             except (Exception, SystemExit) as e:
@@ -1610,9 +1610,8 @@ class _PettingZooWrapper(MultiAgentEnv):
                 if releasing the viewer raises an exception.
         """
         try:
-            viewer = getattr(self, "_frame_viewer", None)
-            if viewer is not None:
-                viewer.close()
+            if self._frame_viewer is not None:
+                self._frame_viewer.close()
         finally:
             self._env.close()
 

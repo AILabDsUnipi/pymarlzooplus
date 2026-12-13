@@ -185,6 +185,7 @@ class TestFrameViewer(unittest.TestCase):
                 environment.render_mode = "rgb_array"
                 environment.render_capable = True
                 environment.internal_print_info = None
+                environment._frame_viewer = None
                 closed = []
 
                 def render_frame() -> np.ndarray:

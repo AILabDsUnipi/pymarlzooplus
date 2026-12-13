@@ -109,36 +109,53 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
     return args, mac, learner, batch, explorer
 
 
-def online_networks(mac: Any, learner: Any, explorer: Any) -> Dict[str, torch.nn.Module]:
+def online_networks(algorithm: str, learner: Any, explorer: Any) -> Dict[str, torch.nn.Module]:
     """Collect the trained modules whose image parameters must survive a checkpoint.
 
     Args:
-        mac (Any): Algorithm controller.
+        algorithm (str): Explicit checkpoint-test algorithm identifying its required modules.
         learner (Any): Main learner or HAPPO coordinator.
         explorer (Any): Optional auxiliary explorer owned by the runner.
 
     Returns:
-        Dict[str, torch.nn.Module]: Stable names mapped to online policy, value, and
-            auxiliary networks, excluding target copies refreshed from online parameters.
+        Dict[str, torch.nn.Module]: Stable names mapped to policy, value, and auxiliary
+            networks, including EOI's separately persisted intrinsic-value target.
+
+    Raises:
+        ValueError: The algorithm has no declared checkpoint-test contract.
+        AttributeError: A required network is missing; coverage must not silently skip it.
     """
-    modules = {}
-    units = learner.learners if hasattr(learner, "learners") else [learner]
+    critic_algorithms = {"mat_dec", "commformer", "happo", "magic", "eoi"}
+    mixer_algorithms = {"updet", "qplex", "maven", "emc", "ices", "cds", "maser"}
+    if algorithm not in critic_algorithms | mixer_algorithms:
+        raise ValueError("Missing checkpoint-test contract for " + algorithm)
+    modules: Dict[str, torch.nn.Module] = {}
+    units = learner.learners if algorithm == "happo" else [learner]
     for i, unit in enumerate(units):
         modules[f"{i}/policy"] = unit.mac.agent
-        if hasattr(unit.mac, "int_agent"):
+        if algorithm in critic_algorithms:
+            modules[f"{i}/critic"] = unit.critic
+        elif unit.mixer is not None:
+            modules[f"{i}/mixer"] = unit.mixer
+        if algorithm == "ices":
             modules[f"{i}/intrinsic_policy"] = unit.mac.int_agent
-        for name in ("critic", "int_critic", "mixer", "distance", "rnn_agg", "discrim"):
-            module = getattr(unit, name, None)
-            if isinstance(module, torch.nn.Module):
-                modules[f"{i}/{name}"] = module
-        if hasattr(unit, "explorer") and hasattr(unit.explorer, "eval_predict_with_id"):
+            modules[f"{i}/int_critic"] = unit.int_critic
+        elif algorithm == "maser":
+            modules[f"{i}/distance"] = unit.distance
+        elif algorithm == "maven":
+            modules[f"{i}/rnn_agg"] = unit.rnn_agg
+            modules[f"{i}/discrim"] = unit.discrim
+        elif algorithm == "cds":
             modules["cds/with_id"] = unit.explorer.eval_predict_with_id
             modules["cds/without_id"] = unit.explorer.eval_predict_without_id
-    if explorer is not None:
-        for name in ("policy", "eoi_net", "ivf", "ivf_tar", "world_model"):
-            module = getattr(explorer, name, None)
-            if isinstance(module, torch.nn.Module):
-                modules[f"explorer/{name}"] = module
+    if algorithm == "maven":
+        modules["explorer/policy"] = explorer.policy
+    elif algorithm == "eoi":
+        modules["explorer/eoi_net"] = explorer.eoi_net
+        modules["explorer/ivf"] = explorer.ivf
+        modules["explorer/ivf_tar"] = explorer.ivf_tar
+    elif algorithm == "ices":
+        modules["explorer/world_model"] = explorer.world_model
     return modules
 
 
@@ -296,14 +313,14 @@ class TestImageObservations(unittest.TestCase):
             "eoi",
         ):
             with self.subTest(algorithm=name):
-                _, mac, learner, _, explorer = image_rollout(name)
-                models = online_networks(mac, learner, explorer)
+                _, _, learner, _, explorer = image_rollout(name)
+                models = online_networks(name, learner, explorer)
                 with torch.no_grad():
                     for model in models.values():
                         for p in model.parameters():
                             p.add_(0.03125)
                 expected = {key: copy.deepcopy(model.state_dict()) for key, model in models.items()}
-                _, restored_mac, restored, _, restored_explorer = image_rollout(name)
+                _, _, restored, _, restored_explorer = image_rollout(name)
                 with tempfile.TemporaryDirectory() as directory:
                     learner.save_models(directory)
                     if explorer is not None:
@@ -311,7 +328,7 @@ class TestImageObservations(unittest.TestCase):
                     restored.load_models(directory)
                     if restored_explorer is not None:
                         restored_explorer.load_models(directory)
-                actual = online_networks(restored_mac, restored, restored_explorer)
+                actual = online_networks(name, restored, restored_explorer)
                 self.assertEqual(actual.keys(), expected.keys())
                 for key, model in actual.items():
                     self.assertEqual(model.state_dict().keys(), expected[key].keys())

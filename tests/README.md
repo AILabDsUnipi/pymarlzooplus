@@ -345,8 +345,10 @@ They do not configure CUDA execution or NumPy/OpenCV thread pools.
 
 The main limit is applied after Sacred resolves all configuration overrides, before
 creating the runner and models. Each spawned worker applies its own limit before
-initializing the environment. Programmatic runner callers that omit the worker
-setting retain the one-thread default.
+initializing the environment. Direct runner callers must supply
+`worker_torch_num_threads` and all three `worker_*_timeout` fields. Missing fields
+raise a clear configuration error before any worker starts; defaults are defined
+in `default.yaml`, not supplied silently inside the runner.
 
 For command-line training, add `torch_num_threads=4 worker_torch_num_threads=1`
 after `with`. For the Python API, put the same keys in `algo_args`. For CPU training,
@@ -355,8 +357,8 @@ at `1`; increasing both counts can make them compete for the same CPU cores.
 
 `tests.test_torch_utils` checks validation without changing the caller's thread
 count. `tests.test_parallel_workers` checks actual spawned-worker counts during
-initialization and rollout, legacy defaults, parent/worker independence, and
-rejection of invalid settings before process creation. Six real algorithms still
+initialization and rollout, YAML defaults, parent/worker independence, and rejection
+of invalid or missing settings before process creation. Six real algorithms still
 perform finite optimizer updates. `tests.test_sacred_compatibility` exercises both
 API and command-line overrides through real QMIX training, including persisted
 configuration and the observed thread count when the environment is constructed.
@@ -404,6 +406,17 @@ and repeat with the complete dependency stack on Python 3.8-3.14. CI retains
 the test workflow if the production timeout behavior regresses.
 
 ## Shared component contracts
+
+Required runner settings and owned lifecycle fields use direct attribute access.
+The worker regressions reject incomplete direct-runner arguments before allocating
+resources. Rendering tests cover initialized cleanup state, failed construction,
+reentrant close calls, and real interpreter shutdown. Checkpoint checks name each
+algorithm's required networks explicitly, so a missing module cannot silently
+disappear from the persistence test.
+
+Dynamic lookups remain at declared lazy registry tables, genuine optional or
+version-dependent external APIs, and existing bundled simulator interfaces. Their
+absence checks must not be used as defaults for required framework configuration.
 
 The public experiment API, registries, runner/controller/learner methods, and
 `EpisodeBatch` remain the integration points. Common implementation details live

@@ -174,6 +174,7 @@ def make_wrapped_ending(
         environment.longest_observation_space = backend.observation_space[0]
         environment.longest_action_space = backend.action_space[0]
     elif kind == "overcooked":
+        environment._frame_viewer = None
         environment._env = module.ObservationOvercooked(time_limit)
         environment.reward_type = "sparse"
     return environment

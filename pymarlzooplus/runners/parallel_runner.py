@@ -75,6 +75,7 @@ class ParallelRunner:
             None: Initializes the instance in place.
 
         Raises:
+            AttributeError: Required worker settings are missing from the resolved arguments.
             ValueError: A worker timeout, batch size, or CPU thread count is invalid.
                 Thread counts are validated before creating processes or image encoders.
         """
@@ -101,13 +102,23 @@ class ParallelRunner:
         self.ps: List[BaseProcess] = []
         self._channels: List[WorkerChannel] = []
         self._closed: bool = False
-        self.worker_startup_timeout: float = self._timeout("worker_startup_timeout", 300.0)
-        self.worker_response_timeout: float = self._timeout("worker_response_timeout", 120.0)
-        self.worker_shutdown_timeout: float = self._timeout("worker_shutdown_timeout", 5.0)
-        # Older direct runner callers may omit this setting. Resolve its default at
-        # this configuration boundary; runtime code uses the validated attribute directly.
+        self._resources_closed: bool = False
+        # Defaults belong to configuration loading. Direct runner callers must provide
+        # the same explicit fields before any subprocess or image encoder is created.
+        self.worker_startup_timeout: float = self._timeout(
+            args.worker_startup_timeout,
+            "worker_startup_timeout",
+        )
+        self.worker_response_timeout: float = self._timeout(
+            args.worker_response_timeout,
+            "worker_response_timeout",
+        )
+        self.worker_shutdown_timeout: float = self._timeout(
+            args.worker_shutdown_timeout,
+            "worker_shutdown_timeout",
+        )
         self.worker_torch_num_threads: int = validate_torch_num_threads(
-            getattr(args, "worker_torch_num_threads", 1),
+            args.worker_torch_num_threads,
             "worker_torch_num_threads",
         )
         if self.batch_size < 1:
@@ -183,12 +194,13 @@ class ParallelRunner:
         self.test_stats = {}
         self.log_train_stats_t = -100000
 
-    def _timeout(self, name: str, default: float) -> float:
+    @staticmethod
+    def _timeout(raw: Union[int, float, str], name: str) -> float:
         """Validate a finite positive worker budget before any process starts.
 
         Args:
+            raw: Configured duration in seconds, supplied explicitly by the caller.
             name: Configuration field naming the initialization, response, or close budget.
-            default: Backward-compatible value for callers constructing args directly.
 
         Returns:
             float: Deadline duration in seconds; None, infinity, and zero are rejected.
@@ -196,7 +208,6 @@ class ParallelRunner:
         Raises:
             ValueError: The supplied value does not define a finite positive duration.
         """
-        raw = getattr(self.args, name, default)
         try:
             value = float(raw)
         except (ValueError, TypeError) as error:
@@ -390,7 +401,7 @@ class ParallelRunner:
         Raises:
             WorkerError: A backend close failed or a process/I/O thread survived cleanup.
         """
-        if getattr(self, "_resources_closed", False):
+        if self._resources_closed:
             return
         self._closed = True
         replies = [
@@ -400,18 +411,24 @@ class ParallelRunner:
         ]
         interrupted = None
         try:
-            deadline = monotonic() + getattr(self, "worker_shutdown_timeout", 5.0)
-            for worker in self.ps:
-                worker.join(timeout=max(0.0, deadline - monotonic()))
+            # Configuration validation can fail before the shutdown budget is assigned.
+            # No processes exist then, so cleanup needs no timeout or replacement value.
+            if self.ps:
+                deadline = monotonic() + self.worker_shutdown_timeout
+                for worker in self.ps:
+                    worker.join(timeout=max(0.0, deadline - monotonic()))
         except BaseException as error:
             interrupted = error
         finally:
             # Escalation affects only owned processes. A worker stuck inside native
             # code or ignoring SIGTERM must not hold the experiment open indefinitely.
-            for operation in ("terminate", "kill"):
+            for force_kill in (False, True):
                 for worker in self.ps:
                     if worker.is_alive():
-                        getattr(worker, operation)()
+                        if force_kill:
+                            worker.kill()
+                        else:
+                            worker.terminate()
                 deadline = monotonic() + 1.0
                 for worker in self.ps:
                     worker.join(timeout=max(0.0, deadline - monotonic()))
@@ -751,7 +768,7 @@ def env_worker(
     remote: Connection,
     env_fn: CloudpickleWrapper,
     image_encoder: Optional[ImageEncoder],
-    worker_torch_num_threads: int = 1,
+    worker_torch_num_threads: int,
 ) -> None:
     """Serve acknowledged operations and report remote failures before releasing resources.
 
@@ -760,7 +777,7 @@ def env_worker(
         env_fn: Serialized factory; initialization failures are reported before any rollout.
         image_encoder: Optional shared observation encoder with the existing input contract.
         worker_torch_num_threads: Positive PyTorch CPU thread count for this worker only.
-            Defaults to one for legacy callers using the original three arguments.
+            Supplied explicitly by the parent from the validated runner configuration.
 
     Returns:
         None: Sends one ready response and one tagged response per command. Errors

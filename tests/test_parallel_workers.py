@@ -85,15 +85,25 @@ class TestParallelWorkers(unittest.TestCase):
         self.assertTrue(all(row["parent_torch_num_threads"] == 3 for row in report))
         self.assertEqual({row["worker_torch_num_threads"] for row in report}, {1, 2})
 
-    def test_invalid_thread_limits_fail_before_spawning(self) -> None:
-        """Reject invalid worker limits before any child or communication resource exists.
+    def test_invalid_or_missing_settings_fail_before_spawning(self) -> None:
+        """Reject invalid counts and incomplete configuration before any child exists.
 
         Returns:
-            None: All nine invalid values fail with a parameter-specific error and leave
-            the parent thread count unchanged, with repeatable cleanup.
+            None: Nine invalid counts and four missing required fields fail with a
+            parameter-specific error, preserving parent threads and repeatable cleanup.
         """
         report = self.run_group("threads")
-        self.assertEqual(len(report), 9)
+        self.assertEqual(len(report), 13)
+        self.assertEqual(sum(row["error"] == "ValueError" for row in report), 9)
+        self.assertEqual(
+            {row["missing"] for row in report if row["error"] == "AttributeError"},
+            {
+                "worker_startup_timeout",
+                "worker_response_timeout",
+                "worker_shutdown_timeout",
+                "worker_torch_num_threads",
+            },
+        )
 
 
 if __name__ == "__main__":

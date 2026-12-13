@@ -88,7 +88,8 @@ class TestRenderingCleanup(unittest.TestCase):
         """Exercise failures before allocation and during real post-allocation GL setup.
 
         Returns:
-            None: Missing fields are safe and a constructor error leaves no live window.
+            None: Declared initial state supports cleanup before constructor execution,
+            and errors during native-window or GL setup leave no live window.
         """
         import pyglet
 
@@ -117,6 +118,30 @@ class TestRenderingCleanup(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "GL setup failed"):
                         module.Viewer(80, 60)
                 self.assertEqual(set(pyglet.app.windows), baseline)
+
+    def test_environment_constructor_failures_leave_cleanup_state_initialized(self) -> None:
+        """Keep viewer ownership explicit when task initialization fails before rendering.
+
+        Returns:
+            None: Invalid grid dimensions raise their original error, after which both
+            native environments can be closed repeatedly without creating a window.
+        """
+        from pymarlzooplus.envs.box_pushing.src.box_pushing_ai_py.environment import BoxPushing
+        from pymarlzooplus.envs.capture_target.src.capture_target_ai_py.environment import (
+            CaptureTarget,
+        )
+
+        for environment_type, options in (
+            (BoxPushing, {"n_agent": 2, "grid_dim": (8,)}),
+            (CaptureTarget, {"n_target": 1, "n_agent": 2, "grid_dim": (8,)}),
+        ):
+            with self.subTest(environment=environment_type.__name__):
+                environment = environment_type.__new__(environment_type)
+                with self.assertRaises(ValueError):
+                    environment.__init__(**options)
+                self.assertIsNone(environment.viewer)
+                environment.close()
+                environment.close()
 
     def test_close_event_stops_drawing_and_image_viewers_reopen(self) -> None:
         """Release contexts during event dispatch without drawing into a destroyed window.

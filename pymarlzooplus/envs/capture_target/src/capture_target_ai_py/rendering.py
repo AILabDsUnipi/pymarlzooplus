@@ -88,8 +88,10 @@ class Viewer(object):
         isopen (bool): Whether the viewer currently has an open rendering window.
     """
 
-    window: Optional[Window]
-    isopen: bool
+    # Immutable initial state also supports finalization before __init__ begins.
+    # Actual windows and subsequent state belong to individual instances.
+    window: Optional[Window] = None
+    isopen: bool = False
 
     def __init__(self, width: float, height: float, display: Optional[bool] = None) -> None:
         """Create the rendering window, pixel/world dimensions, and persistent draw state.
@@ -972,8 +974,10 @@ class SimpleImageViewer(object):
         isopen (bool): Whether the viewer currently has an open rendering window.
     """
 
-    window: Optional[Window]
-    isopen: bool
+    # Immutable initial state also supports finalization before __init__ begins.
+    # Actual windows and subsequent state belong to individual instances.
+    window: Optional[Window] = None
+    isopen: bool = False
 
     def __init__(self, display: Optional[bool] = None, maxwidth: int = 500) -> None:
         """Initialize lazy window creation and display configuration.
