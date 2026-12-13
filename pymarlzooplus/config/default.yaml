@@ -6,6 +6,8 @@ mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/ag
 env: "sc2" # Environment wrapper; override with --env-config because the legacy sc2 placeholder is not registered. Options: gymma, pettingzoo, overcooked, pressureplate, capturetarget, boxpushing
 env_args: {} # Arguments for the environment
 batch_size_run: 1 # Number of environments to run in parallel
+torch_num_threads: 1 # Positive PyTorch CPU thread count in the main training process.
+worker_torch_num_threads: 1 # Positive PyTorch CPU thread count per parallel environment worker.
 worker_startup_timeout: 300 # Finite startup wait (seconds); raise for slow simulator/model loading.
 worker_response_timeout: 120 # Finite send/reply wait (seconds); raise for slow environment steps.
 worker_shutdown_timeout: 5 # Shared shutdown grace period (seconds), before forced termination.

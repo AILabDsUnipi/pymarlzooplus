@@ -6,7 +6,7 @@ import math
 import pkgutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List, Union
 from unittest import mock
 
 import torch
@@ -35,14 +35,16 @@ def experiment_body(rate: float, steps: int, _run: Run) -> float:
     return rate * steps
 
 
-def verify_training(directory: Path) -> bool:
-    """Train real QMIX through the public API and check persistence and cleanup.
+def verify_training(directory: Path, use_cli: bool = False) -> bool:
+    """Train real QMIX with finalized API or command-line CPU thread settings.
 
     Args:
         directory (Path): Owned output directory for this subprocess invocation.
+        use_cli (bool): Supply Sacred command-line overrides instead of API ``algo_args``.
 
     Returns:
-        bool: True after the runner has closed its deterministic environment.
+        bool: True after the runner has closed its deterministic environment, persisted
+        finite training metrics, and used the selected thread count before runner creation.
 
     Raises:
         AssertionError: Training, configuration, metrics, or saved weights are invalid.
@@ -53,9 +55,10 @@ def verify_training(directory: Path) -> bool:
 
     main = importlib.import_module("pymarlzooplus.main")
     environments: List[ContractEnvironment] = []
+    expected_threads = 3 if use_cli else 2
 
     def make_environment(**kwargs: Any) -> ContractEnvironment:
-        """Adapt the existing two-agent fixture to the environment registry.
+        """Check the applied CPU thread limit and construct the real two-agent fixture.
 
         Args:
             **kwargs (Any): Gymma configuration fields; only seed selects fixture
@@ -63,7 +66,11 @@ def verify_training(directory: Path) -> bool:
 
         Returns:
             ContractEnvironment: New instance owned and closed by the real runner.
+
+        Raises:
+            AssertionError: The finalized thread limit was not applied before initialization.
         """
+        assert torch.get_num_threads() == expected_threads
         environment = ContractEnvironment(seed=kwargs["seed"])
         environments.append(environment)
         return environment
@@ -89,8 +96,20 @@ def verify_training(directory: Path) -> bool:
             "save_model_interval": 4,
             "use_cuda": False,
             "use_cuda_cnn_modules": False,
+            "torch_num_threads": expected_threads,
+            "worker_torch_num_threads": 1,
         },
     }
+    invocation: Union[Dict[str, Any], List[str]] = params
+    if use_cli:
+        invocation = [
+            "pymarlzooplus/main.py",
+            "--config=qmix",
+            "--env-config=gymma",
+            "with",
+            *[f"env_args.{name}={value}" for name, value in params["env_args"].items()],
+            *[f"{name}={value}" for name, value in params["algo_args"].items()],
+        ]
     # Only the simulator and output root are substituted. Sacred, capture, logging,
     # episode collection, replay, optimizer updates, checkpointing and plots are real.
     with mock.patch.dict(REGISTRY, {"gymma": make_environment}), mock.patch.object(
@@ -98,8 +117,9 @@ def verify_training(directory: Path) -> bool:
         "get_caller_path",
         return_value=str(directory),
     ):
-        pymarlzooplus(params)
+        pymarlzooplus(invocation)
 
+    assert torch.get_num_threads() == expected_threads
     assert len(environments) == 1 and environments[0].closed
     saved = directory / "results" / "sacred" / "qmix" / "sacred-smoke" / "1"
     config = json.loads((saved / "config.json").read_text())
@@ -108,6 +128,8 @@ def verify_training(directory: Path) -> bool:
     info = json.loads((saved / "info.json").read_text())
     assert record["status"] == "COMPLETED", record
     assert config["env_args"]["seed"] == 19 and config["hidden_dim"] == 8
+    assert config["torch_num_threads"] == expected_threads
+    assert config["worker_torch_num_threads"] == 1
     for key in ("loss", "training_time_seconds", "return_mean"):
         values = metrics[key]["values"]
         assert values and all(math.isfinite(value) for value in values), (key, values)
@@ -166,7 +188,8 @@ if __name__ == "__main__":
     if sys.argv[2] == "missing":
         # Reproduce Python 3.14's removed attribute on older matrix interpreters.
         pkgutil.__dict__.pop("find_loader", None)
-    closed = verify_training(output)
+    use_cli = sys.argv[2] == "missing"
+    closed = verify_training(output, use_cli=use_cli)
     value = verify_experiment(output)
     (output / "verified.json").write_text(
         json.dumps(
@@ -174,6 +197,8 @@ if __name__ == "__main__":
                 "weights_changed": True,
                 "environment_closed": closed,
                 "experiment_result": value,
+                "configuration_source": "cli" if use_cli else "api",
+                "torch_num_threads": torch.get_num_threads(),
             },
             indent=2,
         ),

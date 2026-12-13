@@ -30,7 +30,7 @@ from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.utils.env_utils import check_env_installation
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import to_cuda, validate_torch_num_threads
 from pymarlzooplus.utils.worker_utils import WorkerChannel, WorkerError
 
 if TYPE_CHECKING:
@@ -73,6 +73,10 @@ class ParallelRunner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: A worker timeout, batch size, or CPU thread count is invalid.
+                Thread counts are validated before creating processes or image encoders.
         """
 
         # Check if the requirements for the selected environment are installed
@@ -100,6 +104,10 @@ class ParallelRunner:
         self.worker_startup_timeout: float = self._timeout("worker_startup_timeout", 300.0)
         self.worker_response_timeout: float = self._timeout("worker_response_timeout", 120.0)
         self.worker_shutdown_timeout: float = self._timeout("worker_shutdown_timeout", 5.0)
+        self.worker_torch_num_threads: int = validate_torch_num_threads(
+            getattr(args, "worker_torch_num_threads", 1),
+            "worker_torch_num_threads",
+        )
         if self.batch_size < 1:
             raise ValueError("batch_size_run must be positive")
         # A local spawn context supports CUDA and consistent pipe ownership without
@@ -140,6 +148,7 @@ class ParallelRunner:
                         worker_conn,
                         CloudpickleWrapper(partial(env_fn, **env_arg)),
                         image_encoder,
+                        self.worker_torch_num_threads,
                     ),
                     daemon=True,
                 )
@@ -740,6 +749,7 @@ def env_worker(
     remote: Connection,
     env_fn: CloudpickleWrapper,
     image_encoder: Optional[ImageEncoder],
+    worker_torch_num_threads: int = 1,
 ) -> None:
     """Serve acknowledged operations and report remote failures before releasing resources.
 
@@ -747,6 +757,8 @@ def env_worker(
         remote: Child-owned pipe endpoint, with no retained parent endpoint in the child.
         env_fn: Serialized factory; initialization failures are reported before any rollout.
         image_encoder: Optional shared observation encoder with the existing input contract.
+        worker_torch_num_threads: Positive PyTorch CPU thread count for this worker only.
+            Defaults to one for legacy callers using the original three arguments.
 
     Returns:
         None: Sends one ready response and one tagged response per command. Errors
@@ -756,6 +768,11 @@ def env_worker(
     env: Optional[MultiAgentEnv] = None
     command = "initialize"
     try:
+        # Spawn starts a fresh interpreter, so the parent's PyTorch thread limit is
+        # not inherited. Apply this before the backend or its image encoder runs.
+        th.set_num_threads(
+            validate_torch_num_threads(worker_torch_num_threads, "worker_torch_num_threads"),
+        )
         env = env_fn.x()
         ready = {"env_info": env.get_env_info(), "print_info": _worker_print_info(env)}
         remote.send({"command": command, "data": ready, "error": None})

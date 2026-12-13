@@ -334,6 +334,35 @@ CI saves `episode-endings.log` and the numerical/cleanup reports under
 `episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
 a previous full run to finish while a subsequent correction is tested.
 
+## PyTorch CPU thread budgets
+
+`torch_num_threads` controls PyTorch CPU intra-operation parallelism in the main
+training process. `worker_torch_num_threads` controls it independently in each
+parallel environment process. Both default to `1` and require positive integers;
+booleans, fractional values, strings, and sentinel values are rejected. The limits
+are independent of `batch_size_run`, which controls the number of environments.
+They do not configure CUDA execution or NumPy/OpenCV thread pools.
+
+The main limit is applied after Sacred resolves all configuration overrides, before
+creating the runner and models. Each spawned worker applies its own limit before
+initializing the environment. Programmatic runner callers that omit the worker
+setting retain the one-thread default.
+
+For command-line training, add `torch_num_threads=4 worker_torch_num_threads=1`
+after `with`. For the Python API, put the same keys in `algo_args`. For CPU training,
+benchmark main-process counts of `1`, `2`, and `4` while initially keeping workers
+at `1`; increasing both counts can make them compete for the same CPU cores.
+
+`tests.test_torch_utils` checks validation without changing the caller's thread
+count. `tests.test_parallel_workers` checks actual spawned-worker counts during
+initialization and rollout, legacy defaults, parent/worker independence, and
+rejection of invalid settings before process creation. Six real algorithms still
+perform finite optimizer updates. `tests.test_sacred_compatibility` exercises both
+API and command-line overrides through real QMIX training, including persisted
+configuration and the observed thread count when the environment is constructed.
+These tests run in the existing Python 3.8-3.14 core matrix, including NumPy 2; the
+worker tests also run with each complete simulator dependency stack.
+
 ## Parallel worker failures and cleanup
 
 ParallelRunner uses a local `spawn` context without changing the application's global

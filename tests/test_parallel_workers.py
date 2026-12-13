@@ -18,7 +18,7 @@ class TestParallelWorkers(unittest.TestCase):
         """Run one bounded subprocess group and retain native failure/cleanup evidence.
 
         Args:
-            group: Fault injection or successful rollout/optimizer test group.
+            group: Fault injection, successful rollout/optimizer, or thread-validation group.
 
         Returns:
             List[Dict[str, object]]: Verified per-scenario reports from the child interpreter.
@@ -73,6 +73,7 @@ class TestParallelWorkers(unittest.TestCase):
         Returns:
             None: QMIX, MAVEN, EOI, HAPPO, MAT, and CommFormer all update from
             actual spawned-worker rollouts and keep evaluation counters unchanged.
+            Worker initialization and rollout limits remain independent of the parent.
         """
         report = self.run_group("rollouts")
         self.assertEqual(
@@ -81,6 +82,18 @@ class TestParallelWorkers(unittest.TestCase):
         )
         self.assertTrue(all(row["parameters_updated"] for row in report))
         self.assertTrue(all(row["returns"] == [2.0, 4.0] and row["t_env"] == 6 for row in report))
+        self.assertTrue(all(row["parent_torch_num_threads"] == 3 for row in report))
+        self.assertEqual({row["worker_torch_num_threads"] for row in report}, {1, 2})
+
+    def test_invalid_thread_limits_fail_before_spawning(self) -> None:
+        """Reject invalid worker limits before any child or communication resource exists.
+
+        Returns:
+            None: All nine invalid values fail with a parameter-specific error and leave
+            the parent thread count unchanged, with repeatable cleanup.
+        """
+        report = self.run_group("threads")
+        self.assertEqual(len(report), 9)
 
 
 if __name__ == "__main__":

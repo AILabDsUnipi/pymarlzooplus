@@ -26,6 +26,26 @@ _Movable = TypeVar("_Movable", bound=Union[_CudaMovable, _DeviceMovable])
 _Module = TypeVar("_Module", bound=nn.Module)
 
 
+def validate_torch_num_threads(num_threads: int, parameter_name: str) -> int:
+    """Validate a process-local PyTorch CPU thread count without changing runtime state.
+
+    Args:
+        num_threads: Positive integer supplied by the resolved experiment configuration.
+            Booleans, strings, fractional values, and automatic/sentinel values are rejected.
+        parameter_name: Configuration key included in an actionable validation error.
+
+    Returns:
+        int: The validated count, suitable for ``torch.set_num_threads`` in the process
+            that owns the CPU computation. Validation does not allocate any worker threads.
+
+    Raises:
+        ValueError: The configured count is not a positive Python integer.
+    """
+    if isinstance(num_threads, bool) or not isinstance(num_threads, int) or num_threads < 1:
+        raise ValueError(f"{parameter_name} must be a positive integer; got {num_threads!r}")
+    return num_threads
+
+
 def to_cuda(module: _Movable, device: Optional[Union[str, th.device]] = None) -> _Movable:
     """Move a tensor, module, or controller to CUDA or an explicitly selected device.
 

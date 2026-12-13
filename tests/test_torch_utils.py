@@ -30,6 +30,24 @@ class TestTorchUtils(unittest.TestCase):
         """Use one CPU thread for the small numerical fixtures."""
         torch.set_num_threads(1)
 
+    def test_thread_limit_validation_preserves_process_state(self) -> None:
+        """Reject invalid configuration without changing the caller's PyTorch thread pool.
+
+        Returns:
+            None: Both settings accept positive integers and reject ambiguous or invalid
+            values, with the offending configuration key included in the error.
+        """
+        before = torch.get_num_threads()
+        for name in ("torch_num_threads", "worker_torch_num_threads"):
+            for value in (1, 2, 4):
+                with self.subTest(parameter=name, value=value):
+                    self.assertEqual(torch_utils.validate_torch_num_threads(value, name), value)
+            for value in (0, -1, True, False, 1.0, 1.5, "2", None, float("inf")):
+                with self.subTest(parameter=name, value=value):
+                    with self.assertRaisesRegex(ValueError, name):
+                        torch_utils.validate_torch_num_threads(value, name)
+        self.assertEqual(torch.get_num_threads(), before)
+
     def test_explicit_cpu_transfer_is_not_skipped(self) -> None:
         """Both string and torch.device destinations must reach the transfer method."""
         module = nn.Linear(3, 2).double()

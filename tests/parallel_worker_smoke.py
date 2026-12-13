@@ -50,7 +50,7 @@ class FaultEnvironment(ContractEnvironment):
         output: str,
         time_limit: bool = False,
     ) -> None:
-        """Record process identity, then initialize or deliberately fail/hang.
+        """Record process identity and CPU thread count before backend initialization.
 
         Args:
             seed: Stable worker index, propagated into policy observations.
@@ -65,6 +65,10 @@ class FaultEnvironment(ContractEnvironment):
         self.mode: str = mode
         self.output: Path = Path(output)
         (self.output / "started-{}.txt".format(seed)).write_text(str(os.getpid()))
+        (self.output / "threads-{}.json".format(seed)).write_text(
+            json.dumps({"initialization": torch.get_num_threads()}),
+            encoding="utf-8",
+        )
         if mode == "startup_hang" and seed == 1:
             time.sleep(120)
         self._fault("initialize")
@@ -145,13 +149,14 @@ class FaultEnvironment(ContractEnvironment):
         """Exercise the post-rollout statistics request/reply path.
 
         Returns:
-            Dict[str, Any]: Diagnostic RGB array exercising complete large pipe replies.
+            Dict[str, Any]: Diagnostic RGB array exercising complete large pipe replies,
+            plus the actual worker-local PyTorch CPU thread count during operation.
         """
         self._fault("get_stats")
         # This payload exceeds typical pipe buffers. It exercises normal complete
         # transfers as well as the partial-message failure test below.
         frame = np.arange(512 * 512 * 3, dtype=np.uint32).astype(np.uint8).reshape(512, 512, 3)
-        return {"frame": frame}
+        return {"frame": frame, "torch_num_threads": torch.get_num_threads()}
 
     def render(self) -> None:
         """Exercise acknowledgement of rendering and its remote exceptions.
@@ -190,6 +195,7 @@ def transport_worker(
     remote: Connection,
     env_fn: CloudpickleWrapper,
     image_encoder: Optional[ImageEncoder],
+    worker_torch_num_threads: int = 1,
 ) -> None:
     """Exercise actual full-pipe writes and incomplete framed reads in the parent.
 
@@ -197,12 +203,14 @@ def transport_worker(
         remote: Real child pipe endpoint supplied by production startup.
         env_fn: FaultEnvironment factory carrying the transport scenario.
         image_encoder: Unused production entry-point argument; no model is mocked.
+        worker_torch_num_threads: Positive CPU thread limit passed by production startup.
 
     Returns:
         None: Echo mode acknowledges complete arrays; the other modes deliberately
         require the parent's timeout and process cleanup. Partial-frame injection
         uses the POSIX Connection framing used by the Ubuntu compatibility matrix.
     """
+    torch.set_num_threads(worker_torch_num_threads)
     env = env_fn.x()
     try:
         ready = {"env_info": env.get_env_info(), "print_info": None}
@@ -431,21 +439,34 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
 
 
 def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
-    """Preserve actual rollout ordering, bootstrap masks, and real optimizer updates.
+    """Check independent thread limits with real rollouts, masks, and optimizer updates.
 
     Args:
         algorithm: QMIX, MAVEN, EOI, HAPPO, MAT, or CommFormer configuration name.
-        root: Root for replay acknowledgements and backend-close evidence.
+        root: Root for thread-count, replay-acknowledgement, and backend-close evidence.
 
     Returns:
-        Dict: Verified successful collection, evaluation accounting, and weight updates.
+        Dict: Verified collection, evaluation accounting, weight updates, and independent
+        parent/worker thread counts during initialization and subsequent operations.
     """
     seed_everything()
     output = root / algorithm
     case, runner = configured_runner("healthy", output, algorithm)
+    worker_threads = 1 if algorithm == "qmix" else 2
+    if algorithm == "qmix":
+        # Older programmatic callers omit the new key; retain their one-thread default.
+        vars(case.args).pop("worker_torch_num_threads", None)
+    else:
+        case.args.worker_torch_num_threads = worker_threads
+    previous_threads = torch.get_num_threads()
+    torch.set_num_threads(3)
     with mock.patch.dict(REGISTRY, {case.args.env: FaultEnvironment}):
-        runner.__init__(case.args, Logger())
         try:
+            runner.__init__(case.args, Logger())
+            assert torch.get_num_threads() == 3
+            for index in range(2):
+                started = json.loads((output / "threads-{}.json".format(index)).read_text())
+                assert started["initialization"] == worker_threads, started
             setup_runner(case, runner)
             batch, returns = runner.run()
             assert returns == [2.0, 4.0] and runner.t_env == 6
@@ -474,12 +495,19 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
             runner.save_replay()
             assert (output / "replay.txt").read_text() == "saved"
             # Large, valid array replies must complete before timeout and retain bytes.
-            runner._send(1, "get_stats")
             expected = np.arange(512 * 512 * 3, dtype=np.uint32).astype(np.uint8)
             expected = expected.reshape(512, 512, 3)
-            np.testing.assert_array_equal(runner._receive(1)["frame"], expected)
+            for index in range(2):
+                runner._send(index, "get_stats")
+                statistics = runner._receive(index)
+                np.testing.assert_array_equal(statistics["frame"], expected)
+                assert statistics["torch_num_threads"] == worker_threads, statistics
+            assert torch.get_num_threads() == 3
         finally:
-            runner.close_env()
+            try:
+                runner.close_env()
+            finally:
+                torch.set_num_threads(previous_threads)
     assert_closed(runner)
     assert all(process.exitcode == 0 for process in runner.ps)
     assert all(
@@ -492,14 +520,56 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
         "t_env": runner.t_env,
         "parameters_updated": True,
         "resources_closed": True,
+        "parent_torch_num_threads": 3,
+        "worker_torch_num_threads": worker_threads,
     }
+
+
+def invalid_thread_settings(root: Path) -> List[Dict[str, object]]:
+    """Reject invalid worker limits before allocating processes, pipes, or I/O threads.
+
+    Args:
+        root: Dedicated evidence directory; rejected constructors must leave no worker
+            initialization markers here.
+
+    Returns:
+        List[Dict[str, object]]: One verified report per invalid configuration value.
+
+    Raises:
+        AssertionError: Validation occurs too late, leaks resources, changes the parent's
+            thread count, or omits the offending configuration key from its error.
+    """
+    case, _ = configured_runner("healthy", root)
+    parent_threads = torch.get_num_threads()
+    report: List[Dict[str, object]] = []
+    for value in (0, -1, True, False, 1.0, 1.5, "2", None, float("inf")):
+        case.args.worker_torch_num_threads = value
+        runner = ParallelRunner.__new__(ParallelRunner)
+        with mock.patch.dict(REGISTRY, {case.args.env: FaultEnvironment}), mock.patch.object(
+            runner_module,
+            "get_context",
+            side_effect=AssertionError("Invalid thread count reached process creation"),
+        ):
+            try:
+                runner.__init__(case.args, Logger())
+            except ValueError as error:
+                assert "worker_torch_num_threads" in str(error), error
+            else:
+                raise AssertionError("Accepted invalid thread count: {!r}".format(value))
+        assert not runner.ps and not runner.parent_conns and not runner.worker_conns
+        assert not runner._channels
+        assert_closed(runner)
+        assert torch.get_num_threads() == parent_threads
+        report.append({"value": repr(value), "resources_closed": True})
+    assert not list(root.glob("started-*.txt"))
+    return report
 
 
 def main(group: str, output: Path) -> None:
     """Run a bounded child-process regression group and persist its complete report.
 
     Args:
-        group: Fault injection or successful rollout/learning group.
+        group: Fault injection, successful rollout/learning, or thread-validation group.
         output: Dedicated evidence directory retained by CI.
 
     Returns:
@@ -539,6 +609,8 @@ def main(group: str, output: Path) -> None:
                 json.dumps(report, indent=2),
                 encoding="utf-8",
             )
+    elif group == "threads":
+        report = invalid_thread_settings(output)
     else:
         report = []
         for name in ("qmix", "maven", "eoi", "happo", "mat_dec", "commformer"):
