@@ -57,6 +57,8 @@ mixer is added without a behavioral case.
 It checks indexed selection, seed expansion, paths and values containing spaces,
 the active interpreter, concurrent-job limits, failure statuses, invalid arguments,
 confirmation, plotting after success, and cleanup after launch errors or interruption.
+Configuration handles close before a rejected invocation returns, including invalid
+seed counts; YAML read from stdin leaves the caller's input open during execution.
 The interruption fixture also starts an environment-worker stand-in that ignores
 SIGTERM on POSIX, so the test verifies descendant cleanup and forced termination.
 These tests run before the core suite in all eight Python/NumPy combinations and
@@ -101,7 +103,7 @@ existing algorithm order, environment filters, and headless settings are retaine
 
 ## Python, NumPy, rendering, and pixel compatibility
 
-`test_python_compatibility.yml` runs 31 independent jobs with fail-fast disabled:
+`test_python_compatibility.yml` runs 33 independent jobs with fail-fast disabled:
 
 | Job family | Matrix | Checks |
 | --- | --- | --- |

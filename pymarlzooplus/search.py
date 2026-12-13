@@ -9,13 +9,14 @@ import sys
 import time
 from dataclasses import dataclass
 from itertools import product
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Sequence, TextIO
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Sequence
 
 import click
 import yaml
 
 if TYPE_CHECKING:
     from click import Context
+    from click.utils import LazyFile
 
 
 MAIN_PY_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "main.py")
@@ -276,7 +277,7 @@ def cli() -> None:
 
 
 @cli.group()
-@click.option("--config", type=click.File(), default="config.yaml")
+@click.option("--config", type=click.File(lazy=True), default="config.yaml")
 @click.option("--shuffle/--no-shuffle", default=True)
 @click.option("--yes", is_flag=True, default=False, help="Skip confirmation prompt")
 @click.option(
@@ -290,7 +291,7 @@ def cli() -> None:
 @click.pass_context
 def run(
     ctx: Context,
-    config: TextIO,
+    config: LazyFile,
     shuffle: bool,
     seeds: int,
     plot: bool,
@@ -301,7 +302,8 @@ def run(
 
     Args:
         ctx (Context): Click invocation context shared with the selected subcommand.
-        config (TextIO): YAML file opened and owned by Click.
+        config (LazyFile): YAML file opened only when the validated command reads it.
+            The read context closes owned files immediately while preserving stdin.
         shuffle (bool): Whether to randomize the order of generated experiment combinations.
         seeds (int): Positive number of seed repetitions for every parameter setting.
         plot (bool): Whether locally should generate plots after a successful search.
@@ -316,7 +318,10 @@ def run(
         click.ClickException: The grid produces no experiments.
     """
     try:
-        settings = yaml.safe_load(config)
+        # Delay opening until option validation succeeds, and close immediately after
+        # reading. A later subcommand error must not retain an open file in its traceback.
+        with config as stream:
+            settings = yaml.safe_load(stream)
     except yaml.YAMLError as error:
         raise click.BadParameter(str(error), param_hint="--config") from error
     if not isinstance(settings, dict) or any(

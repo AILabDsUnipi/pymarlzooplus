@@ -11,11 +11,12 @@ import time
 import unittest
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, TextIO, Tuple
 from unittest import mock
 
 import click
 import yaml
+from click import utils as click_utils
 from click.testing import CliRunner, Result
 
 from pymarlzooplus import search
@@ -202,6 +203,35 @@ class TestSearchLauncher(unittest.TestCase):
         self.assertIn("Combination 0 failed with exit status 9", result.output)
         self.assertEqual(len(self.records()), 1)
 
+    def test_stdin_configuration_remains_open_during_execution(self) -> None:
+        """Read search YAML from stdin without taking ownership of the caller's input.
+
+        Returns:
+            None: The selected real child runs after YAML loading while stdin remains open.
+        """
+        real_work = search.work
+
+        def check_stdin(command: Sequence[str]) -> int:
+            """Check input ownership before starting the selected experiment.
+
+            Args:
+                command: The original training argument vector prepared by the launcher.
+
+            Returns:
+                int: The real subprocess exit status after confirming stdin is open.
+            """
+            self.assertFalse(sys.stdin.closed)
+            return real_work(command)
+
+        with mock.patch.object(search, "work", side_effect=check_stdin):
+            result = CliRunner().invoke(
+                search.cli,
+                ["run", "--config", "-", "--no-shuffle", "--seeds", "1", "single", "0"],
+                input=self.config.read_text(encoding="utf-8"),
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(len(self.records()), 1)
+
     def test_scheduler_preserves_input_order_when_completion_order_differs(self) -> None:
         """Associate exit statuses with search indices rather than completion order.
 
@@ -239,7 +269,8 @@ class TestSearchLauncher(unittest.TestCase):
         """Reject nonpositive counts and out-of-range indices before creating any processes.
 
         Returns:
-            None: Click identifies invalid arguments, and no search work is submitted.
+            None: Click identifies invalid arguments, no search work is submitted, and
+                opened YAML streams close before the rejected invocation returns.
         """
         cases = [
             (["locally", "--cpus", "0"], 1),
@@ -249,11 +280,43 @@ class TestSearchLauncher(unittest.TestCase):
             (["single", "--", "-1"], 1),
             (["single", "2"], 1),
         ]
-        with mock.patch.object(search, "_run_commands") as launch:
+        real_open_stream = click_utils.open_stream
+        streams: List[TextIO] = []
+
+        def tracked_open_stream(
+            filename: str,
+            *args: Any,
+            **kwargs: Any,
+        ) -> Tuple[TextIO, bool]:
+            """Record real Click file handles without changing their ownership or lifecycle.
+
+            Args:
+                filename: Configuration path supplied by Click's file parameter.
+                *args: Positional open-stream settings passed through unchanged.
+                **kwargs: Encoding, mode and other settings passed through unchanged.
+
+            Returns:
+                Tuple[TextIO, bool]: The original stream and Click's ownership flag.
+            """
+            stream, owned = real_open_stream(filename, *args, **kwargs)
+            if owned:
+                streams.append(stream)
+                self.addCleanup(stream.close)
+            return stream, owned
+
+        with mock.patch.object(search, "_run_commands") as launch, mock.patch.object(
+            click_utils,
+            "open_stream",
+            side_effect=tracked_open_stream,
+        ), mock.patch("click.types.open_stream", side_effect=tracked_open_stream):
             for arguments, seeds in cases:
                 with self.subTest(arguments=arguments, seeds=seeds):
+                    streams.clear()
                     result = self.invoke(arguments, seeds=seeds)
                     self.assertEqual(result.exit_code, 2, result.output)
+                    if seeds > 0:
+                        self.assertTrue(streams)
+                    self.assertTrue(all(stream.closed for stream in streams))
             launch.assert_not_called()
 
     def test_declined_confirmation_never_launches_children(self) -> None:
