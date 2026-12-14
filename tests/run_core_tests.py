@@ -5,6 +5,7 @@ import unittest
 
 MODULES = (
     "tests.test_config_encoding",
+    "tests.test_output_paths",
     "tests.test_search_launcher",
     "tests.test_parallel_workers",
     "tests.test_sacred_compatibility",

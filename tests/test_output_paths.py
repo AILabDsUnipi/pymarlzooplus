@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+import collections
+import copy
+import datetime
+import json
+import os
+import pprint
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import IO, Any, Dict
+from unittest import mock
+from urllib.parse import unquote
+
+from pymarlzooplus.utils.path_utils import safe_path_component
+from tests.import_helpers import load_functions
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DirectoryObserver:
+    """Stand in for Sacred while creating its requested directory on the real filesystem.
+
+    Args:
+        directory: Output path supplied by production startup.
+        copy_sources: Sacred option accepted without copying unrelated source files.
+    """
+
+    def __init__(self, directory: str, copy_sources: bool = False) -> None:
+        """Create the requested observer root and expose the directory used by run().
+
+        Args:
+            directory: Single experiment output root beneath the test's temporary directory.
+            copy_sources: Unused Sacred compatibility argument.
+
+        Returns:
+            None: Creates owned test directories; unittest closes the entire temporary tree.
+        """
+        self.dir: str = directory
+        Path(directory).mkdir(parents=True, exist_ok=True)
+
+
+def load_json_yaml(stream: IO[str], Loader: object) -> Dict[str, Any]:
+    """Read JSON-form YAML fixtures without installing a parser in the path-only test job.
+
+    Args:
+        stream: Real UTF-8 preset file opened by production configuration loading.
+        Loader: Unused PyYAML-compatible argument; YAML decoding has its own regressions.
+
+    Returns:
+        Dict[str, Any]: Nested preset data passed through production configuration merging.
+    """
+    return json.load(stream)
+
+
+class TestOutputPaths(unittest.TestCase):
+    """Check real directory creation using production path logic and isolated startup boundaries.
+
+    Complete run/main functions are loaded unchanged. Optional logging/training libraries
+    are replaced at their call boundaries, leaving path construction and file IO real.
+    """
+
+    def setUp(self) -> None:
+        """Create and verify an owned temporary tree for native filesystem checks.
+
+        Returns:
+            None: Registers bounded temporary-tree cleanup and a controlled clock value.
+        """
+        parent = Path(tempfile.gettempdir()).resolve()
+        temporary = tempfile.TemporaryDirectory(prefix="paths-", dir=str(parent))
+        self.root: Path = Path(temporary.name).resolve()
+        self.assertEqual(self.root.parent, parent)
+        self.addCleanup(temporary.cleanup)
+        self.moment: datetime.datetime = datetime.datetime(2026, 1, 2, 3, 4, 5, 123456)
+
+    def assert_component(self, component: str) -> None:
+        """Require one portable, nonempty component independently of the current OS.
+
+        Args:
+            component: Encoded directory label or complete TensorBoard run token.
+
+        Returns:
+            None: Rejects separators, control characters, empty/dot components, and suffixes
+                that Windows strips. Native Windows creation checks device-name handling.
+        """
+        self.assertNotIn(component, ("", ".", ".."))
+        self.assertFalse(any(c in '<>:"/\\|?*' or ord(c) < 32 for c in component))
+        self.assertFalse(component.endswith((" ", ".")))
+        self.assertFalse(component.startswith(" "))
+
+    def test_components_create_directories_and_preserve_readable_labels(self) -> None:
+        """Exercise characters, device names, extensions, Unicode, and whitespace boundaries.
+
+        Returns:
+            None: Escaped values remain single components and decode to the original label;
+                ordinary names retain their established directory spelling.
+        """
+        labels = (
+            "qmix",
+            "Δοκιμή agents",
+            "root{literal}",
+            "a:b",
+            "a/b",
+            "a\\b",
+            "a?b",
+            '<name>|"*',
+            "a\x00b\x1fc",
+            ".",
+            "..",
+            "",
+            " name",
+            "name. ",
+            "CON",
+            "con.txt",
+            "NUL.tar.gz",
+            "PRN",
+            "AUX",
+            "COM1",
+            "LPT9",
+            "COM¹",
+            "LPT²",
+            "CONIN$",
+            "CONOUT$",
+            "CON .txt",
+            "a%3Ab",
+        )
+        for index, label in enumerate(labels):
+            with self.subTest(label=label):
+                component = safe_path_component(label)
+                self.assert_component(component)
+                parent = self.root / str(index)
+                path = parent / component
+                path.mkdir(parents=True)
+                self.assertEqual(path.parent, parent)
+                self.assertEqual([entry.name for entry in parent.iterdir()], [component])
+                if label:
+                    self.assertEqual(unquote(component), label)
+        for label in ("qmix", "Δοκιμή agents", "root{literal}"):
+            self.assertEqual(safe_path_component(label), label)
+        self.assertEqual(safe_path_component("a:b"), "a%3Ab")
+
+    def test_distinct_labels_do_not_collapse_to_the_same_directory(self) -> None:
+        """Keep escaped characters distinct from underscores and literal percent sequences.
+
+        Returns:
+            None: Every label creates a separate sibling directory, including empty/dot names.
+        """
+        labels = ("a:b", "a/b", "a\\b", "a_b", "a%3Ab", "CON", "_CON", "", "%", ".", "..")
+        components = [safe_path_component(label) for label in labels]
+        self.assertEqual(len(set(components)), len(labels))
+        for component in components:
+            (self.root / component).mkdir()
+        self.assertEqual(len(list(self.root.iterdir())), len(labels))
+
+    def test_run_builds_portable_tensorboard_paths_without_changing_configuration(self) -> None:
+        """Run actual setup with TensorBoard enabled/disabled and a parent containing braces.
+
+        Returns:
+            None: Logging receives the exact safe directory, setup reaches training, clock
+                microseconds remain in the token, and configuration/metadata labels stay intact.
+        """
+        cases = (
+            ("qmix", "map_name", "fixture"),
+            ("qmix", "key", "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"),
+            ("trial:Δ", "key", "arena/variant"),
+            ("CON", "map_name", "NUL.txt"),
+        )
+        sacred = ModuleType("sacred")
+        observers = ModuleType("sacred.observers")
+        observers.FileStorageObserver = DirectoryObserver
+        for index, (name, field, environment) in enumerate(cases):
+            for enabled in (False, True):
+                with self.subTest(case=index, enabled=enabled):
+                    checkout = self.root / str(index) / str(enabled) / "root{literal}"
+                    logger = mock.Mock()
+                    logger.setup_tb.side_effect = os.makedirs
+                    namespace: Dict[str, Any] = {
+                        "__file__": str(checkout / "pymarlzooplus/run.py"),
+                        "prepare_sacred_import": mock.Mock(),
+                        "Logger": mock.Mock(return_value=logger),
+                        "args_sanity_check": mock.Mock(),
+                        "SN": SimpleNamespace,
+                        "pprint": pprint,
+                        "os": os,
+                        "dirname": os.path.dirname,
+                        "abspath": os.path.abspath,
+                        "datetime": SimpleNamespace(
+                            datetime=SimpleNamespace(now=mock.Mock(return_value=self.moment))
+                        ),
+                        "safe_path_component": safe_path_component,
+                        "run_sequential": mock.Mock(),
+                        "time": mock.Mock(),
+                        "threading": SimpleNamespace(enumerate=mock.Mock(return_value=[])),
+                        "plot_single_experiment_results": mock.Mock(),
+                    }
+                    load_functions(ROOT / "pymarlzooplus/run.py", ("run",), namespace)
+                    config = dict(
+                        name=name,
+                        seed=7,
+                        env_args={field: environment},
+                        use_cuda=False,
+                        use_cuda_cnn_modules=False,
+                        use_tensorboard=enabled,
+                    )
+                    original = copy.deepcopy(config)
+                    namespace["args_sanity_check"].return_value = config
+                    observer = DirectoryObserver(str(checkout / "observer"))
+                    with mock.patch.dict(
+                        sys.modules, {"sacred": sacred, "sacred.observers": observers}
+                    ):
+                        namespace["run"](SimpleNamespace(observers=[observer]), config, mock.Mock())
+                    namespace["run_sequential"].assert_called_once()
+                    args = namespace["run_sequential"].call_args.kwargs["args"]
+                    self.assert_component(args.unique_token)
+                    self.assertTrue(args.unique_token.endswith("20260102_030405_123456"))
+                    self.assertEqual(config, original)
+                    self.assertEqual(args.name, name)
+                    self.assertEqual(args.env_args, {field: environment})
+                    self.assertEqual(logger.setup_wandb.call_args.args[2], environment)
+                    namespace["plot_single_experiment_results"].assert_called_once_with(
+                        observer.dir, algo_name=name, env_name=environment
+                    )
+                    if enabled:
+                        path = Path(logger.setup_tb.call_args.args[0])
+                        self.assertTrue(path.is_dir())
+                        self.assertEqual(path.parent, checkout / "results/tb_logs")
+                        self.assertEqual(path.name, args.unique_token)
+                    else:
+                        logger.setup_tb.assert_not_called()
+
+    def test_sacred_api_and_cli_paths_preserve_original_environment_identifiers(self) -> None:
+        """Execute complete API/CLI configuration loading with real observer-directory creation.
+
+        Returns:
+            None: Preset labels remain unchanged while their output components
+                are encoded. The supplied caller directory, including braces, remains literal.
+        """
+        presets = self.root / "presets"
+        for directory in (presets / "config/envs", presets / "config/algs"):
+            directory.mkdir(parents=True)
+        sacred = ModuleType("sacred")
+        sacred.SETTINGS = {}
+        observers = ModuleType("sacred.observers")
+        observers.FileStorageObserver = DirectoryObserver
+        for api in (False, True):
+            for field in ("map_name", "key"):
+                for label in ("fixture", "lbforaging:task", "a/b", "CON", "Δοκιμή", "name. "):
+                    with self.subTest(api=api, field=field, label=label):
+                        name = "trial:Δ"
+                        settings = {"name": name}
+                        environment = {"env_args": {field: label}}
+                        for path, content in (
+                            ("default.yaml", settings),
+                            ("envs/task.yaml", environment),
+                            ("algs/qmix.yaml", {}),
+                        ):
+                            (presets / "config" / path).write_text(
+                                json.dumps(content), encoding="utf-8"
+                            )
+                        experiment = mock.Mock()
+                        sacred.Experiment = mock.Mock(return_value=experiment)
+                        caller = self.root / "caller{literal}"
+                        namespace: Dict[str, Any] = {
+                            "__file__": str(presets / "main.py"),
+                            "collections": collections,
+                            "os": os,
+                            "yaml": SimpleNamespace(
+                                load=load_json_yaml, FullLoader=object(), YAMLError=ValueError
+                            ),
+                            "prepare_sacred_import": mock.Mock(),
+                            "get_caller_path": mock.Mock(return_value=str(caller)),
+                            "logger": mock.Mock(),
+                            "captured_filter": mock.Mock(),
+                            "my_main": mock.Mock(),
+                            "safe_path_component": safe_path_component,
+                        }
+                        load_functions(
+                            ROOT / "pymarlzooplus/main.py",
+                            (
+                                "_get_config",
+                                "recursive_dict_update",
+                                "format_params",
+                                "pymarlzooplus",
+                            ),
+                            namespace,
+                        )
+                        params = (
+                            {"config": "qmix", "env-config": "task"}
+                            if api
+                            else ["main.py", "--config=qmix", "--env-config=task"]
+                        )
+                        with mock.patch.dict(
+                            sys.modules, {"sacred": sacred, "sacred.observers": observers}
+                        ):
+                            namespace["pymarlzooplus"](params)
+                        experiment.add_config.assert_called_once_with(dict(settings, **environment))
+                        experiment.run_commandline.assert_called_once()
+                        saved = Path(experiment.observers[0].dir)
+                        self.assertTrue(saved.is_dir())
+                        self.assertEqual(
+                            saved,
+                            caller
+                            / "results/sacred"
+                            / safe_path_component(name)
+                            / safe_path_component(label),
+                        )
+
+
+if __name__ == "__main__":
+    unittest.main()

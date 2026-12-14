@@ -15,6 +15,7 @@ import yaml
 
 from pymarlzooplus.run import run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
+from pymarlzooplus.utils.path_utils import safe_path_component
 from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.torch_utils import validate_torch_num_threads
 
@@ -232,7 +233,8 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             List selectors are consumed while presets are loaded. Default settings are
             overlaid by environment and algorithm presets, then by API algorithm overrides.
             Sacred applies remaining command-line overrides and calls ``my_main``. Result
-            directories are created relative to the caller.
+            directories are created relative to the caller. Only directory components are
+            encoded for cross-platform filenames; configuration labels remain unchanged.
 
     Returns:
         None: No value is returned.
@@ -298,7 +300,10 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         # Create the observer
         results_path = os.path.join(get_caller_path(), "results")
         file_obs_path = os.path.join(
-            results_path, "sacred", f"{config_dict['name']}", f"{map_name}"
+            results_path,
+            "sacred",
+            safe_path_component(str(config_dict["name"])),
+            safe_path_component(str(map_name)),
         )
         ex.observers = [(FileStorageObserver(file_obs_path, copy_sources=False))]
 

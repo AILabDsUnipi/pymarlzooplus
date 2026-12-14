@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import builtins
 import collections.abc
 import io
@@ -13,50 +12,20 @@ import unittest
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from types import ModuleType
-from typing import IO, Any, Callable, Dict, Iterator, Optional, Sequence, Union
+from typing import IO, Any, Callable, Dict, Iterator, Optional, Union
 from unittest import mock
 
 import yaml
 from click.testing import CliRunner
 
 from pymarlzooplus import search
-
+from pymarlzooplus.utils.path_utils import safe_path_component
+from tests.import_helpers import load_functions
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "pymarlzooplus" / "main.py"
 PLOTS = ROOT / "pymarlzooplus" / "utils" / "plot_utils.py"
 UNICODE_VALUE = "café δοκιμή"
-
-
-def load_functions(path: Path, names: Sequence[str], namespace: Dict[str, Any]) -> None:
-    """Compile complete production functions without optional runtime imports.
-
-    Args:
-        path: Production source file, always read as UTF-8 by the fixture.
-        names: Functions to load unchanged, including their annotations and docstrings.
-        namespace: Execution globals containing real parsing dependencies and replacements
-            only for experiment startup or plotting. Loaded functions are added in place.
-
-    Returns:
-        None: Makes the actual configuration code callable with Click and PyYAML alone.
-
-    Raises:
-        AssertionError: A requested production function no longer exists.
-    """
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    functions = [
-        node for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in names
-    ]
-    if {node.name for node in functions} != set(names):
-        raise AssertionError("Production configuration functions are missing")
-    future = ast.ImportFrom(
-        module="__future__",
-        names=[ast.alias(name="annotations", asname=None)],
-        level=0,
-    )
-    module = ast.Module(body=[future, *functions], type_ignores=[])
-    exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
 
 
 @contextmanager
@@ -134,6 +103,7 @@ class TestConfigEncoding(unittest.TestCase):
             "collections": collections,
             "os": os,
             "yaml": yaml,
+            "safe_path_component": safe_path_component,
         }
         load_functions(
             MAIN,

@@ -67,6 +67,24 @@ Python 3.8 and 3.14 with UTF-8 mode explicitly disabled:
 python -X utf8=0 -m unittest tests.test_config_encoding -v
 ```
 
+`test_output_paths` checks native TensorBoard/Sacred directory creation, including
+namespaced environment IDs, forbidden Windows characters, device names, extensions,
+Unicode, trailing spaces/dots, empty labels, and parent paths containing braces.
+Complete production startup functions run with only external startup/logging
+boundaries substituted; original configuration and metadata labels are asserted.
+These standard-library checks belong to the Python 3.8-3.14 core matrix and the
+Windows Python 3.8/3.14 job. They do not validate TensorBoard event serialization.
+
+Output directory components use reversible percent escapes: `lbforaging:task`
+becomes `lbforaging%3Atask`, and a literal percent becomes `%25`. Ordinary names and
+Unicode retain their spelling. TensorBoard timestamps use `YYYYMMDD_HHMMSS_ffffff`.
+Only newly generated directories use these names; existing outputs are not moved,
+checkpoint filenames stay unchanged, and explicit checkpoint paths remain literal.
+
+```bash
+python -m unittest tests.test_output_paths -v
+```
+
 `test_search_launcher` exercises both search CLI commands with real subprocesses.
 It checks indexed selection, seed expansion, paths and values containing spaces,
 the active interpreter, concurrent-job limits, failure statuses, invalid arguments,

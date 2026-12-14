@@ -27,6 +27,7 @@ from pymarlzooplus.runners import REGISTRY as r_REGISTRY
 from pymarlzooplus.utils.config_utils import validate_algorithm_config
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.logger_utils import Logger
+from pymarlzooplus.utils.path_utils import safe_path_component
 from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
 from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.time_utils import time_left, time_str
@@ -42,6 +43,9 @@ if TYPE_CHECKING:
 
 def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     """Prepare logging and device settings, run the experiment, and finalize outputs.
+
+    TensorBoard tokens use portable directory components and microsecond timestamps.
+    Original experiment/environment labels remain in configuration and logging metadata.
 
     Args:
         _run (Run): Sacred run with a FileStorageObserver for persistent results.
@@ -88,16 +92,19 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     experiment_params = pprint.pformat(_config, indent=4, width=1)
     _log.info(experiment_params + "\n")
 
-    # Create a unique token for this experiment to use it in tensorboard dir name
+    # Encode only directory labels; retain the actual environment ID for metadata and plots.
     try:
         map_name = _config["env_args"]["map_name"]
     except:
         map_name = _config["env_args"]["key"]
-    unique_token = f"{_config['name']}_seed{_config['seed']}_{map_name}_{datetime.datetime.now()}"
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    experiment_label = safe_path_component(str(_config["name"]))
+    environment_label = safe_path_component(str(map_name))
+    unique_token = f"{experiment_label}_seed{_config['seed']}_{environment_label}_{timestamp}"
     args.unique_token = unique_token
     if args.use_tensorboard:
         tb_logs_direc = os.path.join(dirname(dirname(abspath(__file__))), "results", "tb_logs")
-        tb_exp_direc = os.path.join(tb_logs_direc, "{}").format(unique_token)
+        tb_exp_direc = os.path.join(tb_logs_direc, unique_token)
         logger.setup_tb(tb_exp_direc)
 
     # Connect optional W&B and the shared Sacred observer to the same logger.
