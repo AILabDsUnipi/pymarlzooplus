@@ -71,34 +71,40 @@ class TimeLimit(GymTimeLimit):
 
 
 class FlattenObservation(ObservationWrapper):
-    """Flatten heterogeneous Gym observation spaces independently for each agent.
+    """Encode each agent's native observation as a flat float32 vector.
 
     Args:
-        env (Env): Underlying environment whose transition state, spaces, and rendering data
-            are used by this wrapper or helper.
+        env: Time-limit adapter exposing a Tuple of fixed-size, flattenable agent spaces.
+
+    Attributes:
+        timelimit_env: Owned wrapped adapter used for normalized four-item step results.
+        env_observation_spaces: Original per-agent spaces retained for categorical encoding
+            and nested structure traversal. The wrapper does not mutate these spaces.
+        observation_space: Tuple of unbounded float32 Boxes describing the output vectors;
+            each width is the original agent space's flatdim. Gymma pads agents afterward.
     """
 
-    def __init__(self, env: Env) -> None:
-        """Initialize the wrapped environment, spaces, and episode bookkeeping.
-
-        Flatten heterogeneous Gym observation spaces independently for each agent.
+    def __init__(self, env: TimeLimit) -> None:
+        """Retain native encoding spaces and declare the flattened per-agent outputs.
 
         Args:
-            env (Env): Underlying environment whose transition state, spaces, and rendering data
-                are used by this wrapper or helper.
+            env: Adapter whose observation space is a Tuple in joint-action agent order.
+                Each member must have a finite flatdim, including nested Dict/Tuple spaces.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Stores references to the original spaces and creates new output Boxes.
+            Closing this observation wrapper closes its owned time-limit adapter/backend.
         """
         super(FlattenObservation, self).__init__(env)
 
         # Keep the wrapped env to use its step method
-        self.timelimit_env = env
+        self.timelimit_env: TimeLimit = env
 
-        # Define the observation space
-        env_observation_spaces = env.observation_space.spaces
-        ma_spaces = []
-        for sa_obs in env_observation_spaces:
+        # Flatten must see the native space: a replacement Box loses categorical one-hot
+        # rules and the structure/order of nested observations. Output metadata is separate.
+        self.env_observation_spaces: Tuple[spaces.Space, ...] = tuple(env.observation_space.spaces)
+        ma_spaces: List[spaces.Box] = []
+        for sa_obs in self.env_observation_spaces:
             flatted_dim = spaces.flatdim(sa_obs)
             ma_spaces += [
                 spaces.Box(
@@ -109,26 +115,26 @@ class FlattenObservation(ObservationWrapper):
                 )
             ]
         self.observation_space = spaces.Tuple(tuple(ma_spaces))
-        self.env_observation_spaces = self.observation_space.spaces
 
-    def observation(self, observation: tuple) -> tuple:
-        """Flatten each observation with its corresponding Gym space and retain tuple agent
-        ordering.
+    def observation(self, observation: Sequence[Any]) -> Tuple[ndarray, ...]:
+        """Flatten native values with their original spaces and preserve the float32 contract.
 
         Args:
-            observation (tuple): Observation/state representation supplied by the underlying
-                environment or wrapper.
+            observation: One native value per agent, in the backend's Tuple-space order.
+                Values may be categorical scalars, arrays, or nested tuples/dictionaries;
+                Any is limited to this heterogeneous Gym observation boundary.
 
         Returns:
-            tuple: Flatten each observation with its corresponding Gym space and retain tuple
-                agent ordering.
+            Tuple[ndarray, ...]: One flat float32 array per agent, without inter-agent padding.
+            Discrete and MultiDiscrete values use Gym's one-hot encodings; nested values use
+            their declared space order. Source observations and spaces remain unchanged.
         """
 
         return tuple(
-            [
-                spaces.flatten(obs_space, obs)
-                for obs_space, obs in zip(self.env_observation_spaces, observation)
-            ]
+            # Native categorical/structured flattening may yield int64 or float64. Cast
+            # explicitly to the declared Box dtype, as the previous Box-based path did.
+            spaces.flatten(obs_space, obs).astype(np.float32, copy=False)
+            for obs_space, obs in zip(self.env_observation_spaces, observation)
         )
 
     def step(

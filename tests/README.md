@@ -465,6 +465,19 @@ broadcasting, nested limits, and native-terminal precedence in the CPU suite.
 `test_environment_endings` passes controlled transitions through all six production
 wrapper families, including every intermediate Atari substep, final player masks,
 HUD preservation, and the noncooperative PettingZoo dictionary interface.
+`test_gym_flattening` checks exact per-agent encodings against explicit examples for
+Discrete (including nonzero starts), multidimensional MultiDiscrete, scalar/matrix
+Boxes, MultiBinary and nested Dict/Tuple spaces. Both legacy and modern backend APIs
+must produce float32 vectors matching the declared output spaces without mutating
+native inputs or spaces. Production Gymma reset/step/reset checks cover heterogeneous
+padding, centralized state, agent accessors, action dimensions and terminal/truncated
+endings. The 90 scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
+and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
+
+```bash
+python -m unittest tests.test_gym_flattening -v
+```
+
 `test_observation_accessors` checks all six wrappers after reset, step and repeated
 reset. It verifies exact per-agent values, shapes, dtypes and cache ownership, with
 reversed PettingZoo dictionary ordering, unequal vector sizes, raw CNN images,
