@@ -310,14 +310,20 @@ class ForagingEnv(Env):
         self.n_agents = len(self.players)
 
     def seed(self, seed: Optional[int] = None) -> None:
-        """Initialize the environment's random generator from the optional seed.
+        """Restart the owned generator for subsequent player and food spawning.
+
+        This legacy entry point matches reset(seed=n) when followed by reset(). It
+        leaves the current layout unchanged and never seeds NumPy's global generator.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed (Optional[int]): Nonnegative integer that restarts the stream. None leaves
+                its current state unchanged; first use initializes it lazily. Defaults to None.
 
         Returns:
-            None: No value is returned.
+            None: Replaces only the owned generator when a seed is supplied.
+
+        Raises:
+            gym.error.Error: The supplied seed is not a nonnegative Python integer.
         """
         if seed is not None:
             self._np_random, seed = seeding.np_random(seed)
@@ -544,31 +550,55 @@ class ForagingEnv(Env):
             and player.position[0] == row
         ]
 
+    def _shuffle_level_bounds(
+        self, min_levels: Sequence[int], max_levels: Sequence[int]
+    ) -> Tuple[ndarray, ndarray]:
+        """Shuffle heterogeneous lower/upper pairs with the environment's generator.
+
+        Identical pairs need no permutation. Skipping that draw preserves the established
+        first-layout RNG sequence for uniform bounds, including the registered defaults.
+
+        Args:
+            min_levels (Sequence[int]): One-dimensional lower bounds for the entities being
+                spawned, in the same order and with the same length as max_levels.
+            max_levels (Sequence[int]): Corresponding inclusive upper bounds.
+
+        Returns:
+            Tuple[ndarray, ndarray]: Lower and upper arrays with the same permutation. Inputs
+                are never mutated; unchanged outputs may alias them and must remain read-only
+                to the caller. Empty and single-entity inputs consume no permutation draws.
+        """
+        lower = np.asarray(min_levels)
+        upper = np.asarray(max_levels)
+        if len(lower) > 1 and (np.any(lower != lower[0]) or np.any(upper != upper[0])):
+            permutation = self.np_random.permutation(len(lower))
+            return lower[permutation], upper[permutation]
+        return lower, upper
+
     def spawn_food(
         self, max_num_food: int, min_levels: Sequence[int], max_levels: Sequence[int]
     ) -> None:
-        """Sample separated food positions and shuffled levels until the requested count or attempt
-        limit is reached.
+        """Sample separated food positions and levels from the owned generator.
+
+        Shuffle lower/upper pairs together before placement. With force_coop enabled,
+        each food uses its upper bound; otherwise its inclusive interval is sampled.
+        Existing player positions and nearby food remain excluded from placement.
 
         Args:
-            max_num_food (int): Maximum number of food items initially placed in the foraging
-                field.
-            min_levels (Sequence[int]): Per-player lower or upper strength bounds, in player
-                order.
-            max_levels (Sequence[int]): Per-player lower or upper strength bounds, in player
-                order.
+            max_num_food (int): Requested food count, limited by available space and 1,000
+                placement attempts. Both bound sequences have this length.
+            min_levels (Sequence[int]): Per-food inclusive lower bounds.
+            max_levels (Sequence[int]): Paired per-food inclusive upper bounds.
 
         Returns:
-            None: No value is returned.
+            None: Writes food levels into the field and updates the total spawned level.
+                Neither configured bounds nor global NumPy randomness are modified.
         """
         food_count = 0
         attempts = 0
         min_levels = max_levels if self.force_coop else min_levels
 
-        # permute food levels
-        food_permutation = np.random.permutation(max_num_food)
-        min_levels = min_levels[food_permutation]
-        max_levels = max_levels[food_permutation]
+        min_levels, max_levels = self._shuffle_level_bounds(min_levels, max_levels)
 
         while food_count < max_num_food and attempts < 1000:
             attempts += 1
@@ -614,21 +644,23 @@ class ForagingEnv(Env):
     def spawn_players(
         self, min_player_levels: Sequence[int], max_player_levels: Sequence[int]
     ) -> None:
-        """Assign shuffled player levels and sample distinct empty starting positions.
+        """Assign shuffled level bounds and sample distinct positions with the owned generator.
+
+        Reset clears previous-episode positions before calling this method. Each newly placed
+        player then reserves its cell for the rest of the current spawn. The same permutation
+        applies to lower and upper bounds without mutating either input.
 
         Args:
-            min_player_levels (Sequence[int]): Per-player lower or upper strength bounds, in
-                player order.
-            max_player_levels (Sequence[int]): Per-player lower or upper strength bounds, in
-                player order.
+            min_player_levels (Sequence[int]): Inclusive lower bounds, one per player.
+            max_player_levels (Sequence[int]): Corresponding inclusive upper bounds.
 
         Returns:
-            None: No value is returned.
+            None: Updates existing player objects in place, resetting rewards and histories
+                while preserving attached controllers. Global NumPy randomness is untouched.
         """
-        # Permute player levels
-        player_permutation = np.random.permutation(len(self.players))
-        min_player_levels = min_player_levels[player_permutation]
-        max_player_levels = max_player_levels[player_permutation]
+        min_player_levels, max_player_levels = self._shuffle_level_bounds(
+            min_player_levels, max_player_levels
+        )
         for player, min_player_level, max_player_level in zip(
             self.players, min_player_levels, max_player_levels
         ):
@@ -907,19 +939,24 @@ class ForagingEnv(Env):
     def reset(
         self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
     ) -> Tuple[Tuple[Any, ...], Dict[str, Any]]:
-        """Clear the field, spawn players and food, recompute legal actions, and return initial
-        observations and info.
+        """Discard previous occupancy and generate a new episode from the owned random stream.
+
+        Explicit seeds reproduce player positions/levels, food, and observations independently
+        of previous episodes, other environments, and global NumPy draws. Unseeded resets
+        continue the same stream. Existing player objects and attached controllers survive.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
-            options (Optional[Dict[str, Any]]): Named configuration values passed to the
-                selected component; supported keys depend on that component. Defaults to
-                ``None``.
+            seed (Optional[int]): Nonnegative integer that restarts sampling. None continues
+                the stream, initializing it lazily on first use. Defaults to None.
+            options (Optional[Dict[str, Any]]): Reserved Gymnasium options; must be None.
 
         Returns:
-            Tuple[Tuple[Any, ...], Dict[str, Any]]: Tuple containing ``nobs``, ``{}`` in that
-                order.
+            Tuple[Tuple[Any, ...], Dict[str, Any]]: Agent-ordered vector or grid observations
+                and an empty info dictionary. Episode counters, scores, and histories reset.
+
+        Raises:
+            AssertionError: Options is not None.
+            gym.error.Error: The supplied seed is not a nonnegative Python integer.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -930,6 +967,10 @@ class ForagingEnv(Env):
             super().reset(seed=seed, options=options)
 
         self.field = np.zeros(self.field_size, np.int32)
+        # A previous episode's players must not block cells in the newly sampled layout.
+        # Keep the objects themselves so external references and controllers remain valid.
+        for player in self.players:
+            player.position = None
         self.spawn_players(self.min_player_level, self.max_player_level)
         player_levels = sorted([player.level for player in self.players])
 

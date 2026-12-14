@@ -537,6 +537,32 @@ jobs repeat them with the complete dependency stack. Both retain
 python -m unittest tests.test_box_pushing_seeding -v
 ```
 
+## LBF v2 reproducibility
+
+`tests.test_lbf_seeding` exercises the real bundled LBF v2 simulator and registered
+Gymma tasks. Player and food bound pairs, positions, and sampled levels use the
+environment's own generator. Previous player positions are cleared before each
+reset, preserving the player objects and their controllers. `reset(seed=n)` and
+`seed(n); reset()` reproduce a fresh seeded episode; unseeded resets advance the
+stream, and `seed(None)` leaves it unchanged. Global NumPy state is never consumed.
+
+Identical bound pairs require no permutation draw, preserving existing initial
+layouts for uniform configurations, including the registered defaults. Historical
+heterogeneous layouts and subsequent resets that depended on stale occupancy are
+not preserved. Level bounds remain paired, and force-cooperation and reward rules
+are unchanged.
+
+The regressions cover scalar/heterogeneous bounds, derived food levels, vector/grid
+observations, repeated and interleaved resets, single-entity boundaries, global RNG
+isolation, unchanged initial uniform layouts, and real wrapper rollouts. Actual food
+collection checks normalized rewards and terminal precedence at the native cap.
+They run in all eight Python/NumPy pixel configurations (Python 3.8-3.14 and the
+extra Python 3.12/NumPy 2 job) and the full environment jobs, saving `lbf-seeding.log`.
+
+```bash
+python -m unittest tests.test_lbf_seeding -v
+```
+
 ## Warehouse v1 reproducibility
 
 `tests.test_warehouse_seeding` checks the real bundled Warehouse v1 simulator and

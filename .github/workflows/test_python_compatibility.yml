@@ -181,6 +181,10 @@ jobs:
         run: |
           python -m unittest tests.test_warehouse_seeding tests.test_warehouse_observations -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
+      - name: Check LBF v2 seeded levels, resets and complete rollouts
+        run: |
+          python -m unittest tests.test_lbf_seeding -v \
+            2>&1 | tee compatibility-artifacts/lbf-seeding.log
       - name: Check Capture Target seeded movement and complete rollouts
         run: |
           xvfb-run -a python -m unittest tests.test_capture_target_seeding -v \
@@ -411,6 +415,11 @@ jobs:
         run: |
           python -m unittest tests.test_warehouse_seeding tests.test_warehouse_observations -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
+      - name: Check LBF v2 seeds and resets with complete dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m unittest tests.test_lbf_seeding -v \
+            2>&1 | tee compatibility-artifacts/lbf-seeding.log
       - name: Check Capture Target seeds with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
