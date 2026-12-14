@@ -51,6 +51,9 @@ class BoxPushing(gym.Env):
     Attributes:
         viewer (Optional[rendering.Viewer]): Owned renderer, created lazily and
             released by close(). Closing preserves the task state for later reuse.
+        np_random (np.random.Generator): Owned stream for random layouts and backend action
+            sampling. Initialized before the first agents are created, using default seed 1.
+        _seed (int): Seed that initialized the current stream; querying it does not rewind it.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"], "video.frames_per_second": 50}
@@ -66,8 +69,8 @@ class BoxPushing(gym.Env):
     ) -> None:
         """Initialize the configured object state and dimensions.
 
-        Cooperative task where two agents push small boxes independently or a large box
-        together.
+        The environment owns its random stream from construction onward. The default seed
+        controls the first agent layout; a later explicit seed restarts subsequent sampling.
 
         Args:
             n_agent (int): Number of agents represented by the joint input or environment.
@@ -100,6 +103,10 @@ class BoxPushing(gym.Env):
 
         self.random_init = random_init
 
+        # Initialize before create_agents so construction and reset use the same owned stream.
+        self._seed: int = 1  # Default seed, retained until the caller explicitly changes it.
+        self.np_random, self._seed = seeding.np_random(self._seed)
+
         self.create_agents()
         self.create_boxes()
 
@@ -110,20 +117,19 @@ class BoxPushing(gym.Env):
         self.both_small_box = 0.0
         self.big_box = 0.0
 
-        # Create the seed object to control the randomness of the environment reset()
-        self._seed = 1  # Default seed
-        self.np_random, self._seed = seeding.np_random(self._seed)
-
-    def seed(self, seed: Optional[int] = None) -> Optional[int]:
-        """Initialize the environment's random generator from the optional seed.
+    def seed(self, seed: Optional[int] = None) -> int:
+        """Restart the owned random stream when a seed is supplied, or report its current seed.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed (Optional[int]): Nonnegative integer that restarts layout and backend-action
+                sampling. None preserves the current stream and its position. Defaults to None.
 
         Returns:
-            Optional[int]: Stored seed used for environment initialization; None permits random
-                seed selection.
+            int: Seed that initialized the current stream. Existing agents and boxes are
+                unchanged until reset; NumPy's global generator is never modified.
+
+        Raises:
+            gym.error.Error: The supplied seed is not a nonnegative Python integer.
         """
         if seed is not None:
             self.np_random, self._seed = seeding.np_random(seed)
@@ -147,16 +153,17 @@ class BoxPushing(gym.Env):
         """
         return [a.n for a in self.action_spaces]
 
-    def action_space_sample(self, i: int) -> ndarray:
-        """Sample a discrete action index for agent i using NumPy's global generator.
+    def action_space_sample(self, i: int) -> int:
+        """Sample a discrete action index from the environment's owned random stream.
 
         Args:
             i (int): Zero-based agent index selecting its discrete action space.
 
         Returns:
-            ndarray: Sample a discrete action index for agent i using NumPy's global generator.
+            int: Legal action index for the selected agent. Sampling advances the same stream
+                used by random layouts, so replaying a seed also requires the same call order.
         """
-        return np.random.randint(self.action_spaces[i].n)
+        return int(self.np_random.integers(self.action_spaces[i].n))
 
     @property
     def action_spaces(self) -> List[Any]:
@@ -168,16 +175,16 @@ class BoxPushing(gym.Env):
         return [self.action_space] * 2
 
     def create_agents(self) -> None:
-        """Initialize agent positions and orientations according to the layout/random-start
-        setting.
+        """Create agents from the owned random stream or the existing fixed-layout coordinates.
 
         Returns:
-            None: No value is returned.
+            None: Replaces both agents. Random starts consume the environment generator while
+                retaining the existing coordinate ranges; fixed starts consume no random draws.
         """
         if self.random_init:
-            init_ori = np.random.randint(4, size=2)
-            init_xs = np.random.randint(8, size=2) + 0.5
-            init_ys = np.random.randint(3, size=2) + 0.5
+            init_ori = self.np_random.integers(4, size=2)
+            init_xs = self.np_random.integers(8, size=2) + 0.5
+            init_ys = self.np_random.integers(3, size=2) + 0.5
             A0 = Agent(0, init_xs[0], init_ys[0], init_ori[0], (self.xlen, self.ylen))
             A1 = Agent(1, init_xs[1], init_ys[1], init_ori[1], (self.xlen, self.ylen))
         else:
@@ -220,21 +227,22 @@ class BoxPushing(gym.Env):
         options: Optional[Dict[str, Any]] = None,
         debug: bool = False,
     ) -> Tuple[ndarray, Dict[str, Any]]:
-        """Reset counters, agents, and boxes and return initial local observations with an empty
-        info dictionary.
+        """Reset task state, optionally restarting the owned random stream before placing agents.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
-            options (Optional[Dict[str, Any]]): Named configuration values passed to the
-                selected component; supported keys depend on that component. Defaults to
-                ``None``.
-            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
-                plotting behavior. Defaults to ``False``.
+            seed (Optional[int]): Nonnegative integer to replay a seeded layout. None continues
+                the existing random stream across episodes without reseeding. Defaults to None.
+            options (Optional[Dict[str, Any]]): Reserved Gymnasium reset options; must be None.
+            debug (bool): Whether to render the initial state. Defaults to False.
 
         Returns:
-            Tuple[ndarray, Dict[str, Any]]: Tuple containing ``self._getobs()``, ``{}`` in that
-                order.
+            Tuple[ndarray, Dict[str, Any]]: Initial float64 local observations of shape (2, 5)
+                and an empty info dictionary. Random starts advance the environment generator;
+                fixed agent and box placements are independent of seed choice.
+
+        Raises:
+            AssertionError: options is not None.
+            gym.error.Error: The supplied seed is not a nonnegative Python integer.
         """
 
         assert options is None

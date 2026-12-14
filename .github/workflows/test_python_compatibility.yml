@@ -170,6 +170,11 @@ jobs:
           python -m pip install -r tests/requirements-waterworld.txt \
             -r tests/requirements-core.txt pytest "$NUMPY_SPEC"
           python -m pip check
+      - name: Check Box Pushing seed ownership and reproducible rollouts
+        run: |
+          mkdir -p compatibility-artifacts
+          xvfb-run -a python -m unittest tests.test_box_pushing_seeding -v \
+            2>&1 | tee compatibility-artifacts/box-pushing-seeding.log
       - name: Check real RGB display, window ownership and shutdown
         run: |
           mkdir -p compatibility-artifacts
@@ -386,6 +391,11 @@ jobs:
             compatibility-artifacts/dependency-versions.txt
             compatibility-artifacts/pip-check.txt
           retention-days: 14
+      - name: Check Box Pushing seeds with the complete dependency stack
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          xvfb-run -a python -m unittest tests.test_box_pushing_seeding -v \
+            2>&1 | tee compatibility-artifacts/box-pushing-seeding.log
       - name: Check episode endings with real simulators and Atari ROMs
         if: >-
           ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}

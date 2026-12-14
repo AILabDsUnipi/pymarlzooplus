@@ -365,6 +365,32 @@ CI saves `episode-endings.log` and the numerical/cleanup reports under
 `episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
 a previous full run to finish while a subsequent correction is tested.
 
+## Box Pushing reproducibility
+
+`tests.test_box_pushing_seeding` uses the real Box Pushing simulator and PyMARL
+wrapper. It checks construction with the default seed, repeated explicit reset
+seeds, distinct seeds, continuing reset sequences, backend action sampling,
+interleaved environments, and independence from global NumPy draws. Fixed agent
+and box layouts remain unchanged. Paired wrapper rollouts must reproduce exact
+agent coordinates and orientations, observations, states, rewards, and endings.
+
+The environment creates its own generator before the first agents are placed.
+`reset(seed=n)` restarts this stream before sampling a layout; `reset()` and
+`reset(seed=None)` continue it. `seed(None)` reports the existing seed without
+rewinding or drawing. The backend's `action_space_sample()` shares this stream,
+so reproducing a sequence requires the same reset and sampling calls. Random-start
+sequences now follow the environment seed rather than the previous global NumPy
+stream; historical random-start trajectories are not preserved.
+
+These nine tests run in all eight Pixels/Waterworld/OpenGL configurations, covering
+Python 3.8-3.14 and an additional Python 3.12/NumPy 2 configuration. Full environment
+jobs repeat them with the complete dependency stack. Both retain
+`box-pushing-seeding.log` in their compatibility artifacts. To run them directly:
+
+```bash
+python -m unittest tests.test_box_pushing_seeding -v
+```
+
 ## PyTorch CPU thread budgets
 
 `torch_num_threads` controls PyTorch CPU intra-operation parallelism in the main
