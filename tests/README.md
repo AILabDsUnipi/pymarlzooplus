@@ -81,6 +81,16 @@ python -m unittest tests.test_search_launcher -v
 `test_proportional`, `test_algorithm_configs`, `test_ices_explorer`,
 `test_image_observations`, and `test_torch_utils` remain part of the full suite.
 
+`test_checkpoint_evaluation` loads trained QMIX checkpoint files through production
+orchestration and collects complete episodes with the episode and parallel runners.
+Four parallel environments with an eight-episode budget must collect two batches,
+emit one evaluation summary at the checkpoint step, and leave the loaded weights
+and training step counter unchanged. Replay-only evaluation requests replay saving
+once; runners release their environments and owned workers/pipes before returning.
+The existing normalization is preserved: counts below one batch become one batch,
+and larger nonmultiples round down. These checks use the CPU runner fixtures and
+run in every Python/NumPy core job through `tests.run_core_tests`.
+
 `test_nstep_returns` checks true termination, time-limit bootstrapping with both
 `add_value_last_step` settings, unequal episode lengths, nonfinite padding, zero
 and finite horizons, agent broadcasting, dtype/device preservation, and gradients.

@@ -25,6 +25,7 @@ MODULES = (
     "tests.test_algorithm_configs",
     "tests.test_training_regressions",
     "tests.test_checkpoint_regressions",
+    "tests.test_checkpoint_evaluation",
     "tests.test_image_observations",
     "tests.test_image_encoder_layouts",
 )

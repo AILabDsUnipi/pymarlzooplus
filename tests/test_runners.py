@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.runners.parallel_runner import ParallelRunner
+    from tests.component_helpers import AlgorithmCase
 
 
 class ContractEnvironment:
@@ -260,14 +261,19 @@ def bounded_pipe() -> Tuple[BoundedConnection, BoundedConnection]:
 
 @contextmanager
 def runner_case(
-    name: str, parallel: bool = False, time_limit: bool = False
-) -> Iterator[Tuple[SimpleNamespace, Union[EpisodeRunner, ParallelRunner]]]:
+    name: str,
+    parallel: bool = False,
+    time_limit: bool = False,
+    batch_size_run: Optional[int] = None,
+) -> Iterator[Tuple[AlgorithmCase, Union[EpisodeRunner, ParallelRunner]]]:
     """Wire real algorithm components to the deterministic environment and pipe protocol.
 
     Args:
         name (str): Algorithm configuration used to create the real controller/learner.
-        parallel (bool): Use two thread-hosted workers instead of one inline environment.
+        parallel (bool): Use thread-hosted workers instead of one inline environment.
         time_limit (bool): Preserve bootstrap values at the fixture's episode endings.
+        batch_size_run (Optional[int]): Collection batch size; defaults to two for
+            parallel collection and one for the episode runner, which requires one.
 
     Yields:
         Tuple: Component case and configured production runner. Exiting the context
@@ -276,7 +282,9 @@ def runner_case(
     Raises:
         AssertionError: A worker remains alive after the bounded cleanup wait.
     """
-    case = make_case(name, batch_size_run=2 if parallel else 1, render=False)
+    if batch_size_run is None:
+        batch_size_run = 2 if parallel else 1
+    case = make_case(name, batch_size_run=batch_size_run, render=False)
     case.args.env = "contract_env"
     case.args.env_args = dict(seed=0, time_limit=time_limit)
     case.args.test_nepisode = case.args.batch_size_run

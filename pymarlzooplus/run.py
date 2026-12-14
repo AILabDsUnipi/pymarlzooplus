@@ -138,12 +138,14 @@ def evaluate_sequential(
 ) -> None:
     """Collect evaluation episodes, optionally save a replay, and close the runner.
 
-    The runner is invoked with ``test_mode=True`` so its evaluation statistics and
-    action-selection settings are used. No learner update is performed here.
+    The episode budget is normalized by ``args_sanity_check`` to at least one full
+    collection batch. Each runner call collects ``runner.batch_size`` episodes,
+    using ``test_mode=True`` for evaluation statistics and action selection.
+    Evaluation leaves the training step counter unchanged and performs no learner update.
 
     Args:
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
+        args (SimpleNamespace): Merged experiment settings, including the normalized
+            ``test_nepisode`` budget and optional ``save_replay`` request.
         runner (Union[EpisodeRunner, ParallelRunner]): Episode collector owning the
             environment instances, controller, and environment-step counter.
 
@@ -151,7 +153,9 @@ def evaluate_sequential(
         None: No value is returned.
     """
 
-    for _ in range(args.test_nepisode):
+    # Match periodic evaluation: the episode budget counts episodes, not runner calls.
+    n_test_runs = max(1, args.test_nepisode // runner.batch_size)
+    for _ in range(n_test_runs):
         runner.run(test_mode=True)
 
     if args.save_replay:
