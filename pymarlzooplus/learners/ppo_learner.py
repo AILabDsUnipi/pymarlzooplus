@@ -381,7 +381,7 @@ class ppoLearner:
             save_states(path, {"return_normalization.th": self.ret_ms})
 
     def load_models(self, path: str) -> None:
-        """Restore models, optimizers and required running normalization state.
+        """Restore the actor, PPO reference, critic, optimizers and required running moments.
 
         Args:
             path: Checkpoint directory matching this learner's enabled normalization profile.
@@ -389,7 +389,9 @@ class ppoLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            The PPO reference policy receives the loaded actor's weights in independent
+            storage, matching a completed training-call checkpoint. The target critic keeps
+            its usual synchronization from the loaded critic.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -402,6 +404,9 @@ class ppoLearner:
         if self.args.standardise_returns:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
+        # train() ends with this reference matching the actor. Reconstruct that snapshot
+        # before the first resumed probability ratios, then keep it fixed across PPO epochs.
+        self.old_mac.load_state(self.mac)
         load_states(path, {"critic.th": self.critic})
         # Not quite right, but I don't want to save target networks
         self.target_critic.load_state_dict(self.critic.state_dict())

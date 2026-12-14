@@ -113,10 +113,19 @@ Missing files, malformed values and incompatible feature dimensions fail loading
 no fallback to fresh statistics. Disabled normalization needs no normalization files.
 Tests cover 66 enabled profiles, exact state round trips, saved precision, destination-device
 transfer, detached independent tensors and subsequent real optimizer updates/PER priorities.
-The comparisons match target synchronization, including CDS predictors, and explicitly align
-PPO's old policy because its separate checkpoint omission remains outside this fix. They do
+The comparisons match existing target synchronization, including CDS predictors. They do
 not establish complete training-state reproducibility. These tests run in every Python
 3.8-3.14 core compatibility job through `tests.run_core_tests`.
+
+`test_ppo_checkpoint` checks IPPO/MAPPO with shared and non-shared policies. Production loading
+reconstructs `old_mac` from the saved actor, matching the reference snapshot taken at the end
+of each training call. Tests load into fresh and previously trained learners, require unit
+probability ratios before optimization, and verify independent storage and no old-policy
+gradients. First resumed calls with one or four PPO epochs match continuing policy/critic
+losses, weights and optimizer moments, with normalization enabled or disabled. The reference
+stays fixed throughout those epochs and refreshes only after the complete update. Target
+critics, batches and RNG are matched to isolate this behavior; no test-side reference-policy
+synchronization is used. These tests run in every Python 3.8-3.14 core compatibility job.
 
 `test_nstep_returns` checks true termination, time-limit bootstrapping with both
 `add_value_last_step` settings, unequal episode lengths, nonfinite padding, zero

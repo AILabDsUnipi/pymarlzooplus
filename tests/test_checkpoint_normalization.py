@@ -196,8 +196,6 @@ class TestCheckpointNormalization(unittest.TestCase):
             None: Reward-only, return-only and combined profiles restore exact moments and
             optimizer state. With matched targets, batch and RNG, subsequent losses, weights,
             optimizer moments and PER priorities agree. EMC's two histories remain separate.
-            PPO's separately missing old-policy restoration is controlled explicitly here;
-            this test does not certify complete training-state resumption for that learner.
         """
         for name in ALGORITHMS:
             profiles = (
@@ -226,9 +224,6 @@ class TestCheckpointNormalization(unittest.TestCase):
                     # -------------- End Checkpoint round trip -------------- #
 
                     # ---------------- Resumed optimizer update ---------------- #
-                    if name in PPO_PRESETS:
-                        # Isolate normalization from the independently missing old-policy load.
-                        restored.learner.old_mac.load_state(case.learner.old_mac)
                     first = self._update(case)
                     second = self._update(restored)
                     self.assertEqual(first[0].keys(), second[0].keys())
