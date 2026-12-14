@@ -94,7 +94,7 @@ def get_caller_path() -> str:
 
 
 def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Dict[str, Any]]:
-    """Remove a named selector from params and load its YAML preset.
+    """Remove a named selector from params and load its UTF-8 YAML preset.
 
     Args:
         params (List[str]): Mutable command-line argument list; the matched selector is
@@ -119,6 +119,7 @@ def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Di
                 os.path.dirname(__file__), "config", subfolder, "{}.yaml".format(config_name)
             ),
             "r",
+            encoding="utf-8",
         ) as f:
             try:
                 config_dict = yaml.load(f, Loader=yaml.FullLoader)
@@ -224,7 +225,7 @@ def format_params(params_dict: Dict[str, Any]) -> Tuple[List[str], Optional[Dict
 
 
 def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
-    """Run one configured experiment through the public API or command line.
+    """Run one configured experiment using UTF-8 YAML presets through the API or CLI.
 
     Args:
         params (Union[Dict[str, Any], List[str]]): API parameters or PyMARL/Sacred arguments.
@@ -254,7 +255,11 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             params = ["pymarlzooplus/main.py"] + params[:]
 
         # Get the defaults from default.yaml
-        with open(os.path.join(os.path.dirname(__file__), "config", "default.yaml"), "r") as f:
+        with open(
+            os.path.join(os.path.dirname(__file__), "config", "default.yaml"),
+            "r",
+            encoding="utf-8",
+        ) as f:
             try:
                 config_dict = yaml.load(f, Loader=yaml.FullLoader)
             except yaml.YAMLError as exc:

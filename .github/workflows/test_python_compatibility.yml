@@ -110,7 +110,7 @@ jobs:
           retention-days: 14
 
   search-windows:
-    name: Search launcher / Windows / Python ${{ matrix.python }}
+    name: Configuration and search / Windows / Python ${{ matrix.python }}
     runs-on: windows-latest
     timeout-minutes: 10
     defaults:
@@ -127,6 +127,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install launcher dependencies
         run: python -m pip install click PyYAML
+      - name: Check Unicode YAML with Python UTF-8 mode disabled
+        run: python -X utf8=0 -m unittest tests.test_config_encoding -v
       - name: Check commands, paths and Windows process-tree cleanup
         run: python -m unittest tests.test_search_launcher -v
 

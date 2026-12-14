@@ -277,7 +277,7 @@ def cli() -> None:
 
 
 @cli.group()
-@click.option("--config", type=click.File(lazy=True), default="config.yaml")
+@click.option("--config", type=click.File(lazy=True, encoding="utf-8"), default="config.yaml")
 @click.option("--shuffle/--no-shuffle", default=True)
 @click.option("--yes", is_flag=True, default=False, help="Skip confirmation prompt")
 @click.option(
@@ -302,7 +302,7 @@ def run(
 
     Args:
         ctx (Context): Click invocation context shared with the selected subcommand.
-        config (LazyFile): YAML file opened only when the validated command reads it.
+        config (LazyFile): UTF-8 YAML file opened only when the validated command reads it.
             The read context closes owned files immediately while preserving stdin.
         shuffle (bool): Whether to randomize the order of generated experiment combinations.
         seeds (int): Positive number of seed repetitions for every parameter setting.

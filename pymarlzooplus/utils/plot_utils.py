@@ -1415,7 +1415,8 @@ def plot_mode(mode: str, config_path: str, config_data: dict) -> None:
 
 
 def main() -> None:
-    """Main function to parse arguments and run the appropriate plotting function.
+    """Parse arguments, load UTF-8 YAML, and run the appropriate plotting function.
+
     Usage:
         python plot_utils.py <mode> --config <config_file.yaml>
     Modes:
@@ -1457,7 +1458,7 @@ def main() -> None:
 
     # Read config file
     try:
-        with open(config_path, "r") as f:
+        with open(config_path, "r", encoding="utf-8") as f:
             config_data = yaml.safe_load(f)
     except FileNotFoundError:
         print(f"Error: Config file not found at {config_path}", file=sys.stderr)

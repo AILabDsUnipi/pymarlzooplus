@@ -53,6 +53,20 @@ mixer is added without a behavioral case.
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
+Configuration YAML is UTF-8 across default, environment and algorithm presets,
+search files/stdin, and plot configuration files. `test_config_encoding` loads the
+supplied PettingZoo preset and literal Unicode values and paths under native and
+cp1252 file defaults. It preserves API/CLI merge precedence, checks arguments in
+real search children, and verifies all plot modes and home-directory expansion.
+The focused checks require only Click and PyYAML. Parsing and merging run unchanged;
+experiment execution and plotting are replaced at their call boundaries.
+These tests belong to the Python 3.8-3.14 core matrix. Windows also runs them on
+Python 3.8 and 3.14 with UTF-8 mode explicitly disabled:
+
+```bash
+python -X utf8=0 -m unittest tests.test_config_encoding -v
+```
+
 `test_search_launcher` exercises both search CLI commands with real subprocesses.
 It checks indexed selection, seed expansion, paths and values containing spaces,
 the active interpreter, concurrent-job limits, failure statuses, invalid arguments,
