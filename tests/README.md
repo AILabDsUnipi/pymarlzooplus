@@ -165,8 +165,16 @@ with all MASER coefficients enabled. Coverage includes real parallel rollouts, Q
 one-step and unequal-length episodes, mixed endings, unequal replay weights, raw-image
 distance encoders and rejection of empty episodes before optimization. Final observations
 remain available to truncated TD targets but cannot enter subgoal selection or auxiliary
-losses. The exploration expression retains its existing detached target-Q inputs;
-correcting its gradient flow is separate from this masking contract. These tests run
+losses. Exploration uses live Q-values and a uniform target over available actions;
+target Q-values remain detached for subgoals and distance supervision.
+
+`test_maser_exploration` checks exploration's direct Q-gradients against an independent
+entropy derivative, including unavailable actions, inclusive subgoal suffixes, unequal
+PER weights, final observations and padding. Isolated real optimizer steps must lower
+policy KL with nonzero vector/CNN gradients and no exploration gradients in target,
+mixer or distance networks. Real parallel terminal/truncated updates must change when
+only exploration strength changes. Single available actions give exactly zero KL and
+gradients; extreme finite utilities remain finite. Both MASER regression modules run
 in every Python 3.8-3.14 core compatibility job.
 
 `test_ices_returns` checks both TD-lambda and Q-lambda against independent forward-view

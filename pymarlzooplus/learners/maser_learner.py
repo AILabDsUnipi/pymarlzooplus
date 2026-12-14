@@ -146,9 +146,11 @@ class maserLearner:
 
         Subgoals and distance losses use only valid transition observations. Exploration
         losses average over valid transitions at or after the selected subgoal, including
-        that step. Neither final observations nor padding enter these reductions. The
-        exploration term retains its detached target-Q inputs; distance-network gradients
-        come from valid observation embeddings and their selected subgoals.
+        that step. Neither final observations nor padding enter these reductions. Exploration
+        minimizes KL from the live policy's softmax Q-values to a uniform distribution over
+        available actions, training the live controller and its observation encoder. Target
+        Q-values select fixed subgoals and supervise distance regression without receiving
+        gradients; distance-network gradients come from valid embeddings and their subgoals.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
@@ -205,8 +207,8 @@ class maserLearner:
 
         # Calculate the Q-Values necessary for the target
         target_mac_out = []
-        # Target values also supervise the distance/distillation losses below.
-        # None of those losses should accumulate gradients in the target policy.
+        # Target values select subgoals and supervise distance regression below.
+        # Exploration trains the live policy; target-policy gradients remain disabled.
         with th.no_grad():
             self.target_mac.init_hidden(batch.batch_size)  # shape: (bs, n, hidden_size)
             for t in range(batch.max_seq_length):
@@ -269,9 +271,6 @@ class maserLearner:
         ddqn_qval_up_idx = th.max(q_ind_tot, dim=1)[1]
         time_indices = th.arange(observation.shape[1], device=valid_steps.device)
 
-        explore_q_target = th.ones(target_ind_q.shape) / target_ind_q.shape[-1]
-        explore_q_target = to_cuda(explore_q_target, self.device)
-
         ddqn_up_list = []
         distance_list = []
         explore_list = []
@@ -282,12 +281,20 @@ class maserLearner:
             explore_loss_subset = []
             for j in range(self.n_agents):
                 # The selected goal is included, so this valid suffix is never empty.
-                # Preserve the existing detached target-Q exploration expression.
                 post_goal = valid & (time_indices >= ddqn_qval_up_idx[i, j])
-                y = F.softmax(target_ind_q[i, post_goal, j], dim=-1) + 1e-6
-                z = F.softmax(explore_q_target[i, post_goal, j], dim=-1)
-                loss1 = y * ((y / z).log())
-                explore_loss = th.sum(loss1, dim=-1)
+
+                # KL(softmax(Q_live) || uniform) must train the optimized controller,
+                # not the target copy. Each real transition has at least one legal action.
+                # Select before softmax so empty availability at padded slots is irrelevant.
+                available = avail_actions[i, :-1, j][post_goal].bool()
+                live_q = mac_out[i, :-1, j][post_goal]
+                log_probs = F.log_softmax(live_q.masked_fill(~available, -float("inf")), dim=-1)
+                # Replace unavailable log-probabilities before multiplication: 0 * -inf
+                # is NaN. No epsilon probability is assigned to unavailable actions.
+                log_probs = log_probs.masked_fill(~available, 0.0)
+                probabilities = log_probs.exp().masked_fill(~available, 0.0)
+                log_action_count = available.sum(dim=-1, keepdim=True).to(live_q.dtype).log()
+                explore_loss = (probabilities * (log_probs + log_action_count)).sum(dim=-1)
                 explore_loss_subset.append(th.mean(explore_loss))
 
                 # For distance function

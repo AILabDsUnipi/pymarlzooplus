@@ -103,7 +103,7 @@ class TestMaserAuxiliary(unittest.TestCase):
 
         Returns:
             MaserUpdate: Detached results. The oracle evaluates only each episode's real
-            transition prefix using the pre-update distance network and recorded target Qs.
+            transition prefix using the pre-update distance network and recorded live/target Qs.
             Hooks and a transparent weighting wrapper observe, but never replace, model
             computations or optimizer steps. They are removed even if training raises.
         """
@@ -117,6 +117,7 @@ class TestMaserAuxiliary(unittest.TestCase):
         lengths = batch["filled"].sum(dim=1).squeeze(-1).long() - 1
         before = [parameter.detach().clone() for parameter in learner.params]
         reference_distance = copy.deepcopy(learner.distance)
+        live_outputs: List[Tensor] = []
         target_outputs: List[Tensor] = []
         mixer_inputs: List[Tensor] = []
         mixer_outputs: List[Tensor] = []
@@ -126,6 +127,26 @@ class TestMaserAuxiliary(unittest.TestCase):
         # registered method's namespace, not a second separately imported learner module.
         training_globals = learner.train.__func__.__globals__
         original_weighting = training_globals["weight_episodes"]
+
+        def capture_live(
+            module: nn.Module,
+            args: Tuple[object, ...],
+            output: Tuple[Tensor, Tensor],
+        ) -> None:
+            """Record live utilities for the exploration oracle before optimization.
+
+            Args:
+                module: Production live agent, optionally with its trainable CNN.
+                args: Agent features and recurrent hidden state.
+                output: Action utilities and recurrent state returned by the real agent.
+
+            Returns:
+                None: Stores utilities as (B, N, A) without changing their training graph.
+            """
+            self.assertTrue(output[0].requires_grad)
+            live_outputs.append(
+                output[0].detach().reshape(batch.batch_size, case.args.n_agents, -1)
+            )
 
         def capture_target(
             module: nn.Module,
@@ -192,6 +213,7 @@ class TestMaserAuxiliary(unittest.TestCase):
 
         # ---------------- Observed optimizer update ---------------- #
         handles = [
+            case.mac.agent.register_forward_hook(capture_live),
             learner.target_mac.agent.register_forward_hook(capture_target),
             learner.target_mixer.register_forward_hook(capture_mixer),
             learner.distance.register_forward_pre_hook(capture_goal),
@@ -208,6 +230,7 @@ class TestMaserAuxiliary(unittest.TestCase):
         self.assertEqual(len(reductions), 3)
         self.assertEqual(len(mixer_outputs), 2)
         self.assertEqual(len(goals), batch.batch_size * case.args.n_agents)
+        live_q = torch.stack(live_outputs[:-1], dim=1)
         target_q = torch.stack(target_outputs[:-1], dim=1)
         target_q = target_q.masked_fill(batch["avail_actions"][:, :-1] == 0, -9999999)
         scores = learner.alpha * mixer_inputs[1]
@@ -228,13 +251,17 @@ class TestMaserAuxiliary(unittest.TestCase):
                     embedded = reference_distance(batch["obs"][row, :length, agent])
                     embedded_goal = reference_distance(goal_obs)
                     distance = ((embedded - embedded_goal).norm(dim=-1) - similarity).square()
-                    probabilities = values[goal:].softmax(dim=-1) + 1e-6
-                    exploration = (
-                        probabilities * (probabilities * case.args.n_actions).log()
-                    ).sum(dim=-1)
+                    exploration = live_q.new_zeros(())
+                    for step in range(goal, length):
+                        available = batch["avail_actions"][row, step, agent].bool()
+                        distribution = torch.distributions.Categorical(
+                            logits=live_q[row, step, agent, available]
+                        )
+                        exploration += available.sum().to(live_q.dtype).log()
+                        exploration -= distribution.entropy()
                     expected_auxiliary[row, agent] = (
                         learner.dis * distance.sum() / length
-                        + learner.expl * exploration.sum() / (length - goal)
+                        + learner.expl * exploration / (length - goal)
                     )
         torch.testing.assert_close(reductions[2], expected_auxiliary, rtol=1e-5, atol=1e-7)
 
