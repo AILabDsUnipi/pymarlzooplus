@@ -432,6 +432,11 @@ class Warehouse(gym.Env):
             align with the agent heading. Defaults to ``True``.
         normalised_coordinates (bool): Whether location features are scaled by the grid
             dimensions. Defaults to ``False``.
+
+    Attributes:
+        np_random (np.random.Generator): Gymnasium-owned stream for robot positions,
+            headings, and initial/replacement requests. Explicit reset or legacy seeds
+            restart this stream; unseeded resets continue it without using global NumPy state.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"]}
@@ -1137,17 +1142,22 @@ class Warehouse(gym.Env):
         """Recreate shelves, sample robot positions/headings and delivery requests, and return
         initial observations and info.
 
+        All draws use the environment's own generator, including later request replacements
+        during step(). Positions and initial requests are sampled without replacement.
+
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
-            options (Optional[Dict[str, Any]]): Named configuration values passed to the
-                selected component; supported keys depend on that component. Defaults to
-                ``None``.
+            seed (Optional[int]): Nonnegative integer that restarts the owned stream before
+                sampling. None continues the current stream, lazily creating it if needed.
+                Defaults to None. Unrelated NumPy draws and other environments have no effect.
+            options (Optional[Dict[str, Any]]): Reserved Gymnasium options; must be None.
 
         Returns:
-            Tuple[Tuple[Union[ndarray, Dict[str, Any]], ...], Dict[str, Any]]: Tuple containing
-                ``tuple([self._make_obs(agent) for agent in self.agents])``, ``{}`` in that
-                order.
+            Tuple[Tuple[Union[ndarray, Dict[str, Any]], ...], Dict[str, Any]]: Observations
+                in agent order using the configured representation, and an empty info dict.
+
+        Raises:
+            AssertionError: Options is not None.
+            gym.error.Error: The supplied seed is not a nonnegative Python integer.
         """
 
         # Options are used just for compatibility with gymnasium
@@ -1173,14 +1183,14 @@ class Warehouse(gym.Env):
         ]
 
         # spawn agents at random locations
-        agent_locs = np.random.choice(
+        agent_locs = self.np_random.choice(
             np.arange(self.grid_size[0] * self.grid_size[1]),
             size=self.n_agents,
             replace=False,
         )
         agent_locs = np.unravel_index(agent_locs, self.grid_size)
         # and direction
-        agent_dirs = np.random.choice(np.array([d for d in Direction]), size=self.n_agents)
+        agent_dirs = self.np_random.choice(np.array([d for d in Direction]), size=self.n_agents)
         self.agents = [
             Agent(x, y, dir_, self.msg_bits) for y, x, dir_ in zip(*agent_locs, agent_dirs)
         ]
@@ -1188,7 +1198,11 @@ class Warehouse(gym.Env):
         self._recalc_grid()
 
         self.request_queue = list(
-            np.random.choice(np.array(self.shelfs), size=self.request_queue_size, replace=False)
+            self.np_random.choice(
+                np.array(self.shelfs),
+                size=self.request_queue_size,
+                replace=False,
+            )
         )
 
         # Dictionary returned just for compatibility with gymnasium
@@ -1202,7 +1216,8 @@ class Warehouse(gym.Env):
 
         Movement chains and cycles are selected before positions change; direct two-agent swaps
         are rejected. Delivered requests are replaced, and horizon/inactivity counters determine
-        episode completion.
+        episode completion. Replacement requests advance the same owned random stream as reset,
+        so replaying a seed and actions reproduces deliveries independently of global NumPy draws.
 
         Args:
             actions (List[Action]): Discrete action or joint action in the action ordering
@@ -1321,7 +1336,7 @@ class Warehouse(gym.Env):
             shelf_delivered = True
             # remove from queue and replace it
             candidates = np.array([s for s in self.shelfs if s not in self.request_queue])
-            new_request = np.random.choice(candidates)
+            new_request = self.np_random.choice(candidates)
             self.request_queue[self.request_queue.index(shelf)] = new_request
             # also reward the agents
             if self.reward_type == RewardType.GLOBAL:
@@ -1382,14 +1397,20 @@ class Warehouse(gym.Env):
             self.renderer.close()
 
     def seed(self, seed: Optional[int] = None) -> None:
-        """Initialize the environment's random generator from the optional seed.
+        """Restart the owned stream through the legacy seeding API without resetting the task.
+
+        A following reset() uses this stream just as reset(seed=seed) would. Request
+        replacements during step() also use it; global NumPy randomness is unaffected.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed (Optional[int]): Nonnegative integer that restarts subsequent sampling.
+                None leaves the current generator and its position unchanged. Defaults to None.
 
         Returns:
-            None: No value is returned.
+            None: Replaces only the generator; this call leaves the current task state unchanged.
+
+        Raises:
+            gym.error.Error: The supplied seed is not a nonnegative Python integer.
         """
         if seed is not None:
             self._np_random, seed = seeding.np_random(seed)

@@ -416,6 +416,27 @@ jobs repeat them with the complete dependency stack. Both retain
 python -m unittest tests.test_box_pushing_seeding -v
 ```
 
+## Warehouse v1 reproducibility
+
+`tests.test_warehouse_seeding` checks the real bundled Warehouse v1 simulator and
+the registered `rware:rware-tiny-2ag-hard-v1` task through its PyMARL wrapper.
+Robot positions, headings, initial requests, and replacement requests after delivery
+all use the environment's own generator. `reset(seed=n)` and `seed(n); reset()`
+restart the same stream; `reset()` advances it and `seed(None)` leaves it unchanged.
+Replaying the same seeds and actions is independent of unrelated global NumPy draws
+and interleaved environments. Historical trajectories driven by global NumPy state
+are not preserved.
+
+The regressions cover all four native observation modes, complete wrapper rollouts,
+real delivery rewards and replacement requests, subsequent resets, unique robot
+positions and requests, and preservation of global NumPy state. They run in all
+eight Python/NumPy pixel-job configurations and again in the full environment jobs,
+with results saved as `warehouse-seeding.log`. To run them directly:
+
+```bash
+python -m unittest tests.test_warehouse_seeding -v
+```
+
 ## PyTorch CPU thread budgets
 
 `torch_num_threads` controls PyTorch CPU intra-operation parallelism in the main
