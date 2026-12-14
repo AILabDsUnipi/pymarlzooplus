@@ -28,7 +28,7 @@ def agent_layout(environment: BoxPushing) -> AgentLayout:
 
 
 class TestBoxPushingSeeding(unittest.TestCase):
-    """Exercise owned random streams through the real simulator and PyMARL wrapper."""
+    """Exercise bounded starting positions and owned random streams through real simulators."""
 
     def setUp(self) -> None:
         """Restore global NumPy state after deliberate interference in each test.
@@ -47,7 +47,7 @@ class TestBoxPushingSeeding(unittest.TestCase):
 
         Args:
             random_init: Whether to sample agent positions and directions.
-            grid_dim: Existing square task layout to construct.
+            grid_dim: Board width and height, including wider boards with the same box layout.
 
         Returns:
             BoxPushing: Non-rendered simulator, closed even when an assertion fails.
@@ -73,6 +73,95 @@ class TestBoxPushingSeeding(unittest.TestCase):
         )
         self.addCleanup(environment.close)
         return environment
+
+    def assert_agent_bounds(self, environment: BoxPushing) -> None:
+        """Require both agents to start at cell centers inside the configured board.
+
+        Args:
+            environment: Real backend after construction or reset.
+
+        Returns:
+            None: Checks horizontal bounds, the existing three starting rows, and directions.
+        """
+        for agent in environment.agents:
+            with self.subTest(agent=agent.idx):
+                self.assertGreaterEqual(agent.xcoord, 0.5)
+                self.assertLessEqual(agent.xcoord, environment.xlen - 0.5)
+                self.assertEqual(agent.xcoord % 1, 0.5)
+                self.assertIn(agent.ycoord, (0.5, 1.5, 2.5))
+                self.assertLessEqual(agent.ycoord, environment.ylen - 0.5)
+                self.assertIn(agent.ori, range(4))
+
+    def test_constructor_respects_configured_grid_width(self) -> None:
+        """Check the default seed before reset on narrow, original, and wider boards.
+
+        Returns:
+            None: The first layout is in bounds on 4x4, 6x6, 8x8, and 10x6 grids.
+        """
+        for grid in ((4, 4), (6, 6), (8, 8), (10, 6)):
+            with self.subTest(grid=grid):
+                self.assert_agent_bounds(self.make_environment(grid_dim=grid))
+
+    def test_seeded_and_continuing_resets_cover_only_legal_columns(self) -> None:
+        """Check 1,000 seeds and their next resets for each grid width.
+
+        Returns:
+            None: All columns can be sampled, all starts are in bounds, and the
+                intended three starting rows and four orientations remain available.
+        """
+        for grid in ((4, 4), (6, 6), (8, 8), (10, 6)):
+            with self.subTest(grid=grid):
+                environment = self.make_environment(grid_dim=grid)
+                layouts: List[AgentLayout] = []
+                for seed in range(1000):
+                    environment.reset(seed=seed)
+                    layouts.append(agent_layout(environment))
+                    environment.reset()
+                    layouts.append(agent_layout(environment))
+                samples = np.asarray(layouts)
+                self.assertEqual(set(samples[..., 0].ravel()), {x + 0.5 for x in range(grid[0])})
+                self.assertEqual(set(samples[..., 1].ravel()), {0.5, 1.5, 2.5})
+                self.assertEqual(set(samples[..., 2].ravel()), {0, 1, 2, 3})
+
+    def test_eight_column_default_layout_retains_existing_seed_result(self) -> None:
+        """Keep the original eight-column layout's positions and orientations unchanged.
+
+        Returns:
+            None: Construction and explicit reseeding retain the pre-fix seed-one layout.
+        """
+        environment = self.make_environment(grid_dim=(8, 8))
+        expected = ((6.5, 0.5, 1), (7.5, 0.5, 2))
+        self.assertEqual(agent_layout(environment), expected)
+        environment.reset(seed=1)
+        self.assertEqual(agent_layout(environment), expected)
+
+    def test_seed_one_agents_can_move_in_registered_task(self) -> None:
+        """Exercise the formerly trapped second agent through real wrapper actions.
+
+        Returns:
+            None: Both agents move one cell left, stay inside the 6x6 board, and
+                retain ordinary time-limit and seeded-reset behavior through the wrapper.
+        """
+        environment = self.make_wrapper(seed=1)
+        environment.reset(seed=1)
+        backend = environment.original_env.unwrapped
+        initial = agent_layout(backend)
+        # Turn both agents west through legal actions; do not repair their positions.
+        for _ in range(3):
+            environment.step([1 if agent.ori != 3 else 3 for agent in backend.agents])
+        reward, done, _ = environment.step([0, 0])
+        self.assertFalse(done)
+        self.assertTrue(np.isfinite(reward))
+        for agent, (x, y, _) in zip(backend.agents, initial):
+            with self.subTest(agent=agent.idx):
+                self.assertEqual((agent.xcoord, agent.ycoord), (x - 1, y))
+        self.assert_agent_bounds(backend)
+        for _ in range(environment.episode_limit - 4):
+            _, done, info = environment.step([3, 3])
+        self.assertTrue(done)
+        self.assertEqual(info, {"episode_limit": True})
+        environment.reset(seed=1)
+        self.assertEqual(agent_layout(backend), initial)
 
     def test_constructor_uses_default_seed_before_creating_agents(self) -> None:
         """Make the first layout independent of the global generator before any reset.

@@ -384,7 +384,7 @@ CI saves `episode-endings.log` and the numerical/cleanup reports under
 `episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
 a previous full run to finish while a subsequent correction is tested.
 
-## Box Pushing reproducibility
+## Box Pushing positions and reproducibility
 
 `tests.test_box_pushing_seeding` uses the real Box Pushing simulator and PyMARL
 wrapper. It checks construction with the default seed, repeated explicit reset
@@ -392,6 +392,12 @@ seeds, distinct seeds, continuing reset sequences, backend action sampling,
 interleaved environments, and independence from global NumPy draws. Fixed agent
 and box layouts remain unchanged. Paired wrapper rollouts must reproduce exact
 agent coordinates and orientations, observations, states, rewards, and endings.
+
+Random columns span the configured width, with cell centers from `0.5` through
+`width - 0.5`; the bottom three starting rows are unchanged. Bounds regressions
+check construction plus 1,000 seeds and their next unseeded resets on 4x4, 6x6,
+8x8, and 10x6 grids. They also exercise the formerly trapped seed-one agent with
+real wrapper actions and verify the original 8x8 seed result remains unchanged.
 
 The environment creates its own generator before the first agents are placed.
 `reset(seed=n)` restarts this stream before sampling a layout; `reset()` and
@@ -401,7 +407,7 @@ so reproducing a sequence requires the same reset and sampling calls. Random-sta
 sequences now follow the environment seed rather than the previous global NumPy
 stream; historical random-start trajectories are not preserved.
 
-These nine tests run in all eight Pixels/Waterworld/OpenGL configurations, covering
+These tests run in all eight Pixels/Waterworld/OpenGL configurations, covering
 Python 3.8-3.14 and an additional Python 3.12/NumPy 2 configuration. Full environment
 jobs repeat them with the complete dependency stack. Both retain
 `box-pushing-seeding.log` in their compatibility artifacts. To run them directly:

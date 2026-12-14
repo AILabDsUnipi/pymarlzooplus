@@ -175,15 +175,19 @@ class BoxPushing(gym.Env):
         return [self.action_space] * 2
 
     def create_agents(self) -> None:
-        """Create agents from the owned random stream or the existing fixed-layout coordinates.
+        """Create agents at random cell centers or the existing fixed-layout coordinates.
+
+        Random starts use every column of the configured grid width and the existing
+        bottom three rows. The environment's owned generator samples both positions
+        and orientations, so construction and seeded resets follow the same bounds.
 
         Returns:
             None: Replaces both agents. Random starts consume the environment generator while
-                retaining the existing coordinate ranges; fixed starts consume no random draws.
+                fixed starts consume no random draws and retain their existing coordinates.
         """
         if self.random_init:
             init_ori = self.np_random.integers(4, size=2)
-            init_xs = self.np_random.integers(8, size=2) + 0.5
+            init_xs = self.np_random.integers(self.xlen, size=2) + 0.5
             init_ys = self.np_random.integers(3, size=2) + 0.5
             A0 = Agent(0, init_xs[0], init_ys[0], init_ori[0], (self.xlen, self.ylen))
             A1 = Agent(1, init_xs[1], init_ys[1], init_ori[1], (self.xlen, self.ylen))
