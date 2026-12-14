@@ -144,8 +144,19 @@ transition losses, finite gradients, optimizer updates, and priorities across al
 14 affected algorithm configurations (including registered QTRAN).
 The focused comparisons disable normalization and independent padding-sensitive
 auxiliary objectives. ICES retains its default multi-step TD-lambda return settings.
-They do not certify those separate objectives as padding invariant. These tests run
+MAVEN retains its default discriminator coefficient. The tests do not certify the
+disabled objectives as padding invariant. These tests run
 in every Python 3.8-3.14 core compatibility job through `tests.run_core_tests`.
+
+`test_maven_discriminator` keeps the default mutual-information objective enabled
+and verifies that each episode's last valid transition supplies its discriminator
+input. Changing padding or trimming it must preserve inputs, logits, losses, gradients,
+optimizer parameters/state and PER priorities. Coverage includes real parallel rollouts,
+one-step and unequal-length episodes, mixed terminal/truncated endings, ordinary/double
+Q-learning, unequal PER weights, batch companions and trainable raw-image encoders.
+Final observations affect truncated bootstrap targets without extending the discriminator
+trajectory; true-terminal targets do not bootstrap. Padding receives no discriminator
+gradient. These tests run in every Python 3.8-3.14 core compatibility job.
 
 `test_ices_returns` checks both TD-lambda and Q-lambda against independent forward-view
 mixtures, including the reported `[11.8, 11.0]` targets with and without padding.

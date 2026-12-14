@@ -33,8 +33,8 @@ class TestTruncationMasks(unittest.TestCase):
             case (AlgorithmCase): Owned fixture whose configuration is changed in place.
                 Reward/return normalization is disabled. MASER retains individual TD
                 learning but disables subgoal shaping and distance/exploration losses;
-                MAVEN disables its discriminator coefficient and CDS its local-Q L1
-                and attention regularizers, which also reduce over padding. ICES retains
+                CDS disables its local-Q L1 and attention regularizers, which also reduce
+                over padding. MAVEN retains its default discriminator coefficient and ICES
                 its default multi-step TD-lambda return settings.
 
         Returns:
@@ -46,8 +46,6 @@ class TestTruncationMasks(unittest.TestCase):
         if case.args.name == "maser":
             case.learner.lam = 0.0
             case.learner.mix = 0.0
-        elif case.args.name == "maven":
-            case.args.mutual_information_loss_coef = 0.0
         elif case.args.name == "cds":
             case.args.cds_local_q_l1_coef = 0.0
             case.learner.mixer.attention_weight.attend_reg_coef = 0.0
@@ -211,6 +209,8 @@ class TestTruncationMasks(unittest.TestCase):
                             keys = ("loss", "value_loss", "action_loss", "entropy")
                         elif name == "ices":
                             keys += ("int_loss", "loss_int_c")
+                        elif name == "maven":
+                            keys += ("discrim_loss",)
                         elif name == "qtran":
                             keys += ("td_loss", "opt_loss", "nopt_loss")
                         for key in keys:

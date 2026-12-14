@@ -15,7 +15,10 @@ from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
 )
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_mask,
+)
 from pymarlzooplus.modules.auxiliary.maven_models import (
     Discrim as Discrim,
 )
@@ -130,6 +133,11 @@ class mavenLearner:
         final bootstrap value. t_env drives logging/schedules and episode_num drives
         episode-based target synchronization where used.
 
+        The discriminator uses each episode's hidden state after its last valid
+        transition, including a true-terminal transition. Its gradients flow through
+        that valid state/soft-action prefix; the final observation and trailing padding
+        cannot extend the trajectory or overwrite its representation.
+
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
         and are independent of importance weights.
@@ -199,7 +207,7 @@ class mavenLearner:
             chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1], noise)
             target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], noise)
 
-        # Discriminator
+        # ---------------- Trajectory discriminator ---------------- #
         mac_out = mac_out.clone()
         mac_out[avail_actions == 0] = -9999999
         q_softmax_actions = th.nn.functional.softmax(mac_out[:, :-1], dim=3)
@@ -222,9 +230,11 @@ class mavenLearner:
         hs = th.ones_like(h_to_use)
         for t in range(batch.max_seq_length - 1):
             hs = self.rnn_agg(state_and_softactions[:, t], hs)
-            for b in range(batch.batch_size):
-                if t == batch.max_seq_length - 2 or (mask[b, t] == 1 and mask[b, t + 1] == 0):
-                    h_to_use[b] = hs[b]
+            # Broadcast (B, 1) validity across hidden features. Each row keeps its
+            # last real transition, even when another episode extends the batch.
+            # Unselected later states receive no discriminator gradient; the final
+            # observation still serves as a bootstrap input to the TD objective.
+            h_to_use = th.where(mask[:, t].bool(), hs, h_to_use)
         s_and_softa_reshaped = h_to_use
         discrim_prediction = self.discrim(s_and_softa_reshaped)
 
@@ -243,6 +253,7 @@ class mavenLearner:
         # encouraging different latents to induce distinguishable trajectories.
         discrim_loss = self.discrim_loss(discrim_prediction, discrim_target)
         averaged_discrim_loss = weight_episodes(discrim_loss, per_weights).mean()
+        # -------------- End Trajectory discriminator -------------- #
 
         # Calculate 1-step Q-Learning targets
         targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
