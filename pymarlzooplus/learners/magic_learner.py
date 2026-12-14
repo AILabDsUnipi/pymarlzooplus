@@ -99,6 +99,9 @@ class magicLearner:
         The existing discounted Monte Carlo return objective is unchanged; it does not
         add a critic bootstrap. t_env drives logging and episode_num is unused.
 
+        Reward/return statistics use real transitions only. Invalid rewards stay zero before
+        accumulating returns so centering cannot introduce fictitious rewards after a cutoff.
+
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
@@ -120,8 +123,7 @@ class magicLearner:
         mask = transition_mask(batch)
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         # No experiences to train on in this minibatch
         if mask.sum() == 0:
@@ -141,10 +143,10 @@ class magicLearner:
         mac_out = th.stack(mac_out, dim=1)
         values = th.stack(values, dim=1).squeeze(3)
 
-        returns = self._build_returns(rewards, terminated)
+        # Raw invalid rewards must also stay zero when only return normalization is enabled.
+        returns = self._build_returns(th.where(mask.bool(), rewards, 0.0), terminated)
         if self.args.standardise_returns:
-            self.ret_ms.update(returns)
-            returns = (returns - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
+            returns = self.ret_ms.update_and_normalize(returns, mask)
 
         # Returns broadcast from (B, T, 1) to per-agent values (B, T, N).
         # Normalize using valid advantages only, so episode padding cannot affect

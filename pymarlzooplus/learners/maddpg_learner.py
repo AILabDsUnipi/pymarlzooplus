@@ -118,6 +118,10 @@ class maddpgLearner:
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
 
+        Normalization excludes final observation-only slots and padding. Reward moments keep
+        pooling scalar agent samples; return moments retain one feature per agent and count
+        each real team transition once. Normalized invalid entries remain zero.
+
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
         and are independent of importance weights.
@@ -161,8 +165,7 @@ class maddpgLearner:
         batch_size = batch.batch_size
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         # Train the critic
         inputs = self._build_inputs(batch)
@@ -190,21 +193,23 @@ class maddpgLearner:
             target_vals = self.target_critic(inputs[:, 1:], target_actions.detach())
         else:  # Image observation
             target_vals = self.target_critic([x[:, 1:] for x in inputs], target_actions.detach())
-        target_vals = target_vals.view(batch_size, -1, 1)
+        # Preserve N as the feature axis while applying per-agent return moments.
+        # Flatten to the critic's scalar-row layout only after target normalization.
+        target_vals = target_vals.reshape(batch_size, -1, self.n_agents)
 
         if self.args.standardise_returns:
             target_vals = target_vals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
 
         targets = (
-            rewards.reshape(-1, 1)
+            rewards.squeeze(-1)
             + self.args.gamma
-            * (1 - terminated.reshape(-1, 1))
-            * target_vals.reshape(-1, 1).detach()
+            * (1 - terminated.squeeze(-1))
+            * target_vals.detach()
         )
 
         if self.args.standardise_returns:
-            self.ret_ms.update(targets)
-            targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
+            targets = self.ret_ms.update_and_normalize(targets, valid)
+        targets = targets.reshape(-1, 1)
 
         # Bootstrap targets supervise the live network without receiving gradients
         # from this regression loss. Target synchronization happens separately.

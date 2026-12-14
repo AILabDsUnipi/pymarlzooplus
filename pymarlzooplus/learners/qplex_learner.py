@@ -132,6 +132,9 @@ class qplexLearner:
         observation-only slot. True-terminal rewards remain valid; truncations retain their
         final bootstrap value.
 
+        Reward normalization updates moments from real transitions only and zeros invalid
+        normalized entries. Genuine zero rewards and true-terminal rewards remain samples.
+
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
@@ -170,8 +173,7 @@ class qplexLearner:
                 [th.zeros_like(actions_onehot[:, 0].unsqueeze(1)), actions_onehot], dim=1
             )
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         # Calculate estimated Q-Values
         mac_out = []

@@ -45,26 +45,68 @@ class RunningMeanStd(object):
         Returns:
             None: Initializes the instance in place.
         """
-        self.mean = th.zeros(shape, dtype=th.float32, device=device)
-        self.var = th.ones(shape, dtype=th.float32, device=device)
-        self.count = epsilon
+        self.mean: Tensor = th.zeros(shape, dtype=th.float32, device=device)
+        self.var: Tensor = th.ones(shape, dtype=th.float32, device=device)
+        self.count: float = epsilon
 
     def update(self, arr: Tensor) -> None:
-        """Flatten leading sample axes and merge the minibatch mean, variance, and sample count.
+        """Merge population moments over leading sample axes, ignoring empty minibatches.
 
         Args:
-            arr (Tensor): Tensor values or moments consumed by the transform or normalization
-                operation.
+            arr (Tensor): Floating values with a final feature axis and arbitrary leading
+                sample axes. Callers must remove invalid samples before this unmasked update.
+                Nonempty inputs use the normalizer's device and compatible feature dimensions.
 
         Returns:
-            None: No value is returned.
+            None: Updates mean, variance and count in place; empty inputs preserve all three.
+            This method does not detach inputs. Callers own any gradient boundary.
         """
+        if arr.numel() == 0:
+            return
         arr = arr.reshape(-1, arr.size(-1))
         batch_mean = th.mean(arr, dim=0)
         # Merging moments requires population variance, including singleton batches.
         batch_var = th.var(arr, dim=0, unbiased=False)
         batch_count = arr.shape[0]
         self.update_from_moments(batch_mean, batch_var, batch_count)
+
+    def update_and_normalize(self, arr: Tensor, mask: Tensor) -> Tensor:
+        """Update moments from real sample rows and standardize them, zeroing invalid rows.
+
+        Each sample contributes its entire final feature vector once. For example,
+        ``[batch, time, agents]`` returns retain separate agent moments, while scalar
+        rewards shaped ``[batch, time, agents, 1]`` pool valid agent samples. True-terminal
+        transitions and real zero rewards are samples; final observations and padding are not.
+
+        Args:
+            arr (Tensor): Floating samples with a final feature axis matching these moments.
+                Leading axes index samples; inputs and moments share a device. Invalid rows
+                may contain nonfinite placeholders and are excluded before arithmetic.
+            mask (Tensor): Binary validity with shape ``arr.shape[:-1] + (1,)``. One flag
+                selects a complete feature vector, preserving its feature/agent dimensions.
+
+        Returns:
+            Tensor: Standardized values with the input shape and ordinary floating dtype
+            promotion. Invalid rows are exactly zero. Empty valid selections leave statistics
+            unchanged. Input tensors are not mutated; moment updates are detached, while
+            normalization retains gradients through valid input samples only.
+
+        Raises:
+            ValueError: The mask does not supply exactly one flag per sample row.
+        """
+        if mask.shape != arr.shape[:-1] + (1,):
+            raise ValueError("Normalization mask must have one flag per feature vector")
+        valid = mask.bool()
+        samples = arr[valid.squeeze(-1)]
+        if samples.shape[0] == 0:
+            return th.where(valid, arr, 0.0)
+        # Running moments are persistent state, not part of the learner's gradient graph.
+        with th.no_grad():
+            self.update(samples)
+        # Select before centering so NaN/Inf padding cannot contaminate the transform.
+        safe = th.where(valid, arr, self.mean)
+        normalized = (safe - self.mean) / th.sqrt(self.var)
+        return th.where(valid, normalized, 0.0)
 
     def update_from_moments(self, batch_mean: Tensor, batch_var: Tensor, batch_count: int) -> None:
         r"""Combine existing and batch moments using their counts and between-mean correction.
@@ -75,8 +117,8 @@ class RunningMeanStd(object):
             v_{new}=\frac{nv+n_bv_b+\Delta^2nn_b/n_{new}}{n_{new}}
 
         The stored count n may include the initial epsilon pseudo-count. Batch moments are
-        supplied by the caller; update obtains batch variance from torch.var with its default
-        correction.
+        supplied by the caller; update uses population variance (unbiased=False). A zero-count
+        update leaves existing moments unchanged, even if the supplied moments are nonfinite.
 
         Args:
             batch_mean (Tensor): Tensor values or moments consumed by the transform or
@@ -87,8 +129,10 @@ class RunningMeanStd(object):
                 variance.
 
         Returns:
-            None: No value is returned.
+            None: Merges nonempty moments without detaching them; zero-count inputs do nothing.
         """
+        if batch_count == 0:
+            return
         # The between-mean correction preserves the variance of the combined
         # samples instead of simply averaging two batch variances.
         delta = batch_mean - self.mean

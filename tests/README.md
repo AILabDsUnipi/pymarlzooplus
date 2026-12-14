@@ -134,6 +134,18 @@ Real parallel ICES collections verify exact TD losses and PER priorities, detach
 targets, and padding-independent updates of the extrinsic, intrinsic-policy, and
 intrinsic-critic optimizers. The tests run in every Python 3.8-3.14 core job.
 
+`test_normalization_masks` checks reward-only, return-only and combined normalization
+across all 12 affected Q-learning, QPLEX/CDS, MADDPG and MAGIC presets. Two successive
+updates of padded and trimmed terminal/truncated episodes must retain identical moments,
+losses, parameters and PER priorities. Mixed real rollouts include genuine zero rewards,
+terminal rewards and nonfinite reward padding. Empty updates preserve the running state.
+MADDPG retains pooled scalar-agent reward samples and separate per-agent return features;
+mixed Q-learning uses one joint return feature. MAGIC zeroes invalid rewards before
+return accumulation. MADDPG trains its real actors and critics on IQL behavior batches;
+its controller's separate parallel-runner selection issue is outside these checks.
+CDS comparisons disable its independently padding-sensitive local-Q and attention
+regularizers. These tests run in every Python 3.8-3.14 core compatibility job.
+
 `test_emc_memory` sends complete parallel collections through the production memory
 update block. It checks independent returns for every row, unequal episode lengths,
 padding and final observation slots, true termination versus time limits, repeated

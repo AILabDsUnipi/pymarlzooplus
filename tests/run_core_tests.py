@@ -13,6 +13,7 @@ MODULES = (
     "tests.test_nstep_returns",
     "tests.test_truncation_masks",
     "tests.test_ices_returns",
+    "tests.test_normalization_masks",
     "tests.test_emc_memory",
     "tests.test_algorithm_matrix",
     "tests.test_network_components",

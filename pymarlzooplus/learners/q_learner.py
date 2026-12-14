@@ -98,7 +98,9 @@ class qLearner:
 
         device = "cuda" if args.use_cuda else "cpu"
         if self.args.standardise_returns:
-            self.ret_ms = RunningMeanStd(shape=(self.n_agents,), device=device)
+            # A mixer predicts one joint value; independent Q-learning retains N channels.
+            value_width = 1 if self.mixer is not None else self.n_agents
+            self.ret_ms = RunningMeanStd(shape=(value_width,), device=device)
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
@@ -115,6 +117,9 @@ class qLearner:
         observation-only slot. True-terminal rewards remain valid; truncations retain their
         final bootstrap value. t_env drives logging/schedules and episode_num drives
         episode-based target synchronization where used.
+
+        Reward and return moments include only real transitions, retaining terminal rewards
+        and excluding padding/final observation slots. Normalized invalid entries are zero.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
@@ -156,8 +161,7 @@ class qLearner:
         avail_actions = batch["avail_actions"]
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         # B episodes, T transitions, N agents, A actions: recurrent outputs include
         # the bootstrap observation, giving mac_out shape (B, T+1, N, A).
@@ -210,8 +214,7 @@ class qLearner:
         targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals.detach()
 
         if self.args.standardise_returns:
-            self.ret_ms.update(targets)
-            targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
+            targets = self.ret_ms.update_and_normalize(targets, mask)
 
         # Td-error
         # Bootstrap targets supervise the live network without receiving gradients
