@@ -558,6 +558,19 @@ with results saved as `warehouse-seeding.log`. To run them directly:
 python -m unittest tests.test_warehouse_seeding -v
 ```
 
+`tests.test_warehouse_observations` constructs registered dictionary and flattened
+tasks with Gymnasium's checker enabled. With `msg_bits=0`, dictionary sensors expose
+empty int8 arrays in zero-width Box spaces; the message key remains present and adds
+no features. Positive-width binary messages keep their existing behavior. Checks
+cover occupied/vacant cells, actual communication, space membership and flattening,
+reset/step/reset, different sensor ranges and agent counts, and production Gymma
+observations/state through both native and external truncation. These checks run
+alongside the seeding tests in every Python/NumPy pixel and full environment job:
+
+```bash
+python -m unittest tests.test_warehouse_observations tests.test_warehouse_seeding -v
+```
+
 ## Capture Target reproducibility
 
 `tests.test_capture_target_seeding` exercises the real Capture Target backend and

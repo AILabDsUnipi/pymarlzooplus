@@ -799,6 +799,10 @@ class Warehouse(gym.Env):
     def _use_slow_obs(self) -> Space:
         """Construct nested dictionary observation spaces for agent state and nearby entities.
 
+        A disabled message channel uses an empty int8 Box, which contributes zero
+        flattened features and passes Gymnasium's recursive space checks. MultiBinary
+        requires strictly positive dimensions, including for its subclasses.
+
         Returns:
             Space: Gymnasium space defining the corresponding observation or action
                 representation. Per-agent accessor methods select the requested agent space.
@@ -852,8 +856,15 @@ class Warehouse(gym.Env):
                                                 {
                                                     "has_agent": spaces.MultiBinary(1),
                                                     "direction": spaces.Discrete(4),
-                                                    "local_message": MultiBinaryAllowZero(
-                                                        self.msg_bits
+                                                    "local_message": (
+                                                        spaces.Box(
+                                                            low=0,
+                                                            high=1,
+                                                            shape=(0,),
+                                                            dtype=np.int8,
+                                                        )
+                                                        if self.msg_bits == 0
+                                                        else MultiBinaryAllowZero(self.msg_bits)
                                                     ),
                                                     "has_shelf": spaces.MultiBinary(1),
                                                     "shelf_requested": spaces.MultiBinary(1),
@@ -989,7 +1000,9 @@ class Warehouse(gym.Env):
         representation.
 
         Dictionary, flattened-vector, image, and combined image/feature paths expose the same
-        underlying warehouse state.
+        underlying warehouse state. Dictionary sensors use owned empty int8 arrays when
+        communication is disabled, matching their zero-width Box even at vacant cells.
+        Positive-width messages retain their existing binary values and ownership.
 
         Args:
             agent (Agent): Warehouse robot whose orientation, carrying state, and neighborhood
@@ -1104,10 +1117,16 @@ class Warehouse(gym.Env):
             if id_ == 0:
                 obs["sensors"][i]["has_agent"] = [0]
                 obs["sensors"][i]["direction"] = 0
-                obs["sensors"][i]["local_message"] = self.msg_bits * [0]
             else:
                 obs["sensors"][i]["has_agent"] = [1]
                 obs["sensors"][i]["direction"] = self.agents[id_ - 1].dir.value
+
+            if self.msg_bits == 0:
+                # Both occupied and vacant cells must match the empty Box's int8 dtype.
+                obs["sensors"][i]["local_message"] = np.empty((0,), dtype=np.int8)
+            elif id_ == 0:
+                obs["sensors"][i]["local_message"] = self.msg_bits * [0]
+            else:
                 obs["sensors"][i]["local_message"] = self.agents[id_ - 1].message
 
         # find neighboring shelfs:

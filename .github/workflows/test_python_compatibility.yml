@@ -177,9 +177,9 @@ jobs:
           mkdir -p compatibility-artifacts
           xvfb-run -a python -m unittest tests.test_box_pushing_seeding -v \
             2>&1 | tee compatibility-artifacts/box-pushing-seeding.log
-      - name: Check Warehouse v1 seeded resets and deliveries
+      - name: Check Warehouse v1 seeds, messages and dictionary observations
         run: |
-          python -m unittest tests.test_warehouse_seeding -v \
+          python -m unittest tests.test_warehouse_seeding tests.test_warehouse_observations -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
       - name: Check Capture Target seeded movement and complete rollouts
         run: |
@@ -406,10 +406,10 @@ jobs:
         run: |
           xvfb-run -a python -m unittest tests.test_box_pushing_seeding -v \
             2>&1 | tee compatibility-artifacts/box-pushing-seeding.log
-      - name: Check Warehouse v1 seeds with complete dependencies
+      - name: Check Warehouse v1 seeds and observation spaces with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python -m unittest tests.test_warehouse_seeding -v \
+          python -m unittest tests.test_warehouse_seeding tests.test_warehouse_observations -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
       - name: Check Capture Target seeds with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
