@@ -121,9 +121,18 @@ and unequal importance weights. Padded versus trimmed episodes must retain the s
 transition losses, finite gradients, optimizer updates, and priorities across all
 14 affected algorithm configurations (including registered QTRAN).
 The focused comparisons disable normalization and independent padding-sensitive
-auxiliary objectives, and use one-step ICES returns to isolate transition validity.
+auxiliary objectives. ICES retains its default multi-step TD-lambda return settings.
 They do not certify those separate objectives as padding invariant. These tests run
 in every Python 3.8-3.14 core compatibility job through `tests.run_core_tests`.
+
+`test_ices_returns` checks both TD-lambda and Q-lambda against independent forward-view
+mixtures, including the reported `[11.8, 11.0]` targets with and without padding.
+Mixed episode lengths/endings, lambda and discount boundaries, nonfinite padding,
+empty storage, value-channel broadcasting, dtype/device, and exact gradients are covered.
+Q-lambda retains its expected-minus-selected value correction on real rewards.
+Real parallel ICES collections verify exact TD losses and PER priorities, detached
+targets, and padding-independent updates of the extrinsic, intrinsic-policy, and
+intrinsic-critic optimizers. The tests run in every Python 3.8-3.14 core job.
 
 `test_emc_memory` sends complete parallel collections through the production memory
 update block. It checks independent returns for every row, unequal episode lengths,

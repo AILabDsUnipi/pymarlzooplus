@@ -15,6 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transi
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.rl_utils import td_lambda_returns
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -433,28 +434,22 @@ class icesLearner:
         gamma: float,
         td_lambda: float,
     ) -> Tensor:
-        r"""Compute backward TD-lambda returns with termination and filled masks.
+        """Compute TD-lambda targets using each episode's real final observation.
 
-        The final target value bootstraps unfinished episodes; return only reward-bearing
-        transition targets.
-
-        .. math::
-
-            G_t=\lambda\gamma G_{t+1}+m_t\left[r_t+(1-\lambda)\gamma(1-d_t)Q_{t+1}\right]
-
-        This is the implemented backward recursion. The final target value is multiplied by one
-        minus the episode sum of terminal indicators; the returned array excludes that final
-        bootstrap slot.
+        Continuing transitions mix one-step and recursive targets. At a truncated
+        endpoint, both terms use that episode's final observation value. A true terminal
+        retains its reward and stops both continuation terms. Padding contributes zero
+        targets and cannot carry a return backward into an earlier episode segment.
 
         Args:
-            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
-                axes support broadcasting across agents.
-            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
-                bootstrap values when the runner distinguishes them from terminals.
-            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
-                padded transitions or reset the corresponding hidden state.
-            target_qs (Tensor): Action-value estimates or temporal-difference errors aligned
-                with episode, timestep, and agent dimensions.
+            rewards (Tensor): ``[batch, transitions, 1]`` team rewards, broadcastable to
+                the value axes, with the same floating dtype/device as ``target_qs``.
+            terminated (Tensor): Binary true-terminal flags aligned with rewards;
+                truncation is represented by zero, independently of transition validity.
+            mask (Tensor): Binary real-transition validity, excluding final observation-only
+                and padded slots while retaining each true terminal transition.
+            target_qs (Tensor): ``[batch, transitions + 1, values]`` target estimates,
+                including final observations. ICES supplies one mixed joint value.
             n_agents (int): Number of agents represented by the joint input or environment.
                 Accepted for interface compatibility; this implementation does not read it
                 directly.
@@ -464,20 +459,11 @@ class icesLearner:
                 temporal-difference information is retained.
 
         Returns:
-            Tensor: Return or advantage targets aligned with valid episode transitions.
+            Tensor: ``[batch, transitions, values]`` targets with the input value dtype/device.
+            Inputs are not mutated or detached; ``train`` calls this under ``no_grad``.
+            Invalid and terminal-successor values contribute no targets or gradients.
         """
-        # Assumes <target_qs > in B*T*A and <reward >, <terminated >, <mask > in (at least) B*T-1*1
-        # Initialise last lambda-return for not terminated episodes
-        ret = target_qs.new_zeros(*target_qs.shape)
-        ret[:, -1] = target_qs[:, -1] * (1 - th.sum(terminated, dim=1))
-        # Backwards recursive update of the "forward view"
-        for t in range(ret.shape[1] - 2, -1, -1):
-            ret[:, t] = td_lambda * gamma * ret[:, t + 1] + mask[:, t] * (
-                rewards[:, t]
-                + (1 - td_lambda) * gamma * target_qs[:, t + 1] * (1 - terminated[:, t])
-            )
-        # Returns lambda-return from t=0 to t=T-1, i.e., in B*T-1*A
-        return ret[:, 0:-1]
+        return td_lambda_returns(rewards, terminated, mask, target_qs, gamma, td_lambda)
 
     def build_q_lambda_targets(
         self,
@@ -489,48 +475,44 @@ class icesLearner:
         gamma: float,
         td_lambda: float,
     ) -> Tensor:
-        r"""Compute backward Q-lambda returns with the expected-versus-selected action-value
-        correction.
+        r"""Apply the existing Q-lambda reward correction with per-episode return boundaries.
 
         .. math::
 
-            \tilde r_t=r_t+\bar Q_t-Q_t,\quad G_t=\lambda\gamma G_{t+1}+m_t[\tilde r_t+(1-\lambda)\gamma(1-d_t)\bar Q_{t+1}]
+            \tilde r_t = r_t + \bar Q_t - Q_t.
 
-        exp_qvals supplies the expected values denoted by bar Q, and qvals supplies the
-        recorded-action values. The recursion preserves the implementation masking and terminal
-        bootstrap convention.
+        Expected and recorded-action values correct each real transition's reward,
+        including terminal rewards. The resulting rewards use the same endpoint-aware
+        lambda calculation as TD-lambda: a truncation bootstraps from its final expected
+        value, while true termination removes all future-value terms.
 
         Args:
-            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
-                axes support broadcasting across agents.
-            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
-                bootstrap values when the runner distinguishes them from terminals.
-            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
-                padded transitions or reset the corresponding hidden state.
-            exp_qvals (Tensor): Action-value estimates or temporal-difference errors aligned
-                with episode, timestep, and agent dimensions.
-            qvals (Tensor): Action-value estimates or temporal-difference errors aligned with
-                episode, timestep, and agent dimensions.
+            rewards (Tensor): ``[batch, transitions, 1]`` rewards broadcastable to the
+                value axes. Floating inputs share ``exp_qvals``' dtype and device.
+            terminated (Tensor): Binary true-terminal flags aligned with rewards;
+                time-limit truncations retain zero flags.
+            mask (Tensor): Binary real-transition validity, excluding final observation-only
+                and padded slots while retaining terminal transitions.
+            exp_qvals (Tensor): ``[batch, transitions + 1, values]`` expected estimates,
+                including final observations. ICES supplies one mixed joint value.
+            qvals (Tensor): Same-shaped recorded-action estimates. Only real transition
+                positions contribute a correction; the endpoint action value is unused.
             gamma (float): Discount factor multiplying rewards or bootstrap values one
                 transition into the future.
             td_lambda (float): Trace-decay factor controlling how much multi-step
                 temporal-difference information is retained.
 
         Returns:
-            Tensor: Return or advantage targets aligned with valid episode transitions.
+            Tensor: ``[batch, transitions, values]`` targets, zero at invalid positions.
+            Inputs are not mutated or detached; ``train`` owns the ``no_grad`` boundary.
+            Dtype/device and valid reward/value gradients are preserved.
         """
-        # Assumes  <target_qs > in B*T*A and <reward >, <terminated >, <mask > in (at least) B*T-1*1
-        # Initialise  last  lambda -return  for  not  terminated  episodes
-        ret = exp_qvals.new_zeros(*exp_qvals.shape)
-        ret[:, -1] = exp_qvals[:, -1] * (1 - th.sum(terminated, dim=1))
-        # Backwards  recursive  update  of the "forward  view"
-        for t in range(ret.shape[1] - 2, -1, -1):
-            reward = rewards[:, t] + exp_qvals[:, t] - qvals[:, t]  # off-policy correction
-            ret[:, t] = td_lambda * gamma * ret[:, t + 1] + mask[:, t] * (
-                reward + (1 - td_lambda) * gamma * exp_qvals[:, t + 1] * (1 - terminated[:, t])
-            )
-        # Returns lambda-return from t=0 to t=T-1, i.e. in B*T-1*A
-        return ret[:, 0:-1]
+        # Select before subtracting so unused padded values cannot create inf - inf.
+        valid = mask.bool()
+        expected = th.where(valid, exp_qvals[:, :-1], 0.0)
+        selected = th.where(valid, qvals[:, :-1], 0.0)
+        corrected_rewards = rewards + expected - selected
+        return td_lambda_returns(corrected_rewards, terminated, mask, exp_qvals, gamma, td_lambda)
 
     def get_parameters_num(self, param_list: Iterable[Tensor]) -> str:
         """Format the total parameter count using the implementation's approximate K-unit divisor.

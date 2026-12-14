@@ -72,6 +72,74 @@ def nstep_returns(
     return returns
 
 
+def td_lambda_returns(
+    rewards: th.Tensor,
+    terminated: th.Tensor,
+    mask: th.Tensor,
+    values: th.Tensor,
+    gamma: float,
+    td_lambda: float,
+) -> th.Tensor:
+    r"""Mix one-step and recursive targets with a separate endpoint for each episode.
+
+    For a valid transition, the successor return is the next lambda return when
+    another real transition follows, or the next observation's value at a collection
+    cutoff. True termination removes the entire continuation, retaining its reward:
+
+    .. math::
+
+        G_t = r_t + \gamma(1-d_t)[(1-\lambda)V_{t+1}+\lambda C_{t+1}].
+
+    Here ``C`` is the next return or cutoff value as described above. Padding has
+    target zero and cannot extend the trace or alter a preceding valid target.
+
+    Args:
+        rewards (Tensor): ``[batch, transitions, values]`` rewards, with singleton
+            trailing axes allowed to broadcast to ``values``. Floating inputs must
+            share the expected values' dtype and device.
+        terminated (Tensor): Binary true-terminal flags aligned with rewards and
+            broadcastable to the value axes. Time-limit truncations have flag zero.
+        mask (Tensor): Binary real-transition validity, broadcastable to the value
+            axes. Includes terminal transitions and excludes observation-only slots.
+        values (Tensor): ``[batch, transitions + 1, values]`` estimates, including
+            each episode's final observation. Determines output dtype and device.
+        gamma (float): Discount in ``[0, 1]``. Zero uses only the current reward.
+        td_lambda (float): Trace weight in ``[0, 1]``. Zero gives one-step TD;
+            one gives the full reward-to-cutoff return plus any allowed bootstrap.
+
+    Returns:
+        Tensor: ``[batch, transitions, values]`` targets. Inputs are neither mutated
+        nor detached; callers own the target-gradient boundary. Invalid inputs and
+        terminal successor values contribute neither targets nor gradients. Additional
+        padding does not change valid outputs, including with nonfinite padding.
+    """
+    valid = mask.bool()
+    continuing = valid & ~terminated.bool()
+    next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
+    # Select before arithmetic: zero times a NaN terminal/padded value is still NaN.
+    bootstrap = th.where(continuing, values[:, 1:], 0.0)
+    returns = th.zeros_like(values[:, :-1])
+    following_return = th.zeros_like(values[:, 0])
+
+    for step in reversed(range(rewards.size(1))):
+        if gamma == 0.0:
+            continuation = th.zeros_like(following_return)
+        elif td_lambda == 0.0:
+            continuation = bootstrap[:, step]
+        else:
+            # At each row's cutoff, both mixture terms must use its actual final
+            # value. The next storage slot may belong solely to batch padding.
+            successor = th.where(next_valid[:, step], following_return, bootstrap[:, step])
+            if td_lambda == 1.0:
+                continuation = successor
+            else:
+                continuation = (1 - td_lambda) * bootstrap[:, step] + td_lambda * successor
+            continuation = th.where(continuing[:, step], continuation, 0.0)
+        following_return = th.where(valid[:, step], rewards[:, step], 0.0) + gamma * continuation
+        returns[:, step] = following_return
+    return returns
+
+
 def gae_returns(
     rewards: th.Tensor,
     values: th.Tensor,

@@ -34,8 +34,8 @@ class TestTruncationMasks(unittest.TestCase):
                 Reward/return normalization is disabled. MASER retains individual TD
                 learning but disables subgoal shaping and distance/exploration losses;
                 MAVEN disables its discriminator coefficient and CDS its local-Q L1
-                and attention regularizers, which also reduce over padding. ICES uses one-step TD
-                because its multi-step padding boundary is a separate regression.
+                and attention regularizers, which also reduce over padding. ICES retains
+                its default multi-step TD-lambda return settings.
 
         Returns:
             None: Real networks and optimizers remain active with the stated settings.
@@ -51,9 +51,6 @@ class TestTruncationMasks(unittest.TestCase):
         elif case.args.name == "cds":
             case.args.cds_local_q_l1_coef = 0.0
             case.learner.mixer.attention_weight.attend_reg_coef = 0.0
-        elif case.args.name == "ices":
-            case.args.td_lambda = 0.0
-            case.args.q_lambda = False
 
     def _train(
         self,
@@ -175,7 +172,7 @@ class TestTruncationMasks(unittest.TestCase):
         Returns:
             None: Terminal/truncated TD or MAGIC losses, primary optimizer updates, and
             supported PER priorities agree with and without trailing padding. Independent
-            normalization, auxiliary, and multi-step issues are isolated as documented.
+            normalization and auxiliary issues are isolated as documented.
         """
         algorithms = (
             "iql",
