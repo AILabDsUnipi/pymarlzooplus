@@ -17,7 +17,10 @@ from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
 )
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_mask,
+)
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, save_states
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
@@ -132,7 +135,7 @@ class maserLearner:
         t_env: int,
         episode_num: int,
         per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
-    ) -> ndarray:
+    ) -> Optional[ndarray]:
         """Select trajectory subgoals and combine TD, individual-value, distillation, and
         learned-distance losses.
 
@@ -140,6 +143,12 @@ class maserLearner:
         observation-only slot. True-terminal rewards remain valid; truncations retain their
         final bootstrap value. t_env drives logging/schedules and episode_num drives
         episode-based target synchronization where used.
+
+        Subgoals and distance losses use only valid transition observations. Exploration
+        losses average over valid transitions at or after the selected subgoal, including
+        that step. Neither final observations nor padding enter these reductions. The
+        exploration term retains its detached target-Q inputs; distance-network gradients
+        come from valid observation embeddings and their selected subgoals.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
@@ -157,8 +166,12 @@ class maserLearner:
                 returned priorities remain unweighted. Defaults to ``None``.
 
         Returns:
-            ndarray: One detached, unweighted replay priority per sampled episode, in batch
-                order. The runner uses these values to update PER sampling mass.
+            Optional[ndarray]: One detached, unweighted replay priority per sampled episode,
+                in batch order, or None when prioritized replay is disabled.
+
+        Raises:
+            ValueError: The batch is empty or an episode contains no valid transition;
+                subgoal selection requires at least one candidate per episode.
         """
 
         # Get the relevant quantities
@@ -169,6 +182,9 @@ class maserLearner:
         # A filled successor distinguishes real transitions from the final observation.
         # Ending flags remain separate from validity for target construction.
         mask = transition_mask(batch)
+        valid_steps = mask.squeeze(-1).bool()
+        if batch.batch_size == 0 or not valid_steps.any(dim=1).all():
+            raise ValueError("MASER requires at least one valid transition per episode.")
         avail_actions = batch["avail_actions"]
 
         # Calculate estimated Q-Values
@@ -234,11 +250,11 @@ class maserLearner:
             target_ind_qvals, batch["state"][:, :-1]
         )  # shape: (bs, t, 1)
 
-        ###############################################################################
-        # ################ Compute intrinsic reward and MASER losses ##################
+        # ---------------- Subgoals and auxiliary objectives ---------------- #
         q_ind_tot_list = []
         for i in range(self.n_agents):
-            target_qtot_per_agent = (goal_target_max_qvals / self.n_agents).squeeze()
+            # Keep both batch and time axes, including batches of one-step episodes.
+            target_qtot_per_agent = (goal_target_max_qvals / self.n_agents).squeeze(-1)
             q_ind_tot_list.append(
                 self.alpha * target_ind_qvals[:, :, i] + (1 - self.alpha) * target_qtot_per_agent
             )
@@ -246,10 +262,12 @@ class maserLearner:
         q_ind_tot = th.stack(q_ind_tot_list, dim=2)
 
         # Combine individual utility and a share of the joint utility, then pick
-        # one subgoal time per episode/agent. The argmax reduces (B, T, N) to (B, N).
-        ddqn_qval_up_idx = th.max(q_ind_tot, dim=1)[
-            1
-        ]  # Find out max Q value for t=1~T-1 (whole episode)
+        # one real transition per episode/agent. Availability cannot identify padding:
+        # replay storage may retain available actions at invalid or observation-only slots.
+        # The argmax reduces (B, T, N) to (B, N); every row has a valid candidate.
+        q_ind_tot = q_ind_tot.masked_fill(~valid_steps.unsqueeze(-1), -float("inf"))
+        ddqn_qval_up_idx = th.max(q_ind_tot, dim=1)[1]
+        time_indices = th.arange(observation.shape[1], device=valid_steps.device)
 
         explore_q_target = th.ones(target_ind_q.shape) / target_ind_q.shape[-1]
         explore_q_target = to_cuda(explore_q_target, self.device)
@@ -258,29 +276,32 @@ class maserLearner:
         distance_list = []
         explore_list = []
         for i in range(batch.batch_size):
+            valid = valid_steps[i]
             ddqn_up_list_subset = []
             distance_subset = []
             explore_loss_subset = []
             for j in range(self.n_agents):
-                # For distillation (exploration)
-                y = F.softmax(target_ind_q[i, ddqn_qval_up_idx[i][j] :, j, :], dim=-1) + 1e-6
-                z = F.softmax(explore_q_target[i, ddqn_qval_up_idx[i][j] :, j, :], dim=-1)
+                # The selected goal is included, so this valid suffix is never empty.
+                # Preserve the existing detached target-Q exploration expression.
+                post_goal = valid & (time_indices >= ddqn_qval_up_idx[i, j])
+                y = F.softmax(target_ind_q[i, post_goal, j], dim=-1) + 1e-6
+                z = F.softmax(explore_q_target[i, post_goal, j], dim=-1)
                 loss1 = y * ((y / z).log())
                 explore_loss = th.sum(loss1, dim=-1)
                 explore_loss_subset.append(th.mean(explore_loss))
 
                 # For distance function
                 cos = nn.CosineSimilarity(dim=-1, eps=1e-8)
-                goal_q = target_ind_q[i, ddqn_qval_up_idx[i][j], j, :].repeat(
-                    target_ind_q.shape[1], 1
-                )
+                valid_q = target_ind_q[i, valid, j]
+                goal_q = target_ind_q[i, ddqn_qval_up_idx[i, j], j].expand_as(valid_q)
 
                 # The target-Q action vectors define a cosine dissimilarity for every
-                # time step. Train Euclidean distances in the observation embedding
-                # to match that fixed signal; target-Q parameters receive no gradient.
-                similarity = 1 - cos(target_ind_q[i, :, j, :], goal_q)
-                dist_obs = self.distance(observation[i, :, j, :])
-                dist_og = self.distance(observation[i, ddqn_qval_up_idx[i][j], j, :])
+                # valid transition. Select before the encoder/reduction so padding and
+                # final observations never train its embeddings or dilute the mean.
+                # Target-Q parameters receive no gradient from this fixed signal.
+                similarity = 1 - cos(valid_q, goal_q)
+                dist_obs = self.distance(observation[i, valid, j])
+                dist_og = self.distance(observation[i, ddqn_qval_up_idx[i, j], j])
 
                 dist_loss = (
                     th.norm(dist_obs - dist_og.repeat(dist_obs.shape[0], 1), dim=-1) - similarity
@@ -330,7 +351,7 @@ class maserLearner:
                 / self.n_agents
             )
         rewards += self.lam * intrinsic_rewards
-        ###############################################################################
+        # -------------- End Subgoals and auxiliary objectives -------------- #
 
         # Calculate 1-step Q-Learning targets
         targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals

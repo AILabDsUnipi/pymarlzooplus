@@ -13,6 +13,7 @@ MODULES = (
     "tests.test_nstep_returns",
     "tests.test_truncation_masks",
     "tests.test_maven_discriminator",
+    "tests.test_maser_auxiliary",
     "tests.test_ices_returns",
     "tests.test_normalization_masks",
     "tests.test_emc_memory",

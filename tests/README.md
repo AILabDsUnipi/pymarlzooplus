@@ -143,9 +143,9 @@ and unequal importance weights. Padded versus trimmed episodes must retain the s
 transition losses, finite gradients, optimizer updates, and priorities across all
 14 affected algorithm configurations (including registered QTRAN).
 The focused comparisons disable normalization and independent padding-sensitive
-auxiliary objectives. ICES retains its default multi-step TD-lambda return settings.
-MAVEN retains its default discriminator coefficient. The tests do not certify the
-disabled objectives as padding invariant. These tests run
+CDS auxiliary objectives. ICES retains its default multi-step TD-lambda return settings,
+MAVEN its discriminator coefficient, and MASER its shaping/auxiliary coefficients.
+The tests do not certify the disabled objectives as padding invariant. These tests run
 in every Python 3.8-3.14 core compatibility job through `tests.run_core_tests`.
 
 `test_maven_discriminator` keeps the default mutual-information objective enabled
@@ -157,6 +157,17 @@ Q-learning, unequal PER weights, batch companions and trainable raw-image encode
 Final observations affect truncated bootstrap targets without extending the discriminator
 trajectory; true-terminal targets do not bootstrap. Padding receives no discriminator
 gradient. These tests run in every Python 3.8-3.14 core compatibility job.
+
+`test_maser_auxiliary` checks subgoal selection and both auxiliary reductions against
+an oracle that uses each episode's real transition prefix. Changed or removed padding
+must preserve subgoals, losses, gradients, optimizer parameters/state and PER priorities,
+with all MASER coefficients enabled. Coverage includes real parallel rollouts, QMIX/VDN,
+one-step and unequal-length episodes, mixed endings, unequal replay weights, raw-image
+distance encoders and rejection of empty episodes before optimization. Final observations
+remain available to truncated TD targets but cannot enter subgoal selection or auxiliary
+losses. The exploration expression retains its existing detached target-Q inputs;
+correcting its gradient flow is separate from this masking contract. These tests run
+in every Python 3.8-3.14 core compatibility job.
 
 `test_ices_returns` checks both TD-lambda and Q-lambda against independent forward-view
 mixtures, including the reported `[11.8, 11.0]` targets with and without padding.

@@ -31,11 +31,10 @@ class TestTruncationMasks(unittest.TestCase):
 
         Args:
             case (AlgorithmCase): Owned fixture whose configuration is changed in place.
-                Reward/return normalization is disabled. MASER retains individual TD
-                learning but disables subgoal shaping and distance/exploration losses;
-                CDS disables its local-Q L1 and attention regularizers, which also reduce
-                over padding. MAVEN retains its default discriminator coefficient and ICES
-                its default multi-step TD-lambda return settings.
+                Reward/return normalization is disabled. CDS disables its local-Q L1 and
+                attention regularizers, which also reduce over padding. MASER retains its
+                default shaping and auxiliary coefficients, MAVEN its discriminator coefficient,
+                and ICES its default multi-step TD-lambda return settings.
 
         Returns:
             None: Real networks and optimizers remain active with the stated settings.
@@ -43,10 +42,7 @@ class TestTruncationMasks(unittest.TestCase):
         case.args.standardise_rewards = False
         case.args.standardise_returns = False
         case.args.prioritized_buffer = case.args.name != "magic"
-        if case.args.name == "maser":
-            case.learner.lam = 0.0
-            case.learner.mix = 0.0
-        elif case.args.name == "cds":
+        if case.args.name == "cds":
             case.args.cds_local_q_l1_coef = 0.0
             case.learner.mixer.attention_weight.attend_reg_coef = 0.0
 
