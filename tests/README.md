@@ -81,6 +81,15 @@ python -m unittest tests.test_search_launcher -v
 `test_proportional`, `test_algorithm_configs`, `test_ices_explorer`,
 `test_image_observations`, and `test_torch_utils` remain part of the full suite.
 
+`test_nstep_returns` checks true termination, time-limit bootstrapping with both
+`add_value_last_step` settings, unequal episode lengths, nonfinite padding, zero
+and finite horizons, agent broadcasting, dtype/device preservation, and gradients.
+It also trains real online critics through all eleven A2C/PPO/COMA configurations
+using known target predictions. Final observation-only slots are excluded from
+transition losses and reward/return moments; padded and unpadded episodes must
+produce the same targets, moments, and critic updates. These tests run in every
+core Python/NumPy compatibility job through `tests.run_core_tests`.
+
 ## Workflows and reports
 
 - **Algorithm contracts** creates an independent job for each discovered algorithm.

@@ -36,7 +36,8 @@ def train_value_critic(
         rewards (Tensor): Transition rewards broadcastable to ``[batch, time - 1,
             agents]``. Algorithm-specific reward normalization happens upstream.
         mask (Tensor): Valid-transition weights with the same target layout and
-            positive sum. Includes the caller's padding/termination convention.
+            positive sum. Each team's agents share a validity indicator. Final
+            observation-only slots and padding are excluded from losses and moments.
         optimizer (Optimizer): Optimizer owning the online critic parameters.
         parameters (Iterable[Parameter]): Parameters whose gradients are clipped.
         grad_norm_clip (float): Maximum total gradient norm before the update.
@@ -59,7 +60,7 @@ def train_value_critic(
         target_vals = target_vals * th.sqrt(return_statistics.var) + return_statistics.mean
     target_returns = build_returns(rewards, mask, target_vals)
     if return_statistics is not None:
-        return_statistics.update(target_returns)
+        return_statistics.update(target_returns[mask[:, :, 0].bool()])
         target_returns = (target_returns - return_statistics.mean) / th.sqrt(return_statistics.var)
     # Drop the bootstrap-only observation: values and target_returns are
     # (B, T, N). The expanded mask gives each valid agent transition one

@@ -13,44 +13,63 @@ def nstep_returns(
     nsteps: int,
     gamma: float,
     add_value_last_step: bool,
+    *,
+    terminated: th.Tensor,
 ) -> th.Tensor:
-    """Accumulate masked rewards and the caller's chosen n-step bootstrap.
+    """Build n-step targets without crossing terminal or per-episode storage boundaries.
+
+    Each recurrence adds one real reward. True termination removes the successor
+    value but retains that reward. At an earlier nonterminal collection boundary,
+    ``add_value_last_step`` chooses whether to use the final observation's value.
+    Padding never extends an episode's reward horizon or contributes a target.
 
     Args:
         rewards (Tensor): Rewards shaped ``[batch, transitions, agents]`` or with
-            an agent axis that broadcasts to the value estimates.
-        mask (Tensor): Valid-transition weights broadcastable to the rewards and
-            values. The caller incorporates its terminal/padding convention.
+            an agent axis that broadcasts to the value estimates. Floating inputs
+            must share the values' dtype and device.
+        mask (Tensor): Binary indicators of real reward-bearing transitions,
+            broadcastable to the values' agent axes. Excludes padding and final
+            observation-only slots, but includes each true terminal transition.
         values (Tensor): Value estimates ``[batch, transitions + 1, agents]``,
             including the final observation; determines output dtype and device.
-        nsteps (int): Nonnegative reward horizon before bootstrapping from values.
+        nsteps (int): Nonnegative reward horizon. Zero returns the current value
+            at valid transitions. Longer horizons stop at each episode's boundary.
         gamma (float): Discount factor applied once per transition.
-        add_value_last_step (bool): Whether the last stored reward also receives
-            the final observation's discounted value when the horizon reaches it.
+        add_value_last_step (bool): Bootstrap at nonterminal collection cutoffs.
+            Does not disable ordinary n-step bootstrapping inside an episode, and
+            never permits bootstrapping beyond true termination.
+        terminated (Tensor): Binary true-terminal flags aligned with rewards and
+            broadcastable to the agent axes. A time-limit truncation has flag zero.
 
     Returns:
         Tensor: Targets shaped ``[batch, transitions, agents]``. Inputs are not
-        mutated or detached; callers decide whether gradients through targets
-        should be retained.
+        mutated or detached; callers own the target-gradient boundary. Invalid
+        rewards/values contribute neither targets nor gradients. The output keeps
+        the values' dtype/device and is invariant to additional trailing padding.
+
+    Raises:
+        ValueError: The reward horizon is negative.
     """
-    nstep_values = th.zeros_like(values[:, :-1])
-    for t_start in range(rewards.size(1)):
-        nstep_return_t = th.zeros_like(values[:, 0])
-        for step in range(nsteps + 1):
-            t = t_start + step
-            if t >= rewards.size(1):
-                break
-            elif step == nsteps:
-                nstep_return_t += gamma**step * values[:, t] * mask[:, t]
-            elif t == rewards.size(1) - 1 and add_value_last_step:
-                # This option preserves learners that bootstrap beyond the final
-                # stored reward, rather than treating a collection limit as terminal.
-                nstep_return_t += gamma**step * rewards[:, t] * mask[:, t]
-                nstep_return_t += gamma ** (step + 1) * values[:, t + 1]
-            else:
-                nstep_return_t += gamma**step * rewards[:, t] * mask[:, t]
-        nstep_values[:, t_start, :] = nstep_return_t
-    return nstep_values
+    if nsteps < 0:
+        raise ValueError("nsteps must be nonnegative")
+
+    valid = mask.bool()
+    continuing = valid & ~terminated.bool()
+    next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
+    cutoff_values = values[:, 1:] if add_value_last_step else th.zeros_like(values[:, 1:])
+    returns = th.where(valid, values[:, :-1], 0.0)
+
+    # G_t^(k) = r_t + gamma * G_(t+1)^(k-1), with G_t^(0) = V_t.
+    # Resolve each row's cutoff using its next transition mask, independently of
+    # the batch width. Further iterations cannot add rewards beyond stored data.
+    for _ in range(min(nsteps, rewards.size(1))):
+        shifted_returns = th.cat((returns[:, 1:], th.zeros_like(returns[:, :1])), dim=1)
+        successor = th.where(next_valid, shifted_returns, cutoff_values)
+        # Select before multiplying: even NaN padding or a terminal successor
+        # estimate must not leak into a real reward target through zero * NaN.
+        continuation_value = th.where(continuing, successor, 0.0)
+        returns = th.where(valid, rewards + gamma * continuation_value, 0.0)
+    return returns
 
 
 def gae_returns(

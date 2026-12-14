@@ -38,10 +38,14 @@ class TestSharedReturns(unittest.TestCase):
         mask = torch.ones_like(rewards)
         values = torch.tensor([[[10.0], [20.0], [30.0], [40.0]]])
         for enabled, expected in ((False, [11, 17, 3]), (True, [11, 17, 23])):
-            actual = nstep_returns(rewards, mask, values, 1, 0.5, enabled)
+            actual = nstep_returns(
+                rewards, mask, values, 1, 0.5, enabled, terminated=torch.zeros_like(mask)
+            )
             torch.testing.assert_close(actual.flatten(), torch.tensor(expected).float())
         mask[:, -1] = 0
-        actual = nstep_returns(rewards, mask, values, 2, 0.5, False)
+        actual = nstep_returns(
+            rewards, mask, values, 2, 0.5, False, terminated=torch.zeros_like(mask)
+        )
         torch.testing.assert_close(actual.flatten(), torch.tensor([2.0, 2.0, 0.0]))
 
     def test_gae_separates_terminal_time_limit_and_padding(self) -> None:

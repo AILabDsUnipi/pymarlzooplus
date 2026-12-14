@@ -127,14 +127,15 @@ class comaLearner:
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
+        # Both observations must exist: filled also marks the final observation,
+        # which has no outgoing reward transition in a shorter collected episode.
+        mask = (batch["filled"][:, :-1] * batch["filled"][:, 1:]).float()
+        # Retain the terminal reward; only a following transition is invalidated.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"][:, :-1]
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
+            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
             rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
 
         critic_mask = mask.clone()
@@ -233,9 +234,8 @@ class comaLearner:
                 axes; the final observation is reserved for bootstrapping.
             rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
                 axes support broadcasting across agents.
-            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
-                bootstrap values when the runner distinguishes them from terminals. Accepted for
-                interface compatibility; this implementation does not read it directly.
+            terminated (Tensor): True-terminal indicators. The terminal reward is retained
+                without a successor value; time-limit truncations may still bootstrap.
             actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
                 time axes.
             avail_actions (Tensor): Legal-action indicator with the same leading axes and final
@@ -263,10 +263,12 @@ class comaLearner:
         if self.args.standardise_returns:
             targets_taken = targets_taken * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
 
-        targets = self.nstep_returns(rewards, mask, targets_taken, self.args.q_nstep)
+        targets = self.nstep_returns(
+            rewards, mask, targets_taken, self.args.q_nstep, terminated=terminated
+        )
 
         if self.args.standardise_returns:
-            self.ret_ms.update(targets)
+            self.ret_ms.update(targets[mask.squeeze(-1).bool()])
             targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
 
         running_log = {
@@ -301,35 +303,44 @@ class comaLearner:
 
         return q_vals, running_log
 
-    def nstep_returns(self, rewards: Tensor, mask: Tensor, values: Tensor, nsteps: int) -> Tensor:
-        r"""Accumulate discounted rewards and bootstrap values for the configured n-step horizon.
-
-        Masks exclude unavailable transitions; the final stored state supplies values beyond the
-        last reward-bearing timestep.
-
-        .. math::
-
-            R_t^{(n)}=\sum_{k=0}^{n-1}\gamma^k m_{t+k}r_{t+k}+\gamma^n m_{t+n}V_{t+n}
-
-        This expression applies when the full n-step window exists. The loop stops at the stored
-        reward boundary; add_value_last_step controls whether the final observation contributes
-        an extra bootstrap term. The supplied mask suppresses invalid reward/value terms.
+    def nstep_returns(
+        self,
+        rewards: Tensor,
+        mask: Tensor,
+        values: Tensor,
+        nsteps: int,
+        *,
+        terminated: Tensor,
+    ) -> Tensor:
+        """Build discounted return targets using distinct validity and termination masks.
 
         Args:
-            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
-                axes support broadcasting across agents.
-            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
-                padded transitions or reset the corresponding hidden state.
-            values (Tensor): Value estimates aligned with the batch transitions; stored behavior
-                values anchor clipped value updates.
-            nsteps (int): Number of reward steps accumulated before the value bootstrap in the
-                return target.
+            rewards (Tensor): Rewards shaped [batch, transitions, 1] or per-agent rewards.
+            mask (Tensor): Binary real-transition indicators, including terminal rewards
+                and excluding padding and final observation-only slots.
+            values (Tensor): Target estimates [batch, transitions + 1, agents], including
+                each episode's final observation. Floating inputs share dtype/device.
+            nsteps (int): Nonnegative reward horizon before the ordinary value bootstrap.
+            terminated (Tensor): True-terminal flags aligned with rewards; truncations
+                remain zero so configured final-observation bootstrapping is preserved.
 
         Returns:
-            Tensor: Return or advantage targets aligned with valid episode transitions.
+            Tensor: Targets [batch, transitions, agents]. True termination retains its
+            reward without a successor value. Nonterminal collection cutoffs bootstrap
+            only when add_value_last_step is enabled. Padding produces zero targets.
+            Inputs are not mutated; the caller owns the target-gradient boundary.
+
+        Raises:
+            ValueError: The reward horizon is negative.
         """
         return nstep_returns(
-            rewards, mask, values, nsteps, self.args.gamma, self.args.add_value_last_step
+            rewards,
+            mask,
+            values,
+            nsteps,
+            self.args.gamma,
+            self.args.add_value_last_step,
+            terminated=terminated,
         )
 
     def _update_targets_hard(self) -> None:
