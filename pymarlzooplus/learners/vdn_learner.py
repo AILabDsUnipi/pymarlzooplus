@@ -119,7 +119,8 @@ class vdnLearner:
 
         Prediction targets come from a detached slowly updated network. Rewards use prediction
         error, or masked joint TD error when configured; optional episode weights affect
-        optimization.
+        optimization. Both losses and reward moments exclude padding and observation-only
+        slots, including the final observation of a shorter truncated episode.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -152,14 +153,14 @@ class vdnLearner:
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
+        mask = batch["filled"][:, :-1].float() * batch["filled"][:, 1:].float()
         # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
+        # the following transition; a filled successor excludes observation-only slots.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
+            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
             rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
 
         # Calculate estimated Q-Values

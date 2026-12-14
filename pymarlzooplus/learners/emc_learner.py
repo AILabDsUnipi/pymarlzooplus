@@ -124,6 +124,9 @@ class emcLearner:
         Intrinsic rewards come from the auxiliary curiosity learner; ec_buffer supplies
         previously observed returns for projected states. Replay weights scale both supervised
         losses, while returned priorities use the ordinary masked TD error.
+        Only transitions with filled current and successor observations contribute to losses
+        or reward moments. True termination blocks both Bellman and memory bootstrapping;
+        time limits retain the final observation as a possible source of future value.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -157,15 +160,16 @@ class emcLearner:
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
+        mask = batch["filled"][:, :-1].float() * batch["filled"][:, 1:].float()
         # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
+        # the following transition; a filled successor excludes observation-only slots,
+        # including a truncated row's final observation in a longer parallel batch.
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
         actions_onehot = batch["actions_onehot"][:, :-1]
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards)
+            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
             rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
 
         # Calculate estimated Q-Values
@@ -276,17 +280,23 @@ class emcLearner:
         ec_buffer.update_counter += 1
         qec_input = chosen_action_qvals.clone().detach()
         qec_input_new = []
-        for i in range(self.args.batch_size):
+        for i in range(batch.batch_size):
             qec_tmp = qec_input[i, :]
             for j in range(1, batch.max_seq_length):
                 if not mask[i, j - 1]:
                     continue
                 # Project the flattened next state (S,) with a (D, S) NumPy matrix
                 # into the (D,) memory key; its stored return supervises transition j-1.
-                z = np.dot(ec_buffer.random_projection, batch["state"][i][j].flatten().cpu())
+                z = np.dot(
+                    ec_buffer.random_projection, batch["state"][i][j].detach().flatten().cpu()
+                )
                 q = ec_buffer.peek(z, None, modify=False)
                 if q is not None:
-                    qec_tmp[j - 1] = self.args.gamma * q + rewards[i][j - 1]
+                    # A terminal successor may share its key with a nonterminal state
+                    # that has a positive stored return. Its future is still zero here.
+                    qec_tmp[j - 1] = (
+                        self.args.gamma * (1 - terminated[i, j - 1]) * q + rewards[i, j - 1]
+                    )
                     ec_buffer.qecwatch.append(q)
                     ec_buffer.qec_found += 1
             qec_input_new.append(qec_tmp)
@@ -294,7 +304,7 @@ class emcLearner:
         episodic_q_hit_pro = (
             1.0
             * ec_buffer.qec_found
-            / self.args.batch_size
+            / batch.batch_size
             / ec_buffer.update_counter
             / batch.max_seq_length
         )

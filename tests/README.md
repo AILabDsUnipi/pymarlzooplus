@@ -90,6 +90,16 @@ transition losses and reward/return moments; padded and unpadded episodes must
 produce the same targets, moments, and critic updates. These tests run in every
 core Python/NumPy compatibility job through `tests.run_core_tests`.
 
+`test_emc_memory` sends complete parallel collections through the production memory
+update block. It checks independent returns for every row, unequal episode lengths,
+padding and final observation slots, true termination versus time limits, repeated
+states before and after the scheduled index refresh, LRU eviction, legacy array
+snapshots, and fixed raw-image projections. Real EMC updates verify memory targets,
+gradients, parameter changes, PER alignment, and padding-independent reward moments.
+The cache retains observed reward-to-cutoff sums at time limits; it does not invent
+a zero future value for the final observation or substitute learned bootstrap returns.
+These tests also run in every core Python/NumPy compatibility job.
+
 ## Workflows and reports
 
 - **Algorithm contracts** creates an independent job for each discovered algorithm.

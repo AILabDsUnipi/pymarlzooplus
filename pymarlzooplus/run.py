@@ -323,7 +323,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             # In the case of MAVEN, train the explorer.
             explorer_hooks.after_collection(episode_batch, episode_return, runner.t_env)
 
-            # In the case of EMC, add the collected episode to episodic memory.
+            # In the case of EMC, add every episode in the collection batch to memory.
             if args.name == "emc":
                 ec_buffer.update_ec(episode_batch)
 

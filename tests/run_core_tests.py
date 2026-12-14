@@ -10,6 +10,7 @@ MODULES = (
     "tests.test_import_helpers",
     "tests.test_modular_components",
     "tests.test_nstep_returns",
+    "tests.test_emc_memory",
     "tests.test_algorithm_matrix",
     "tests.test_network_components",
     "tests.test_mixers",

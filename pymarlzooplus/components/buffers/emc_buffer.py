@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 class NearestNeighborMemory:
     """Store episodic values with nearest-neighbor lookup and least-recently-used eviction.
 
+    Newly inserted keys also have a write-only index until the next tree rebuild,
+    so repeated observations improve one entry rather than inserting duplicates.
+    Learner reads still use the separately refreshed nearest-neighbor tree.
+
     Args:
         capacity (int): Maximum number of entries retained before circular or
             least-recently-used replacement.
@@ -40,24 +44,27 @@ class NearestNeighborMemory:
         Returns:
             None: Initializes the instance in place.
         """
-        self.env_name = env_name
-        self.capacity = capacity
-        self.states = np.empty((capacity, z_dim), dtype=np.float32)
-        self.q_values_decay = np.zeros(capacity)
-        self.lru = np.zeros(capacity)
-        self.curr_capacity = 0
-        self.tm = 0.0
-        self.tree = None
-        self.addnum = 0
-        self.buildnum = 256
-        self.buildnum_max = 256
-        self.bufpath = "./buffer/%s" % self.env_name
-        self.build_tree_times = 0
-        self.build_tree = False
+        self.env_name: str = env_name
+        self.capacity: int = capacity
+        self.states: ndarray = np.empty((capacity, z_dim), dtype=np.float32)
+        self.q_values_decay: ndarray = np.zeros(capacity)
+        self.lru: ndarray = np.zeros(capacity)
+        self.curr_capacity: int = 0
+        self.tm: float = 0.0
+        self.tree: Optional[KDTree] = None
+        self.addnum: int = 0
+        self.buildnum: int = 256
+        self.buildnum_max: int = 256
+        self.bufpath: str = "./buffer/%s" % self.env_name
+        self.build_tree_times: int = 0
+        self.build_tree: bool = False
+        self._pending_indices: Dict[bytes, int] = {}
 
     def load(self, action: Union[int, str]) -> None:
-        """Restore action-indexed NumPy snapshots and rebuild the tree, reporting loading errors to
-        stdout.
+        """Restore array-only NumPy snapshots and replace both lookup indices.
+
+        The derived pending-write index is not part of the checkpoint format.
+        Loading errors retain the legacy stdout reporting behavior.
 
         Args:
             action (Union[int, str]): Action identifier incorporated into the per-action memory
@@ -80,6 +87,8 @@ class NearestNeighborMemory:
             )
             self.lru[:cap] = lru
             self.tree = KDTree(self.states[: self.curr_capacity])
+            self.build_tree = True
+            self._pending_indices.clear()
             print("load %d-th buffer success, cap=%d" % (action, cap))
         except:
             print("load %d-th buffer failed" % action)
@@ -106,47 +115,52 @@ class NearestNeighborMemory:
         np.save(os.path.join(self.bufpath, "lru_%d" % action), self.lru[: self.curr_capacity])
 
     def peek(
-        self, key: ndarray, value_decay: Union[float, Tensor], modify: bool
+        self, key: ndarray, value_decay: Optional[Union[float, Tensor]], modify: bool
     ) -> Optional[float]:
         """Look up a matching projected state and optionally increase its stored return.
 
-        A match must pass the allclose tolerance after the nearest-neighbor query.
+        Writes first check exact pending keys at the stored float32 precision.
+        Other matches must pass allclose after the nearest-neighbor query.
         Successful lookups refresh recency even when modification is disabled.
-        Return the stored value, or None when no initialized matching entry exists.
+        Read-only lookups continue to use only the separately refreshed tree.
 
         Args:
             key (ndarray): Projected global-state vector used for exact or nearest-neighbor
                 memory lookup.
-            value_decay (Union[float, Tensor]): Scalar discounted episodic return associated
-                with the projected state; larger observed returns replace older values. Update
-                callers may supply a single-element tensor.
+            value_decay (Optional[Union[float, Tensor]]): Scalar discounted episodic return;
+                larger observed returns replace older values. Update callers may supply a
+                single-element tensor. Read-only callers may pass None.
             modify (bool): Whether a successful memory lookup may replace the stored return with
                 a better value.
 
         Returns:
             Optional[float]: Stored discounted return for a matching key; None indicates an
                 empty/unbuilt index or no matching state.
+
+        Raises:
+            ValueError: A modifying lookup does not supply a return value.
         """
-        if modify is False:
-            x = 1
-        if self.curr_capacity == 0 or self.build_tree == False:
+        if modify and value_decay is None:
+            raise ValueError("A modifying memory lookup requires a return value")
+        if self.curr_capacity == 0:
             return None
 
-        dist, ind = self.tree.query([key], k=1)
-        ind = ind[0][0]
+        index = None
+        if modify:
+            index = self._pending_indices.get(np.asarray(key, dtype=np.float32).tobytes())
+        if index is None:
+            if not self.build_tree:
+                return None
+            _, indices = self.tree.query([key], k=1)
+            index = int(indices[0, 0])
+            if not np.allclose(self.states[index], key, atol=1e-8):
+                return None
 
-        # if self.states[ind] == key:
-        # if np.allclose(self.states[ind], key):
-        if np.allclose(self.states[ind], key, atol=1e-8):
-            self.lru[ind] = self.tm
-            self.tm += 0.01
-            if modify:
-                if value_decay > self.q_values_decay[ind]:
-                    self.q_values_decay[ind] = value_decay
-            return self.q_values_decay[ind]
-        # print self.states[ind], key
-
-        return None
+        self.lru[index] = self.tm
+        self.tm += 0.01
+        if modify and value_decay > self.q_values_decay[index]:
+            self.q_values_decay[index] = value_decay
+        return float(self.q_values_decay[index])
 
     def knn_value(self, key: ndarray, knn: int) -> Union[float, Tuple[float, float]]:
         """Average returns over up to knn neighbors and refresh their recency.
@@ -180,8 +194,10 @@ class NearestNeighborMemory:
         return q_decay
 
     def add(self, key: ndarray, value_decay: Union[float, Tensor]) -> None:
-        """Insert a projected state and return, evicting the least recently used entry when
-        capacity is full.
+        """Insert a missing key and return, evicting the least recently used entry if full.
+
+        Call ``peek(..., modify=True)`` first to improve an existing entry. This
+        method updates the pending-write index without rebuilding the learner's tree.
 
         Args:
             key (ndarray): Projected global-state vector used for exact or nearest-neighbor
@@ -194,29 +210,35 @@ class NearestNeighborMemory:
             None: No value is returned.
         """
         if self.curr_capacity >= self.capacity:
-            # find the LRU entry
-            old_index = np.argmin(self.lru)
-            self.states[old_index] = key
-            self.q_values_decay[old_index] = value_decay
-            self.lru[old_index] = self.tm
+            index = int(np.argmin(self.lru))
+            old_key = self.states[index].tobytes()
+            if self._pending_indices.get(old_key) == index:
+                del self._pending_indices[old_key]
         else:
-            self.states[self.curr_capacity] = key
-            self.q_values_decay[self.curr_capacity] = value_decay
-            self.lru[self.curr_capacity] = self.tm
+            index = self.curr_capacity
             self.curr_capacity += 1
+        self.states[index] = key
+        self.q_values_decay[index] = value_decay
+        self.lru[index] = self.tm
+        self._pending_indices[self.states[index].tobytes()] = index
         self.tm += 0.01
 
     def update_kdtree(self) -> None:
-        """Rebuild nearest-neighbor search over occupied states and periodically collect discarded
-        tree objects.
+        """Publish occupied states to learner lookups and clear the pending-write index.
+
+        Empty memories need no tree. Nonempty rebuilds periodically collect discarded
+        tree objects; callers retain ownership of the existing refresh schedule.
 
         Returns:
             None: No value is returned.
         """
+        if self.curr_capacity == 0:
+            return
         if self.build_tree:
             del self.tree
         self.tree = KDTree(self.states[: self.curr_capacity])
         self.build_tree = True
+        self._pending_indices.clear()
         self.build_tree_times += 1
         if self.build_tree_times == 50:
             self.build_tree_times = 0
@@ -277,7 +299,7 @@ class EpisodicMemoryBuffer:
         self.ec_buffer.update_kdtree()
 
     def peek(
-        self, key: ndarray, value_decay: Union[float, Tensor], modify: bool
+        self, key: ndarray, value_decay: Optional[Union[float, Tensor]], modify: bool
     ) -> Optional[float]:
         """Delegate projected-state lookup and optional return improvement to the underlying
         memory.
@@ -285,20 +307,23 @@ class EpisodicMemoryBuffer:
         Args:
             key (ndarray): Projected global-state vector used for exact or nearest-neighbor
                 memory lookup.
-            value_decay (Union[float, Tensor]): Scalar discounted episodic return associated
-                with the projected state; larger observed returns replace older values. Update
-                callers may supply a single-element tensor.
+            value_decay (Optional[Union[float, Tensor]]): Scalar discounted episodic return;
+                larger observed returns replace older values. Update callers may supply a
+                single-element tensor. Read-only callers may pass None.
             modify (bool): Whether a successful memory lookup may replace the stored return with
                 a better value.
 
         Returns:
             Optional[float]: Matching episodic return from the nearest-neighbor memory, or None
                 when no exact key is available.
+
+        Raises:
+            ValueError: A modifying lookup does not supply a return value.
         """
         return self.ec_buffer.peek(key, value_decay, modify)
 
     def update_ec(self, episode_batch: EpisodeBatch) -> None:
-        r"""Accumulate discounted returns backward through the first episode in a batch.
+        r"""Accumulate observed discounted returns independently for every collected episode.
 
         Each global state is projected into the fixed latent-key space. Matching
         entries retain the greater observed return; missing states are inserted.
@@ -308,33 +333,59 @@ class EpisodicMemoryBuffer:
 
             G_t=r_t+\gamma G_{t+1},\qquad H(z_t)\leftarrow\max(H(z_t),G_t)
 
-        The episode is scanned backward. z_t is the random projection of the stored global
-        state. Matching keys retain the highest observed discounted return; new keys enter the
-        bounded episodic memory.
+        A transition requires both its current and successor observations to be
+        filled. Each row ends at its first true termination or its last collected
+        transition. Padding and final observation-only reward slots are never read.
+        A true terminal successor has return zero. At a time limit, earlier states
+        retain their observed reward-to-cutoff sums, but the final state's unknown
+        future is not inserted as zero. No learned bootstrap is added to this
+        observed-return cache; the learner retains its separate Bellman target.
 
         Args:
-            episode_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
-                including the final observation used for bootstrapping.
+            episode_batch (EpisodeBatch): States shaped (B, T, *state_shape) and scalar
+                rewards, filled flags, and true-termination flags shaped (B, T, 1).
+                Final observations are filled; time limits leave termination false.
+                CPU and CUDA tensors are detached before CPU memory bookkeeping.
 
         Returns:
-            None: No value is returned.
+            None: Mutates the bounded memory without rebuilding its read index or
+                retaining tensor gradients. Empty rows contribute no entries.
         """
-        ep_state = episode_batch["state"][0, :]
-        ep_action = episode_batch["actions"][0, :]
-        ep_reward = episode_batch["reward"][0, :]
-        rtd = 0.0
-        for t in range(episode_batch.max_seq_length - 1, -1, -1):
-            s = ep_state[t]
-            a = ep_action[t]
-            r = ep_reward[t]
-            z = np.dot(self.random_projection, s.flatten().cpu())
-            # Backward accumulation associates each projected state with the return
-            # observed from that point onward, which EMC uses as a memory value target.
-            rtd = r + self.args.gamma * rtd
-            z = z.reshape(self.args.emdqn_latent_dim)
-            qd = self.ec_buffer.peek(z, rtd, True)
-            if qd is None:  # new action
-                self.ec_buffer.add(z, rtd)
+        states = episode_batch["state"].detach().cpu().numpy()
+        rewards = episode_batch["reward"].detach().cpu().numpy()[..., 0]
+        filled = episode_batch["filled"].detach().cpu().numpy()[..., 0].astype(bool)
+        terminated = episode_batch["terminated"].detach().cpu().numpy()[..., 0].astype(bool)
+        valid_transitions = filled[:, :-1] & filled[:, 1:]
+        for row in range(episode_batch.batch_size):
+            steps = np.flatnonzero(valid_transitions[row])
+            if steps.size == 0:
+                continue
+            terminal_steps = steps[terminated[row, steps]]
+            if terminal_steps.size:
+                steps = steps[steps <= terminal_steps[0]]
+
+            last_step = int(steps[-1])
+            observed_return = 0.0
+            if terminated[row, last_step]:
+                self._store_return(states[row, last_step + 1], 0.0)
+            for step in reversed(steps):
+                observed_return = float(rewards[row, step]) + self.args.gamma * observed_return
+                self._store_return(states[row, step], observed_return)
+
+    def _store_return(self, state: ndarray, observed_return: float) -> None:
+        """Project a detached state and retain the best return observed for its key.
+
+        Args:
+            state (ndarray): One CPU vector or raw-image state, flattened before the
+                fixed Gaussian projection. No learned representation is involved.
+            observed_return (float): Discounted sum of actual collected rewards.
+
+        Returns:
+            None: Improves a matching entry or inserts a new one with LRU eviction.
+        """
+        key = np.dot(self.random_projection, state.reshape(-1))
+        if self.ec_buffer.peek(key, observed_return, modify=True) is None:
+            self.ec_buffer.add(key, observed_return)
 
     def hit_probability(self) -> float:
         """Compute the recorded lookup-hit ratio using learner-maintained hit and update counters.

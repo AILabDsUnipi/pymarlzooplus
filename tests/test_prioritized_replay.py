@@ -559,10 +559,11 @@ class TestOffPolicyLearners(unittest.TestCase):
                     self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
 
     def test_emc_episodic_memory_updates_targets_and_priorities(self) -> None:
-        """Verify emc episodic memory updates targets and priorities.
+        """Train both EMC mixers using every episode from one complete collection batch.
 
         Returns:
-            None: Assertions raise if the expected behavior is violated.
+            None: All sampled transitions find their memory successors, real parameters
+            change, PER remains aligned, and the scheduled index rebuild runs once.
         """
         for mixer in ["qplex", "qplex_qatten"]:
             with self.subTest(mixer=mixer):
@@ -571,11 +572,11 @@ class TestOffPolicyLearners(unittest.TestCase):
                 scheme, groups, batch, buffer = make_data(args)
                 _, learner, _ = make_learner(args, scheme, groups)
                 memory = MEMORY_SETUP(args, scheme, EpisodicMemoryBuffer)
-                for i in range(batch.batch_size):
-                    MEMORY_UPDATE(args, memory, batch[i : i + 1])
+                MEMORY_UPDATE(args, memory, batch)
                 memory.update_kdtree()
-                self.assertGreater(memory.ec_buffer.curr_capacity, 0)
+                self.assertEqual(memory.ec_buffer.curr_capacity, 3 + 5 * (batch.batch_size - 1))
                 sample = batch[: args.batch_size]
+                before = [parameter.detach().clone() for parameter in learner.params]
                 with mock.patch.object(
                     memory, "update_kdtree", wraps=memory.update_kdtree
                 ) as rebuild:
@@ -584,12 +585,13 @@ class TestOffPolicyLearners(unittest.TestCase):
                     )
                 rebuild.assert_called_once()
                 self.assertEqual(memory.update_counter, 1)
-                self.assertGreater(memory.qec_found, 0)
+                self.assertEqual(memory.qec_found, 2 + 4 * (args.batch_size - 1))
                 self.assertGreater(learner.logger.stats["emdqn_loss"], 0)
                 self.assertTrue(np.isfinite(learner.logger.stats["emdqn_loss"]))
                 self.assertEqual(learner.last_target_update_episode, 1)
                 self.assertEqual(priorities.shape, (args.batch_size,))
                 self.assertTrue(np.isfinite(priorities).all())
+                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, learner.params)))
                 buffer.update_priority(range(args.batch_size), priorities)
 
     def test_zero_importance_weights_block_q_gradient_but_not_priorities(self) -> None:
