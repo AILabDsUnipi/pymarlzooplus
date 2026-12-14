@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, Union
 import torch as th
 from torch.optim import RMSprop
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
@@ -94,8 +94,10 @@ class magicLearner:
         """Optimize the communication policy and critic using discounted returns and entropy
         regularization.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
-        episode_num drives episode-based target synchronization where used.
+        Losses require filled current and next observations. The final observation-only
+        slot contributes no actor, critic, or entropy loss, including at a time limit.
+        The existing discounted Monte Carlo return objective is unchanged; it does not
+        add a critic bootstrap. t_env drives logging and episode_num is unused.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -113,10 +115,9 @@ class magicLearner:
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        # A filled successor distinguishes real transitions from the final observation.
+        # Ending flags remain separate from validity for target construction.
+        mask = transition_mask(batch)
 
         if self.args.standardise_rewards:
             self.rew_ms.update(rewards)

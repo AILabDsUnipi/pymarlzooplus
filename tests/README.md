@@ -114,6 +114,17 @@ transition losses and reward/return moments; padded and unpadded episodes must
 produce the same targets, moments, and critic updates. These tests run in every
 core Python/NumPy compatibility job through `tests.run_core_tests`.
 
+`test_truncation_masks` collects unequal two- and four-step episodes through the real
+parallel runner. It checks exact IQL losses and PER priorities with zero Q-values,
+terminal/truncated mixtures, nonzero bootstrap values, ordinary/double Q-learning,
+and unequal importance weights. Padded versus trimmed episodes must retain the same
+transition losses, finite gradients, optimizer updates, and priorities across all
+14 affected algorithm configurations (including registered QTRAN).
+The focused comparisons disable normalization and independent padding-sensitive
+auxiliary objectives, and use one-step ICES returns to isolate transition validity.
+They do not certify those separate objectives as padding invariant. These tests run
+in every Python 3.8-3.14 core compatibility job through `tests.run_core_tests`.
+
 `test_emc_memory` sends complete parallel collections through the production memory
 update block. It checks independent returns for every row, unequal episode lengths,
 padding and final observation slots, true termination versus time limits, repeated

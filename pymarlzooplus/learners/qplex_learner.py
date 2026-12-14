@@ -16,7 +16,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
 )
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
 from pymarlzooplus.modules.mixers import build_mixer
@@ -128,6 +128,10 @@ class qplexLearner:
         Attention mixers contribute their regularization term. Return detached episode TD
         priorities when PER is enabled.
 
+        Transition losses require filled current and next observations, excluding the final
+        observation-only slot. True-terminal rewards remain valid; truncations retain their
+        final bootstrap value.
+
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
@@ -156,10 +160,9 @@ class qplexLearner:
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        # A filled successor distinguishes real transitions from the final observation.
+        # Ending flags remain separate from validity for target construction.
+        mask = transition_mask(batch)
         avail_actions = batch["avail_actions"]
         actions_onehot = batch["actions_onehot"][:, :-1]
         if self.algo_name == "cds":

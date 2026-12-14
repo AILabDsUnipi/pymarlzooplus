@@ -17,7 +17,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
 )
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, save_states
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
@@ -136,8 +136,10 @@ class maserLearner:
         """Select trajectory subgoals and combine TD, individual-value, distillation, and
         learned-distance losses.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
-        episode_num drives episode-based target synchronization where used.
+        Transition losses require filled current and next observations, excluding the final
+        observation-only slot. True-terminal rewards remain valid; truncations retain their
+        final bootstrap value. t_env drives logging/schedules and episode_num drives
+        episode-based target synchronization where used.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached TD-error priority per episode; priorities exclude padding
@@ -164,10 +166,9 @@ class maserLearner:
         actions = batch["actions"][:, :-1]
         observation = batch["obs"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        # A filled successor distinguishes real transitions from the final observation.
+        # Ending flags remain separate from validity for target construction.
+        mask = transition_mask(batch)
         avail_actions = batch["avail_actions"]
 
         # Calculate estimated Q-Values

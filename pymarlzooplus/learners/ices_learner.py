@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from torch.optim import Adam
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
@@ -127,7 +127,9 @@ class icesLearner:
         """Update extrinsic TD-lambda values and the separate intrinsic policy using rewards from
         the shared explorer.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
+        Transition losses require filled current and next observations, excluding the final
+        observation-only slot. True-terminal rewards remain valid; truncations keep their
+        nonterminal flags for return construction. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
@@ -155,10 +157,9 @@ class icesLearner:
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; filled separately excludes padding.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        # A filled successor distinguishes real transitions from the final observation.
+        # Ending flags remain separate from validity for target construction.
+        mask = transition_mask(batch)
         avail_actions = batch["avail_actions"]
 
         # Calculate estimated Q-Values
