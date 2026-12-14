@@ -9,25 +9,27 @@ if TYPE_CHECKING:
     from torch.nn import Module
     from torch.optim import Optimizer
 
+    from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
 
 
 def save_states(
-    path: Union[str, os.PathLike], components: Mapping[str, Union[Module, Optimizer]]
+    path: Union[str, os.PathLike],
+    components: Mapping[str, Union[Module, Optimizer, RunningMeanStd]],
 ) -> None:
-    """Save named module/optimizer states using the existing checkpoint filenames.
+    """Save named model, optimizer and running-moment states through their public APIs.
 
     Args:
         path (Union[str, os.PathLike]): Existing checkpoint directory; the caller
             creates it and controls when a checkpoint is taken.
-        components (Mapping[str, Union[Module, Optimizer]]): Relative filenames
-            mapped to objects exposing PyTorch's ``state_dict`` API.
+        components: Relative filenames mapped to modules, optimizers or running normalizers
+            exposing ``state_dict``. Running moments contain tensors and a scalar sample count.
 
     Returns:
         None: Writes one state file per component without changing model weights,
-        optimizer state, or device placement. Existing files are overwritten.
+        optimizer state, running statistics, or device placement. Existing files are overwritten.
 
     Raises:
         OSError: A checkpoint file cannot be created or written.
@@ -37,14 +39,15 @@ def save_states(
 
 
 def load_states(
-    path: Union[str, os.PathLike], components: Mapping[str, Union[Module, Optimizer]]
+    path: Union[str, os.PathLike],
+    components: Mapping[str, Union[Module, Optimizer, RunningMeanStd]],
 ) -> None:
     """Restore trusted local checkpoints through each component's public loading API.
 
     Args:
         path (Union[str, os.PathLike]): Directory containing the expected files.
-        components (Mapping[str, Union[Module, Optimizer]]): Checkpoint filenames
-            mapped to already constructed modules/optimizers with matching layouts.
+        components: Required filenames mapped to constructed modules, optimizers or running
+            normalizers with matching layouts. Missing normalization files have no fallback.
 
     Returns:
         None: Mutates the supplied components. Files are deserialized onto CPU,
@@ -54,6 +57,7 @@ def load_states(
     Raises:
         OSError: A required file is missing or unreadable.
         RuntimeError: A component rejects an incompatible checkpoint state.
+        ValueError: Running moments are malformed or have incompatible feature dimensions.
     """
     for filename, component in components.items():
         state = th.load(os.path.join(path, filename), map_location="cpu")

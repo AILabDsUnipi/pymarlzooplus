@@ -105,6 +105,19 @@ The existing normalization is preserved: counts below one batch become one batch
 and larger nonmultiples round down. These checks use the CPU runner fixtures and
 run in every Python/NumPy core job through `tests.run_core_tests`.
 
+`test_checkpoint_normalization` checks all 24 presets using running reward/return moments,
+including EMC's auxiliary learner. Enabled normalization requires `reward_normalization.th`
+and/or `return_normalization.th`, containing the mean, population variance and sample count.
+EMC saves independent auxiliary reward moments under `curiosity/`; that directory is required.
+Missing files, malformed values and incompatible feature dimensions fail loading. There is
+no fallback to fresh statistics. Disabled normalization needs no normalization files.
+Tests cover 66 enabled profiles, exact state round trips, saved precision, destination-device
+transfer, detached independent tensors and subsequent real optimizer updates/PER priorities.
+The comparisons match target synchronization, including CDS predictors, and explicitly align
+PPO's old policy because its separate checkpoint omission remains outside this fix. They do
+not establish complete training-state reproducibility. These tests run in every Python
+3.8-3.14 core compatibility job through `tests.run_core_tests`.
+
 `test_nstep_returns` checks true termination, time-limit bootstrapping with both
 `add_value_last_step` settings, unequal episode lengths, nonfinite padding, zero
 and finite horizons, agent broadcasting, dtype/device preservation, and gradients.

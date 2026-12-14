@@ -481,14 +481,19 @@ class emcLearner:
             to_cuda(self.target_mixer, self.args.device)
 
     def save_models(self, path: str) -> None:
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+        """Save models, optimizers and each enabled normalizer's complete running history.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Writes model/optimizer files and required normalization state without
+            changing live weights or statistics. Reward moments use ``reward_normalization.th``;
+            disabled reward normalization does not write a statistics file.
+            The curiosity learner saves its separate history under ``curiosity/``.
+
+        Raises:
+            OSError: A checkpoint file cannot be created or written.
         """
         self.mac.save_models(path)
         if self.mixer is not None:
@@ -498,17 +503,29 @@ class emcLearner:
         curiosity_path = Path(path) / "curiosity"
         curiosity_path.mkdir(parents=True, exist_ok=True)
         self.vdn_learner.save_models(str(curiosity_path))
+        if self.args.standardise_rewards:
+            save_states(path, {"reward_normalization.th": self.rew_ms})
 
     def load_models(self, path: str) -> None:
-        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+        """Restore models, optimizers and required running normalization state.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Checkpoint directory matching this learner's enabled normalization profile.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores complete moments before loading models. Moment tensors retain
+            saved precision on their configured device; feature dimensions must match.
+            The learner's target-network synchronization follows its normal loading behavior.
+            The curiosity learner and its enabled normalization state are also required.
+
+        Raises:
+            FileNotFoundError: A required checkpoint file, including enabled normalization,
+                is absent. Missing running statistics never fall back to fresh moments.
+            ValueError: Normalization state is malformed or has incompatible feature dimensions.
+            RuntimeError: Model or optimizer state is incompatible with the learner.
         """
+        if self.args.standardise_rewards:
+            load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
         # Not quite right, but I don't want to save target networks
         self.target_mac.load_models(path)
@@ -521,6 +538,4 @@ class emcLearner:
             )
         load_states(path, {"opt.th": self.optimiser})
         curiosity_path = Path(path) / "curiosity"
-        # Older checkpoints contain only the primary EMC learner.
-        if curiosity_path.is_dir():
-            self.vdn_learner.load_models(str(curiosity_path))
+        self.vdn_learner.load_models(str(curiosity_path))

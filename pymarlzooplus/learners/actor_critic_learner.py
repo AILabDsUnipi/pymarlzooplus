@@ -340,14 +340,18 @@ class actorcriticLearner:
         to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+        """Save models, optimizers and each enabled normalizer's complete running history.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Writes model/optimizer files and required normalization state without
+            changing live weights or statistics. Reward moments use ``reward_normalization.th``;
+            return moments use ``return_normalization.th`` when enabled.
+
+        Raises:
+            OSError: A checkpoint file cannot be created or written.
         """
         self.mac.save_models(path)
         save_states(
@@ -358,17 +362,32 @@ class actorcriticLearner:
                 "critic_opt.th": self.critic_optimiser,
             },
         )
+        if self.args.standardise_rewards:
+            save_states(path, {"reward_normalization.th": self.rew_ms})
+        if self.args.standardise_returns:
+            save_states(path, {"return_normalization.th": self.ret_ms})
 
     def load_models(self, path: str) -> None:
-        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+        """Restore models, optimizers and required running normalization state.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Checkpoint directory matching this learner's enabled normalization profile.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores complete moments before loading models. Moment tensors retain
+            saved precision on their configured device; feature dimensions must match.
+            The learner's target-network synchronization follows its normal loading behavior.
+
+        Raises:
+            FileNotFoundError: A required checkpoint file, including enabled normalization,
+                is absent. Missing running statistics never fall back to fresh moments.
+            ValueError: Normalization state is malformed or has incompatible feature dimensions.
+            RuntimeError: Model or optimizer state is incompatible with the learner.
         """
+        if self.args.standardise_rewards:
+            load_states(path, {"reward_normalization.th": self.rew_ms})
+        if self.args.standardise_returns:
+            load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
         load_states(path, {"critic.th": self.critic})
         # Not quite right, but I don't want to save target networks

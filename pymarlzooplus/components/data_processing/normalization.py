@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Tuple, Union
+import math
+from typing import TYPE_CHECKING, Tuple, TypedDict, Union
 
 import numpy as np
 import torch as th
@@ -9,6 +10,20 @@ import torch.nn as nn
 if TYPE_CHECKING:
     from numpy import ndarray
     from torch import Tensor, device
+
+
+class RunningMeanStdState(TypedDict):
+    """Plain checkpoint values for one running normalizer, without a pickled class instance.
+
+    Attributes:
+        mean: Detached floating tensor retaining the normalizer's feature dimensions.
+        var: Detached population variance with the same feature dimensions.
+        count: Effective sample count, including the constructor's epsilon pseudo-count.
+    """
+
+    mean: Tensor
+    var: Tensor
+    count: float
 
 
 class RunningMeanStd(object):
@@ -48,6 +63,65 @@ class RunningMeanStd(object):
         self.mean: Tensor = th.zeros(shape, dtype=th.float32, device=device)
         self.var: Tensor = th.ones(shape, dtype=th.float32, device=device)
         self.count: float = epsilon
+
+    def state_dict(self) -> RunningMeanStdState:
+        """Snapshot the complete running history without sharing storage or gradient graphs.
+
+        Returns:
+            RunningMeanStdState: Mean, population variance and effective sample count.
+            Tensor copies retain their current dtype/device and feature dimensions. The
+            dictionary contains only tensors and a Python float, suitable for ``torch.save``.
+            Subsequent updates cannot change this snapshot; the live normalizer is untouched.
+        """
+        return {
+            "mean": self.mean.detach().clone(),
+            "var": self.var.detach().clone(),
+            "count": float(self.count),
+        }
+
+    def load_state_dict(self, state: RunningMeanStdState) -> None:
+        """Restore required running moments after validating their complete feature layout.
+
+        Args:
+            state: Dictionary containing exactly ``mean``, ``var`` and ``count``. Moments
+                must be finite floating tensors matching this normalizer's feature shapes;
+                variance and count must be nonnegative. Zero count supports an unused
+                normalizer initialized with zero epsilon. No fields are inferred or reset.
+
+        Returns:
+            None: Replaces moments with detached independent copies on this normalizer's
+            current device, retaining the checkpoint's floating precision and sample count.
+            Validation and device transfers finish before any live state is replaced.
+
+        Raises:
+            ValueError: Required fields are missing, malformed, nonfinite or incompatible
+                with the configured feature dimensions.
+            RuntimeError: A tensor cannot be transferred to the destination device.
+        """
+        if not isinstance(state, dict) or set(state) != {"mean", "var", "count"}:
+            raise ValueError("RunningMeanStd state must contain exactly mean, var and count")
+        mean, var, count = state["mean"], state["var"], state["count"]
+        if not isinstance(mean, th.Tensor) or not isinstance(var, th.Tensor):
+            raise ValueError("RunningMeanStd mean and var must be floating tensors")
+        if not mean.is_floating_point() or not var.is_floating_point():
+            raise ValueError("RunningMeanStd mean and var must be floating tensors")
+        if mean.shape != self.mean.shape or var.shape != self.var.shape:
+            raise ValueError("RunningMeanStd checkpoint feature shapes do not match the learner")
+        if not th.isfinite(mean).all() or not th.isfinite(var).all() or (var < 0).any():
+            raise ValueError("RunningMeanStd moments must be finite with nonnegative variance")
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, (int, float))
+            or not math.isfinite(count)
+            or count < 0
+        ):
+            raise ValueError("RunningMeanStd count must be a finite nonnegative number")
+        # Preserve feature precision while adapting checkpoint tensors to the live device.
+        new_mean = mean.detach().to(device=self.mean.device).clone()
+        new_var = var.detach().to(device=self.var.device).clone()
+        self.mean = new_mean
+        self.var = new_var
+        self.count = float(count)
 
     def update(self, arr: Tensor) -> None:
         """Merge population moments over leading sample axes, ignoring empty minibatches.
