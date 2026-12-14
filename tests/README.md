@@ -437,6 +437,37 @@ with results saved as `warehouse-seeding.log`. To run them directly:
 python -m unittest tests.test_warehouse_seeding -v
 ```
 
+## Capture Target reproducibility
+
+`tests.test_capture_target_seeding` exercises the real Capture Target backend and
+the registered `CaptureTarget-6x6-1t-2a-v0` task through its PyMARL wrapper. Agent
+and target movement noise use the environment's own generator, alongside initial
+positions, target decisions, observation flicker, and backend action sampling.
+`reset(seed=n)` and `seed(n); reset()` restart that stream. Unseeded resets continue
+it, and `seed(None)` reports the stored seed without rewinding or consuming a draw.
+
+The regressions check both noise sources separately and together, both observation
+encodings, random and evasive target policies, interleaved environments, unrelated
+global NumPy draws, and repeated/continuing reset sequences. Complete wrapper
+rollouts compare coordinates, observations, centralized states, rewards, and endings.
+Separate checks retain movement probabilities, stationary actions, grid wrapping,
+real capture rewards, and terminal precedence at the collection limit.
+
+Every movement sample consumes an owned draw, including zero-noise and stationary
+actions. Reproduction requires the same seed and sequence of reset, step, backend
+observation, and action-sampling calls. Historical trajectories that used global
+NumPy for movement are not preserved; movement probabilities and task rules are.
+The wrapper's cached observation/state accessors do not draw from this stream.
+
+These tests run in all eight Python/NumPy pixel-job configurations (Python 3.8-3.14
+and the extra NumPy 2 configuration), and again in the complete environment jobs.
+Both retain `capture-target-seeding.log` in their compatibility artifacts. To run
+them directly:
+
+```bash
+python -m unittest tests.test_capture_target_seeding -v
+```
+
 ## PyTorch CPU thread budgets
 
 `torch_num_threads` controls PyTorch CPU intra-operation parallelism in the main

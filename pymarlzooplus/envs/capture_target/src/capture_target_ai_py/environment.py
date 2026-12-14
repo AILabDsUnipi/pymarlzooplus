@@ -63,6 +63,8 @@ class CaptureTarget(gym.Env):
             observation noise. Defaults to ``0.1``.
 
     Attributes:
+        np_random (numpy.random.Generator): Owned stream for initial positions, movement
+            noise, target decisions, observation flicker, and backend action sampling.
         viewer (Optional[rendering.Viewer]): Owned renderer, created lazily and
             released by close(). Closing preserves the task state for later reuse.
     """
@@ -157,20 +159,22 @@ class CaptureTarget(gym.Env):
 
         self.obs_one_hot = obs_one_hot
 
-        # Create the seed object to control the randomness of the environment reset()
+        # All task randomness shares this stream; explicit reseeding restarts it.
         self._seed = 1  # Default seed
         self.np_random, self._seed = seeding.np_random(self._seed)
 
     def seed(self, seed: Optional[int] = None) -> Optional[int]:
-        """Initialize the environment's random generator from the optional seed.
+        """Restart the owned random stream when a seed is supplied.
+
+        Reseeding affects subsequent resets, movement noise, target decisions,
+        observation flicker, and backend action samples without changing current positions.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed (Optional[int]): Explicit seed to restart the stream. ``None`` leaves
+                the existing generator and its current position unchanged.
 
         Returns:
-            Optional[int]: Stored seed used for environment initialization; None permits random
-                seed selection.
+            Optional[int]: Stored seed; construction initializes it to one.
         """
         if seed is not None:
             self.np_random, self._seed = seeding.np_random(seed)
@@ -210,8 +214,8 @@ class CaptureTarget(gym.Env):
         observations and empty info.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed (Optional[int]): Explicit seed to restart all task randomness before
+                sampling positions and observations. ``None`` continues the current stream.
             options (Optional[Dict[str, Any]]): Named configuration values passed to the
                 selected component; supported keys depend on that component. Defaults to
                 ``None``.
@@ -428,23 +432,25 @@ class CaptureTarget(gym.Env):
         """
         return np.array([self.np_random.integers(self.x_len), self.np_random.integers(self.y_len)])
 
-    @staticmethod
-    def translation(direction: int, noise: float = 0.1) -> ndarray:
-        """Sample the intended or neighboring direction displacement using the configured
-        transition noise.
+    def translation(self, direction: int, noise: float = 0.1) -> ndarray:
+        """Sample a displacement from the environment's owned random stream.
+
+        Both agent and target movement use this sampler. Each call consumes a draw,
+        including stationary actions and zero noise, so replay requires the same
+        sequence of simulator calls as well as the same seed.
 
         Args:
-            direction (int): Discrete direction index selecting a row of the transition-noise
-                table.
-            noise (float): Probability or magnitude of the configured transition or observation
-                noise. Defaults to ``0.1``.
+            direction (int): Action index selecting north, south, west, east, or stay.
+            noise (float): Total probability of an unintended lateral move, in [0, 1].
+                Each side receives ``noise / 2`` and the intended move receives
+                ``1 - noise``. All three outcomes for stay are zero displacement.
 
         Returns:
-            ndarray: Target movement indices or displacement vectors for the selected
-                transition.
+            ndarray: Integer (x, y) displacement with shape (2,), borrowed from the
+                translation table. Callers must not mutate it.
         """
         return TRANSLATION_TABLE[direction][
-            np.random.choice(3, p=[noise / 2, 1 - noise, noise / 2])
+            self.np_random.choice(3, p=[noise / 2, 1 - noise, noise / 2])
         ]
 
     def flick(self, N: ndarray, prob: float = 0.3) -> ndarray:

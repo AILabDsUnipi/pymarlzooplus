@@ -179,6 +179,10 @@ jobs:
         run: |
           python -m unittest tests.test_warehouse_seeding -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
+      - name: Check Capture Target seeded movement and complete rollouts
+        run: |
+          xvfb-run -a python -m unittest tests.test_capture_target_seeding -v \
+            2>&1 | tee compatibility-artifacts/capture-target-seeding.log
       - name: Check real RGB display, window ownership and shutdown
         run: |
           mkdir -p compatibility-artifacts
@@ -405,6 +409,11 @@ jobs:
         run: |
           python -m unittest tests.test_warehouse_seeding -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
+      - name: Check Capture Target seeds with complete dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          xvfb-run -a python -m unittest tests.test_capture_target_seeding -v \
+            2>&1 | tee compatibility-artifacts/capture-target-seeding.log
       - name: Check episode endings with real simulators and Atari ROMs
         if: >-
           ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}

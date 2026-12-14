@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import unittest
+from typing import List, Tuple
+
+import numpy as np
+
+from pymarlzooplus.envs.capture_target.src.capture_target_ai_py.environment import CaptureTarget
+from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper
+
+
+class TestCaptureTargetSeeding(unittest.TestCase):
+    """Check owned movement randomness through the real backend and PyMARL adapter."""
+
+    def setUp(self) -> None:
+        """Keep deliberate global RNG interference local to each regression.
+
+        Returns:
+            None: Registers restoration of the process-wide NumPy stream after the test.
+        """
+        self.addCleanup(np.random.set_state, np.random.get_state())
+
+    def make_environment(
+        self,
+        agent_noise: float = 0.1,
+        target_noise: float = 0.0,
+        one_hot: bool = False,
+        avoid_agents: bool = True,
+    ) -> CaptureTarget:
+        """Create a real simulator and own its cleanup, including assertion failures.
+
+        Args:
+            agent_noise: Probability of an unintended adjacent move for each agent.
+            target_noise: Probability of an unintended adjacent target move.
+            one_hot: Whether to encode locations as one-hot vectors.
+            avoid_agents: Whether the target uses its evasive policy or random directions.
+
+        Returns:
+            CaptureTarget: A non-rendered 6x6 task with two agents and a 40-step budget.
+        """
+        environment = CaptureTarget(
+            n_target=1,
+            n_agent=2,
+            grid_dim=(6, 6),
+            terminate_step=40,
+            agent_trans_noise=agent_noise,
+            tgt_trans_noise=target_noise,
+            obs_one_hot=one_hot,
+            tgt_avoid_agent=avoid_agents,
+        )
+        self.addCleanup(environment.close)
+        return environment
+
+    def make_wrapper(
+        self,
+        agent_noise: float = 0.1,
+        target_noise: float = 0.0,
+        one_hot: bool = False,
+        time_limit: int = 20,
+    ) -> _CaptureTargetWrapper:
+        """Construct the registered task through the production adapter.
+
+        Args:
+            agent_noise: Probability of an unintended adjacent agent move.
+            target_noise: Probability of an unintended adjacent target move.
+            one_hot: Whether to use the registered task's one-hot observations.
+            time_limit: Maximum number of transitions before collection is truncated.
+
+        Returns:
+            _CaptureTargetWrapper: Owned non-rendered adapter initialized with seed seven.
+        """
+        environment = _CaptureTargetWrapper(
+            key="CaptureTarget-6x6-1t-2a-v0",
+            seed=7,
+            time_limit=time_limit,
+            render=False,
+            agent_trans_noise=agent_noise,
+            tgt_trans_noise=target_noise,
+            obs_one_hot=one_hot,
+        )
+        self.addCleanup(environment.close)
+        return environment
+
+    def assert_same_positions(self, first: CaptureTarget, second: CaptureTarget) -> None:
+        """Compare world coordinates independently of flickered target observations.
+
+        Args:
+            first: Initialized real simulator used as the reference trajectory.
+            second: Simulator receiving identical actions and environment seeds.
+
+        Returns:
+            None: Requires identical agent and target coordinates in their original order.
+        """
+        np.testing.assert_array_equal(first.agent_positions, second.agent_positions)
+        np.testing.assert_array_equal(first.target_positions, second.target_positions)
+
+    def test_native_rollouts_ignore_global_randomness_for_both_noise_sources(self) -> None:
+        """Reproduce whole episodes with each noise source, target policy, and encoding.
+
+        Returns:
+            None: Different global seeds leave positions, observations, rewards and both
+            native ending flags identical at every transition, including the final one.
+        """
+        for one_hot in (False, True):
+            for avoid_agents in (False, True):
+                for agent_noise, target_noise in ((0.1, 0.0), (0.0, 0.3), (0.2, 0.3), (0, 0)):
+                    with self.subTest(
+                        one_hot=one_hot,
+                        avoid_agents=avoid_agents,
+                        agent_noise=agent_noise,
+                        target_noise=target_noise,
+                    ):
+                        first = self.make_environment(
+                            agent_noise, target_noise, one_hot, avoid_agents
+                        )
+                        second = self.make_environment(
+                            agent_noise, target_noise, one_hot, avoid_agents
+                        )
+                        np.random.seed(101)
+                        initial, info = first.reset(seed=7)
+                        np.random.seed(202)
+                        repeated, repeated_info = second.reset(seed=7)
+                        np.testing.assert_array_equal(initial, repeated)
+                        self.assertEqual(info, repeated_info)
+                        self.assert_same_positions(first, second)
+                        for step in range(first.terminate_step):
+                            actions = [step % 4, (step + 1) % 4]
+                            np.random.seed(100 + step)
+                            actual = first.step(actions)
+                            np.random.seed(200 + step)
+                            replay = second.step(actions)
+                            np.testing.assert_array_equal(actual[0], replay[0])
+                            self.assertEqual(actual[1:], replay[1:])
+                            self.assert_same_positions(first, second)
+                            self.assertTrue(np.isfinite(actual[0]).all())
+                            if actual[2] or any(actual[3]):
+                                break
+                        self.assertTrue(actual[2] or all(actual[3]))
+
+    def test_explicit_and_legacy_seeds_replay_movement_after_reset(self) -> None:
+        """Restart the same instance's layout, observations, and subsequent noise samples.
+
+        Returns:
+            None: reset(seed=n) and seed(n); reset() reproduce the same movement stream
+            after intervening transitions and unrelated global draws.
+        """
+        environment = self.make_environment()
+        initial, _ = environment.reset(seed=23)
+        initial_agents = environment.agent_positions.copy()
+        initial_target = environment.target_positions.copy()
+        expected = np.stack([environment.translation(i % 4, noise=0.3) for i in range(64)])
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                environment.step([0, 1])
+                np.random.random(100)
+                if legacy:
+                    self.assertEqual(environment.seed(23), 23)
+                    replay, _ = environment.reset()
+                else:
+                    replay, _ = environment.reset(seed=23)
+                np.testing.assert_array_equal(replay, initial)
+                np.testing.assert_array_equal(environment.agent_positions, initial_agents)
+                np.testing.assert_array_equal(environment.target_positions, initial_target)
+                samples = np.stack(
+                    [environment.translation(i % 4, noise=0.3) for i in range(64)]
+                )
+                np.testing.assert_array_equal(samples, expected)
+
+    def test_different_environment_seeds_select_different_movement_noise(self) -> None:
+        """Hold the global stream and intended directions fixed while changing task seeds.
+
+        Returns:
+            None: The environment seed actually changes noise outcomes for identical inputs.
+        """
+        environment = self.make_environment()
+        sequences = set()
+        for seed in range(8):
+            environment.reset(seed=seed)
+            np.random.seed(91)
+            samples = np.stack([environment.translation(0, noise=0.3) for _ in range(64)])
+            sequences.add(tuple(samples.ravel()))
+        self.assertGreater(len(sequences), 1)
+
+    def test_continuing_resets_ignore_interleaved_environments(self) -> None:
+        """Continue default and explicit seed streams across episodes without rewinding.
+
+        Returns:
+            None: seed(None) consumes no draws; unseeded resets advance equally despite
+            another simulator's steps, action samples, and global NumPy interference.
+        """
+        first = self.make_environment(target_noise=0.3)
+        second = self.make_environment(target_noise=0.3)
+        unrelated = self.make_environment()
+        self.assertEqual(first.seed(), 1)
+        self.assertEqual(second.seed(), 1)
+        layouts: List[Tuple[int, ...]] = []
+        for episode, seed in enumerate((None, 23, None, None)):
+            first_observations, _ = first.reset(seed=seed)
+            self.assertEqual(first.seed(None), 1 if episode == 0 else 23)
+            np.random.seed(episode + 101)
+            np.random.random(31)
+            unrelated.reset(seed=episode)
+            unrelated.step(unrelated.action_space_batch_sample(0))
+            second_observations, _ = second.reset(seed=seed)
+            np.testing.assert_array_equal(first_observations, second_observations)
+            self.assert_same_positions(first, second)
+            layouts.append(tuple(int(value) for value in first.agent_positions.ravel()))
+            for step in range(5):
+                actions = [step % 4, (step + 1) % 4]
+                actual = first.step(actions)
+                np.random.random(17)
+                replay = second.step(actions)
+                np.testing.assert_array_equal(actual[0], replay[0])
+                self.assertEqual(actual[1:], replay[1:])
+                self.assert_same_positions(first, second)
+                if actual[2] or any(actual[3]):
+                    break
+        self.assertGreater(len(set(layouts[1:])), 1)
+
+    def test_backend_does_not_consume_global_numpy_state_even_without_noise(self) -> None:
+        """Keep all simulator randomness independent of the legacy global NumPy generator.
+
+        Returns:
+            None: Construction, seeded/unseeded resets, action sampling and real steps
+            leave every component of the global RNG state exactly unchanged.
+        """
+        for agent_noise, target_noise in ((0.0, 0.0), (0.1, 0.3)):
+            with self.subTest(agent_noise=agent_noise, target_noise=target_noise):
+                np.random.seed(91)
+                before = np.random.get_state()
+                environment = self.make_environment(agent_noise, target_noise)
+                environment.reset()
+                environment.reset(seed=7)
+                environment.seed(None)
+                environment.action_space_sample(0)
+                environment.action_space_batch_sample(1)
+                environment.reset(seed=None)
+                for _ in range(6):
+                    transition = environment.step([0, 1])
+                    if transition[2] or any(transition[3]):
+                        break
+                after = np.random.get_state()
+                self.assertEqual(before[0], after[0])
+                np.testing.assert_array_equal(before[1], after[1])
+                self.assertEqual(before[2:], after[2:])
+
+    def test_noise_probabilities_and_wrapping_preserve_movement_rules(self) -> None:
+        """Check intended moves, both lateral alternatives, stationary actions, and wrapping.
+
+        Returns:
+            None: Noise zero is deterministic; noise one chooses only lateral moves;
+            intermediate noise retains its intended/symmetric probabilities on a fixed seed.
+        """
+        environment = self.make_environment()
+        intended = ((0, 1), (0, -1), (-1, 0), (1, 0), (0, 0))
+        lateral = (
+            {(-1, 0), (1, 0)},
+            {(-1, 0), (1, 0)},
+            {(0, -1), (0, 1)},
+            {(0, -1), (0, 1)},
+            {(0, 0)},
+        )
+        for direction in range(5):
+            with self.subTest(direction=direction):
+                environment.seed(37)
+                for _ in range(16):
+                    np.testing.assert_array_equal(
+                        environment.translation(direction, noise=0.0), intended[direction]
+                    )
+                samples = {
+                    tuple(environment.translation(direction, noise=1.0)) for _ in range(128)
+                }
+                self.assertEqual(samples, lateral[direction])
+
+        environment.seed(37)
+        samples = np.stack([environment.translation(0, noise=0.2) for _ in range(4000)])
+        # Wide margins around 0.1/0.8/0.1 catch altered probabilities without a tight
+        # statistical threshold or reliance on one NumPy version's exact draw sequence.
+        for displacement, probability in (((-1, 0), 0.1), ((0, 1), 0.8), ((1, 0), 0.1)):
+            frequency = float(np.mean(np.all(samples == displacement, axis=1)))
+            self.assertAlmostEqual(frequency, probability, delta=0.025)
+        np.testing.assert_array_equal(
+            environment.move(
+                np.array([[0, 5], [5, 0], [0, 2], [5, 3], [2, 2]]),
+                [0, 1, 2, 3, 4],
+                noise=0.0,
+            ),
+            [[0, 0], [5, 5], [5, 2], [0, 3], [2, 2]],
+        )
+
+    def test_wrapper_reproduces_complete_episodes_and_subsequent_resets(self) -> None:
+        """Carry constructor/reset seeds through both encodings and noisy movement paths.
+
+        Returns:
+            None: Paired real wrappers preserve exact observations, centralized states,
+            positions, rewards, and endings across continued and explicitly restarted episodes.
+        """
+        for one_hot in (False, True):
+            for agent_noise, target_noise in ((0.1, 0.0), (0.0, 0.3), (0.2, 0.3)):
+                with self.subTest(
+                    one_hot=one_hot, agent_noise=agent_noise, target_noise=target_noise
+                ):
+                    first = self.make_wrapper(agent_noise, target_noise, one_hot)
+                    second = self.make_wrapper(agent_noise, target_noise, one_hot)
+                    for episode, seed in enumerate((None, None, 7, None)):
+                        first_obs, first_state = first.reset(seed=seed)
+                        np.random.seed(200 + episode)
+                        np.random.random(37)
+                        second_obs, second_state = second.reset(seed=seed)
+                        np.testing.assert_array_equal(first_obs, second_obs)
+                        np.testing.assert_array_equal(first_state, second_state)
+                        for step in range(first.episode_limit):
+                            actions = [step % 4, (step + 1) % 4]
+                            actual = first.step(actions)
+                            np.random.random(17)
+                            replay = second.step(actions)
+                            self.assertEqual(actual, replay)
+                            np.testing.assert_array_equal(first.get_obs(), second.get_obs())
+                            np.testing.assert_array_equal(first.get_state(), second.get_state())
+                            self.assert_same_positions(
+                                first.original_env.unwrapped, second.original_env.unwrapped
+                            )
+                            if actual[1]:
+                                break
+                        self.assertTrue(actual[1])
+                        self.assertTrue(np.isfinite(first.get_state()).all())
+
+    def test_wrapper_preserves_capture_and_time_limit_semantics(self) -> None:
+        """Exercise actual capture and a truncation on the same one-step budget boundary.
+
+        Returns:
+            None: A cooperative capture yields reward two and a native ending; an
+            uncaptured state yields zero reward and a bootstrap-preserving truncation.
+        """
+        environment = self.make_wrapper(agent_noise=0.0, target_noise=0.0, time_limit=1)
+        backend = environment.original_env.unwrapped
+        environment.reset(seed=7)
+        backend.agent_positions = np.array([[2, 2], [2, 2]])
+        backend.target_positions = np.array([[2, 3]])
+        self.assertEqual(environment.step([0, 0]), (2.0, True, {"episode_limit": False}))
+        np.testing.assert_array_equal(backend.agent_positions, [[2, 3], [2, 3]])
+
+        environment.reset(seed=7)
+        backend.agent_positions = np.array([[0, 0], [0, 1]])
+        backend.target_positions = np.array([[5, 5]])
+        self.assertEqual(environment.step([4, 4]), (0.0, True, {"episode_limit": True}))
+        self.assertTrue(np.isfinite(environment.get_state()).all())
+
+
+if __name__ == "__main__":
+    unittest.main()
