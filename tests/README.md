@@ -77,6 +77,18 @@ with zero hidden state. Replay updates also start fresh target histories. Checks
 include feed-forward behavior, finite gradients/optimizer state and actual actor
 and critic updates. They run in the Python 3.8-3.14 core matrix.
 
+`test_auxiliary_masks` checks Qatten attention penalties in CDS, EMC and QPLEX,
+plus CDS local-Q regularization. Padding changes and storage trimming must preserve
+two successive learner losses, gradients, parameters, optimizer moments and PER
+priorities with unequal terminal/truncated episodes. Coverage includes vector inputs,
+normalized RGB frames, raw 0-255 image padding, populated EMC memory and both replay
+modes. Exact local-Q gradient and float64 attention oracles check valid-transition
+denominators, unchanged agent/action/head scaling, importance weighting, zero weights,
+empty attention masks and exclusion of final observation-only slots. A separate
+learner check requires the attention penalty to contribute to the actual optimized
+loss. Bootstrap observations remain available to target networks. These checks run
+in every Python 3.8-3.14 core compatibility job.
+
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the
 supplied PettingZoo preset and literal Unicode values and paths under native and
@@ -184,11 +196,12 @@ terminal/truncated mixtures, nonzero bootstrap values, ordinary/double Q-learnin
 and unequal importance weights. Padded versus trimmed episodes must retain the same
 transition losses, finite gradients, optimizer updates, and priorities across all
 14 affected algorithm configurations (including registered QTRAN).
-The focused comparisons disable normalization and independent padding-sensitive
-CDS auxiliary objectives. ICES retains its default multi-step TD-lambda return settings,
+The focused comparisons isolate transition losses from normalization and CDS auxiliary
+objectives. ICES retains its default multi-step TD-lambda return settings,
 MAVEN its discriminator coefficient, and MASER its shaping/auxiliary coefficients.
-The tests do not certify the disabled objectives as padding invariant. These tests run
-in every Python 3.8-3.14 core compatibility job through `tests.run_core_tests`.
+Normalization and auxiliary invariance have dedicated regressions below and in
+`test_auxiliary_masks`. The transition tests run in every Python 3.8-3.14 core
+compatibility job through `tests.run_core_tests`.
 
 `test_maven_discriminator` keeps the default mutual-information objective enabled
 and verifies that each episode's last valid transition supplies its discriminator
@@ -237,8 +250,9 @@ MADDPG retains pooled scalar-agent reward samples and separate per-agent return 
 mixed Q-learning uses one joint return feature. MAGIC zeroes invalid rewards before
 return accumulation. MADDPG trains its real actors and critics on IQL behavior batches;
 its controller's separate parallel-runner selection issue is outside these checks.
-CDS comparisons disable its independently padding-sensitive local-Q and attention
-regularizers. These tests run in every Python 3.8-3.14 core compatibility job.
+CDS comparisons isolate normalization from its local-Q and attention regularizers,
+which are covered by `test_auxiliary_masks`. These tests run in every Python 3.8-3.14
+core compatibility job.
 
 `test_emc_memory` sends complete parallel collections through the production memory
 update block. It checks independent returns for every row, unequal episode lengths,

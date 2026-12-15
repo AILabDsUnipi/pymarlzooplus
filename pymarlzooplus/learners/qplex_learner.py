@@ -155,7 +155,7 @@ class qplexLearner:
         optimiser: Optimizer,
         params: Iterable[Tensor],
         per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
-    ) -> ndarray:
+    ) -> Optional[ndarray]:
         """Compute QPLEX or CDS targets and apply one optimizer update.
 
         CDS also trains its observation predictors and regularizes agent-specific values.
@@ -163,6 +163,12 @@ class qplexLearner:
         to avoid underflow introducing nonfinite TD targets from finite action utilities.
         Attention mixers contribute their regularization term. Return detached episode TD
         priorities when PER is enabled.
+
+        Attention and local-Q penalties average over real transitions only, with episode
+        importance weights applied to their numerators. Local-Q regularization retains the
+        mean over agents/actions; attention retains its head sum and agent mean. The final
+        pre-reset observation still supplies truncated bootstrap values, but is not another
+        transition for either auxiliary loss.
 
         Transition losses require filled current and next observations, excluding the final
         observation-only slot. True-terminal rewards remain valid; truncations retain their
@@ -194,8 +200,9 @@ class qplexLearner:
                 returned priorities remain unweighted. Defaults to ``None``.
 
         Returns:
-            ndarray: One detached, unweighted replay priority per sampled episode, in batch
-                order. The runner uses these values to update PER sampling mass.
+            Optional[ndarray]: One detached, unweighted replay priority per sampled episode,
+                in batch order, or None when PER is disabled. The runner uses these values
+                to update PER sampling mass.
         """
 
         # Get the relevant quantities
@@ -204,7 +211,8 @@ class qplexLearner:
         terminated = batch["terminated"][:, :-1].float()
         # A filled successor distinguishes real transitions from the final observation.
         # Ending flags remain separate from validity for target construction.
-        mask = transition_mask(batch)
+        valid_mask = transition_mask(batch)
+        mask = valid_mask
         avail_actions = batch["avail_actions"]
         actions_onehot = batch["actions_onehot"][:, :-1]
         if self.algo_name == "cds":
@@ -416,7 +424,11 @@ class qplexLearner:
         if mixer is not None:
             if self.args.mixer == "qplex_qatten":
                 ans_chosen, q_attend_regs, head_entropies = mixer(
-                    chosen_action_qvals, batch["state"][:, :-1], is_v=True
+                    chosen_action_qvals,
+                    batch["state"][:, :-1],
+                    is_v=True,
+                    mask=valid_mask,
+                    per_weights=per_weights,
                 )
                 ans_adv, _, _ = mixer(
                     chosen_action_qvals,
@@ -496,7 +508,13 @@ class qplexLearner:
         else:
             loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
         if self.algo_name == "cds":
-            norm_loss = weight_episodes(local_qs.abs(), per_weights).mean()
+            # Average N agents and A actions within each transition before reducing B,T.
+            # Use the team mask even without a mixer, where the TD mask expands over N.
+            local_penalties = local_qs[:, :-1].abs().mean(dim=(2, 3)).unsqueeze(-1)
+            norm_loss = (
+                weight_episodes(local_penalties * valid_mask, per_weights).sum()
+                / valid_mask.sum().clamp_min(1)
+            )
             loss += self.args.cds_local_q_l1_coef * norm_loss
         masked_hit_prob = th.mean(is_max_action, dim=2) * mask
         hit_prob = masked_hit_prob.sum() / mask.sum()

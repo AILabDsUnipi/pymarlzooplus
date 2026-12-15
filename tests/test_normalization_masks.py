@@ -42,7 +42,7 @@ class TestNormalizationMasks(unittest.TestCase):
 
         Args:
             name: Shipped algorithm preset. CDS retains its intrinsic reward predictors
-                but disables the separately audited local-Q and attention regularizers.
+                but isolates normalization from the regularizers covered by test_auxiliary_masks.
             rewards: Whether to initialize and use running reward statistics.
             returns: Whether to initialize and use running return statistics.
 

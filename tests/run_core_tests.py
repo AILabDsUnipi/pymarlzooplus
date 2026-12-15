@@ -15,6 +15,7 @@ MODULES = (
     "tests.test_truncation_masks",
     "tests.test_cds_numerical_stability",
     "tests.test_qplex_action_masking",
+    "tests.test_auxiliary_masks",
     "tests.test_maddpg_target_history",
     "tests.test_maven_discriminator",
     "tests.test_maser_auxiliary",

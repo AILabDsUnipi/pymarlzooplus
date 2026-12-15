@@ -32,7 +32,7 @@ class TestTruncationMasks(unittest.TestCase):
         Args:
             case (AlgorithmCase): Owned fixture whose configuration is changed in place.
                 Reward/return normalization is disabled. CDS disables its local-Q L1 and
-                attention regularizers, which also reduce over padding. MASER retains its
+                attention regularizers here; test_auxiliary_masks covers them. MASER retains its
                 default shaping and auxiliary coefficients, MAVEN its discriminator coefficient,
                 and ICES its default multi-step TD-lambda return settings.
 

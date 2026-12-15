@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import pickle as pkl
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexAdvantageWeights
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
+    from numpy import ndarray
     from torch import Tensor
 
 
@@ -165,11 +167,15 @@ class qplexQattenMixer(nn.Module):
         actions: Optional[Tensor] = None,
         max_q_i: Optional[Tensor] = None,
         is_v: bool = False,
+        *,
+        mask: Optional[Tensor] = None,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
     ) -> Tuple[Tensor, Tensor, List[Tensor]]:
         """Transform agent values using global context, then evaluate the requested dueling branch.
 
         Return [batch, time, 1] values, together with attention-magnitude regularization and
-        per-head entropies.
+        per-head entropies. Validity and importance weights affect only the auxiliary
+        reductions; mixed values remain available at every supplied state for bootstrapping.
 
         Args:
             agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
@@ -182,10 +188,21 @@ class qplexQattenMixer(nn.Module):
                 used to form local advantages. Defaults to ``None``.
             is_v (bool): Whether to compute the value branch; false selects the advantage branch
                 of the QPLEX decomposition. Defaults to ``False``.
+            mask (Optional[Tensor]): Binary real-transition indicators shaped (batch, time, 1).
+                Excludes padding and final observation-only slots, but includes the last real
+                transition before termination or truncation. None treats all rows as valid.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): Detached episode
+                importance weights applied to the attention penalty, with one value per batch
+                row. The denominator remains the valid-transition count; entropies are unweighted.
 
         Returns:
             Tuple[Tensor, Tensor, List[Tensor]]: Joint value (batch, time, 1), scalar
-                attention-logit regularizer, and one entropy statistic per attention head.
+                attention-logit regularizer, and one valid-state entropy per attention head.
+                Empty masks produce zero auxiliary scalars. Gradients through valid attention
+                penalties remain live; neither the inputs nor the mask are mutated.
+
+        Raises:
+            ValueError: The mask shape or episode importance weights violate their contracts.
         """
         if self.is_image:
             # Encode each agent image, then concatenate in the environment's state order.
@@ -193,7 +210,7 @@ class qplexQattenMixer(nn.Module):
         bs = agent_qs.size(0)
 
         w_final, v, attend_mag_regs, head_entropies = self.attention_weight(
-            agent_qs, states, actions
+            agent_qs, states, actions, mask=mask, per_weights=per_weights
         )
         w_final = w_final.view(-1, self.n_agents) + 1e-10
         v = v.view(-1, 1).repeat(1, self.n_agents)
@@ -285,7 +302,13 @@ class qplexAttentionWeights(nn.Module):
         )
 
     def forward(
-        self, agent_qs: Tensor, states: Tensor, actions: Tensor
+        self,
+        agent_qs: Tensor,
+        states: Tensor,
+        actions: Optional[Tensor],
+        *,
+        mask: Optional[Tensor] = None,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
     ) -> Tuple[Tensor, Tensor, Tensor, List[Tensor]]:
         r"""Attend from the global state to per-agent state features.
 
@@ -306,13 +329,27 @@ class qplexAttentionWeights(nn.Module):
                 agents), before joint-value mixing.
             states (Tensor): Global state features with batch/time axes, used by centralized
                 critics or state-conditioned mixing networks.
-            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
-                time axes.
+            actions (Optional[Tensor]): Agent action indices aligned with batch/time axes,
+                required only when inactive-agent attention masking is enabled.
+            mask (Optional[Tensor]): Binary (batch, time, 1) transition validity on the input
+                device. Converted to the penalty dtype and detached. None includes all states.
+                True terminal transitions remain valid; bootstrap-only states and padding do not.
+            per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One nonnegative,
+                finite importance weight per episode, detached before scaling the penalty.
+                Does not weight the denominator or the per-head entropy diagnostics.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor, List[Tensor]]: Agent mixing weights, state bias,
-                scalar attention-logit penalty, and per-head attention entropies.
+                scalar attention-logit penalty, and scalar per-head attention entropies.
+                Weights and bias retain their flattened batch/time layout. Auxiliary scalars
+                average only valid transitions and are zero for an empty mask. Penalties keep
+                gradients through valid logits; inputs, masks and importance weights are unchanged.
+
+        Raises:
+            ValueError: The mask is not shaped (batch, time, 1), or importance weights are
+                incorrectly shaped, nonfinite or negative.
         """
+        batch_size = agent_qs.size(0)
         states = states.reshape(-1, self.state_dim)
         unit_states = states[
             :, : self.unit_dim * self.n_agents
@@ -375,14 +412,24 @@ class qplexAttentionWeights(nn.Module):
         if not self.args.use_mixer_state_bias:
             v *= 0.0
 
-        # Penalize squared raw attention scores to limit their scale. Entropy
-        # sums over agents then averages samples; it is logged per head,
-        # while attend_mag_regs is the scalar added to the learner TD loss.
-        attend_mag_regs = self.attend_reg_coef * sum(
-            (logit**2).mean() for logit in head_attend_logits
+        # Preserve the original mean over agents and sum over heads, but retain batch/time
+        # axes until validity and replay weights have been applied. Averaging storage first
+        # lets padding both contribute gradients and dilute the real-transition penalty.
+        penalties = self.attend_reg_coef * sum(
+            logit.square().mean(dim=-1).reshape(batch_size, -1, 1)
+            for logit in head_attend_logits
         )
+        valid = th.ones_like(penalties) if mask is None else mask.detach().to(penalties)
+        if valid.shape != penalties.shape:
+            raise ValueError("Qatten mask must have shape (batch, time, 1)")
+        count = valid.sum().clamp_min(1)
+        attend_mag_regs = weight_episodes(penalties * valid, per_weights).sum() / count
+        # Entropy describes the valid sampled states rather than the weighted objective.
         head_entropies = [
-            (-((probs + 1e-8).log() * probs).squeeze(1).sum(dim=-1).mean())
+            (
+                -((probs + 1e-8).log() * probs).sum(dim=-1).reshape(batch_size, -1, 1)
+                * valid
+            ).sum() / count
             for probs in head_attend_weights
         ]
 

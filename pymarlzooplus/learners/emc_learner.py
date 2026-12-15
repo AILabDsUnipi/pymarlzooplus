@@ -118,12 +118,14 @@ class emcLearner:
         intrinsic_rewards: Tensor,
         ec_buffer: EpisodicMemoryBuffer,
         per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
-    ) -> ndarray:
+    ) -> Optional[ndarray]:
         """Train the main EMC value model against Bellman and episodic-memory targets.
 
         Intrinsic rewards come from the auxiliary curiosity learner; ec_buffer supplies
         previously observed returns for projected states. Replay weights scale both supervised
-        losses, while returned priorities use the ordinary masked TD error.
+        losses and the attention penalty, while returned priorities use the ordinary masked
+        TD error. Attention regularization averages only real transitions, preserving its
+        head sum and agent mean; importance weights do not enter the denominator.
         Only transitions with filled current and successor observations contribute to losses
         or reward moments. True termination blocks both Bellman and memory bootstrapping;
         time limits retain the final observation as a possible source of future value.
@@ -152,8 +154,9 @@ class emcLearner:
                 returned priorities remain unweighted. Defaults to ``None``.
 
         Returns:
-            ndarray: One detached, unweighted replay priority per sampled episode, in batch
-                order. The runner uses these values to update PER sampling mass.
+            Optional[ndarray]: One detached, unweighted replay priority per sampled episode,
+                in batch order, or None when PER is disabled. The runner uses these values
+                to update PER sampling mass.
         """
 
         # Get the relevant quantities
@@ -225,7 +228,11 @@ class emcLearner:
         if mixer is not None:
             if self.args.mixer == "qplex_qatten":
                 ans_chosen, q_attend_regs, head_entropies = mixer(
-                    chosen_action_qvals, batch["state"][:, :-1], is_v=True
+                    chosen_action_qvals,
+                    batch["state"][:, :-1],
+                    is_v=True,
+                    mask=mask,
+                    per_weights=per_weights,
                 )
                 ans_adv, _, _ = mixer(
                     chosen_action_qvals,
