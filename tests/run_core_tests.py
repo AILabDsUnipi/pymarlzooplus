@@ -14,6 +14,7 @@ MODULES = (
     "tests.test_nstep_returns",
     "tests.test_truncation_masks",
     "tests.test_cds_numerical_stability",
+    "tests.test_qplex_action_masking",
     "tests.test_maven_discriminator",
     "tests.test_maser_auxiliary",
     "tests.test_maser_exploration",

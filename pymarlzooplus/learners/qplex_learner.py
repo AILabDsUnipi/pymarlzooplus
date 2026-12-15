@@ -166,7 +166,10 @@ class qplexLearner:
 
         Transition losses require filled current and next observations, excluding the final
         observation-only slot. True-terminal rewards remain valid; truncations retain their
-        final bootstrap value.
+        final bootstrap value. Target utilities are unrolled once from the initial observation
+        and masked using successor action availability before either double-Q selection or
+        ordinary target maximization. Without a mixer, double Q uses the online-selected
+        target values directly.
 
         Reward normalization updates moments from real transitions only and zeros invalid
         normalized entries. Genuine zero rewards and true-terminal rewards remain samples.
@@ -290,14 +293,8 @@ class qplexLearner:
             )
             cur_max_actions_onehot = cur_max_actions_onehot.scatter_(3, cur_max_actions, 1)
         else:
-            # Calculate the Q-Values necessary for the target
-            target_mac_out = []
-            self.target_mac.init_hidden(batch.batch_size)
-            for t in range(batch.max_seq_length):
-                target_agent_outs = self.target_mac.forward(batch, t=t)
-                target_mac_out.append(target_agent_outs)
-            # We don't need the first timesteps Q-Value estimate for calculating targets
-            target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
+            # Reuse the masked successor utilities; a second forward pass would discard
+            # action availability and needlessly repeat the complete recurrent unroll.
             target_max_qvals = target_mac_out.max(dim=3)[0]
 
         if self.algo_name == "cds":
@@ -467,6 +464,10 @@ class qplexLearner:
                 target_max_qvals = self.target_mixer(
                     target_max_qvals, batch["state"][:, 1:], is_v=True
                 )
+        elif self.args.double_q:
+            # With no mixer, the gathered values already are the complete double-Q targets.
+            # The target-network maxima are only needed by the mixed advantage branch.
+            target_max_qvals = target_chosen_qvals
 
         # Calculate 1-step Q-Learning targets
         if self.algo_name == "cds":

@@ -60,6 +60,13 @@ prioritized replay, termination and truncation, finite losses/gradients/optimize
 changed policy parameters, and detached target networks. These checks are included in
 the Python 3.8-3.14 core matrix.
 
+`test_qplex_action_masking` checks real vector/image QPLEX updates with `double_q=False`,
+both with the QPLEX mixer and without a mixer. Known TD targets verify successor masks
+that differ across agents and timesteps, truncation bootstrapping, true termination,
+and the distinct online-selection behavior of double Q. The tests also check one
+complete target-network unroll, finite gradients/optimizer state and actual policy
+updates. They run in the Python 3.8-3.14 core matrix.
+
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the
 supplied PettingZoo preset and literal Unicode values and paths under native and
