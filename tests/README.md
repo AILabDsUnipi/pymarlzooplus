@@ -67,6 +67,16 @@ and the distinct online-selection behavior of double Q. The tests also check one
 complete target-network unroll, finite gradients/optimizer state and actual policy
 updates. They run in the Python 3.8-3.14 core matrix.
 
+`test_maddpg_target_history` checks complete target-actor histories for shared and
+non-shared MADDPG with vector/image observations and ordinary/prioritized replay.
+Controlled real GRU weights distinguish the first action from successor actions;
+independent TD targets verify truncation bootstrapping, true termination and padding.
+Two production episode-runner rollouts verify that the final pre-reset observation
+retains its episode's history while a complete environment reset starts a new batch
+with zero hidden state. Replay updates also start fresh target histories. Checks
+include feed-forward behavior, finite gradients/optimizer state and actual actor
+and critic updates. They run in the Python 3.8-3.14 core matrix.
+
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the
 supplied PettingZoo preset and literal Unicode values and paths under native and

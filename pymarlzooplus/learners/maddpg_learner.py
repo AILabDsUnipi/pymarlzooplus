@@ -111,12 +111,17 @@ class maddpgLearner:
         t_env: int,
         episode_num: int,
         per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
-    ) -> ndarray:
+    ) -> Optional[ndarray]:
         r"""Fit the centralized critic and update discrete actors through the Gumbel-Softmax
         estimator.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
+
+        Each replay row starts an independent episode with zero recurrent state. Target actors
+        process the initial observation before predicting any successor action. At a time
+        limit, the final pre-reset observation bootstraps with the ended episode's history;
+        the next environment reset belongs to a separate episode and starts a fresh history.
 
         Normalization excludes final observation-only slots and padding. Reward moments keep
         pooling scalar agent samples; return moments retain one feature per agent and count
@@ -147,8 +152,9 @@ class maddpgLearner:
                 returned priorities remain unweighted. Defaults to ``None``.
 
         Returns:
-            ndarray: One detached, unweighted replay priority per sampled episode, in batch
-                order. The runner uses these values to update PER sampling mass.
+            Optional[ndarray]: One detached, unweighted replay priority per sampled episode,
+                in batch order, or None when prioritized replay is disabled. The runner uses
+                these values to update PER sampling mass.
         """
 
         # Get the relevant quantities
@@ -178,13 +184,17 @@ class maddpgLearner:
             q_taken = self.critic([x[:, :-1] for x in inputs], actions[:, :-1].detach())
         q_taken = q_taken.view(batch_size, -1, 1)
 
-        # Use the target actor and target critic network to compute the target q
-        self.target_mac.init_hidden(batch.batch_size)
-        target_actions = []
-        for t in range(1, batch.max_seq_length):
-            agent_target_outs = self.target_mac.target_actions(batch, t)
-            target_actions.append(agent_target_outs)
-        target_actions = th.stack(target_actions, dim=1)  # Concat over time
+        # Reconstruct each episode's history from its own initial observation. Skipping t=0
+        # changes recurrent successor actions, including the final pre-reset bootstrap.
+        # Target inference owns no gradients; discard only the initial action, not its state.
+        with th.no_grad():
+            self.target_mac.init_hidden(batch_size)
+            target_actions = []
+            for t in range(batch.max_seq_length):
+                agent_target_outs = self.target_mac.target_actions(batch, t)
+                if t > 0:
+                    target_actions.append(agent_target_outs)
+            target_actions = th.stack(target_actions, dim=1)  # (batch, time, agents, actions)
 
         target_actions = target_actions.view(
             batch_size, -1, 1, self.n_agents * self.n_actions
