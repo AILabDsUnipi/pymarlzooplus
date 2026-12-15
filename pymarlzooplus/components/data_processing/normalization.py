@@ -228,6 +228,11 @@ class RunningMeanStd(object):
 class PopArt(nn.Module):
     """Normalize tensor features using debiased exponentially weighted moments across leading axes.
 
+    Statistics are persistent buffers, initialized as float32 on the requested device.
+    Module conversions move/cast them, and subsequent inputs follow their current dtype
+    and device. Normalization and its inverse preserve input gradients; moment updates
+    use detached inputs. Checkpoint keys remain running_mean, running_mean_sq and debiasing_term.
+
     Args:
         input_shape (Union[int, Tuple[int, ...]]): Feature dimensions retained after
             reducing the leading sample axes.
@@ -237,11 +242,19 @@ class PopArt(nn.Module):
             one adapt more slowly. Defaults to ``0.99999``.
         per_element_update (bool): Whether the exponential-moment decay is raised to the
             minibatch sample count. Defaults to ``False``.
-        epsilon (float): Initial effective sample count for RunningMeanStd, or lower bound
-            for PopArt bias-correction division. Defaults to ``1e-05``.
+        epsilon (float): Lower bound for bias-correction division. Defaults to ``1e-05``.
         device (Union[str, device]): Device on which tensors or model parameters are stored,
             for example cpu or cuda:0. Defaults to ``th.device('cpu')``.
+
+    Attributes:
+        running_mean (Tensor): Exponentially weighted first moments with input_shape.
+        running_mean_sq (Tensor): Exponentially weighted second moments with input_shape.
+        debiasing_term (Tensor): Scalar accumulated weight used to debias both moments.
     """
+
+    running_mean: Tensor
+    running_mean_sq: Tensor
+    debiasing_term: Tensor
 
     def __init__(
         self,
@@ -252,7 +265,10 @@ class PopArt(nn.Module):
         epsilon: float = 1e-5,
         device: Union[str, device] = th.device("cpu"),
     ) -> None:
-        """Create non-trainable moment tensors and configure normalization axes, decay, and device.
+        """Register float32 moment buffers and configure normalization axes and decay.
+
+        Tensor factory defaults cannot change the statistics' initial dtype. Persistent
+        buffers participate in state_dict and module conversions without optimizer ownership.
 
         Args:
             input_shape (Union[int, Tuple[int, ...]]): Feature dimensions retained after
@@ -263,8 +279,7 @@ class PopArt(nn.Module):
                 one adapt more slowly. Defaults to ``0.99999``.
             per_element_update (bool): Whether the exponential-moment decay is raised to the
                 minibatch sample count. Defaults to ``False``.
-            epsilon (float): Initial effective sample count for RunningMeanStd, or lower bound
-                for PopArt bias-correction division. Defaults to ``1e-05``.
+            epsilon (float): Lower bound for bias-correction division. Defaults to ``1e-05``.
             device (Union[str, device]): Device on which tensors or model parameters are stored,
                 for example cpu or cuda:0. Defaults to ``th.device('cpu')``.
 
@@ -274,18 +289,26 @@ class PopArt(nn.Module):
 
         super(PopArt, self).__init__()
 
-        self.input_shape = input_shape
-        self.norm_axes = norm_axes
-        self.epsilon = epsilon
-        self.beta = beta
-        self.per_element_update = per_element_update
-        self.tpdv = dict(dtype=th.float32, device=device)
+        self.input_shape: Union[int, Tuple[int, ...]] = input_shape
+        self.norm_axes: int = norm_axes
+        self.epsilon: float = epsilon
+        self.beta: float = beta
+        self.per_element_update: bool = per_element_update
 
-        self.running_mean = nn.Parameter(th.zeros(input_shape), requires_grad=False).to(**self.tpdv)
-        self.running_mean_sq = nn.Parameter(th.zeros(input_shape), requires_grad=False).to(
-            **self.tpdv
+        # Converting a Parameter before assignment can return an unregistered Tensor.
+        # These running moments are module state, so register them directly as buffers.
+        self.register_buffer(
+            "running_mean",
+            th.zeros(input_shape, dtype=th.float32, device=device),
         )
-        self.debiasing_term = nn.Parameter(th.tensor(0.0), requires_grad=False).to(**self.tpdv)
+        self.register_buffer(
+            "running_mean_sq",
+            th.zeros(input_shape, dtype=th.float32, device=device),
+        )
+        self.register_buffer(
+            "debiasing_term",
+            th.zeros((), dtype=th.float32, device=device),
+        )
 
     def reset_parameters(self) -> None:
         """Clear accumulated first and second moments and their debiasing weight.
@@ -315,6 +338,8 @@ class PopArt(nn.Module):
         Moment updates use detached values, so later batches do not backpropagate
         through earlier statistics. ``norm_axes`` leading dimensions are reduced;
         the remaining dimensions retain independent normalization statistics.
+        Tensor and NumPy inputs are converted to the buffers' current dtype/device,
+        including after module.to(), module.float() or module.double().
 
         .. math::
 
@@ -332,12 +357,13 @@ class PopArt(nn.Module):
                 this input. Defaults to ``True``.
 
         Returns:
-            Tensor: Normalize input features and optionally update running moments.
+            Tensor: Normalized features with the input shape and current buffer dtype/device.
+                Tensor inputs retain gradients through conversion and normalization;
+                accumulated statistics remain detached.
         """
-        # Make sure input is float32
         if isinstance(input_vector, np.ndarray):
             input_vector = th.from_numpy(input_vector)
-        input_vector = input_vector.to(**self.tpdv)
+        input_vector = input_vector.to(self.running_mean)
 
         if train:
             # Detach input before adding it to running means to avoid backpropagating through it on
@@ -366,17 +392,20 @@ class PopArt(nn.Module):
     def denormalize(self, input_vector: Union[Tensor, ndarray]) -> Tensor:
         """Restore the original feature scale using current moments without updating them.
 
+        Inputs follow the current buffer dtype/device, including after module conversion.
+        Tensor input gradients pass through the inverse normalization; moments stay detached.
+
         Args:
             input_vector (Union[Tensor, ndarray]): Input values with leading sample axes and
                 trailing feature dimensions retained by the normalizer.
 
         Returns:
-            Tensor: Restore the original feature scale using current moments without updating
-                them.
+            Tensor: Values in the original feature scale, retaining input shape with the
+                current buffer dtype/device. No statistics are updated.
         """
         if isinstance(input_vector, np.ndarray):
             input_vector = th.from_numpy(input_vector)
-        input_vector = input_vector.to(**self.tpdv)
+        input_vector = input_vector.to(self.running_mean)
 
         mean, var = self.running_mean_var()
         out = input_vector * th.sqrt(var)[(None,) * self.norm_axes] + mean[(None,) * self.norm_axes]

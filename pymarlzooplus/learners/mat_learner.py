@@ -543,7 +543,7 @@ class matLearner:
             th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
 
     def load_models(self, path: str) -> None:
-        """Restore actor/critic and optimizer state, including available normalization moments.
+        """Restore actor/critic, optimizer and every enabled value-normalization statistic.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -551,13 +551,19 @@ class matLearner:
 
         Returns:
             None: Updates checkpoint files or the existing instance's restored state.
+
+        Raises:
+            FileNotFoundError: A required checkpoint file is absent, including
+                value_normalizer.th when PopArt is enabled.
+            RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
         """
         self.mac.load_models(path)
         self.optimizer.load_state_dict(
             th.load(str(Path(path) / "opt.th"), map_location=self.device)
         )
         normalizer_path = Path(path) / "value_normalizer.th"
-        if self.value_normalizer is not None and normalizer_path.exists():
+        if self.value_normalizer is not None:
             self.value_normalizer.load_state_dict(
-                th.load(str(normalizer_path), map_location=self.device)
+                th.load(str(normalizer_path), map_location=self.device),
+                strict=True,
             )

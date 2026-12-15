@@ -194,6 +194,17 @@ The comparisons match existing target synchronization, including CDS predictors.
 not establish complete training-state reproducibility. These tests run in every Python
 3.8-3.14 core compatibility job through `tests.run_core_tests`.
 
+`test_popart_checkpoint` checks persistent PopArt buffers under float32/float64 factory
+defaults, dtype/device movement, exact restored values, detached statistics and input
+gradients. CPU tests cover the reported empty-checkpoint failure and meta-device
+registration; a CUDA-specific check runs only when hardware is available. Real HAPPO,
+MAT-DEC and CommFormer vector/image checkpoints preserve denormalized values, returns,
+moments, losses and the next optimizer update. Enabled PopArt requires
+`value_normalizer.th` (per agent for HAPPO), including all three statistic keys;
+missing files and empty/partial state dictionaries fail loading. Disabled PopArt needs
+no statistics file. Checkpoint filenames and valid statistic keys remain unchanged.
+The tests belong to every Python 3.8-3.14 core compatibility job.
+
 `test_ppo_checkpoint` checks IPPO/MAPPO with shared and non-shared policies. Production loading
 reconstructs `old_mac` from the saved actor, matching the reference snapshot taken at the end
 of each training call. Tests load into fresh and previously trained learners, require unit

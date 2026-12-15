@@ -869,14 +869,18 @@ class happoAgentLearner:
         )
 
     def load_models(self, path: str) -> None:
-        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+        """Restore this agent's models, optimizers and required value-normalization history.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path (str): Parent checkpoint directory containing this agent's subdirectory.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Updates the owned models, optimizers and normalizer in place.
+
+        Raises:
+            FileNotFoundError: A required checkpoint file, including value_normalizer.th,
+                is absent from the agent's subdirectory.
+            RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
         """
         self.mac.load_models(path + "/agent_" + str(self.agent_id))
         self.critic.load_state_dict(
@@ -898,8 +902,7 @@ class happoAgentLearner:
             )
         )
         normalizer_path = "{}/agent_{}/value_normalizer.th".format(path, self.agent_id)
-        # Preserve compatibility with older checkpoints that did not store target statistics.
-        if os.path.exists(normalizer_path):
-            self.value_normalizer.load_state_dict(
-                th.load(normalizer_path, map_location=self.device)
-            )
+        self.value_normalizer.load_state_dict(
+            th.load(normalizer_path, map_location=self.device),
+            strict=True,
+        )
