@@ -94,9 +94,11 @@ and prepared PPO minibatches before parameters change. Vector/raw-image cases co
 agent IDs and repeated local observations, joint-observation gradients, absent or
 nonfinite current-action fields, finite actor/critic/CNN updates and optimizer state.
 Real parallel rollouts cover unequal lengths, true termination, time-limit bootstraps
-from final pre-reset observations, and independent resets. Existing encoder tensor
-shapes and empty-action rollout values are preserved by reserved zero feature columns;
-the algorithm matrix also checks complete checkpoint restoration and resumed learning.
+from final pre-reset observations, and independent resets. A reference encoder checks
+that only observations and enabled features enter LayerNorm, with no reserved action
+columns, including image configurations without auxiliary scalar features. The algorithm
+matrix also checks complete checkpoint restoration and resumed learning. Older MAT-DEC
+checkpoints containing action-input columns do not match the reduced encoder dimensions.
 These regressions run in the Python 3.8-3.14 core compatibility matrix.
 
 Configuration YAML is UTF-8 across default, environment and algorithm presets,

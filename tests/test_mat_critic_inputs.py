@@ -262,46 +262,62 @@ class TestMatCriticInputs(unittest.TestCase):
                         torch.testing.assert_close(first[key], original[key], rtol=0, atol=0)
                     self.assert_real_update(case)
 
-    def test_legacy_encoder_weights_preserve_pre_action_values(self) -> None:
-        """Load the existing encoder layout and reproduce its empty-action rollout inputs.
+    def test_encoder_uses_only_observations_and_enabled_features(self) -> None:
+        """Compare values with an encoder that has no reserved action dimensions.
 
         Returns:
-            None: Existing LayerNorm/linear tensor shapes load strictly for vector
-            and image critics. Independently assembled legacy pre-action features
-            produce identical values even after current actions have been stored.
+            None: Vector/image widths contain only observation features and enabled
+            IDs. Independently assembled inputs produce identical values, including
+            image configurations with no auxiliary scalar features. Constructing the
+            critic requires no action field in its schema when history is disabled.
         """
         for image in (False, True):
             for individual_obs in (False, True):
-                with self.subTest(image=image, individual_obs=individual_obs):
-                    case = self.make_mat_case(image, individual_obs)
-                    critic = case.learner.critic
-                    args = case.args
-                    obs_width = (
-                        args.cnn_features_dim if image else case.batch.scheme["obs"]["vshape"]
-                    )
-                    legacy_width = obs_width * (1 + int(individual_obs))
-                    legacy_width += args.n_agents * args.n_actions + args.n_agents
-                    legacy_encoder = type(critic.encoder)(
-                        legacy_width,
-                        args.transformer_num_blocks,
-                        args.transformer_embed_dim,
-                        args.transformer_num_heads,
-                        args.n_agents,
-                    )
-                    critic.encoder.load_state_dict(legacy_encoder.state_dict(), strict=True)
-                    collect_actions(case)
-                    with torch.no_grad():
-                        obs = critic.cnn(case.batch["obs"]) if image else case.batch["obs"]
-                        features = [obs, obs] if individual_obs else [obs]
-                        reserved_shape = (*obs.shape[:3], args.n_agents * args.n_actions)
-                        features.append(obs.new_zeros(reserved_shape))
-                        identity = torch.eye(args.n_agents).expand(*obs.shape[:2], -1, -1)
-                        features.append(identity)
-                        legacy_inputs = torch.cat(features, dim=-1)
-                        expected = legacy_encoder(
-                            legacy_inputs.reshape(-1, args.n_agents, legacy_width)
+                for agent_id in (False, True):
+                    with self.subTest(
+                        image=image,
+                        individual_obs=individual_obs,
+                        agent_id=agent_id,
+                    ):
+                        case = self.make_mat_case(image, individual_obs, agent_id)
+                        critic = case.learner.critic
+                        args = case.args
+                        obs_width = (
+                            args.cnn_features_dim if image else case.batch.scheme["obs"]["vshape"]
                         )
-                        torch.testing.assert_close(critic(case.batch), expected, rtol=0, atol=0)
+                        width = obs_width * (1 + int(individual_obs))
+                        if agent_id:
+                            width += args.n_agents
+                        self.assertEqual(critic.input_shape, width)
+                        reference_encoder = type(critic.encoder)(
+                            width,
+                            args.transformer_num_blocks,
+                            args.transformer_embed_dim,
+                            args.transformer_num_heads,
+                            args.n_agents,
+                        )
+                        reference_encoder.load_state_dict(critic.encoder.state_dict(), strict=True)
+                        schema = {"obs": case.batch.scheme["obs"]}
+                        observation_critic = type(critic)(schema, args)
+                        observation_critic.load_state_dict(critic.state_dict(), strict=True)
+                        collect_actions(case)
+                        with torch.no_grad():
+                            obs = critic.cnn(case.batch["obs"]) if image else case.batch["obs"]
+                            features = [obs, obs] if individual_obs else [obs]
+                            if agent_id:
+                                identity = torch.eye(args.n_agents).expand(*obs.shape[:2], -1, -1)
+                                features.append(identity)
+                            reference_inputs = torch.cat(features, dim=-1)
+                            expected = reference_encoder(
+                                reference_inputs.reshape(-1, args.n_agents, width)
+                            )
+                            torch.testing.assert_close(critic(case.batch), expected, rtol=0, atol=0)
+                            torch.testing.assert_close(
+                                observation_critic(case.batch),
+                                expected,
+                                rtol=0,
+                                atol=0,
+                            )
 
 
 if __name__ == "__main__":

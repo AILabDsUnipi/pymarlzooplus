@@ -21,9 +21,9 @@ class matCritic(nn.Module):
     """Centralized MAT value critic using observations available before action selection.
 
     The encoder attends across agents' observation tokens and predicts one scalar
-    baseline per agent. Current joint actions are never value inputs. Their former
-    feature columns remain zero so existing encoder and optimizer checkpoints retain
-    their tensor shapes and reproduce the original empty-action rollout inputs.
+    baseline per agent. Inputs contain observations and enabled auxiliary features,
+    with no columns reserved for current actions. Encoder and optimizer checkpoints
+    from the previous wider input layout cannot be loaded directly.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -113,23 +113,24 @@ class matCritic(nn.Module):
     ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
         """Combine joint observations with configured features available before acting.
 
-        Reserved current-action columns are constant zeros, independent of stored
-        actions. The optional previous-action path shifts history with zero initialization
-        at t=0; the shipped MAT-DEC configuration disables that option. Agent IDs and
-        repeated local observations follow their existing settings.
+        Current actions and placeholder columns are excluded. The optional previous-action
+        path shifts history with zero initialization at t=0; the shipped MAT-DEC configuration
+        disables that option. Agent IDs and repeated local observations follow their settings.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
                 minibatch, with obs, device, batch_size and max_seq_length. Observations
                 have (batch, time, agents, features) or (batch, time, agents, C, H, W)
-                axes. Reserved zeros inherit their dtype/device. actions_onehot is read
-                only when previous-action features are enabled. No fields are mutated.
+                axes. actions_onehot is read only when previous-action features are
+                enabled. No fields are mutated.
             t (Optional[int]): Episode timestep, or None for the full stored sequence.
 
         Returns:
             Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
                 number of selected time positions. Image inputs remain separate from appended
-                scalar features until encoding.
+                scalar features until encoding. When no scalar features are enabled,
+                their tensor has shape (batch, selected_timesteps, agents, 0) and adds
+                no columns to the encoder input.
         """
         bs = batch["batch_size"]
         max_t = batch["max_seq_length"] if t is None else 1
@@ -141,13 +142,6 @@ class matCritic(nn.Module):
         # observation
         if self.args.obs_individual_obs and not self.is_image:
             inputs.append(batch["obs"][:, ts])
-
-        # Collection predicts V before recording current actions. Keep the same input
-        # during training: reading those actions here would change the PPO baseline
-        # without an optimizer step. Reserve their old columns for checkpoint shapes.
-        inputs.append(
-            inputs[0].new_zeros((bs, max_t, self.n_agents, self.n_agents * self.n_actions))
-        )
 
         # last actions
         if self.args.obs_last_action:
@@ -185,18 +179,20 @@ class matCritic(nn.Module):
         if self.is_image is False:
             inputs = th.cat([x.reshape(bs, max_t, self.n_agents, -1) for x in inputs], dim=-1)
         else:
-            inputs[1] = th.cat(
-                [x.reshape(bs, max_t, self.n_agents, -1) for x in inputs[1:]], dim=-1
-            )
-            del inputs[2:]
-            assert len(inputs) == 2, "length of inputs: {}".format(len(inputs))
+            scalar_inputs = [x.reshape(bs, max_t, self.n_agents, -1) for x in inputs[1:]]
+            if scalar_inputs:
+                scalars = th.cat(scalar_inputs, dim=-1)
+            else:
+                # A zero-width tensor keeps the image/scalar pair without adding features.
+                scalars = inputs[0].new_empty((bs, max_t, self.n_agents, 0))
+            inputs = [inputs[0], scalars]
         return inputs, bs, max_t
 
     def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
         """Derive network input dimensions from the batch scheme and enabled auxiliary features.
 
-        Both paths retain the former current-action width as reserved zero columns,
-        preserving LayerNorm, linear-layer and optimizer checkpoint tensor shapes.
+        Count only observation features and enabled auxiliary features. Current-action
+        dimensions are excluded from both the vector and image encoder layouts.
 
         Args:
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -213,8 +209,6 @@ class matCritic(nn.Module):
             # observation
             if self.args.obs_individual_obs:
                 input_shape += scheme["obs"]["vshape"]
-            # reserved current-action columns (always zero)
-            input_shape += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             # last action
             if self.args.obs_last_action:
                 input_shape += scheme["actions_onehot"]["vshape"][0] * self.n_agents
@@ -226,8 +220,6 @@ class matCritic(nn.Module):
             input_shape = [input_shape, 0]
             if self.args.obs_individual_obs:
                 input_shape[1] += self.args.cnn_features_dim
-            # Same reserved zero columns as the vector path.
-            input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             if self.args.obs_last_action:
                 input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             if self.args.obs_agent_id:
