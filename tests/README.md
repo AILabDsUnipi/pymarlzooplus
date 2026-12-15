@@ -93,6 +93,8 @@ in every Python 3.8-3.14 core compatibility job.
 and prepared PPO minibatches before parameters change. Vector/raw-image cases cover
 agent IDs and repeated local observations, joint-observation gradients, absent or
 nonfinite current-action fields, finite actor/critic/CNN updates and optimizer state.
+Configuration validation and direct controller construction both reject
+`obs_last_action=True`; the critic has no previous-action input path.
 Real parallel rollouts cover unequal lengths, true termination, time-limit bootstraps
 from final pre-reset observations, and independent resets. A reference encoder checks
 that only observations and enabled features enter LayerNorm, with no reserved action

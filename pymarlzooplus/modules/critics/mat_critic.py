@@ -113,16 +113,15 @@ class matCritic(nn.Module):
     ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
         """Combine joint observations with configured features available before acting.
 
-        Current actions and placeholder columns are excluded. The optional previous-action
-        path shifts history with zero initialization at t=0; the shipped MAT-DEC configuration
-        disables that option. Agent IDs and repeated local observations follow their settings.
+        Current actions, previous actions, and placeholder columns are excluded. MAT-DEC
+        validation and the controller require obs_last_action=False. Agent IDs and repeated
+        local observations follow their settings.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
                 minibatch, with obs, device, batch_size and max_seq_length. Observations
                 have (batch, time, agents, features) or (batch, time, agents, C, H, W)
-                axes. actions_onehot is read only when previous-action features are
-                enabled. No fields are mutated.
+                axes. No action fields are required or read, and no fields are mutated.
             t (Optional[int]): Episode timestep, or None for the full stored sequence.
 
         Returns:
@@ -142,31 +141,6 @@ class matCritic(nn.Module):
         # observation
         if self.args.obs_individual_obs and not self.is_image:
             inputs.append(batch["obs"][:, ts])
-
-        # last actions
-        if self.args.obs_last_action:
-            if t == 0:
-                inputs.append(
-                    th.zeros_like(batch["actions_onehot"][:, 0:1])
-                    .view(bs, max_t, 1, -1)
-                    .repeat(1, 1, self.n_agents, 1)
-                )
-            elif isinstance(t, int):
-                inputs.append(
-                    batch["actions_onehot"][:, slice(t - 1, t)]
-                    .view(bs, max_t, 1, -1)
-                    .repeat(1, 1, self.n_agents, 1)
-                )
-            else:
-                last_actions = th.cat(
-                    [
-                        th.zeros_like(batch["actions_onehot"][:, 0:1]),
-                        batch["actions_onehot"][:, :-1],
-                    ],
-                    dim=1,
-                )
-                last_actions = last_actions.view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
-                inputs.append(last_actions)
 
         if self.args.obs_agent_id:
             inputs.append(
@@ -191,7 +165,7 @@ class matCritic(nn.Module):
     def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
         """Derive network input dimensions from the batch scheme and enabled auxiliary features.
 
-        Count only observation features and enabled auxiliary features. Current-action
+        Count only observation features and enabled auxiliary features. All action
         dimensions are excluded from both the vector and image encoder layouts.
 
         Args:
@@ -209,9 +183,6 @@ class matCritic(nn.Module):
             # observation
             if self.args.obs_individual_obs:
                 input_shape += scheme["obs"]["vshape"]
-            # last action
-            if self.args.obs_last_action:
-                input_shape += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             # agent id
             if self.args.obs_agent_id:
                 input_shape += self.n_agents
@@ -220,8 +191,6 @@ class matCritic(nn.Module):
             input_shape = [input_shape, 0]
             if self.args.obs_individual_obs:
                 input_shape[1] += self.args.cnn_features_dim
-            if self.args.obs_last_action:
-                input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             if self.args.obs_agent_id:
                 input_shape[1] += self.n_agents
             input_shape = tuple(input_shape)

@@ -23,7 +23,7 @@ action_selector: "soft_policies"  # Action selection required by the controller 
 
 # --- Observations ---
 obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false
-obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
+obs_last_action: False  # Required: MAT-DEC does not support previous-action inputs. Options: false
 obs_individual_obs: False  # Append each agent's local observation to critic inputs. Options: true, false
 
 # --- Policy and critic networks ---

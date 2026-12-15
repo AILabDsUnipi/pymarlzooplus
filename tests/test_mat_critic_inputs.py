@@ -6,7 +6,14 @@ from typing import Any, Dict
 
 import torch
 
-from tests.component_helpers import AlgorithmCase, collect_actions, make_case, seed_everything
+from tests.component_helpers import (
+    REGISTRIES,
+    AlgorithmCase,
+    collect_actions,
+    make_case,
+    seed_everything,
+)
+from tests.test_algorithm_configs import configured_args, validate_algorithm_config
 from tests.test_image_observations import image_rollout
 from tests.test_runners import runner_case
 
@@ -127,6 +134,19 @@ class TestMatCriticInputs(unittest.TestCase):
         self.assertTrue(case.learner.logger.stats)
         for values in case.learner.logger.stats.values():
             self.assertTrue(torch.isfinite(torch.as_tensor(values)).all())
+
+    def test_previous_action_augmentation_is_rejected(self) -> None:
+        """Reject unsupported history before constructing a MAT controller or its networks.
+
+        Returns:
+            None: Both merged-configuration validation and direct controller construction
+            identify obs_last_action=True as invalid instead of silently ignoring it.
+        """
+        args = configured_args("mat_dec", obs_last_action=True)
+        with self.assertRaisesRegex(AssertionError, "obs_last_action=False"):
+            validate_algorithm_config(args)
+        with self.assertRaisesRegex(AssertionError, "obs_last_action=False"):
+            REGISTRIES["controllers"]["mat_mac"]({}, {}, args)
 
     def test_collection_values_survive_action_storage_and_ppo_preparation(self) -> None:
         """Keep rollout baselines unchanged before the first genuine parameter update.
@@ -269,7 +289,7 @@ class TestMatCriticInputs(unittest.TestCase):
             None: Vector/image widths contain only observation features and enabled
             IDs. Independently assembled inputs produce identical values, including
             image configurations with no auxiliary scalar features. Constructing the
-            critic requires no action field in its schema when history is disabled.
+            critic requires no action field in its schema.
         """
         for image in (False, True):
             for individual_obs in (False, True):
