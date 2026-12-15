@@ -53,6 +53,13 @@ mixer is added without a behavioral case.
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
+`test_cds_numerical_stability` checks CDS policy-diversity rewards against an independent
+double-precision probability-space reference, including large finite Q-values that
+underflow float32 probabilities. Real vector/image learner updates cover ordinary and
+prioritized replay, termination and truncation, finite losses/gradients/optimizer state,
+changed policy parameters, and detached target networks. These checks are included in
+the Python 3.8-3.14 core matrix.
+
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the
 supplied PettingZoo preset and literal Unicode values and paths under native and

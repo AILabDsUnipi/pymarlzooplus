@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
@@ -111,6 +112,39 @@ class qplexLearner:
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=self._device)
 
+    @staticmethod
+    @th.no_grad()
+    def _cds_policy_divergence(q_values: Tensor, identity_coef: float) -> Tensor:
+        """Compute detached CDS policy-diversity rewards using stable log probabilities.
+
+        The reference policy is the arithmetic mean of the agents' unscaled softmax
+        policies. Each agent's comparison policy uses identity-scaled logits. Keep
+        their logarithms finite when small float32 probabilities round to zero;
+        taking a probability ratio first can otherwise introduce NaN or infinity.
+
+        Args:
+            q_values: Finite floating-point action utilities with axes (batch, time,
+                agents, actions), excluding the final bootstrap observation. Uses
+                all action entries, preserving the existing CDS reward definition.
+            identity_coef: Existing CDS logit scale; scaled utilities must be finite.
+
+        Returns:
+            Tensor: Detached per-agent divergence with axes (batch, agents, time, 1),
+                on the input device and in its dtype. Inputs are unchanged. The caller
+                combines this reward with other intrinsic terms; TD transition masks
+                and terminal/truncation bootstrapping remain in the learner.
+        """
+        log_policy = th.log_softmax(q_values, dim=-1)
+        # Average probabilities across agents, not logits or log probabilities.
+        log_mean_policy = th.logsumexp(log_policy, dim=2, keepdim=True) - math.log(
+            q_values.shape[2]
+        )
+        log_comparison_policy = th.log_softmax(identity_coef * q_values, dim=-1)
+        divergence = (
+            log_comparison_policy.exp() * (log_comparison_policy - log_mean_policy)
+        ).sum(dim=-1)
+        return divergence.permute(0, 2, 1).unsqueeze(-1)
+
     def sub_train(
         self,
         batch: EpisodeBatch,
@@ -125,6 +159,8 @@ class qplexLearner:
         """Compute QPLEX or CDS targets and apply one optimizer update.
 
         CDS also trains its observation predictors and regularizes agent-specific values.
+        Its detached policy-diversity reward uses log-space probability calculations
+        to avoid underflow introducing nonfinite TD targets from finite action utilities.
         Attention mixers contribute their regularization term. Return detached episode TD
         priorities when PER is enabled.
 
@@ -336,24 +372,8 @@ class qplexLearner:
                     intrinsic_input_2, next_obs_intrinsic, add_id.reshape([-1, add_id.shape[-1]])
                 )
 
-                mean_p = th.softmax(mac_out[:, :-1], dim=-1).mean(dim=2)
-                q_pi = th.softmax(self.args.cds_identity_coef * mac_out[:, :-1], dim=-1)
-
-                # Each agent contributes a KL-style action-distribution divergence from
-                # the population mean. Summing over A gives (B, T, N); permuting
-                # restores (B, N, T, 1) to match the observation-prediction rewards.
-                pi_diverge = (
-                    th.cat(
-                        [
-                            (q_pi[:, :, id] * th.log(q_pi[:, :, id] / mean_p)).sum(
-                                dim=-1, keepdim=True
-                            )
-                            for id in range(self.args.n_agents)
-                        ],
-                        dim=-1,
-                    )
-                    .permute(0, 2, 1)
-                    .unsqueeze(-1)
+                pi_diverge = self._cds_policy_divergence(
+                    mac_out[:, :-1], self.args.cds_identity_coef
                 )
 
                 intrinsic_rewards = self.args.cds_identity_coef * log_q_o - log_p_o
