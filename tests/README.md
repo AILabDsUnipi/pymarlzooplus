@@ -103,6 +103,15 @@ matrix also checks complete checkpoint restoration and resumed learning. Older M
 checkpoints containing action-input columns do not match the reduced encoder dimensions.
 These regressions run in the Python 3.8-3.14 core compatibility matrix.
 
+`test_commformer_graphs` checks deterministic top-k collection and bootstrap graphs,
+independently of stochastic training actions, with vector/raw-image observations and
+both decentralized heads and autoregressive attention. Independent categorical draws
+verify actions, log probabilities, availability masks and RNG consumption. Training
+retains dense warmup, sampled sparse graphs and optional deterministic stabilization,
+including schedule boundaries. Real terminal/truncated PPO updates check finite
+losses, gradients, optimizer moments and actor/critic/CNN parameter changes in each
+phase. These regressions run in the Python 3.8-3.14 core compatibility matrix.
+
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the
 supplied PettingZoo preset and literal Unicode values and paths under native and

@@ -254,21 +254,25 @@ class commformerAgent(nn.Module):
         available_actions: Optional[Tensor] = None,
         deterministic: bool = False,
     ) -> Tuple[Tensor, Tensor, Tensor]:
-        """Evaluate the attached critic and return (actions, action_log_probs, values) for
-        collection.
+        """Collect actions, log probabilities and values under an exact top-k graph.
+
+        Match upstream CommFormer: collection always selects deterministic graph edges,
+        including during training warmup. The action distribution remains categorical;
+        ``deterministic`` controls only whether actions are sampled or chosen greedily.
+        Graph warmup and freezing schedules remain in training action evaluation.
+        Rollout callers own the no-grad boundary; this method does not detach outputs.
 
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
                 on-policy minibatch with matching tensor fields and batch-size/time metadata.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            t (int): Zero-based timestep within the episode.
             obs (Tensor): Agent observations with an agent axis and final observation-feature
                 axis.
             available_actions (Optional[Tensor]): Legal-action indicator with the same leading
                 axes and final action axis as the policy scores; zero marks an unavailable
                 action. Defaults to ``None``.
-            deterministic (bool): Whether to choose the highest-probability action or exact
-                graph instead of sampling. Defaults to ``False``.
+            deterministic (bool): Choose the highest-probability available actions instead
+                of sampling them. Does not change graph selection. Defaults to ``False``.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor]: Action indices, action log probabilities, and
@@ -276,9 +280,8 @@ class commformerAgent(nn.Module):
                 these into its rollout interface.
         """
         batch_size = np.shape(obs)[0]
-        v_loc, obs_rep, relations, relations_embed = self.critic(
-            ep_batch, t, deterministic=deterministic
-        )
+        # Exact graph selection is independent of stochastic rollout action sampling.
+        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t, deterministic=True)
 
         output_action, output_action_log = self.discrete_autoregreesive_act(
             obs_rep, obs, relations_embed, relations, batch_size, available_actions, deterministic

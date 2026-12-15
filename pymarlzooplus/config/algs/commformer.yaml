@@ -63,7 +63,8 @@ ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
 ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 
 # --- CommFormer communication graph ---
-communication_graph_warmup_steps: 1000000  # Environment steps using the initial dense communication graph
+# Collection and bootstrap values always use deterministic top-k graphs.
+communication_graph_warmup_steps: 1000000  # Environment steps of dense-graph training
 freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction. Options: true, false
 communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled
 edge_lr: 5e-4                              # Adam learning rate for learned communication-edge scores
