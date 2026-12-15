@@ -134,7 +134,8 @@ class TransformerController(basicController):
     ) -> Tensor:
         """Evaluate the centralized critic from an episode batch, optionally at one timestep.
 
-        The critic needs batch state and action fields, not just local observations.
+        Each selected critic builds its inputs from the batch. MAT uses joint
+        observations without current-action inputs; CommFormer retains its own inputs.
         Return values flattened to [batch * selected timesteps * agents, 1].
 
         Args:
@@ -145,7 +146,7 @@ class TransformerController(basicController):
                 Defaults to ``None``.
 
         Returns:
-            Tensor: Centralized value estimates flattened to (batch * agents, 1).
+            Tensor: Centralized values flattened to (batch * selected_timesteps * agents, 1).
         """
         return self.agent.get_values(ep_batch, t).reshape(-1, 1)
 

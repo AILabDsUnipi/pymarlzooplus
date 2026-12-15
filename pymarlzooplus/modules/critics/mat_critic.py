@@ -18,7 +18,12 @@ if TYPE_CHECKING:
 
 
 class matCritic(nn.Module):
-    """MAT transformer critic assembling episode inputs for per-agent value prediction.
+    """Centralized MAT value critic using observations available before action selection.
+
+    The encoder attends across agents' observation tokens and predicts one scalar
+    baseline per agent. Current joint actions are never value inputs. Their former
+    feature columns remain zero so existing encoder and optimizer checkpoints retain
+    their tensor shapes and reproduce the original empty-action rollout inputs.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -26,6 +31,11 @@ class matCritic(nn.Module):
             episode.
         args (SimpleNamespace): Merged experiment settings, including the algorithm options
             and environment-provided dimensions.
+
+    Attributes:
+        encoder (matEncoder): Owned transformer and scalar value head, trained by the
+            learner's joint actor/critic optimizer.
+        cnn (TrainableImageEncoder): Owned image encoder, present only for pixel observations.
     """
 
     def __init__(self, scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
@@ -64,7 +74,9 @@ class matCritic(nn.Module):
         )
 
     def forward(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        t: Optional[int] = None,
     ) -> Tensor:
         """Assemble batch inputs and return per-agent values from the transformer encoder.
 
@@ -72,14 +84,14 @@ class matCritic(nn.Module):
             batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
                 minibatch, including the batch_size and max_seq_length metadata required by the
                 input builder.
-            t (Optional[int]): Timestep within the episode or step counter used by the
-                containing operation; None selects the complete sequence where supported.
-                Defaults to ``None``.
+            t (Optional[int]): Episode timestep; None selects every stored observation,
+                including final bootstrap observations and padding. Defaults to ``None``.
 
         Returns:
-            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
-                agent axes; the final axis is one for V or the action count for
-                action-conditioned heads.
+            Tensor: Values shaped (batch * selected_timesteps, agents, 1). Gradients
+            flow through the encoder and optional CNN; current actions have no gradient
+            path. The learner masks padding and true termination, retaining the final
+            pre-reset observation's value for time-limit bootstrapping.
         """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
         if self.is_image:
@@ -95,20 +107,24 @@ class matCritic(nn.Module):
         return v_loc
 
     def _build_inputs(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        t: Optional[int] = None,
     ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
-        """Combine observations, other agents' current actions, and configured auxiliary features.
+        """Combine joint observations with configured features available before acting.
 
-        The focal agent's current action is masked, and previous actions are shifted with zero
-        initialization at t=0. Return inputs and the selected batch/time dimensions.
+        Reserved current-action columns are constant zeros, independent of stored
+        actions. The optional previous-action path shifts history with zero initialization
+        at t=0; the shipped MAT-DEC configuration disables that option. Agent IDs and
+        repeated local observations follow their existing settings.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
-                minibatch, including the batch_size and max_seq_length metadata required by the
-                input builder.
-            t (Optional[int]): Timestep within the episode or step counter used by the
-                containing operation; None selects the complete sequence where supported.
-                Defaults to ``None``.
+                minibatch, with obs, device, batch_size and max_seq_length. Observations
+                have (batch, time, agents, features) or (batch, time, agents, C, H, W)
+                axes. Reserved zeros inherit their dtype/device. actions_onehot is read
+                only when previous-action features are enabled. No fields are mutated.
+            t (Optional[int]): Episode timestep, or None for the full stored sequence.
 
         Returns:
             Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
@@ -126,13 +142,12 @@ class matCritic(nn.Module):
         if self.args.obs_individual_obs and not self.is_image:
             inputs.append(batch["obs"][:, ts])
 
-        # actions (masked out by agent)
-        actions = (
-            batch["actions_onehot"][:, ts].view(bs, max_t, 1, -1).repeat(1, 1, self.n_agents, 1)
+        # Collection predicts V before recording current actions. Keep the same input
+        # during training: reading those actions here would change the PPO baseline
+        # without an optimizer step. Reserve their old columns for checkpoint shapes.
+        inputs.append(
+            inputs[0].new_zeros((bs, max_t, self.n_agents, self.n_agents * self.n_actions))
         )
-        agent_mask = 1 - th.eye(self.n_agents, device=batch["device"])
-        agent_mask = agent_mask.view(-1, 1).repeat(1, self.n_actions).view(self.n_agents, -1)
-        inputs.append(actions * agent_mask.unsqueeze(0).unsqueeze(0))
 
         # last actions
         if self.args.obs_last_action:
@@ -180,6 +195,9 @@ class matCritic(nn.Module):
     def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
         """Derive network input dimensions from the batch scheme and enabled auxiliary features.
 
+        Both paths retain the former current-action width as reserved zero columns,
+        preserving LayerNorm, linear-layer and optimizer checkpoint tensor shapes.
+
         Args:
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
                 shape, dtype, optional agent group, and whether it is constant within an
@@ -189,13 +207,13 @@ class matCritic(nn.Module):
             Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
                 auxiliary-feature widths for the image-capable path.
         """
-        # state
+        # local observation tokens; the encoder supplies centralized attention
         input_shape = scheme["obs"]["vshape"]
         if isinstance(input_shape, int):
             # observation
             if self.args.obs_individual_obs:
                 input_shape += scheme["obs"]["vshape"]
-            # actions
+            # reserved current-action columns (always zero)
             input_shape += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             # last action
             if self.args.obs_last_action:
@@ -208,6 +226,7 @@ class matCritic(nn.Module):
             input_shape = [input_shape, 0]
             if self.args.obs_individual_obs:
                 input_shape[1] += self.args.cnn_features_dim
+            # Same reserved zero columns as the vector path.
             input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents
             if self.args.obs_last_action:
                 input_shape[1] += scheme["actions_onehot"]["vshape"][0] * self.n_agents

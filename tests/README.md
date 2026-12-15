@@ -89,6 +89,16 @@ learner check requires the attention penalty to contribute to the actual optimiz
 loss. Bootstrap observations remain available to target networks. These checks run
 in every Python 3.8-3.14 core compatibility job.
 
+`test_mat_critic_inputs` checks that MAT-DEC collection values match action evaluation
+and prepared PPO minibatches before parameters change. Vector/raw-image cases cover
+agent IDs and repeated local observations, joint-observation gradients, absent or
+nonfinite current-action fields, finite actor/critic/CNN updates and optimizer state.
+Real parallel rollouts cover unequal lengths, true termination, time-limit bootstraps
+from final pre-reset observations, and independent resets. Existing encoder tensor
+shapes and empty-action rollout values are preserved by reserved zero feature columns;
+the algorithm matrix also checks complete checkpoint restoration and resumed learning.
+These regressions run in the Python 3.8-3.14 core compatibility matrix.
+
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the
 supplied PettingZoo preset and literal Unicode values and paths under native and

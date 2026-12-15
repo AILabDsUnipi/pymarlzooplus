@@ -17,6 +17,7 @@ MODULES = (
     "tests.test_qplex_action_masking",
     "tests.test_auxiliary_masks",
     "tests.test_maddpg_target_history",
+    "tests.test_mat_critic_inputs",
     "tests.test_maven_discriminator",
     "tests.test_maser_auxiliary",
     "tests.test_maser_exploration",
