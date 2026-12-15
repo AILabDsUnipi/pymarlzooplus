@@ -5,6 +5,7 @@ import unittest
 
 MODULES = (
     "tests.test_config_encoding",
+    "tests.test_package_metadata",
     "tests.test_output_paths",
     "tests.test_startup_seeding",
     "tests.test_mpe_seeding",

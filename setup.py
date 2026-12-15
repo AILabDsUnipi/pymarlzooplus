@@ -1,7 +1,10 @@
 from setuptools import find_packages, setup
 
-with open("requirements.txt") as f:
+with open("requirements.txt", encoding="utf-8") as f:
     required = f.read().splitlines()
+
+with open("README.md", encoding="utf-8") as f:
+    long_description = f.read()
 
 setup(
     name="pymarlzooplus",
@@ -9,7 +12,7 @@ setup(
     author="AILabDsUnipi",
     author_email="gp.papadopoulos.george@gmail.com",
     description="An extended benchmarking of multi-agent reinforcement learning algorithms",
-    long_description=open("README.md").read(),
+    long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/AILabDsUnipi/pymarlzooplus",
     packages=find_packages(),

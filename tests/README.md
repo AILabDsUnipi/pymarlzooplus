@@ -21,7 +21,6 @@ to the requirements installation command; use `"numpy>=2.3.3,<2.4"` on Python
 3.13/3.14. The upper bound avoids Waterworld's scalar-conversion error with NumPy
 2.4 while retaining PettingZoo 1.24.3 unchanged. Full simulator
 support requires the environment and rendering jobs as well as this core suite.
-See the [Python compatibility notes](../README.md#python-compatibility).
 
 Run one algorithm independently, or list the configurations used by both tests and CI:
 
@@ -120,6 +119,18 @@ retains dense warmup, sampled sparse graphs and optional deterministic stabiliza
 including schedule boundaries. Real terminal/truncated PPO updates check finite
 losses, gradients, optimizer moments and actor/critic/CNN parameter changes in each
 phase. These regressions run in the Python 3.8-3.14 core compatibility matrix.
+
+`test_package_metadata` executes the complete production setup script with real
+setuptools and checks generated `PKG-INFO` and `requires.txt` in temporary source trees.
+The bundled README and Unicode Markdown must survive native, cp1252, and UTF-8 file defaults
+exactly, and UTF-8 requirement comments must decode before dependency parsing.
+Package identity, Python bounds, content type, and dependency metadata are compared
+across encodings. These tests require setuptools and run in the core matrix, plus
+Windows Python 3.8/3.14 with UTF-8 mode disabled:
+
+```bash
+python -X utf8=0 -m unittest tests.test_package_metadata -v
+```
 
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
 search files/stdin, and plot configuration files. `test_config_encoding` loads the

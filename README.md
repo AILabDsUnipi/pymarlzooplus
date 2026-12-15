@@ -57,7 +57,7 @@ publisher = {International Foundation for Autonomous Agents and Multiagent Syste
 address = {Richland, SC},
 abstract = {Multi-Agent Reinforcement Learning (MARL) has recently emerged as a significant area of research. However, MARL evaluation often lacks systematic diversity, hindering a comprehensive understanding of algorithms' capabilities. In particular, cooperative MARL algorithms are predominantly evaluated on benchmarks such as SMAC and GRF, which primarily feature team game scenarios without assessing adequately various aspects of agents' capabilities required in fully cooperative real-world tasks such as multi-robot cooperation and warehouse, resource management, search and rescue, and human-AI cooperation. Moreover, MARL algorithms are mainly evaluated on low dimensional state spaces, and thus their performance on high-dimensional (e.g., image) observations is not well-studied. To fill this gap, this paper highlights the crucial need for expanding systematic evaluation across a wider array of existing benchmarks. To this end, we conduct extensive evaluation and comparisons of well-known MARL algorithms on complex fully cooperative benchmarks, including tasks with images as agents' observations. Interestingly, our analysis shows that many algorithms, hailed as state-of-the-art on SMAC and GRF, may underperform standard MARL baselines on fully cooperative benchmarks. Finally, towards more systematic and better evaluation of cooperative MARL algorithms, we have open-sourced PyMARLzoo+, an extension of the widely used (E)PyMARL libraries, which addresses an open challenge from[46], facilitating seamless integration and support with all benchmarks of PettingZoo, as well as Overcooked, PressurePlate, Capture Target and Box Pushing.},
 booktitle = {Proceedings of the 24th International Conference on Autonomous Agents and Multiagent Systems},
-pages = {1613â€“1622},
+pages = {1613–1622},
 numpages = {10},
 keywords = {benchmarking, fully cooperative multi-agent reinforcement learning, image-based observations, open-source framework},
 location = {Detroit, MI, USA},
@@ -82,61 +82,6 @@ series = {AAMAS '25}
 
 
 # Installation
-
-## Python compatibility
-
-Extended Python compatibility is under evaluation on the
-[`python-numpy-compatibility` branch](https://github.com/AILabDsUnipi/pymarlzooplus/tree/python-numpy-compatibility).
-A successful core test run alone does not establish full environment support.
-
-| Python version | Default dependency selection | Validation |
-| --- | --- | --- |
-| 3.8-3.11 | NumPy 1; existing PettingZoo 1.24.3 extras | Core, pixels, rendering, all environment APIs, training, and plotting |
-| 3.12 | NumPy 1; PettingZoo 1.24.3 with newer backend packages | Same checks; an additional core/pixel job tests NumPy 2 |
-| 3.13-3.14 | NumPy >=2.3.3,<2.4; PettingZoo 1.24.3 with newer backend packages and pygame-ce | Same checks; experimental until the complete matrix passes |
-| 3.15 | Excluded from this compatibility experiment | Not advertised or tested |
-
-Dependency markers select the stack during installation. Keeping the current
-PettingZoo game catalog avoids removing MPE and Waterworld, which disappeared from
-newer upstream releases. For Python 3.12 and newer, backend dependencies are listed
-explicitly instead of requesting the old extras that force Pygame 2.3.0 and Pymunk
-6.2.0. Pymunk remains below 7 because the retained environments use its older APIs.
-The pygame and pygame-ce distributions are selected on disjoint Python ranges;
-both expose the same `pygame` import and must not be installed together.
-
-NumPy stays below 2.4 because PettingZoo 1.24.3's Waterworld initializes velocity
-components as one-element arrays. NumPy 2.4 rejects the scalar conversion used by
-Pymunk, causing reset to fail. The NumPy 2.3 series provides Python 3.14 wheels
-starting with 2.3.3, so this constraint retains the pinned PettingZoo implementation
-without patching its physics or changing MARL algorithms. The extra NumPy 2 checks
-on Python 3.12 use the same upper bound. Revisit it when adopting an upstream fix.
-
-Sacred 0.8.7 still calls `pkgutil.find_loader`, which Python 3.14 removed. Before
-importing Sacred, the experiment entry point, training setup, and captured-output
-filter call `utils/sacred_utils.py` to restore that attribute only when it is absent.
-The temporary adapter uses `importlib.util.find_spec` and preserves the old loader
-return value and `ImportError` behavior. Existing implementations remain untouched;
-the official Sacred package is retained. Remove the adapter when the supported
-upstream release no longer needs it. Importing the public package alone does not
-install the adapter or import Sacred.
-
-Runtime requirements also include `setuptools<81`: the retained Sacred release
-uses `pkg_resources`, which newer Setuptools releases remove. This constraint is
-part of the installed package metadata, so a normal installation does not depend
-on a separate CI bootstrap command.
-
-OpenCV is installed consistently as `opencv-python-headless`, including on machines
-with a display. Overcooked and PettingZoo's RGB-array display paths use owned Pygame
-windows; image processing and policy observations continue to use their existing
-RGB pixels. Native simulator rendering is unchanged. Install only one OpenCV
-distribution in an environment because the variants share the `cv2` import.
-
-The [compatibility workflow](.github/workflows/test_python_compatibility.yml) runs
-on Ubuntu 22.04 and saves dependency versions, coverage, test logs, and actual
-rendered PNG frames. Check every job for the exact branch commit before declaring
-a Python version supported. These CPU/Xvfb checks do not establish CUDA support,
-Windows/macOS compatibility, or research convergence. See
-[tests/README.md](tests/README.md) for individual test commands and coverage.
 
 ## Install locally
 Before installing PyMARLzoo+, we recommend creating a conda environment:
@@ -671,7 +616,7 @@ The code above can be used as is (changing the arguments accordingly) **with the
   Number of available actions per agent (all agents share the same action space).
 
 - **reward** *(float)*  
-  Sum of all agentsâ€™ rewards for the current step.
+  Sum of all agents’ rewards for the current step.
 
 - **done** *(bool)*  
   `False` if **any** agent is still active; `True` only when **all** agents are done.
@@ -680,7 +625,7 @@ The code above can be used as is (changing the arguments accordingly) **with the
   Typically is an empty dictionary.
 
 - **info** *(dict)*  
-  Contains a single key, `"TimeLimit.truncated"`, which is `False` if **any** agentâ€™s time limit has **not** been exceeded.
+  Contains a single key, `"TimeLimit.truncated"`, which is `False` if **any** agent’s time limit has **not** been exceeded.
 
 - **obs** *(tuple of numpy arrays)*  
   One array per agent.  
@@ -710,7 +655,7 @@ python pymarlzooplus/search.py run --config=pymarlzooplus/config/search.config.e
 ```
 where `1` is an index to the particular hyperparameter configuration and can take values from 1 to the number of different combinations.
 
-# ðŸ“ˆ Generating Plots
+# 📈 Generating Plots
 
 To visualize experiment results, use the `utils/plot_utils.py` . Plots are defined by YAML configs in `pymarlzooplus/config/plots/`.
 
@@ -922,7 +867,7 @@ publisher = {International Foundation for Autonomous Agents and Multiagent Syste
 address = {Richland, SC},
 abstract = {Multi-Agent Reinforcement Learning (MARL) has recently emerged as a significant area of research. However, MARL evaluation often lacks systematic diversity, hindering a comprehensive understanding of algorithms' capabilities. In particular, cooperative MARL algorithms are predominantly evaluated on benchmarks such as SMAC and GRF, which primarily feature team game scenarios without assessing adequately various aspects of agents' capabilities required in fully cooperative real-world tasks such as multi-robot cooperation and warehouse, resource management, search and rescue, and human-AI cooperation. Moreover, MARL algorithms are mainly evaluated on low dimensional state spaces, and thus their performance on high-dimensional (e.g., image) observations is not well-studied. To fill this gap, this paper highlights the crucial need for expanding systematic evaluation across a wider array of existing benchmarks. To this end, we conduct extensive evaluation and comparisons of well-known MARL algorithms on complex fully cooperative benchmarks, including tasks with images as agents' observations. Interestingly, our analysis shows that many algorithms, hailed as state-of-the-art on SMAC and GRF, may underperform standard MARL baselines on fully cooperative benchmarks. Finally, towards more systematic and better evaluation of cooperative MARL algorithms, we have open-sourced PyMARLzoo+, an extension of the widely used (E)PyMARL libraries, which addresses an open challenge from[46], facilitating seamless integration and support with all benchmarks of PettingZoo, as well as Overcooked, PressurePlate, Capture Target and Box Pushing.},
 booktitle = {Proceedings of the 24th International Conference on Autonomous Agents and Multiagent Systems},
-pages = {1613â€“1622},
+pages = {1613–1622},
 numpages = {10},
 keywords = {benchmarking, fully cooperative multi-agent reinforcement learning, image-based observations, open-source framework},
 location = {Detroit, MI, USA},

@@ -110,7 +110,7 @@ jobs:
           retention-days: 14
 
   search-windows:
-    name: Configuration and search / Windows / Python ${{ matrix.python }}
+    name: Configuration, packaging and search / Windows / Python ${{ matrix.python }}
     runs-on: windows-latest
     timeout-minutes: 10
     defaults:
@@ -125,8 +125,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Install launcher dependencies
-        run: python -m pip install click PyYAML
+      - name: Install metadata and launcher dependencies
+        run: python -m pip install click PyYAML "setuptools<81"
+      - name: Check package metadata with Python UTF-8 mode disabled
+        run: python -X utf8=0 -m unittest tests.test_package_metadata -v
       - name: Check Unicode YAML with Python UTF-8 mode disabled
         run: python -X utf8=0 -m unittest tests.test_config_encoding -v
       - name: Check native Windows experiment output paths
