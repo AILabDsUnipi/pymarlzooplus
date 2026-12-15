@@ -604,6 +604,26 @@ CI saves `episode-endings.log` and the numerical/cleanup reports under
 `episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
 a previous full run to finish while a subsequent correction is tested.
 
+## MPE noise reproducibility
+
+`tests.test_mpe_seeding` exercises complete steps of the real particle-world core
+with movement noise, communication noise, and both together. Noise uses the world's
+owned generator, alongside scenario initialization. Equal world seeds and actions
+therefore reproduce trajectories despite unrelated global NumPy draws and interleaved
+worlds. Explicit reseeding restarts the stream; resetting agent state alone continues it.
+Noise is disabled by default, and zero/None scales or inactive channels consume no draws.
+Historical noisy trajectories driven by global NumPy state are not preserved.
+
+Tests cover different seeds, reseeding, independent worlds, global RNG isolation,
+noise scaling, communication widths, unchanged actions, and deterministic no-noise
+dynamics. They load the complete production core without Gym registration or rendering
+and run in every Python 3.8-3.14 core compatibility job, including NumPy 2. Existing
+environment jobs separately exercise registered MPE tasks and wrapper integration.
+
+```bash
+python -m unittest tests.test_mpe_seeding -v
+```
+
 ## Box Pushing positions and reproducibility
 
 `tests.test_box_pushing_seeding` uses the real Box Pushing simulator and PyMARL

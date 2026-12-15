@@ -7,6 +7,7 @@ MODULES = (
     "tests.test_config_encoding",
     "tests.test_output_paths",
     "tests.test_startup_seeding",
+    "tests.test_mpe_seeding",
     "tests.test_search_launcher",
     "tests.test_parallel_workers",
     "tests.test_sacred_compatibility",

@@ -190,8 +190,8 @@ class World(object):
         """Set the world's random-seed state using the supplied seed.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator.
+            seed (Optional[int]): Random seed for reproducible initialization and action noise;
+                None leaves seed selection to the generator. Explicit reseeding restarts both.
 
         Returns:
             None: No value is returned.
@@ -258,22 +258,25 @@ class World(object):
 
     # gather agent action forces
     def apply_action_force(self, p_force: List[Optional[ndarray]]) -> List[Optional[ndarray]]:
-        """Write movable agents' physical controls and optional control noise into the entity-force
-        list.
+        """Write movable agents' controls and owned Gaussian noise into the entity-force list.
+
+        Noise matches the control shape and has standard deviation ``agent.u_noise``.
+        Draw from the world stream so other environments and global NumPy calls cannot
+        change the trajectory. Immovable agents and disabled noise consume no draws.
 
         Args:
             p_force (List[Optional[ndarray]]): Per-entity force vectors accumulated before
                 numerical integration; None means no applied force.
 
         Returns:
-            List[Optional[ndarray]]: Write movable agents' physical controls and optional
-                control noise into the entity-force list.
+            List[Optional[ndarray]]: The supplied list, updated with force vectors for movable
+                agents. Selected control arrays are not modified.
         """
         # set applied forces
         for i, agent in enumerate(self.agents):
             if agent.movable:
                 noise = (
-                    np.random.randn(*agent.action.u.shape) * agent.u_noise
+                    self.np_random.randn(*agent.action.u.shape) * agent.u_noise
                     if agent.u_noise
                     else 0.0
                 )
@@ -350,8 +353,11 @@ class World(object):
             entity.state.p_pos += entity.state.p_vel * self.dt
 
     def update_agent_state(self, agent: Agent) -> None:
-        """Set silent agents' communications to zero or apply the selected signal with optional
-        noise.
+        """Set silent agents' communications to zero or apply the signal with owned noise.
+
+        Non-silent agents draw Gaussian noise from the world stream with the selected signal's
+        shape and standard deviation ``agent.c_noise``. Silent agents and disabled noise
+        consume no draws. The selected communication action is not modified.
 
         Args:
             agent (Agent): Particle agent whose position, velocity, action, and communication
@@ -365,7 +371,9 @@ class World(object):
             agent.state.c = np.zeros(self.dim_c)
         else:
             noise = (
-                np.random.randn(*agent.action.c.shape) * agent.c_noise if agent.c_noise else 0.0
+                self.np_random.randn(*agent.action.c.shape) * agent.c_noise
+                if agent.c_noise
+                else 0.0
             )
             agent.state.c = agent.action.c + noise
 
