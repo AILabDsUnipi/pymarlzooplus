@@ -53,6 +53,15 @@ mixer is added without a behavioral case.
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
+`test_startup_seeding` runs the complete seed-resolution function with real Python,
+NumPy and PyTorch RNGs and real proportional/uniform replay sampling. It checks
+environment-seed precedence, absent/None/generated seeds, zero and 32-bit upper
+bounds, unchanged caller configuration and thread validation before RNG mutation.
+Different earlier seeds must produce identical draws, replay indices and importance
+weights when the resolved seed matches. Only OS entropy and the training-launch
+boundary are substituted; these tests do not start Sacred observers or simulators.
+They run in every Python 3.8-3.14 core compatibility job.
+
 `test_cds_numerical_stability` checks CDS policy-diversity rewards against an independent
 double-precision probability-space reference, including large finite Q-values that
 underflow float32 probabilities. Real vector/image learner updates cover ordinary and
