@@ -18,7 +18,7 @@ def time_left(start_time: float, t_start: int, t_current: int, t_max: int) -> st
         str: Estimate remaining duration from progress since t_start; return a placeholder
             before progress is measurable.
     """
-    if t_current >= t_max:
+    if t_current >= t_max or t_current <= t_start:
         return "-"
     time_elapsed = time.time() - start_time
     t_current = max(1, t_current)

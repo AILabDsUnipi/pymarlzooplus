@@ -21,12 +21,21 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ inputs.timeout_minutes }}
     env:
       PYGLET_HEADLESS: ${{ inputs.pyglet_headless }}
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      SDL_AUDIODRIVER: dummy
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -36,8 +45,14 @@ jobs:
           python-version: '3.8.18'
       - name: Install dependencies
         run: |
-          sudo apt-get install -y python3-opengl
-          pip install -r requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa \
+            python3-opengl python3-dev cmake swig build-essential libboost-all-dev \
+            libsdl2-dev libsdl2-image-dev libjpeg-dev zlib1g-dev
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install .
+          python -m pip check
           AutoROM -y
       - name: Run simulator training tests
         env:
@@ -50,5 +65,5 @@ jobs:
             env_args=(--env "$ENVIRONMENTS")
           fi
           for algorithm in "${algorithms[@]}"; do
-            python -m tests.test_training_framework --algo "$algorithm" "${env_args[@]}"
+            xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.runtime.test_training_framework --algo "$algorithm" "${env_args[@]}"
           done

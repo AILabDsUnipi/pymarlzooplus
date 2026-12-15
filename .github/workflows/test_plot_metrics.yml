@@ -5,13 +5,17 @@ on:
     branches: [main, magic]
     paths:
       - 'pymarlzooplus/utils/plot_utils.py'
-      - 'tests/test_plot_metrics.py'
+      - 'pymarlzooplus/utils/latex_table_utils.py'
+      - 'tests/plotting/**'
+      - 'tests/helpers/**'
       - '.github/workflows/test_plot_metrics.yml'
   pull_request:
     branches: [main]
     paths:
       - 'pymarlzooplus/utils/plot_utils.py'
-      - 'tests/test_plot_metrics.py'
+      - 'pymarlzooplus/utils/latex_table_utils.py'
+      - 'tests/plotting/**'
+      - 'tests/helpers/**'
       - '.github/workflows/test_plot_metrics.yml'
 
 permissions:
@@ -24,8 +28,8 @@ jobs:
     env:
       MPLBACKEND: Agg
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-python@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install plotting dependencies
@@ -38,4 +42,4 @@ jobs:
       - name: Run plotting regressions without training agents
         env:
           PYMARLZOOPLUS_PLOT_BASELINE: ${{ runner.temp }}/main_plot_utils.py
-        run: python tests/test_plot_metrics.py
+        run: python -m unittest tests.plotting.test_plot_metrics tests.plotting.test_latex_table_utils -v

@@ -1,0 +1,71 @@
+name: Reusable environment API tests
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: Python version used for the complete simulator API suite
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  environments:
+    name: Environment API / Python ${{ inputs.python-version }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      PYGLET_HEADLESS: "False"
+      PYMARL_REQUIRE_RENDERING: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      SDL_AUDIODRIVER: dummy
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa \
+            python3-opengl python3-dev cmake swig build-essential libboost-all-dev \
+            libsdl2-dev libsdl2-image-dev libjpeg-dev zlib1g-dev
+      - name: Install the package and CPU image dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install .
+          python -m pip check
+      - name: Install Atari ROMs
+        run: |
+          python -m pip install "autorom[accept-rom-license]"
+          AutoROM -y
+      - name: Exercise all registered environment API cases
+        run: |
+          mkdir -p environment-api-artifacts
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.environments.test_envs_api -v \
+            2>&1 | tee environment-api-artifacts/environment-api.log
+      - name: Record the resolved environment
+        if: always()
+        run: |
+          mkdir -p environment-api-artifacts
+          python --version > environment-api-artifacts/python-version.txt
+          python -m pip freeze > environment-api-artifacts/dependency-versions.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: environment-api-python-${{ inputs.python-version }}
+          path: environment-api-artifacts/
+          retention-days: 14

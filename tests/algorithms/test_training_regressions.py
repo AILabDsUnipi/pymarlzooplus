@@ -1,0 +1,615 @@
+from __future__ import annotations
+
+import ast
+import copy
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, Tuple
+from unittest import mock
+
+import numpy as np
+import torch
+
+from tests.algorithms.test_algorithm_configs import configured_args
+from tests.components.test_prioritized_replay import ROOT, buffers, config, make_data, make_learner
+
+
+def rollout(name: str, count: int = 2, **overrides: Any) -> Tuple[Any, Any, Any, Any]:
+    """Construct real components and a small rollout with the extra on-policy statistics.
+
+    Args:
+        name (str): Identifier selecting the environment, algorithm, component, or named
+            resource used by this operation.
+        count (int): Number of entries or samples requested by the operation. Defaults to
+            ``2``.
+        overrides (Any): Additional named options forwarded to the wrapped implementation or
+            configuration builder.
+
+    Returns:
+        Tuple[Any, Any, Any, Any]: Tuple containing ``args``, ``mac``, ``learner``,
+            ``batch`` in that order.
+    """
+    options = dict(ppo_epochs=1, use_popart=False, transformer_embed_dim=8, hidden_dim=8)
+    options.update(overrides)
+    args = configured_args(name, **options)
+    scheme, groups, data, _ = make_data(args, count=count)
+    mac, learner, _ = make_learner(args, scheme, groups)
+    scheme = {key: value for key, value in scheme.items() if key != "filled"}
+    scheme.update(
+        values={"vshape": (1,), "group": "agents"},
+        log_probs={"vshape": (1,), "group": "agents"},
+    )
+    if name == "happo":
+        for key in ("hidden_states", "hidden_states_critic"):
+            scheme[key] = {"vshape": (args.hidden_dim,), "group": "agents"}
+    batch = buffers.EpisodeBatch(scheme, groups, count, data.max_seq_length)
+    for key in data.scheme:
+        batch[key].copy_(data[key])
+    batch["terminated"].zero_()
+    batch["terminated"][:, -2] = 1
+    batch["filled"].fill_(1)
+    return args, mac, learner, batch
+
+
+class TestTrainingTime(unittest.TestCase):
+    """Exercise the full training entry point with a deterministic clock and fake components."""
+
+    def setUp(self) -> None:
+        """Load production orchestration without importing optional environment backends.
+
+        Returns:
+            None: Creates isolated components whose operations consume known durations.
+        """
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.args = configured_args(
+            "qmix",
+            t_max=1,
+            batch_size=1,
+            batch_size_run=1,
+            training_updates_per_collection=1,
+            test_interval=1,
+            test_nepisode=1,
+            log_interval=1,
+            save_model=True,
+            save_model_interval=1,
+            results_path=directory.name,
+        )
+        self.elapsed = 0.0
+        self.logger = mock.Mock()
+        self.batch = mock.MagicMock(device="cpu")
+        self.batch.__getitem__.return_value = self.batch
+        self.batch.max_t_filled.return_value = 2
+        buffer = mock.Mock(scheme={})
+        buffer.can_sample.return_value = True
+        buffer.sample.return_value = self.batch
+        self.runner = mock.Mock(t_env=0, batch_size=1)
+        self.runner.get_env_info.return_value = {
+            "n_agents": 2,
+            "n_actions": 3,
+            "state_shape": 6,
+            "obs_shape": 3,
+            "episode_limit": 1,
+        }
+        self.runner.setup.side_effect = lambda **kwargs: self.advance_clock(1000.0)
+        self.runner.run.side_effect = self.collect_episode
+        self.runner.close_env.side_effect = lambda: self.advance_clock(10000.0)
+        self.learner = mock.Mock()
+        self.learner.train.side_effect = lambda *args, **kwargs: self.advance_clock(3.0)
+        self.learner.save_models.side_effect = lambda path: self.advance_clock(7.0)
+        self.clock = mock.Mock()
+        # A fixed wall clock ensures the metric actually uses the monotonic counter.
+        self.clock.time.return_value = 1000000.0
+        self.clock.perf_counter.side_effect = lambda: self.elapsed
+        self.evaluate = mock.Mock()
+        from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
+        from pymarlzooplus.utils.torch_utils import to_cuda
+        from pymarlzooplus.utils.training_utils import build_episode_scheme
+
+        namespace = {
+            "to_cuda": to_cuda,
+            "build_episode_scheme": build_episode_scheme,
+            "make_explorer_hooks": make_explorer_hooks,
+            "validate_algorithm_config": mock.Mock(),
+            "validate_replay_config": mock.Mock(),
+            "r_REGISTRY": {self.args.runner: mock.Mock(return_value=self.runner)},
+            "mac_REGISTRY": {self.args.mac: mock.Mock(return_value=mock.Mock())},
+            "le_REGISTRY": {self.args.learner: mock.Mock(return_value=self.learner)},
+            "ReplayBuffer": mock.Mock(return_value=buffer),
+            "OneHot": mock.Mock(),
+            "th": torch,
+            "time": self.clock,
+            "time_str": mock.Mock(return_value="formatted time"),
+            "time_left": mock.Mock(return_value="estimated time"),
+            "os": os,
+            "evaluate_sequential": self.evaluate,
+        }
+        path = ROOT / "pymarlzooplus/run.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "run_sequential"
+        )
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
+        self.run_sequential = namespace["run_sequential"]
+
+    def advance_clock(self, seconds: float) -> None:
+        """Advance simulated elapsed time without slowing down the regression suite.
+
+        Args:
+            seconds (float): Duration of the operation being simulated.
+
+        Returns:
+            None: Updates the monotonic counter read by production code.
+        """
+        self.elapsed += seconds
+
+    def collect_episode(self, test_mode: bool) -> Tuple[Any, float]:
+        """Simulate collection or evaluation, advancing training steps only for collection.
+
+        Args:
+            test_mode (bool): Whether the runner is collecting an evaluation episode.
+
+        Returns:
+            Tuple[Any, float]: Replay-compatible episode fixture and an unused episode return.
+        """
+        self.advance_clock(5.0 if test_mode else 2.0)
+        if not test_mode:
+            self.runner.t_env += 1
+        return self.batch, 0.0
+
+    def test_duration_includes_training_evaluation_and_saving_only(self) -> None:
+        """Record two loop iterations while excluding setup and environment cleanup.
+
+        Returns:
+            None: Verifies the final scalar and step passed to the shared logging backend.
+        """
+        self.run_sequential(self.args, self.logger)
+        # Each iteration spends 2 s collecting, 3 s learning, 5 s testing, and 7 s saving.
+        self.logger.log_stat.assert_any_call("training_time_seconds", 34.0, 2)
+        self.assertEqual(
+            sum(
+                call.args[0] == "training_time_seconds"
+                for call in self.logger.log_stat.call_args_list
+            ),
+            1,
+        )
+        self.assertEqual(self.learner.train.call_count, 2)
+        self.assertEqual(self.learner.save_models.call_count, 2)
+        self.assertEqual(self.elapsed, 11034.0)
+        self.runner.close_env.assert_called_once_with()
+
+    def test_resumed_run_measures_this_invocation(self) -> None:
+        """Exclude checkpoint loading and record only the newly executed training loop.
+
+        Returns:
+            None: Verifies the resumed run's duration and final environment step.
+        """
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
+        (Path(self.args.checkpoint_path) / "100").mkdir(parents=True)
+        self.args.t_max = 101
+        self.learner.load_models.side_effect = lambda path: self.advance_clock(100.0)
+        self.run_sequential(self.args, self.logger)
+        self.logger.log_stat.assert_any_call("training_time_seconds", 34.0, 102)
+        self.assertEqual(self.elapsed, 11134.0)
+
+    def test_evaluation_only_does_not_log_training_time(self) -> None:
+        """Keep checkpoint-only evaluation out of completed-training timing summaries.
+
+        Returns:
+            None: Verifies evaluation runs without starting the training timer.
+        """
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
+        (Path(self.args.checkpoint_path) / "100").mkdir(parents=True)
+        self.args.evaluate = True
+        self.run_sequential(self.args, self.logger)
+        self.evaluate.assert_called_once_with(self.args, self.runner)
+        self.runner.close_env.assert_called_once_with()
+        self.clock.perf_counter.assert_not_called()
+        self.assertFalse(
+            any(
+                call.args[0] == "training_time_seconds"
+                for call in self.logger.log_stat.call_args_list
+            )
+        )
+
+    def test_setup_failure_closes_environment_and_preserves_error(self) -> None:
+        """Release an already constructed runner when explorer initialization fails.
+
+        Returns:
+            None: Verifies the original error propagates, cleanup runs once, and
+            training never starts.
+        """
+        error = RuntimeError("explorer setup failed")
+        self.args.has_explorer = True
+        self.args.explorer = "ices"
+        self.run_sequential.__globals__["explorer_REGISTRY"] = {
+            "ices": mock.Mock(side_effect=error)
+        }
+        with self.assertRaises(RuntimeError) as raised:
+            self.run_sequential(self.args, self.logger)
+        self.assertIs(raised.exception, error)
+        self.runner.close_env.assert_called_once_with()
+        self.learner.train.assert_not_called()
+
+    def test_training_failure_and_interrupt_close_environment(self) -> None:
+        """Exercise cleanup for ordinary learner errors and user interrupts.
+
+        Returns:
+            None: Verifies the same exception object escapes after one cleanup call,
+            covering BaseException paths as well as ordinary exceptions.
+        """
+        for error in (RuntimeError("learning failed"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.runner.t_env = 0
+                self.runner.close_env.reset_mock()
+                self.learner.train.side_effect = error
+                with self.assertRaises(type(error)) as raised:
+                    self.run_sequential(self.args, self.logger)
+                self.assertIs(raised.exception, error)
+                self.runner.close_env.assert_called_once_with()
+
+    def test_missing_checkpoint_closes_environment_before_returning(self) -> None:
+        """Keep the missing-checkpoint early return from leaking environment resources.
+
+        Returns:
+            None: Requires cleanup without policy training or starting its duration
+            clock, preserving the existing early-return behavior.
+        """
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "missing-checkpoint")
+        self.run_sequential(self.args, self.logger)
+        self.runner.close_env.assert_called_once_with()
+        self.learner.train.assert_not_called()
+        self.clock.perf_counter.assert_not_called()
+
+
+class TestTrainingRegressions(unittest.TestCase):
+    """Exercise real learning paths with deliberately distinct values and episode lengths."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Keep the small CPU updates deterministic and inexpensive.
+
+        Returns:
+            None: No value is returned.
+        """
+        torch.set_num_threads(1)
+
+    def setUp(self) -> None:
+        """Reset random state before constructing each set of networks.
+
+        Returns:
+            None: No value is returned.
+        """
+        torch.manual_seed(19)
+
+    def test_commformer_preserves_agent_output_meaning(self) -> None:
+        """Controller outputs must contain critic values and policy log probabilities in order.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        _, mac, _, batch = rollout("commformer")
+        inputs = mac._build_inputs(batch, 0).reshape(batch.batch_size, mac.n_agents, -1)
+        expected_log, expected_value, expected_entropy = mac.agent.evaluate_actions(
+            batch, 0, inputs, batch["actions"][:, 0], batch["avail_actions"][:, 0], steps=10
+        )
+        value, log_prob, entropy = mac.evaluate_actions(batch, 0, steps=10)
+        torch.testing.assert_close(value, expected_value.reshape(-1, 1))
+        torch.testing.assert_close(log_prob, expected_log.reshape(-1, 1))
+        torch.testing.assert_close(entropy, expected_entropy.mean())
+
+    def test_commformer_explicit_bilevel_flag_controls_edge_updates(self) -> None:
+        """Keep edge scores fixed when bilevel updates are disabled, while training the policy.
+
+        Returns:
+            None: Assertions compare the two optimizer groups before and after five updates.
+        """
+        for enabled in (False, True):
+            with self.subTest(use_bilevel=enabled):
+                torch.manual_seed(19)
+                _, _, learner, batch = rollout("commformer", ppo_epochs=5, use_bilevel=enabled)
+                edges_before = [parameter.detach().clone() for parameter in learner.edge_params]
+                model_before = [
+                    parameter.detach().clone() for parameter in learner.actor_critic_params
+                ]
+                learner.train(batch, t_env=10, episode_num=0)
+                self.assertEqual(
+                    any(
+                        not torch.equal(old, new)
+                        for old, new in zip(edges_before, learner.edge_params)
+                    ),
+                    enabled,
+                )
+                self.assertTrue(
+                    any(
+                        not torch.equal(old, new)
+                        for old, new in zip(model_before, learner.actor_critic_params)
+                    )
+                )
+
+    def test_transformer_value_queries_use_the_critic_batch_contract(self) -> None:
+        """Value-only queries support a full episode or one timestep and return only values.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        for name in ("mat_dec", "commformer"):
+            for step in (None, 0):
+                with self.subTest(algorithm=name, timestep=step):
+                    args, mac, _, batch = rollout(name)
+                    if name == "commformer":
+                        expected = mac.agent.critic(batch, step, deterministic=True)[0]
+                    else:
+                        expected = mac.agent.critic(batch, step)
+                    values = mac.get_values(batch, step)
+                    time_steps = batch.max_seq_length if step is None else 1
+                    self.assertEqual(
+                        values.shape, (batch.batch_size * time_steps * args.n_agents, 1)
+                    )
+                    torch.testing.assert_close(values, expected.reshape(-1, 1))
+
+    def test_gae_stops_at_terminal_but_bootstraps_time_limits(self) -> None:
+        """A true terminal yields reward only; a truncation includes exactly its final value.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        for name in ("mat_dec", "commformer", "happo"):
+            with self.subTest(algorithm=name):
+                _, _, learner, batch = rollout(name, gamma=0.9, gae_lambda=0.95)
+                unit = learner.learners[0] if name == "happo" else learner
+                if name == "happo":
+                    unit.value_normalizer = SimpleNamespace(denormalize=lambda values: values)
+                batch["filled"].zero_()
+                batch["filled"][:, :2] = 1  # one transition and its bootstrap state
+                batch["terminated"].zero_()
+                batch["terminated"][0, 0] = 1
+                batch["reward"].fill_(1000)  # invalid rewards must not leak backward
+                batch["reward"][:, 0] = 2
+                batch["values"].fill_(500)
+                batch["values"][:, 0] = 3
+                batch["values"][:, 1] = 7
+                returns = unit.compute_returns(batch)
+                torch.testing.assert_close(returns[0, 0], torch.full_like(returns[0, 0], 2))
+                torch.testing.assert_close(returns[1, 0], torch.full_like(returns[1, 0], 8.3))
+
+    def test_disabling_gradient_clipping_still_updates(self) -> None:
+        """Both transformer learners support the advertised unclipped-gradient option.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        for name in ("mat_dec", "commformer"):
+            with self.subTest(algorithm=name):
+                _, mac, learner, batch = rollout(name, use_grad_norm_clip=False)
+                before = [p.detach().clone() for p in mac.parameters()]
+                learner.train(batch, 10, 0)
+                self.assertTrue(np.isfinite(learner.logger.stats["grad_norm"]))
+                self.assertTrue(
+                    any(not torch.equal(p, q) for p, q in zip(before, mac.parameters()))
+                )
+
+    def test_transformer_minibatches_exclude_padding_and_keep_remainder(self) -> None:
+        """Every valid transition is visited once, even with uneven or oversized minibatch counts.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        for name in ("mat_dec", "commformer"):
+            for num_batches in (3, 10):
+                with self.subTest(algorithm=name, minibatches=num_batches):
+                    _, _, learner, batch = rollout(name, ppo_num_minibatches=num_batches)
+                    batch["filled"][0, 2:] = 0
+                    batch["terminated"][0].zero_()
+                    batch["terminated"][0, 0] = 1
+                    for b in range(2):
+                        for t in range(5):
+                            batch["state"][b, t, 0] = 10 * b + t
+                    observed = []
+
+                    def collect(
+                        sample: Dict[str, Any],
+                        stats: Dict[str, float],
+                        *args: Any,
+                        **kwargs: Any,
+                    ) -> Dict[str, Any]:
+                        """Record actual sampled transitions without replacing batch preparation.
+
+                        Args:
+                            sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
+                                keep their agent and feature axes.
+                            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
+                                totals by the number of completed episodes when logging. Accepted for interface
+                                compatibility; this implementation does not read it directly.
+                            args (Any): Additional positional arguments forwarded to the wrapped implementation.
+                                Accepted for interface compatibility; this implementation does not read it
+                                directly.
+                            kwargs (Any): Additional named options forwarded to the wrapped implementation or
+                                configuration builder. Accepted for interface compatibility; this implementation
+                                does not read it directly.
+
+                        Returns:
+                            Dict[str, Any]: Record actual sampled transitions without replacing batch
+                                preparation.
+                        """
+                        self.assertGreater(sample["batch_size"], 0)
+                        self.assertTrue(sample["mask"].bool().all())
+                        observed.extend(sample["state"][:, 0, 0].tolist())
+                        return {"value_loss": [0.0]}
+
+                    with mock.patch.object(learner, "ppo_update", side_effect=collect):
+                        learner.train(batch, 10, 0)
+                    self.assertCountEqual(observed, [0, 10, 11, 12, 13])
+
+    def test_commformer_graph_optimizer_is_separate(self) -> None:
+        """Model updates must not update graph scores; scheduled graph updates must not update the model.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        _, mac, learner, batch = rollout("commformer", communication_graph_warmup_steps=0)
+        model_ids = {id(p) for g in learner.optimizer.param_groups for p in g["params"]}
+        edge_ids = {id(p) for g in learner.edge_optimizer.param_groups for p in g["params"]}
+        self.assertFalse(model_ids & edge_ids)
+        prepared = learner.prepare_data(
+            batch, learner.compute_returns(batch), torch.ones_like(batch["values"][:, :-1])
+        )
+        sample = learner.create_mini_batch(prepared, np.arange(2), 2, 1, "cpu")
+        for index in (0, 4):
+            before_model = [p.detach().clone() for p in learner.actor_critic_params]
+            before_edges = [p.detach().clone() for p in learner.edge_params]
+            learner.ppo_update(sample, None, steps=10, index=index, total_step=100)
+            model_changed = any(
+                not torch.equal(p, q) for p, q in zip(before_model, learner.actor_critic_params)
+            )
+            edges_changed = any(
+                not torch.equal(p, q) for p, q in zip(before_edges, learner.edge_params)
+            )
+            self.assertEqual(model_changed, index == 0)
+            self.assertEqual(edges_changed, index == 4)
+
+    def test_commformer_test_mode_does_not_sample_the_graph(self) -> None:
+        """Greedy evaluation must use a deterministic graph as well as deterministic actions.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        _, mac, _, batch = rollout("commformer", n_agents=3)
+        before = torch.random.get_rng_state().clone()
+        mac.select_actions(batch, 0, 10, test_mode=True)
+        self.assertTrue(torch.equal(before, torch.random.get_rng_state()))
+
+    def test_happo_chunks_keep_episode_time_and_hidden_state_aligned(self) -> None:
+        """Each recurrent chunk follows one episode and starts with its matching stored state.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        _, _, learner, batch = rollout("happo", data_chunk_length=2)
+        unit = learner.learners[0]
+        for b in range(2):
+            for t in range(5):
+                batch["obs"][b, t].fill_(10 * b + t)
+                batch["hidden_states"][b, t].fill_(100 + 10 * b + t)
+                batch["hidden_states_critic"][b, t].fill_(200 + 10 * b + t)
+        zeros = torch.zeros(2, 4, 1)
+        sample = unit.create_mini_batch(batch, zeros, zeros, torch.ones_like(zeros), [0, 2], 2)
+        self.assertEqual(sample["obs"][:, 0, 0, 0].tolist(), [0, 10, 1, 11])
+        self.assertEqual(sample["hidden_states"][:, 0, 0].tolist(), [100, 110])
+        self.assertEqual(sample["hidden_states_critic"][:, 0, 0].tolist(), [200, 210])
+
+    def test_happo_short_episodes_train_with_long_chunks(self) -> None:
+        """Single-step chunks, padded tails, and feed-forward minibatches produce finite updates.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        for chunk, recurrent in ((1, True), (3, True), (10, True), (3, False)):
+            with self.subTest(chunk_length=chunk, recurrent=recurrent):
+                _, _, learner, batch = rollout(
+                    "happo",
+                    count=1,
+                    data_chunk_length=chunk,
+                    ppo_num_minibatches=10,
+                    use_rnn=recurrent,
+                    use_rnn_critic=recurrent,
+                    use_orthogonal_init_rnn=recurrent,
+                    use_orthogonal_init_rnn_critic=recurrent,
+                )
+                learner.train(batch, 10, 0)
+                for unit in learner.learners:
+                    self.assertTrue(np.isfinite(unit.logger.stats["critic_loss"]))
+                    self.assertTrue(np.isfinite(unit.logger.stats["pg_loss"]))
+
+    def test_happo_chunks_reproduce_collected_policy_and_values(self) -> None:
+        """Shuffled chunks initialized from rollout states reproduce step-by-step inference.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        _, _, learner, batch = rollout("happo", data_chunk_length=2)
+        batch["terminated"].zero_()
+        learner.init_hidden(batch.batch_size)
+        with torch.no_grad():
+            for step in range(batch.max_seq_length - 1):
+                actions, extra = learner.select_actions(batch, step, 0)
+                batch.update(
+                    {
+                        "actions": actions.unsqueeze(1),
+                        "log_probs": extra["log_probs"].unsqueeze(1),
+                        "values": extra["values"].unsqueeze(1),
+                    },
+                    ts=step,
+                    mark_filled=False,
+                )
+                for key in ("hidden_states", "hidden_states_critic"):
+                    batch[key][:, step + 1].copy_(extra[key])
+        batch["terminated"][:, -2] = 1
+        zeros = torch.zeros(2, 4, 1)
+        for unit in learner.learners:
+            sample = unit.create_mini_batch(
+                batch, zeros, zeros, torch.ones_like(zeros), [3, 0, 2, 1], 4
+            )
+            log_prob, _, _ = unit.evaluate_actions(sample, during_training=True)
+            values = unit.critic(
+                sample,
+                t=0,
+                hidden_states=sample["hidden_states_critic"],
+                masks=sample["mask"].squeeze(2),
+            )[0]
+            torch.testing.assert_close(log_prob, sample["log_probs"].squeeze(3))
+            torch.testing.assert_close(values, sample["values"].reshape(-1, 1))
+
+    def test_happo_padding_does_not_change_critic_update_or_normalization(self) -> None:
+        """Changing only padded targets leaves real-transition losses, moments and updates equal.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        _, _, learner, batch = rollout("happo", count=1, data_chunk_length=10)
+        unit = learner.learners[0]
+        restored = copy.deepcopy(unit)
+        returns = torch.tensor([[[1.0], [2.0], [3.0], [4.0]]])
+        sample = unit.create_mini_batch(batch, returns, returns, torch.ones_like(returns), [0], 1)
+        altered = copy.deepcopy(sample)
+        invalid = ~sample["mask"].reshape(-1).bool()
+        altered["returns"][invalid] = 10000
+        altered["values"][invalid] = -10000
+        original_log = unit.train_critic(sample, None)
+        altered_log = restored.train_critic(altered, None)
+        self.assertEqual(original_log["critic_loss"], altered_log["critic_loss"])
+        for key, value in unit.value_normalizer.state_dict().items():
+            torch.testing.assert_close(value, restored.value_normalizer.state_dict()[key])
+        for original, changed in zip(unit.critic.parameters(), restored.critic.parameters()):
+            torch.testing.assert_close(original, changed)
+
+    def test_maddpg_learns_from_terminal_transitions_with_either_replay(self) -> None:
+        """The terminal reward is a training target with both uniform replay and unit PER weights.
+
+        Returns:
+            None: Assertions raise if the expected behavior is violated.
+        """
+        losses = []
+        for use_per in (False, True):
+            torch.manual_seed(19)
+            args = config("maddpg", prioritized_buffer=use_per)
+            scheme, groups, batch, _ = make_data(args, count=2)
+            _, learner, _ = make_learner(args, scheme, groups)
+            batch["filled"].zero_()
+            batch["filled"][:, :2] = 1
+            batch["terminated"].zero_()
+            batch["terminated"][:, 0] = 1
+            batch["reward"][:, 0] = 100
+            learner.train(batch, 10, 0, per_weights=np.ones(2) if use_per else None)
+            losses.append(learner.logger.stats["critic_loss"])
+            self.assertGreater(losses[-1], 0)
+        self.assertAlmostEqual(*losses)
+
+
+if __name__ == "__main__":
+    unittest.main()

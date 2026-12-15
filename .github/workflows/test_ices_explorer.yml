@@ -17,7 +17,7 @@ on:
       - "pymarlzooplus/config/algs/ices.yaml"
       - "pymarlzooplus/config/default.yaml"
       - "pymarlzooplus/run.py"
-      - "tests/test_ices_explorer.py"
+      - "tests/**"
       - ".github/workflows/test_ices_explorer.yml"
   push:
     branches: [ices, main]
@@ -35,7 +35,7 @@ on:
       - "pymarlzooplus/config/algs/ices.yaml"
       - "pymarlzooplus/config/default.yaml"
       - "pymarlzooplus/run.py"
-      - "tests/test_ices_explorer.py"
+      - "tests/**"
       - ".github/workflows/test_ices_explorer.yml"
 
 permissions:
@@ -53,6 +53,7 @@ jobs:
       - name: Install CPU test dependencies
         run: |
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install "numpy<2" PyYAML pyro-ppl
+          python -m pip install -r tests/requirements-core.txt "numpy<2"
+          python -m pip check
       - name: Test ICES explorer integration
-        run: python -m unittest tests.test_ices_explorer -v
+        run: python -m unittest tests.components.test_ices_explorer -v

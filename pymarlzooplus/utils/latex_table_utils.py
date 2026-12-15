@@ -1,30 +1,35 @@
 from __future__ import annotations
 
-from typing import Sequence, Tuple
+from typing import Iterable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+Score = Tuple[Optional[float], Optional[float]]
 
-def compute_stats(data: Sequence[float], min_val: float, max_val: float) -> Tuple[float, float]:
+
+def compute_stats(
+    data: Sequence[Score],
+    min_val: float,
+    max_val: float,
+) -> Tuple[float, float]:
     """Normalize valid mean scores to the supplied range and return their mean and scaled standard
     error.
 
     The reported spread is 1.15 times the standard error across normalized means; supplied
-    per-result standard deviations are not used. Missing scores return a pair of NaNs.
+    per-result standard deviations are not used. Only finite means contribute to the
+    score and sample count. Missing scores return a pair of NaNs; a nonpositive
+    reference range maps available means to zero.
 
     Args:
-        data (Sequence[float]): Benchmark scores whose finite values are normalized before
-            aggregation.
-        min_val (float): Lower or upper reference score used to normalize benchmark
-            performance.
-        max_val (float): Lower or upper reference score used to normalize benchmark
-            performance.
+        data (Sequence[Score]): Pairs of mean scores and optional standard deviations.
+        min_val (float): Lower reference score used to normalize benchmark performance.
+        max_val (float): Upper reference score used to normalize benchmark performance.
 
     Returns:
-        Tuple[float, float]: Normalized mean score and scaled standard deviation over the
+        Tuple[float, float]: Normalized mean score and scaled standard error over the
             valid supplied scores.
     """
-    means = [m for m, s in data if m is not None]
+    means = [m for m, _ in data if m is not None and np.isfinite(m)]
     normalized_means = [
         (m - min_val) / (max_val - min_val) if max_val > min_val else 0 for m in means
     ]
@@ -35,17 +40,20 @@ def compute_stats(data: Sequence[float], min_val: float, max_val: float) -> Tupl
     mean_avg = np.mean(normalized_means)
     std = 1.15 * np.std(normalized_means) / np.sqrt(len(normalized_means))
 
-    return mean_avg, std
+    return float(mean_avg), float(std)
 
 
-def print_latex_table(all_algorithms: Sequence[str], environments: Sequence[str]) -> None:
+def print_latex_table(
+    all_algorithms: Iterable[str],
+    environments: Mapping[str, Mapping[str, Sequence[Score]]],
+) -> None:
     """Print a LaTeX benchmark table with normalized algorithm scores and aggregate statistics.
 
     Args:
-        all_algorithms (Sequence[str]): Names selecting algorithms, environments, output
-            files, or labels in the supplied order.
-        environments (Sequence[str]): Names selecting algorithms, environments, output
-            files, or labels in the supplied order.
+        all_algorithms (Iterable[str]): Algorithm row names in display order.
+        environments (Mapping[str, Mapping[str, Sequence[Score]]]): Environment columns
+            in mapping order, each containing algorithm names and their score pairs.
+            Finite means across each environment define its normalization bounds.
 
     Returns:
         None: No value is returned.
@@ -60,7 +68,7 @@ def print_latex_table(all_algorithms: Sequence[str], environments: Sequence[str]
                     mean
                     for data in environments[env_name].values()
                     for mean, _ in data
-                    if mean is not None
+                    if mean is not None and np.isfinite(mean)
                 ]
                 min_val = min(all_means) if all_means else np.nan
                 max_val = max(all_means) if all_means else np.nan
@@ -69,7 +77,7 @@ def print_latex_table(all_algorithms: Sequence[str], environments: Sequence[str]
                 if np.isnan(avg) or np.isnan(adj_std):
                     print(" & N/A", end="")
                 else:
-                    print(f" & \({avg:.2f} \pm {adj_std:.2f}\)", end="")
+                    print(rf" & \({avg:.2f} \pm {adj_std:.2f}\)", end="")
             else:
                 print(" & N/A", end="")
         print(" \\\\")

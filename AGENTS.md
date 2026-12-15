@@ -116,6 +116,52 @@ compatibility re-exports. Existing formatting uses a 100-character line length.
 - Consider boundary cases such as a training budget shorter than one episode,
   unequal episode lengths, evaluation-only runs, and checkpoint restoration.
 
+## Test organization
+
+- Place tests in the folder for the behavior they own; do not add `test_*.py` files
+  directly under `tests/`. Keep Python-version differences in the CI matrix rather
+  than copying test cases into version-specific directories.
+
+| Folder | Responsibility |
+| --- | --- |
+| `tests/algorithms/` | Learner objectives, algorithm configurations, returns and checkpoints |
+| `tests/components/` | Agents, critics, mixers, buffers, selectors, normalization and explorers |
+| `tests/environments/` | Simulator/wrapper APIs, seeding, spaces and episode endings |
+| `tests/images/` | Observation pixels, trainable/frozen encoders and image layouts |
+| `tests/runners/` | Rollout collection, worker communication, timeouts and cleanup |
+| `tests/runtime/` | Startup, configuration, search, packaging and training/evaluation entry points |
+| `tests/plotting/` | Metrics, result aggregation, plots and LaTeX tables |
+| `tests/rendering/` | Real display pixels, windows and renderer lifecycle |
+| `tests/utilities/` | Shared numerical, timing and logging helpers |
+| `tests/infrastructure/` | Test collection, suite wiring and workflow contracts |
+| `tests/helpers/` | Reusable Python fixtures and child-process probes |
+| `tests/fixtures/` | Static test inputs such as search configuration YAML |
+
+- Keep tests with the component they exercise, including regressions. Use descriptive
+  `test_<behavior>.py` names rather than issue numbers. Tests covering a whole learner
+  update belong under algorithms even when they exercise several component types.
+- Put new reusable fixtures in `tests/helpers/`; do not add cross-test imports just
+  to share fixture code. Keep one-off fixtures beside their test. Use
+  `tests.helpers.paths` for repository/test-data paths in new code.
+- Keep the root test directory for documentation, dependency manifests, coverage
+  configuration and suite/catalog entry points. `python -m tests.run_core_tests`
+  remains the simulator-independent CPU entry point; do not replace it with broad
+  discovery that imports optional simulators or starts integration training.
+- Every test module must be in `tests.run_core_tests.MODULES` or an explicit CI
+  invocation with its required dependencies. Add new CPU modules to the core suite;
+  wire simulator, display, pretrained-model and training tests into the appropriate
+  integration jobs. Maintain the collection/workflow checks under infrastructure.
+- When moving a file, update dotted imports, subprocess module names, file-based
+  loaders, fixture paths, workflow commands/path filters and documentation together.
+  Verify that existing collected test cases are preserved before adding new cases.
+- Keep version-specific environment API workflows as thin callers of
+  `.github/workflows/test_environment_api.yml`. Add supported versions to those
+  entry points and the Python/NumPy matrix, reusing setup rather than copying it.
+  Shared helpers and test dependencies must be included in relevant workflow filters.
+- Add behavioral coverage for missing components, not import-only or shape-only
+  assertions. Keep optional service transports in memory during unit tests; real
+  integration jobs own their external dependencies and must report missing ones.
+
 ## Verification and CI
 
 - Read `tests/README.md` for the coverage map and dependency setup. Use the existing
@@ -125,7 +171,7 @@ compatibility re-exports. Existing formatting uses a 100-character line length.
   timeout without addressing the cause.
 - Run focused tests first. For shared runtime changes, run the CPU suite with
   `python -m tests.run_core_tests`. A single algorithm can be checked with
-  `python -m unittest tests.test_algorithm_matrix.Test_qmix -v` (replace `qmix`).
+  `python -m unittest tests.algorithms.test_algorithm_matrix.Test_qmix -v` (replace `qmix`).
 - Simulator integration is covered separately by `test_algo_*.yml`, which calls
   `.github/workflows/test_training_framework.yml`. Run the relevant simulator
   workflow when changing environment integration or subprocess behavior. The CPU

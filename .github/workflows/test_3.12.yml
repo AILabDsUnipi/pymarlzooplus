@@ -1,0 +1,17 @@
+name: Environment API / Python 3.12
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  environments:
+    uses: ./.github/workflows/test_environment_api.yml
+    with:
+      python-version: "3.12"

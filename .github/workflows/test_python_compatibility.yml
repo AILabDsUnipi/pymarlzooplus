@@ -8,7 +8,7 @@ on:
     # These isolated audit files have their own complete Python/NumPy matrix.
     # Iterating on them need not restart hours of unrelated training jobs.
     paths-ignore:
-      - tests/test_atari_observations.py
+      - tests/images/test_atari_observations.py
       - tests/requirements-atari.txt
       - .github/workflows/test_atari_observations.yml
   workflow_dispatch:
@@ -74,18 +74,18 @@ jobs:
       - name: Check search launcher commands and process cleanup
         run: |
           mkdir -p compatibility-artifacts/search-launcher
-          python -m unittest tests.test_search_launcher -v \
+          python -m unittest tests.runtime.test_search_launcher -v \
             2>&1 | tee compatibility-artifacts/search-launcher/launcher.log
       - name: Test every algorithm and component
         run: python -m coverage run --rcfile=tests/coverage.ini -m tests.run_core_tests
       - name: Test metrics and plot rendering
         if: ${{ !cancelled() }}
-        run: python -m unittest tests.test_plot_metrics -v
+        run: python -m unittest tests.plotting.test_plot_metrics -v
       - name: Check plotting test isolation and execution order
         if: ${{ !cancelled() }}
         run: |
           mkdir -p compatibility-artifacts/plot-integration
-          python -m unittest tests.test_plot_integration_isolation -v 2>&1 | tee compatibility-artifacts/plot-integration/isolation.log
+          python -m unittest tests.plotting.test_plot_integration_isolation -v 2>&1 | tee compatibility-artifacts/plot-integration/isolation.log
       - name: Record versions and coverage
         if: always()
         run: |
@@ -128,13 +128,13 @@ jobs:
       - name: Install metadata and launcher dependencies
         run: python -m pip install click PyYAML "setuptools<81"
       - name: Check package metadata with Python UTF-8 mode disabled
-        run: python -X utf8=0 -m unittest tests.test_package_metadata -v
+        run: python -X utf8=0 -m unittest tests.runtime.test_package_metadata -v
       - name: Check Unicode YAML with Python UTF-8 mode disabled
-        run: python -X utf8=0 -m unittest tests.test_config_encoding -v
+        run: python -X utf8=0 -m unittest tests.runtime.test_config_encoding -v
       - name: Check native Windows experiment output paths
-        run: python -X utf8=0 -m unittest tests.test_output_paths -v
+        run: python -X utf8=0 -m unittest tests.runtime.test_output_paths -v
       - name: Check commands, paths and Windows process-tree cleanup
-        run: python -m unittest tests.test_search_launcher -v
+        run: python -m unittest tests.runtime.test_search_launcher -v
 
   pixels:
     name: Pixels, Waterworld and OpenGL / Python ${{ matrix.python }} / ${{ matrix.numpy }}
@@ -179,30 +179,30 @@ jobs:
       - name: Check Box Pushing seeds, grid bounds and reproducible rollouts
         run: |
           mkdir -p compatibility-artifacts
-          xvfb-run -a python -m unittest tests.test_box_pushing_seeding -v \
+          xvfb-run -a python -m unittest tests.environments.test_box_pushing_seeding -v \
             2>&1 | tee compatibility-artifacts/box-pushing-seeding.log
       - name: Check Warehouse v1 seeds, messages and dictionary observations
         run: |
-          python -m unittest tests.test_warehouse_seeding tests.test_warehouse_observations -v \
+          python -m unittest tests.environments.test_warehouse_seeding tests.environments.test_warehouse_observations -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
       - name: Check LBF v2 seeded levels, resets and complete rollouts
         run: |
-          python -m unittest tests.test_lbf_seeding -v \
+          python -m unittest tests.environments.test_lbf_seeding -v \
             2>&1 | tee compatibility-artifacts/lbf-seeding.log
       - name: Check Capture Target seeded movement and complete rollouts
         run: |
-          xvfb-run -a python -m unittest tests.test_capture_target_seeding -v \
+          xvfb-run -a python -m unittest tests.environments.test_capture_target_seeding -v \
             2>&1 | tee compatibility-artifacts/capture-target-seeding.log
       - name: Check real RGB display, window ownership and shutdown
         run: |
           mkdir -p compatibility-artifacts
-          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_frame_viewer -v \
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.rendering.test_frame_viewer -v \
             2>&1 | tee compatibility-artifacts/frame-viewer.log
       - name: Check episode endings through wrappers, replay and real workers
         if: ${{ !cancelled() }}
         run: |
           mkdir -p compatibility-artifacts
-          python -m unittest tests.test_environment_endings tests.test_runner_endings -v \
+          python -m unittest tests.environments.test_environment_endings tests.runners.test_runner_endings -v \
             2>&1 | tee compatibility-artifacts/episode-endings.log
           python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
             -k 'inactivity or time_limit' -q \
@@ -210,23 +210,23 @@ jobs:
       - name: Check observation encodings, values, shapes and ownership
         if: ${{ !cancelled() }}
         run: |
-          python -m unittest tests.test_gym_flattening tests.test_observation_accessors -v \
+          python -m unittest tests.environments.test_gym_flattening tests.environments.test_observation_accessors -v \
             2>&1 | tee compatibility-artifacts/observation-accessors.log
       - name: Check exact Atari palette arithmetic and image preprocessing
-        run: python -m unittest tests.test_pettingzoo_pixels -v
+        run: python -m unittest tests.images.test_pettingzoo_pixels -v
       - name: Check real OpenGL pixel buffers
         if: ${{ !cancelled() }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_pixels -v
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.rendering.test_rendering_pixels -v
       - name: Check renderer cleanup and interpreter shutdown
         if: ${{ !cancelled() }}
         run: |
           mkdir -p compatibility-artifacts
-          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.rendering.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
       - name: Check Waterworld reset, physics and both render modes
         if: ${{ !cancelled() }}
         run: |
           mkdir -p compatibility-artifacts
-          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_waterworld_compatibility -v 2>&1 | tee compatibility-artifacts/waterworld.log
+          xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.environments.test_waterworld_compatibility -v 2>&1 | tee compatibility-artifacts/waterworld.log
       - name: Record dependency versions
         if: always()
         run: |
@@ -278,10 +278,10 @@ jobs:
       - name: Check strided embeddings and exact agent ordering
         run: |
           mkdir -p compatibility-artifacts
-          python -m unittest tests.test_image_encoder_layouts -v 2>&1 | tee compatibility-artifacts/embedding-layouts.log
+          python -m unittest tests.images.test_image_encoder_layouts -v 2>&1 | tee compatibility-artifacts/embedding-layouts.log
       - name: Check real ResNet18, SlimSAM and CLIP features
         if: ${{ !cancelled() && steps.encoder_install.outcome == 'success' }}
-        run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
+        run: python -m unittest tests.images.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
       - name: Record encoder dependency versions
         if: always()
         run: |
@@ -346,7 +346,7 @@ jobs:
         run: |
           check_dir="$RUNNER_TEMP/pymarl-install-check"
           mkdir -p "$check_dir"
-          cp tests/installation_smoke.py "$check_dir/installation_smoke.py"
+          cp tests/helpers/installation_smoke.py "$check_dir/installation_smoke.py"
           cd "$check_dir"
           python installation_smoke.py \
             --without-display "$RUNNER_TEMP/pymarl-wheels/no-display" \
@@ -362,7 +362,7 @@ jobs:
       - name: Check parallel worker failures and real rollout updates
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python -m unittest tests.test_parallel_workers -v \
+          python -m unittest tests.runners.test_parallel_workers -v \
             2>&1 | tee compatibility-artifacts/parallel-workers.log
       - name: Upload parallel worker failure and cleanup evidence
         uses: actions/upload-artifact@v4
@@ -382,16 +382,16 @@ jobs:
           python -m pip check > compatibility-artifacts/pip-check.txt
       - name: Check renderer cleanup with the complete dependency stack
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.rendering.test_rendering_cleanup -v 2>&1 | tee compatibility-artifacts/renderer-cleanup.log
       - name: Check real RGB windows and Overcooked display with headless OpenCV
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest \
-            tests.test_frame_viewer tests.test_overcooked_rendering -v \
+            tests.rendering.test_frame_viewer tests.rendering.test_overcooked_rendering -v \
             2>&1 | tee compatibility-artifacts/frame-viewer.log
       - name: Check real Atari palettes and rendered PettingZoo frames
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.rendering.test_pettingzoo_rendering -v 2>&1 | tee compatibility-artifacts/pettingzoo-rendering.log
       - name: Upload clean-install and display evidence before long training jobs
         uses: actions/upload-artifact@v4
         if: always()
@@ -412,30 +412,30 @@ jobs:
       - name: Check Box Pushing seeds and grid bounds with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          xvfb-run -a python -m unittest tests.test_box_pushing_seeding -v \
+          xvfb-run -a python -m unittest tests.environments.test_box_pushing_seeding -v \
             2>&1 | tee compatibility-artifacts/box-pushing-seeding.log
       - name: Check Warehouse v1 seeds and observation spaces with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python -m unittest tests.test_warehouse_seeding tests.test_warehouse_observations -v \
+          python -m unittest tests.environments.test_warehouse_seeding tests.environments.test_warehouse_observations -v \
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
       - name: Check LBF v2 seeds and resets with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python -m unittest tests.test_lbf_seeding -v \
+          python -m unittest tests.environments.test_lbf_seeding -v \
             2>&1 | tee compatibility-artifacts/lbf-seeding.log
       - name: Check Capture Target seeds with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          xvfb-run -a python -m unittest tests.test_capture_target_seeding -v \
+          xvfb-run -a python -m unittest tests.environments.test_capture_target_seeding -v \
             2>&1 | tee compatibility-artifacts/capture-target-seeding.log
       - name: Check episode endings with real simulators and Atari ROMs
         if: >-
           ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest \
-            tests.test_environment_endings tests.test_runner_endings \
-            tests.test_real_environment_endings tests.test_gym_flattening -v \
+            tests.environments.test_environment_endings tests.runners.test_runner_endings \
+            tests.environments.test_real_environment_endings tests.environments.test_gym_flattening -v \
             2>&1 | tee compatibility-artifacts/episode-endings.log
           python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
             -k 'inactivity or time_limit' -q \
@@ -452,10 +452,10 @@ jobs:
           retention-days: 14
       - name: Test every environment API
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.environments.test_envs_api -v 2>&1 | tee compatibility-artifacts/environment-api.log
       - name: Test all pretrained image encoders
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: python -m unittest tests.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
+        run: python -m unittest tests.images.test_frozen_image_encoders -v 2>&1 | tee compatibility-artifacts/image-encoders.log
       - name: Upload environment smoke-test evidence
         uses: actions/upload-artifact@v4
         if: always()
@@ -465,7 +465,7 @@ jobs:
           retention-days: 14
       - name: Test training-to-plot integration
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.roms.outcome == 'success' }}
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.test_plots_utils -v 2>&1 | tee compatibility-artifacts/plots.log
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.plotting.test_plots_utils -v 2>&1 | tee compatibility-artifacts/plots.log
       - name: Upload training-to-plot evidence
         uses: actions/upload-artifact@v4
         if: always()
@@ -481,10 +481,10 @@ jobs:
         run: |
           # The training module defaults to QMIX. Discover the complete catalog and
           # isolate each algorithm, matching the existing simulator workflows.
-          python -c 'from tests.config import algorithms; print("\n".join(algorithms))' > compatibility-artifacts/training-algorithms.txt
+          python -c 'from tests.helpers.environment_configs import algorithms; print("\n".join(algorithms))' > compatibility-artifacts/training-algorithms.txt
           status=0
           while IFS= read -r algorithm; do
-            if ! xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.test_training_framework --algo "$algorithm" 2>&1 | tee "compatibility-artifacts/training-$algorithm.log"; then
+            if ! xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.runtime.test_training_framework --algo "$algorithm" 2>&1 | tee "compatibility-artifacts/training-$algorithm.log"; then
               status=1
             fi
           done < compatibility-artifacts/training-algorithms.txt

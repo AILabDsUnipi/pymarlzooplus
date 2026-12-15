@@ -8,26 +8,44 @@ on:
     branches:
       - 'main'
 
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-22.04
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MPLBACKEND: Agg
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      SDL_AUDIODRIVER: dummy
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.8.18'
 
       - name: Install dependencies
         run: |
-          sudo apt-get install -y python3-opengl
-          pip install -r requirements.txt
-          pip install opencv-python-headless
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa \
+            python3-opengl python3-dev cmake swig build-essential libboost-all-dev \
+            libsdl2-dev libsdl2-image-dev libjpeg-dev zlib1g-dev
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install .
+          python -m pip check
           AutoROM -y
-          pip install -e .
 
       - name: Run tests for Plot Utils
-        run: python -m tests.test_plots_utils
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m tests.plotting.test_plots_utils

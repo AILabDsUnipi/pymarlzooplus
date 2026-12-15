@@ -5,6 +5,34 @@ loops. Optional simulator imports are bypassed by the fixtures; algorithm compon
 are not mocked. Tests use small deterministic batches and assert numerical behavior,
 gradients, parameter changes, action availability, and checkpoint restoration.
 
+## Test layout
+
+Tests are grouped by the behavior they exercise. A folder can contain both CPU
+checks and simulator integration checks; dependency requirements determine which
+suite runs a module. The explicit core suite remains the fast entry point.
+
+| Folder | Coverage |
+| --- | --- |
+| `algorithms/` | Algorithm configurations, learner updates, targets and checkpoints |
+| `components/` | Networks, mixers, replay, normalization, selectors and explorers |
+| `environments/` | Native/wrapped APIs, seeding, spaces and episode endings |
+| `images/` | Pixel semantics, image encoders and observation layouts |
+| `runners/` | Collection, worker failures and resource cleanup |
+| `runtime/` | Startup, configuration, search, packaging and training entry points |
+| `plotting/` | Metrics, aggregation, plotting and LaTeX output |
+| `rendering/` | Display pixels, window ownership and renderer shutdown |
+| `utilities/` | Numerical, timing and logging utilities |
+| `infrastructure/` | Collection and workflow coverage contracts |
+| `helpers/` | Shared fixtures and subprocess probes |
+| `fixtures/` | Static test data |
+
+Run individual tests by their full module path, for example
+`python -m unittest tests.components.test_mixers -v`. Reusable fixtures belong in
+`helpers/`; new file-based fixtures should use `tests.helpers.paths`. Add each new
+module to the core list or its integration workflow. The repository's
+[contributor instructions](../AGENTS.md#test-organization) define the placement and
+workflow rules for future tests.
+
 ## Run locally
 
 ```bash
@@ -25,7 +53,7 @@ support requires the environment and rendering jobs as well as this core suite.
 Run one algorithm independently, or list the configurations used by both tests and CI:
 
 ```bash
-python -m unittest tests.test_algorithm_matrix.Test_qmix -v
+python -m unittest tests.algorithms.test_algorithm_matrix.Test_qmix -v
 python -m tests.algorithm_catalog
 ```
 
@@ -50,6 +78,9 @@ mixer is added without a behavioral case.
 | Selectors and normalization | All 3 selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
 | Runners | Production episode/parallel loops, actual spawned-worker errors and bounded cleanup, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
+| Logging | `utilities/test_logger_utils`: scalar histories and timestamps, TensorBoard/Sacred routing, optional W&B configuration/errors/cleanup, real Rich rolling statistics; service transports stay in memory |
+| Timing and table statistics | `utilities/test_time_utils`: resumed progress, no-progress boundaries and duration formatting; `plotting/test_latex_table_utils`: finite-score normalization, missing cells, ordering and non-mutating LaTeX output |
+| Suite and CI wiring | `infrastructure/test_test_layout`: domain packages, executable coverage for every test module, resolvable module paths and reusable workflow inputs, Python-version parity |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
 
 `test_startup_seeding` runs the complete seed-resolution function with real Python,
@@ -129,7 +160,7 @@ across encodings. These tests require setuptools and run in the core matrix, plu
 Windows Python 3.8/3.14 with UTF-8 mode disabled:
 
 ```bash
-python -X utf8=0 -m unittest tests.test_package_metadata -v
+python -X utf8=0 -m unittest tests.runtime.test_package_metadata -v
 ```
 
 Configuration YAML is UTF-8 across default, environment and algorithm presets,
@@ -143,7 +174,7 @@ These tests belong to the Python 3.8-3.14 core matrix. Windows also runs them on
 Python 3.8 and 3.14 with UTF-8 mode explicitly disabled:
 
 ```bash
-python -X utf8=0 -m unittest tests.test_config_encoding -v
+python -X utf8=0 -m unittest tests.runtime.test_config_encoding -v
 ```
 
 `test_output_paths` checks native TensorBoard/Sacred directory creation, including
@@ -161,7 +192,7 @@ Only newly generated directories use these names; existing outputs are not moved
 checkpoint filenames stay unchanged, and explicit checkpoint paths remain literal.
 
 ```bash
-python -m unittest tests.test_output_paths -v
+python -m unittest tests.runtime.test_output_paths -v
 ```
 
 `test_search_launcher` exercises both search CLI commands with real subprocesses.
@@ -185,7 +216,7 @@ returns a nonzero status if any child fails; automatic plotting then does not ru
 The focused checks can also run with only Click and PyYAML installed:
 
 ```bash
-python -m unittest tests.test_search_launcher -v
+python -m unittest tests.runtime.test_search_launcher -v
 ```
 
 `test_training_regressions`, `test_checkpoint_regressions`, `test_prioritized_replay`,
@@ -330,13 +361,19 @@ These tests also run in every core Python/NumPy compatibility job.
   simulator suite, like the MAVEN workflow, using Python 3.8.18. They run on every
   pull request to `main`, every push to `main`, and manual dispatch. The existing
   ICES explorer regression workflow continues to cover its focused component tests.
-- The existing Python 3.8-3.11 environment API workflows and algorithm training
-  workflows retain their original Python versions. The experimental compatibility
-  workflow below adds full-stack checks through Python 3.14.
+- **Environment API / Python 3.8-3.14** uses `test.yml` for Python 3.8 and
+  `test_3.9.yml` through `test_3.14.yml` for the other versions. Each is a thin caller
+  of `test_environment_api.yml`, sharing package installation, CPU PyTorch, Xvfb,
+  Atari ROM setup, dependency checks and uploaded logs. The broader compatibility
+  matrix below also exercises NumPy profiles, installation, training and rendering.
 
 The individual `test_algo_*.yml` workflows call `test_training_framework.yml` for
 shared simulator setup. Each algorithm still runs in a separate Python process;
 existing algorithm order, environment filters, and headless settings are retained.
+The shared training workflow and the training-to-plot workflow install the package
+with CPU PyTorch, verify dependencies and provide Xvfb for real simulator displays.
+The focused ICES job installs the core test manifest, and plotting/ICES path filters
+include their shared test helpers so fixture changes cannot bypass their jobs.
 
 ## Python, NumPy, rendering, and pixel compatibility
 
@@ -354,15 +391,15 @@ required job passes; a dependency/build failure is not reported as an environmen
 success. Every simulator case is retained, including the classic games, MPE,
 Waterworld, raw pixels, and encoded observations. Tests use the actual backends and
 ROMs; missing assets or unavailable rendering are failures in the integration jobs.
-Training explicitly iterates over all 30 configurations in `tests.config.algorithms`,
+Training explicitly iterates over all 30 configurations in `tests.helpers.environment_configs.algorithms`,
 with a fresh Python process and a separate log for each algorithm. The training
 module's default QMIX filter is never used to stand in for the complete matrix.
-`tests.test_frozen_image_encoders` additionally loads the real ResNet18, SlimSAM,
+`tests.images.test_frozen_image_encoders` additionally loads the real ResNet18, SlimSAM,
 and CLIP weights to check finite float32 features, minibatch consistency, agent
 ordering, and preservation of the input pixels. These checks require public model
 downloads; their weights are not replaced with test doubles.
 
-`tests.test_image_encoder_layouts` runs in the core suite and encoder jobs. Its
+`tests.images.test_image_encoder_layouts` runs in the core suite and encoder jobs. Its
 controlled tensors reproduce the former SlimSAM `.view()` failure for transposed,
 channels-last, and sliced embeddings. Exact NumPy references verify that `.reshape()`
 preserves feature values and agent order for singleton and larger batches, including
@@ -376,13 +413,13 @@ The full-package jobs still rerun the model tests alongside simulator dependenci
 ```bash
 python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r tests/requirements-encoders.txt "numpy<2"
-python -m unittest tests.test_image_encoder_layouts tests.test_frozen_image_encoders -v
+python -m unittest tests.images.test_image_encoder_layouts tests.images.test_frozen_image_encoders -v
 ```
 
 Select the NumPy constraint for the interpreter as described above; Python 3.13/3.14
 require `"numpy>=2.3.3,<2.4"` for these checks.
 
-`tests.test_plot_integration_isolation` runs the actual plotting integration test
+`tests.plotting.test_plot_integration_isolation` runs the actual plotting integration test
 methods in default order, reversed order and benchmark-only mode. It uses explicit
 deterministic Sacred-format input fixtures and real plotting functions, checks that
 shared inputs remain byte-for-byte unchanged, and rejects missing tasks, algorithms,
@@ -390,7 +427,7 @@ repetitions and failed runs. Deliberately disabled plotting calls must fail even
 stale plots or newly generated aggregate directories already exist. These fast checks
 run in all eight core compatibility jobs and save `order-verification.json` plus plots.
 
-`tests.test_plots_utils` retains real search/training in shared class setup: both
+`tests.plotting.test_plots_utils` retains real search/training in shared class setup: both
 algorithms, both PettingZoo environments, three seeds and the existing search budgets.
 It runs from an isolated temporary launcher so result numbering and old repository
 outputs cannot affect the tests. Each test owns fresh outputs; the benchmark explicitly
@@ -401,16 +438,16 @@ before the long algorithm loop and uploads separate `plots-python-*` artifacts.
 Temporary files are cleaned up after archiving when CI is enabled.
 
 ```bash
-python -m unittest tests.test_plot_integration_isolation -v
-xvfb-run -a python -m unittest tests.test_plots_utils -v
+python -m unittest tests.plotting.test_plot_integration_isolation -v
+xvfb-run -a python -m unittest tests.plotting.test_plots_utils -v
 ```
 
 To reuse a complete existing Sacred input tree explicitly, set `PYMARL_PLOT_INPUTS`
 to its `sacred` directory. This bypasses training only; all completeness checks and
 fresh plotting still run. The standalone benchmark is selected with
-`python -m unittest tests.test_plots_utils.TestPlotUtilsIntegration.test_benchmark_average_plot -v`.
+`python -m unittest tests.plotting.test_plots_utils.TestPlotUtilsIntegration.test_benchmark_average_plot -v`.
 
-`python -m unittest tests.test_sacred_compatibility -v` checks the temporary
+`python -m unittest tests.runtime.test_sacred_compatibility -v` checks the temporary
 `pkgutil.find_loader` bridge against loader identity, missing modules, namespace
 specs, cached modules without specs, and exception chaining. Fresh subprocesses
 exercise both the interpreter's native API state and a deliberately removed
@@ -422,16 +459,16 @@ weights and environment closure. This focused test does not replace the real
 simulator training jobs. The core compatibility artifacts retain both subprocesses'
 logs, configurations, metrics, checkpoints and verification reports under `sacred/`.
 
-`tests.test_pettingzoo_pixels` checks every output pixel for deterministic
+`tests.images.test_pettingzoo_pixels` checks every output pixel for deterministic
 frames, including values above 127 and sums that must saturate at 255 instead of
-wrapping. `tests.test_pettingzoo_rendering` verifies palette presence in real Atari
+wrapping. `tests.rendering.test_pettingzoo_rendering` verifies palette presence in real Atari
 frames and actual reset/step images through the production wrapper. Palette presence
 alone does not establish player identity: matching colors also appear in the HUD.
-`tests.test_rendering_pixels`
+`tests.rendering.test_rendering_pixels`
 checks RGB ordering, vertical orientation, buffer ownership, and window closure.
 It also renders SimpleCrypto's four-channel message colors as RGB while preserving
 the complete communication state; message channels must not become display alpha.
-`tests.test_rendering_cleanup` checks Capture Target and Box Pushing through their
+`tests.rendering.test_rendering_cleanup` checks Capture Target and Box Pushing through their
 real public wrappers, plus both geometry and image viewers. It requires native
 window deregistration and released OpenGL contexts after closure, supports repeated
 close calls and partial initialization, preserves backend errors for explicit retry,
@@ -451,7 +488,7 @@ before/after PNGs, subprocess stdout/stderr and `renderer-cleanup/verification.j
 The full environment API suite additionally sets `PYMARL_REQUIRE_RENDERING=1` so
 wrappers that catch a display error and disable rendering cause a test failure.
 
-`tests.test_frame_viewer` reads actual SDL renderer pixels for asymmetric RGB frames,
+`tests.rendering.test_frame_viewer` reads actual SDL renderer pixels for asymmetric RGB frames,
 including negative strides and resized images. It verifies input ownership, separate
 windows, unrelated events and display surfaces, partial initialization, user closure,
 and explicit/interrupted/normal-exit cleanup in subprocesses. No global Pygame quit
@@ -462,11 +499,11 @@ does not modify policy observations. These checks use `opencv-python-headless`.
 Run the focused checks after installing the appropriate dependencies:
 
 ```bash
-python -m unittest tests.test_pettingzoo_pixels -v
-xvfb-run -a python -m unittest tests.test_rendering_pixels tests.test_rendering_cleanup -v
-xvfb-run -a python -m unittest tests.test_frame_viewer -v
-xvfb-run -a python -m unittest tests.test_overcooked_rendering tests.test_pettingzoo_rendering -v
-PYMARL_REQUIRE_RENDERING=1 xvfb-run -a python -m unittest tests.test_envs_api -v
+python -m unittest tests.images.test_pettingzoo_pixels -v
+xvfb-run -a python -m unittest tests.rendering.test_rendering_pixels tests.rendering.test_rendering_cleanup -v
+xvfb-run -a python -m unittest tests.rendering.test_frame_viewer -v
+xvfb-run -a python -m unittest tests.rendering.test_overcooked_rendering tests.rendering.test_pettingzoo_rendering -v
+PYMARL_REQUIRE_RENDERING=1 xvfb-run -a python -m unittest tests.environments.test_envs_api -v
 ```
 
 The last two commands require the complete environment dependencies, installed
@@ -477,7 +514,7 @@ Each full environment job builds wheels with `DISPLAY` unset and under Xvfb, the
 installs the former into a fresh virtual environment. Current build tools and CPU
 PyTorch wheels are installed first; no Setuptools or NumPy compatibility pins are
 pre-applied. The package's own requirements must select the supported runtime stack.
-`tests/installation_smoke.py` runs from outside the checkout, verifies the imported
+`tests/helpers/installation_smoke.py` runs from outside the checkout, verifies the imported
 package origin, identical wheel/installed dependency metadata, `setuptools<81`, and
 exactly one headless OpenCV distribution. It also executes a real Sacred experiment
 and checks its result and persisted scalar metric. `pip check` validates the resolved
@@ -490,7 +527,7 @@ finishes, so installation, API, palette, display, and encoder failures can be re
 early. The final artifacts additionally contain one training log per algorithm.
 Shell pipelines use `pipefail`; writing logs through `tee` cannot hide a failure.
 
-`tests.test_atari_observations` independently establishes controller identity by
+`tests.images.test_atari_observations` independently establishes controller identity by
 replaying the same seed with one player's movement changed at a time. Its oracle
 excludes scores and the Space Invaders lives numeral, so a HUD pixel cannot pass
 as a visible character. The measured assignments are:
@@ -539,7 +576,7 @@ PyTorch/torchvision, and the Atari ROMs, then run:
 
 ```bash
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-  python -m unittest tests.test_atari_observations -v
+  python -m unittest tests.images.test_atari_observations -v
 ```
 
 Its artifacts contain controller measurements, source frames, combined full views,
@@ -548,7 +585,7 @@ The older rendering smoke artifacts come from the original environment's rendere
 those screenshots do not show the partial-observation mask. SDL dummy mode validates
 RGB observations here; the separate Xvfb jobs validate display rendering.
 
-`tests.test_waterworld_compatibility` exercises the unchanged PettingZoo 1.24.3
+`tests.environments.test_waterworld_compatibility` exercises the unchanged PettingZoo 1.24.3
 backend through the production environment factory. Two seeds must reset with
 finite two-component velocities for evaders and poison objects, advance their
 positions during real physics steps, and produce finite agent observations and
@@ -560,10 +597,10 @@ report plus PNG frames alongside the numerical-stack versions. To run them alone
 
 ```bash
 python -m pip install -r tests/requirements-waterworld.txt
-xvfb-run -a python -m unittest tests.test_waterworld_compatibility -v
+xvfb-run -a python -m unittest tests.environments.test_waterworld_compatibility -v
 ```
 
-`tests.import_helpers.isolated_project_imports` restores only the project namespace
+`tests.helpers.import_helpers.isolated_project_imports` restores only the project namespace
 when a fixture temporarily bypasses optional simulators. Native third-party
 modules remain cached, avoiding NumPy 2 FFT reinitialization errors. A fresh-process
 regression exercises this with a real scikit-learn KDTree and NumPy FFT import.
@@ -585,7 +622,7 @@ endings. The 90 scenarios run in every Python 3.8-3.14 pixel job, including NumP
 and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
 
 ```bash
-python -m unittest tests.test_gym_flattening -v
+python -m unittest tests.environments.test_gym_flattening -v
 ```
 
 `test_observation_accessors` checks all six wrappers after reset, step and repeated
@@ -617,7 +654,7 @@ a previous full run to finish while a subsequent correction is tested.
 
 ## MPE noise reproducibility
 
-`tests.test_mpe_seeding` exercises complete steps of the real particle-world core
+`tests.environments.test_mpe_seeding` exercises complete steps of the real particle-world core
 with movement noise, communication noise, and both together. Noise uses the world's
 owned generator, alongside scenario initialization. Equal world seeds and actions
 therefore reproduce trajectories despite unrelated global NumPy draws and interleaved
@@ -632,12 +669,12 @@ and run in every Python 3.8-3.14 core compatibility job, including NumPy 2. Exis
 environment jobs separately exercise registered MPE tasks and wrapper integration.
 
 ```bash
-python -m unittest tests.test_mpe_seeding -v
+python -m unittest tests.environments.test_mpe_seeding -v
 ```
 
 ## Box Pushing positions and reproducibility
 
-`tests.test_box_pushing_seeding` uses the real Box Pushing simulator and PyMARL
+`tests.environments.test_box_pushing_seeding` uses the real Box Pushing simulator and PyMARL
 wrapper. It checks construction with the default seed, repeated explicit reset
 seeds, distinct seeds, continuing reset sequences, backend action sampling,
 interleaved environments, and independence from global NumPy draws. Fixed agent
@@ -664,12 +701,12 @@ jobs repeat them with the complete dependency stack. Both retain
 `box-pushing-seeding.log` in their compatibility artifacts. To run them directly:
 
 ```bash
-python -m unittest tests.test_box_pushing_seeding -v
+python -m unittest tests.environments.test_box_pushing_seeding -v
 ```
 
 ## LBF v2 reproducibility
 
-`tests.test_lbf_seeding` exercises the real bundled LBF v2 simulator and registered
+`tests.environments.test_lbf_seeding` exercises the real bundled LBF v2 simulator and registered
 Gymma tasks. Player and food bound pairs, positions, and sampled levels use the
 environment's own generator. Previous player positions are cleared before each
 reset, preserving the player objects and their controllers. `reset(seed=n)` and
@@ -690,12 +727,12 @@ They run in all eight Python/NumPy pixel configurations (Python 3.8-3.14 and the
 extra Python 3.12/NumPy 2 job) and the full environment jobs, saving `lbf-seeding.log`.
 
 ```bash
-python -m unittest tests.test_lbf_seeding -v
+python -m unittest tests.environments.test_lbf_seeding -v
 ```
 
 ## Warehouse v1 reproducibility
 
-`tests.test_warehouse_seeding` checks the real bundled Warehouse v1 simulator and
+`tests.environments.test_warehouse_seeding` checks the real bundled Warehouse v1 simulator and
 the registered `rware:rware-tiny-2ag-hard-v1` task through its PyMARL wrapper.
 Robot positions, headings, initial requests, and replacement requests after delivery
 all use the environment's own generator. `reset(seed=n)` and `seed(n); reset()`
@@ -711,10 +748,10 @@ eight Python/NumPy pixel-job configurations and again in the full environment jo
 with results saved as `warehouse-seeding.log`. To run them directly:
 
 ```bash
-python -m unittest tests.test_warehouse_seeding -v
+python -m unittest tests.environments.test_warehouse_seeding -v
 ```
 
-`tests.test_warehouse_observations` constructs registered dictionary and flattened
+`tests.environments.test_warehouse_observations` constructs registered dictionary and flattened
 tasks with Gymnasium's checker enabled. With `msg_bits=0`, dictionary sensors expose
 empty int8 arrays in zero-width Box spaces; the message key remains present and adds
 no features. Positive-width binary messages keep their existing behavior. Checks
@@ -724,12 +761,12 @@ observations/state through both native and external truncation. These checks run
 alongside the seeding tests in every Python/NumPy pixel and full environment job:
 
 ```bash
-python -m unittest tests.test_warehouse_observations tests.test_warehouse_seeding -v
+python -m unittest tests.environments.test_warehouse_observations tests.environments.test_warehouse_seeding -v
 ```
 
 ## Capture Target reproducibility
 
-`tests.test_capture_target_seeding` exercises the real Capture Target backend and
+`tests.environments.test_capture_target_seeding` exercises the real Capture Target backend and
 the registered `CaptureTarget-6x6-1t-2a-v0` task through its PyMARL wrapper. Agent
 and target movement noise use the environment's own generator, alongside initial
 positions, target decisions, observation flicker, and backend action sampling.
@@ -755,7 +792,7 @@ Both retain `capture-target-seeding.log` in their compatibility artifacts. To ru
 them directly:
 
 ```bash
-python -m unittest tests.test_capture_target_seeding -v
+python -m unittest tests.environments.test_capture_target_seeding -v
 ```
 
 ## PyTorch CPU thread budgets
@@ -779,11 +816,11 @@ after `with`. For the Python API, put the same keys in `algo_args`. For CPU trai
 benchmark main-process counts of `1`, `2`, and `4` while initially keeping workers
 at `1`; increasing both counts can make them compete for the same CPU cores.
 
-`tests.test_torch_utils` checks validation without changing the caller's thread
-count. `tests.test_parallel_workers` checks actual spawned-worker counts during
+`tests.utilities.test_torch_utils` checks validation without changing the caller's thread
+count. `tests.runners.test_parallel_workers` checks actual spawned-worker counts during
 initialization and rollout, YAML defaults, parent/worker independence, and rejection
 of invalid or missing settings before process creation. Six real algorithms still
-perform finite optimizer updates. `tests.test_sacred_compatibility` exercises both
+perform finite optimizer updates. `tests.runtime.test_sacred_compatibility` exercises both
 API and command-line overrides through real QMIX training, including persisted
 configuration and the observed thread count when the environment is constructed.
 These tests run in the existing Python 3.8-3.14 core matrix, including NumPy 2; the
@@ -811,7 +848,7 @@ Shutdown first requests backend cleanup, then uses bounded terminate/kill escala
 for workers that remain stuck. An incomplete rollout is not returned for replay.
 Cleanup is idempotent and reports backend close errors or surviving resources.
 
-`tests.test_parallel_workers` uses fresh interpreters and actual spawned processes.
+`tests.runners.test_parallel_workers` uses fresh interpreters and actual spawned processes.
 It injects initialization/reset/step/metadata/render/replay/statistics/close exceptions,
 partial startup, abrupt process death, parent EOF, hangs, interruption, a full outgoing
 pipe, and a partial incoming message. The POSIX case also verifies killing a worker
@@ -821,7 +858,7 @@ large payload bytes, and real optimizer updates. Every scenario checks processes
 parent I/O threads, pipes, and repeated cleanup.
 
 ```bash
-python -m unittest tests.test_parallel_workers -v
+python -m unittest tests.runners.test_parallel_workers -v
 ```
 
 These tests run first in the CPU suite across all eight Python/NumPy combinations,

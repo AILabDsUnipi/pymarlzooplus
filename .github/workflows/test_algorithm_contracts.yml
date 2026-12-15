@@ -63,4 +63,4 @@ jobs:
       - name: Test actions, optimization, and checkpoint restoration
         env:
           ALGORITHM: ${{ matrix.algorithm }}
-        run: python -m unittest "tests.test_algorithm_matrix.Test_${ALGORITHM}" -v
+        run: python -m unittest "tests.algorithms.test_algorithm_matrix.Test_${ALGORITHM}" -v
