@@ -706,16 +706,22 @@ Run plots from the `pymarlzooplus` root directory.
 
 # Saving and loading learnt models
 
-## Saving models
+Add these [options](pymarlzooplus/config/default.yaml) after `with` in your
+[training command](#run-training) or set them in `algo_args` in Python. Intervals are in environment steps.
 
-You can save the learnt models to disk by setting `save_model = True`, which is set to `False` by default. The frequency of saving models can be adjusted using `save_model_interval` configuration. Models will be saved in the result directory, under the folder called *models*. The directory corresponding each run will contain models saved throughout the experiment, each within a folder corresponding to the number of timesteps passed since starting the learning process.
+| Goal | Example options |
+| --- | --- |
+| Save checkpoints | `save_model=True save_model_interval=50000` |
+| Resume training | `checkpoint_path=/path/to/run/models t_max=2000000` |
+| Evaluate a saved model and exit | `checkpoint_path=/path/to/run/models evaluate=True test_nepisode=10` |
+| Evaluate during training | `evaluate=False test_interval=10000 test_nepisode=10` |
 
-## Loading models
+Add `render=True` to watch evaluation episodes. Periodic evaluations work both from scratch
+(leave `checkpoint_path` empty) and when resuming.
 
-Point `checkpoint_path` at the directory containing numeric timestep folders. By default,
-training resumes from the latest checkpoint. Both `evaluate=True` and `save_replay=True`
-require a checkpoint path and run evaluation only. Collection stops starting new episodes
-once `t_max` is reached. A rollout that has already started can finish beyond that budget.
+Point `checkpoint_path` to the run's `models/` directory, which contains one folder per saved step.
+`load_step=0` (default) selects the latest checkpoint. A positive value selects the nearest saved
+step. To resume, set `t_max` above the restored step count.
 
 # Weights and Biases 
 
