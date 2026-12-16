@@ -14,11 +14,12 @@ from torch import nn as nn
 from torch.nn import functional as F
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
+from pymarlzooplus.utils.checkpoint_utils import load_delayed_state, save_delayed_state
 from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -83,14 +84,18 @@ class cdsExplorer:
         """Move the explorer's networks to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        if self.args.use_cuda:
-            to_cuda(self.eval_predict_with_id, self._device)
-            to_cuda(self.target_predict_with_id, self._device)
+        with preserve_optimizer_bindings(
+            [self.eval_predict_with_id, self.eval_predict_without_id],
+            [self.eval_predict_with_id.optimizer, self.eval_predict_without_id.optimizer],
+        ):
+            if self.args.use_cuda:
+                to_cuda(self.eval_predict_with_id, self._device)
+                to_cuda(self.target_predict_with_id, self._device)
 
-            to_cuda(self.eval_predict_without_id, self._device)
-            to_cuda(self.target_predict_without_id, self._device)
+                to_cuda(self.eval_predict_without_id, self._device)
+                to_cuda(self.target_predict_without_id, self._device)
 
     def save_models(self, path: str) -> None:
         """Persist the explorer's model state and any associated checkpoint data.
@@ -100,7 +105,7 @@ class cdsExplorer:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Saves the lagged predictors independently of the online predictors.
         """
         th.save(self.eval_predict_with_id.state_dict(), "{}/pid.th".format(path))
         th.save(self.eval_predict_without_id.state_dict(), "{}/poid.th".format(path))
@@ -111,6 +116,13 @@ class cdsExplorer:
             },
             "{}/cds_predictor_optimizers.th".format(path),
         )
+        save_delayed_state(
+            path,
+            {},
+            filename="cds_targets.th",
+            with_id=self.target_predict_with_id,
+            without_id=self.target_predict_without_id,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the explorer's saved model state and associated checkpoint data.
@@ -120,7 +132,8 @@ class cdsExplorer:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores delayed targets when present. Older files use the
+                original target initialization for this component.
         """
         self.eval_predict_with_id.load_state_dict(
             th.load("{}/pid.th".format(path), map_location=lambda storage, loc: storage)
@@ -139,6 +152,12 @@ class cdsExplorer:
             optimizers = th.load(optimizer_path, map_location=self.args.device)
             self.eval_predict_with_id.optimizer.load_state_dict(optimizers["with_id"])
             self.eval_predict_without_id.optimizer.load_state_dict(optimizers["without_id"])
+        load_delayed_state(
+            path,
+            filename="cds_targets.th",
+            with_id=self.target_predict_with_id,
+            without_id=self.target_predict_without_id,
+        )
 
     def update_targets(self) -> None:
         """Copy the live prediction networks into their target counterparts.

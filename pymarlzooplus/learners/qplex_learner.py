@@ -21,8 +21,14 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transi
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
 from pymarlzooplus.modules.mixers import build_mixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -278,23 +284,25 @@ class qplexLearner:
         is_max_action = (max_action_index == actions).int().float()
 
         # Calculate the Q-Values necessary for the target
-        target_mac_out = []
-        self.target_mac.init_hidden(batch.batch_size)
-        if self.algo_name == "cds":
-            initial_hidden_target = self.target_mac.hidden_states.clone().detach()
-            initial_hidden_target = to_cuda(
-                initial_hidden_target.reshape(-1, initial_hidden_target.shape[-1]), self.args.device
-            )
-            target_mac_out, _, _ = self.target_mac.agent.forward(
-                input_here, initial_hidden_target.clone().detach()
-            )
-            target_mac_out = target_mac_out[:, 1:]
-        else:
-            for t in range(batch.max_seq_length):
-                target_agent_outs = self.target_mac.forward(batch, t=t)
-                target_mac_out.append(target_agent_outs)
-            # We don't need the first timesteps Q-Value estimate for calculating targets
-            target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
+        with th.no_grad():
+            target_mac_out = []
+            self.target_mac.init_hidden(batch.batch_size)
+            if self.algo_name == "cds":
+                initial_hidden_target = self.target_mac.hidden_states.clone().detach()
+                initial_hidden_target = to_cuda(
+                    initial_hidden_target.reshape(-1, initial_hidden_target.shape[-1]),
+                    self.args.device,
+                )
+                target_mac_out, _, _ = self.target_mac.agent.forward(
+                    input_here, initial_hidden_target.clone().detach()
+                )
+                target_mac_out = target_mac_out[:, 1:]
+            else:
+                for t in range(batch.max_seq_length):
+                    target_agent_outs = self.target_mac.forward(batch, t=t)
+                    target_mac_out.append(target_agent_outs)
+                # We don't need the first timesteps Q-Value estimate for calculating targets
+                target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, 1:] == 0] = -9999999
@@ -459,34 +467,35 @@ class qplexLearner:
                 )
             chosen_action_qvals = ans_chosen + ans_adv
 
-            if self.args.double_q:
-                if self.args.mixer == "qplex_qatten":
-                    target_chosen, _, _ = self.target_mixer(
-                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
-                    )
-                    target_adv, _, _ = self.target_mixer(
-                        target_chosen_qvals,
-                        batch["state"][:, 1:],
-                        actions=cur_max_actions_onehot,
-                        max_q_i=target_max_qvals,
-                        is_v=False,
-                    )
+            with th.no_grad():
+                if self.args.double_q:
+                    if self.args.mixer == "qplex_qatten":
+                        target_chosen, _, _ = self.target_mixer(
+                            target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                        )
+                        target_adv, _, _ = self.target_mixer(
+                            target_chosen_qvals,
+                            batch["state"][:, 1:],
+                            actions=cur_max_actions_onehot,
+                            max_q_i=target_max_qvals,
+                            is_v=False,
+                        )
+                    else:
+                        target_chosen = self.target_mixer(
+                            target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                        )
+                        target_adv = self.target_mixer(
+                            target_chosen_qvals,
+                            batch["state"][:, 1:],
+                            actions=cur_max_actions_onehot,
+                            max_q_i=target_max_qvals,
+                            is_v=False,
+                        )
+                    target_max_qvals = target_chosen + target_adv
                 else:
-                    target_chosen = self.target_mixer(
-                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                    target_max_qvals = self.target_mixer(
+                        target_max_qvals, batch["state"][:, 1:], is_v=True
                     )
-                    target_adv = self.target_mixer(
-                        target_chosen_qvals,
-                        batch["state"][:, 1:],
-                        actions=cur_max_actions_onehot,
-                        max_q_i=target_max_qvals,
-                        is_v=False,
-                    )
-                target_max_qvals = target_chosen + target_adv
-            else:
-                target_max_qvals = self.target_mixer(
-                    target_max_qvals, batch["state"][:, 1:], is_v=True
-                )
         elif self.args.double_q:
             # With no mixer, the gathered values already are the complete double-Q targets.
             # The target-network maxima are only needed by the mixed advantage branch.
@@ -628,15 +637,20 @@ class qplexLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        if self.mixer is not None:
-            to_cuda(self.mixer)
-            to_cuda(self.target_mixer)
-        if self.algo_name == "cds":
-            to_cuda(self.explorer)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            if self.mixer is not None:
+                to_cuda(self.mixer)
+                to_cuda(self.target_mixer)
+            if self.algo_name == "cds":
+                to_cuda(self.explorer)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -645,7 +659,7 @@ class qplexLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             disabled reward normalization does not write a statistics file.
 
@@ -660,6 +674,12 @@ class qplexLearner:
             self.explorer.save_models(path)
         if self.args.standardise_rewards:
             save_states(path, {"reward_normalization.th": self.rew_ms})
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore models, optimizers and required running normalization state.
@@ -670,7 +690,7 @@ class qplexLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -681,7 +701,7 @@ class qplexLearner:
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
-        # Not quite right, but we don't need to save target networks
+        # Initialize legacy targets before applying any saved delayed state.
         self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
@@ -693,3 +713,9 @@ class qplexLearner:
         load_states(path, {"opt.th": self.optimiser})
         if self.algo_name == "cds":
             self.explorer.load_models(path)
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

@@ -22,9 +22,14 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     transition_mask,
 )
 from pymarlzooplus.modules.mixers import build_mixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, save_states
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    save_delayed_state,
+    save_states,
+)
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -249,10 +254,11 @@ class maserLearner:
 
         # Mix
         chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1])
-        target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
-        goal_target_max_qvals = self.target_mixer(
-            target_ind_qvals, batch["state"][:, :-1]
-        )  # shape: (bs, t, 1)
+        with th.no_grad():
+            target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
+            goal_target_max_qvals = self.target_mixer(
+                target_ind_qvals, batch["state"][:, :-1]
+            )  # shape: (bs, t, 1)
 
         # ---------------- Subgoals and auxiliary objectives ---------------- #
         q_ind_tot_list = []
@@ -454,14 +460,19 @@ class maserLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.distance)
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        if self.mixer is not None:
-            to_cuda(self.mixer)
-            to_cuda(self.target_mixer)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer, self.distance],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.distance)
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            if self.mixer is not None:
+                to_cuda(self.mixer)
+                to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
@@ -471,13 +482,19 @@ class maserLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Saves model weights, optimizer state and the target refresh schedule.
         """
         self.mac.save_models(path)
         save_states(path, {"distance.th": self.distance})
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         save_states(path, {"opt.th": self.optimiser})
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -487,10 +504,11 @@ class maserLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores delayed targets when present. Older files use the
+                original target initialization for this component.
         """
         self.mac.load_models(path)
-        # Not quite right, but we don't want to save target networks
+        # Start from the online weights for checkpoints predating targets.th.
         self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
@@ -513,3 +531,9 @@ class maserLearner:
         else:
             raise FileNotFoundError(f"Image MASER checkpoint is missing {distance_path}")
         self.optimiser.load_state_dict(optimizer_state)
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

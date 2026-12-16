@@ -14,9 +14,15 @@ from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
 from pymarlzooplus.utils.rl_utils import td_lambda_returns
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -363,14 +369,19 @@ class icesLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        to_cuda(self.int_critic)
-        if self.mixer is not None:
-            to_cuda(self.mixer)
-            to_cuda(self.target_mixer)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mac.int_agent, self.mixer, self.int_critic],
+            [self.optimiser, self.int_optimiser, self.int_c_optimiser],
+            [self.params, self.int_params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            to_cuda(self.int_critic)
+            if self.mixer is not None:
+                to_cuda(self.mixer)
+                to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
@@ -380,7 +391,7 @@ class icesLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Saves model weights, optimizer state and the target refresh schedule.
         """
         self.mac.save_models(path)
         if self.mixer is not None:
@@ -394,6 +405,13 @@ class icesLearner:
             },
             "{}/intrinsic.th".format(path),
         )
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+            intrinsic=self.target_mac.int_agent,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -403,10 +421,11 @@ class icesLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores delayed targets when present. Older files use the
+                original target initialization for this component.
         """
         self.mac.load_models(path)
-        # Not quite right but I don't want to save target networks
+        # Initialize legacy targets before applying any saved delayed state.
         self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
@@ -425,6 +444,13 @@ class icesLearner:
             self.int_c_optimiser.load_state_dict(intrinsic["critic_optimizer"])
         elif self.mac.is_image:
             raise FileNotFoundError(f"Image ICES checkpoint is missing {intrinsic_path}")
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+            intrinsic=self.target_mac.int_agent,
+        )
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)
 
     def build_td_lambda_targets(
         self,

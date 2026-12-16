@@ -15,7 +15,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -130,11 +130,20 @@ class mavenExplorer:
                 operation; None selects the complete sequence where supported.
 
         Returns:
-            None: No value is returned.
+            None: Adds independent CPU snapshots and updates the policy on its device.
         """
 
-        for s, a, r in zip(states, actions, returns):
-            self.buffer.append((s, a, torch.tensor(r, dtype=torch.float)))
+        # A row can be a view into an entire rollout. Own only the initial
+        # features on the CPU and release the rollout and its graph immediately.
+        for state, skill, reward in zip(states, actions, returns):
+            value = torch.as_tensor(reward, dtype=torch.float).detach().reshape(())
+            self.buffer.append(
+                (
+                    state.detach().to(device="cpu", copy=True),
+                    skill.detach().to(device="cpu", copy=True),
+                    value.to(device="cpu", copy=True),
+                )
+            )
 
         for _ in range(self.args.bandit_update_epochs):
             idxs = np.random.randint(0, len(self.buffer), size=self.args.bandit_batch_size)
@@ -152,7 +161,7 @@ class mavenExplorer:
             # sampled log-probability term is the existing exploration regularizer.
             # Categorical entropy is computed separately below for logging.
             policy_loss = (
-                -torch.dot(log_probs, torch.tensor(returns_, device=log_probs.device).float())
+                -torch.dot(log_probs, returns_)
                 + self.entropy_scaling * log_probs.sum()
             )
             policy_loss.backward()
@@ -165,9 +174,10 @@ class mavenExplorer:
         """Move the explorer's networks to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.policy)
+        with preserve_optimizer_bindings([self.policy], [self.optimizer]):
+            to_cuda(self.policy)
 
     def save_models(self, path: str) -> None:
         """Persist the explorer's model state and any associated checkpoint data.

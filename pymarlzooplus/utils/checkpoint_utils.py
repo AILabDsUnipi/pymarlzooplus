@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Mapping, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Mapping, Optional, Tuple, Union
 
 import torch as th
 
@@ -62,6 +62,56 @@ def load_states(
     for filename, component in components.items():
         state = th.load(os.path.join(path, filename), map_location="cpu")
         component.load_state_dict(state)
+
+
+def save_delayed_state(
+    path: Union[str, os.PathLike],
+    counters: Mapping[str, int],
+    *,
+    filename: str = "targets.th",
+    **modules: Optional[Module],
+) -> None:
+    """Save lagged parameters separately from the established online checkpoints.
+
+    Args:
+        path: Existing learner checkpoint directory.
+        counters: Learner update counters controlling the next target refresh.
+        filename: Independent file for nested explorers sharing the checkpoint directory.
+        modules: Named delayed modules. A disabled mixer is represented by None.
+
+    Returns:
+        None: Writes tensor state dictionaries and integer counters to the selected file.
+    """
+    targets = {key: obj.state_dict() for key, obj in modules.items() if obj is not None}
+    th.save({"targets": targets, "counters": dict(counters)}, os.path.join(path, filename))
+
+
+def load_delayed_state(
+    path: Union[str, os.PathLike], *, filename: str = "targets.th", **modules: Optional[Module]
+) -> Dict[str, int]:
+    """Restore delayed networks after the learner's legacy initialization.
+
+    Args:
+        path: Checkpoint directory. Older runs have no targets.th file.
+        filename: Independent file for nested explorers sharing the checkpoint directory.
+        modules: Same named target modules used when saving, on the learner device.
+
+    Returns:
+        Restored counters, or an empty mapping for legacy checkpoints. In that case
+        the original per-learner target restoration remains in effect.
+
+    Raises:
+        KeyError: An enabled network is missing from a new checkpoint.
+        RuntimeError: Saved and active network layouts differ.
+    """
+    filename = os.path.join(path, filename)
+    if not os.path.isfile(filename):
+        return {}
+    state = th.load(filename, map_location="cpu")
+    for key, module in modules.items():
+        if module is not None:
+            module.load_state_dict(state["targets"][key])
+    return state["counters"]
 
 
 def hard_update(

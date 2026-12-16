@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from typing import Any, Callable, List, Tuple
+from unittest import mock
 
 import numpy as np
 import pyro
@@ -51,6 +52,64 @@ class TestLearningBoundaries(unittest.TestCase):
     def setUp(self) -> None:
         """Reset the Torch, NumPy and Pyro streams before each experiment."""
         seed_everything()
+
+    def test_cuda_conversion_keeps_optimizers_attached_to_live_weights(self) -> None:
+        """Simulate parameter replacement on CPU and verify real optimizer updates."""
+        def replace_parameters(module: torch.nn.Module, device: Any = None) -> torch.nn.Module:
+            """Replicate CUDA parameter replacement without a physical GPU.
+
+            Args:
+                module: Policy, mixer or critic undergoing conversion.
+                device: Optional CUDA index, which must follow the caller's selection.
+
+            Returns:
+                The same module with independent parameters on CPU.
+            """
+            self.assertIsNone(device)
+            for child in module.modules():
+                for name, parameter in list(child.named_parameters(recurse=False)):
+                    setattr(child, name, torch.nn.Parameter(parameter.detach().clone()))
+            return module
+
+        for name in ("qmix_ns", "mappo", "commformer"):
+            with self.subTest(algorithm=name):
+                case = make_case(name)
+                collect_actions(case)
+                train_case(case)
+                with mock.patch.object(torch.nn.Module, "cuda", replace_parameters):
+                    case.learner.cuda()
+                live = policy_parameters(case)
+                before = [param.detach().clone() for param in live]
+                train_case(case, t_env=20)
+                self.assertTrue(all(torch.isfinite(param).all() for param in live))
+                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(live, before)))
+
+    def test_delayed_outputs_do_not_build_backward_graphs(self) -> None:
+        """Observe actual target calls and ensure the online model still updates."""
+        for name in ("qmix", "mappo", "maddpg", "maven", "qplex"):
+            with self.subTest(algorithm=name):
+                case = make_case(name)
+                collect_actions(case)
+                learner = case.learner
+                if name == "mappo":
+                    modules = [learner.old_mac.agent, learner.target_critic]
+                elif name == "maddpg":
+                    modules = [learner.target_mac.agent, learner.target_critic]
+                else:
+                    modules = [learner.target_mac.agent, learner.target_mixer]
+                observations = []
+                for module in modules:
+                    handle = module.register_forward_pre_hook(
+                        lambda *_: observations.append(torch.is_grad_enabled())
+                    )
+                    self.addCleanup(handle.remove)
+                before = [param.detach().clone() for param in policy_parameters(case)]
+                train_case(case)
+                self.assertTrue(observations)
+                self.assertFalse(any(observations))
+                self.assertTrue(
+                    any(not torch.equal(p, q) for p, q in zip(policy_parameters(case), before))
+                )
 
     def test_one_step_happo_and_nonshared_critic_inputs(self) -> None:
         """Exercise actual backward passes with optional features and trimmed sequences."""

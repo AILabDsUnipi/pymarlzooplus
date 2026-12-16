@@ -20,8 +20,14 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers.maddpg_controller import gumbel_softmax
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -196,13 +202,15 @@ class maddpgLearner:
                     target_actions.append(agent_target_outs)
             target_actions = th.stack(target_actions, dim=1)  # (batch, time, agents, actions)
 
-        target_actions = target_actions.view(
-            batch_size, -1, 1, self.n_agents * self.n_actions
-        ).expand(-1, -1, self.n_agents, -1)
-        if self.is_image is False:  # Vector observation
-            target_vals = self.target_critic(inputs[:, 1:], target_actions.detach())
-        else:  # Image observation
-            target_vals = self.target_critic([x[:, 1:] for x in inputs], target_actions.detach())
+            target_actions = target_actions.view(
+                batch_size, -1, 1, self.n_agents * self.n_actions
+            ).expand(-1, -1, self.n_agents, -1)
+            if self.is_image is False:  # Vector observation
+                target_vals = self.target_critic(inputs[:, 1:], target_actions.detach())
+            else:  # Image observation
+                target_vals = self.target_critic(
+                    [x[:, 1:] for x in inputs], target_actions.detach()
+                )
         # Preserve N as the feature axis while applying per-agent return moments.
         # Flatten to the critic's scalar-row layout only after target normalization.
         target_vals = target_vals.reshape(batch_size, -1, self.n_agents)
@@ -421,12 +429,17 @@ class maddpgLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        to_cuda(self.critic)
-        to_cuda(self.target_critic)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.critic],
+            [self.agent_optimiser, self.critic_optimiser],
+            [self.agent_params, self.critic_params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            to_cuda(self.critic)
+            to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -435,7 +448,7 @@ class maddpgLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             return moments use ``return_normalization.th`` when enabled.
 
@@ -455,6 +468,12 @@ class maddpgLearner:
             save_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:
             save_states(path, {"return_normalization.th": self.ret_ms})
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            critic=self.target_critic,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore models, optimizers and required running normalization state.
@@ -465,7 +484,7 @@ class maddpgLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -478,10 +497,12 @@ class maddpgLearner:
         if self.args.standardise_returns:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
-        # Not quite right, but I don't want to save target networks
+        # Legacy checkpoints start from the corresponding online weights.
         self.target_mac.load_models(path)
         load_states(path, {"critic.th": self.critic})
         self.target_critic.load_state_dict(self.critic.state_dict())
         load_states(
             path, {"critic_opt.th": self.critic_optimiser, "agent_opt.th": self.agent_optimiser}
         )
+        counters = load_delayed_state(path, agent=self.target_mac.agent, critic=self.target_critic)
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

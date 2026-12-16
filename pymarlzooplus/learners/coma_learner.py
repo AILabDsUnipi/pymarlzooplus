@@ -10,9 +10,15 @@ from torch.optim import Adam
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
 from pymarlzooplus.utils.rl_utils import nstep_returns
-from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -372,11 +378,16 @@ class comaLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.critic)
-        to_cuda(self.target_critic)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.critic],
+            [self.agent_optimiser, self.critic_optimiser],
+            [self.agent_params, self.critic_params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.critic)
+            to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -385,7 +396,7 @@ class comaLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             return moments use ``return_normalization.th`` when enabled.
 
@@ -405,6 +416,14 @@ class comaLearner:
             save_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:
             save_states(path, {"return_normalization.th": self.ret_ms})
+        save_delayed_state(
+            path,
+            {
+                "critic_training_steps": self.critic_training_steps,
+                "last_target_update_step": self.last_target_update_step,
+            },
+            critic=self.target_critic,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore models, optimizers and required running normalization state.
@@ -415,7 +434,7 @@ class comaLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -429,8 +448,11 @@ class comaLearner:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
         load_states(path, {"critic.th": self.critic})
-        # Not quite right, but I don't want to save target networks
+        # Legacy checkpoints start from the corresponding online weights.
         self.target_critic.load_state_dict(self.critic.state_dict())
         load_states(
             path, {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser}
         )
+        counters = load_delayed_state(path, critic=self.target_critic)
+        self.critic_training_steps = counters.get("critic_training_steps", 0)
+        self.last_target_update_step = counters.get("last_target_update_step", 0)

@@ -10,7 +10,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transi
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -236,10 +236,15 @@ class magicLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.critic)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.critic],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.critic)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -271,7 +276,7 @@ class magicLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,

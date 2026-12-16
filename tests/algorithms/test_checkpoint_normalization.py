@@ -101,34 +101,6 @@ class TestCheckpointNormalization(unittest.TestCase):
             result["return_normalization.th"] = case.learner.ret_ms
         return result
 
-    def _match_loader_targets(self, case: AlgorithmCase) -> None:
-        """Align targets with the existing loader's synchronization policy before comparison.
-
-        Args:
-            case: Trained learner about to be checkpointed. These explicit copies isolate
-                normalization from the existing choice to reconstruct some targets from
-                online weights. EMC's separately saved auxiliary target mixer is retained.
-
-        Returns:
-            None: Copies only target networks; online models, optimizers and moments stay intact.
-        """
-        learner = case.learner
-        name = case.args.name
-        if name in Q_PRESETS + ("maddpg", "maddpg_ns"):
-            learner._update_targets_hard()
-        elif name in ACTOR_CRITIC + PPO_PRESETS:
-            learner.target_critic.load_state_dict(learner.critic.state_dict())
-        elif name in ("cds", "qplex", "emc"):
-            learner.target_mac.load_state(learner.mac)
-            learner.target_mixer.load_state_dict(learner.mixer.state_dict())
-            if name == "cds":
-                # The explorer loader also initializes delayed predictors from online weights.
-                learner.explorer.update_targets()
-            if name == "emc":
-                auxiliary = learner.vdn_learner
-                auxiliary.target_mac.load_state(auxiliary.mac)
-                auxiliary.soft_target_mac.load_state(auxiliary.mac)
-
     def _update(self, case: AlgorithmCase) -> Tuple[Dict[str, float], Optional[np.ndarray]]:
         """Run real optimizer steps with fixed randomness and fresh numerical loss logs.
 
@@ -194,7 +166,7 @@ class TestCheckpointNormalization(unittest.TestCase):
 
         Returns:
             None: Reward-only, return-only and combined profiles restore exact moments and
-            optimizer state. With matched targets, batch and RNG, subsequent losses, weights,
+            optimizer state. With the same batch and RNG, subsequent losses, weights,
             optimizer moments and PER priorities agree. EMC's two histories remain separate.
         """
         for name in ALGORITHMS:
@@ -209,7 +181,6 @@ class TestCheckpointNormalization(unittest.TestCase):
                     if name == "emc":
                         case.learner.vdn_learner.rew_ms.update(torch.tensor([[3.0], [9.0]]))
                     self._update(case)
-                    self._match_loader_targets(case)
                     # ---------------- Checkpoint round trip ---------------- #
                     expected = optimizer_snapshot(case)
                     restored = self._case(name, rewards, returns)

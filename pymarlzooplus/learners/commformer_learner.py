@@ -12,7 +12,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     transition_mask,
 )
 from pymarlzooplus.learners.mat_learner import matLearner
-from pymarlzooplus.utils.torch_utils import get_grad_norm
+from pymarlzooplus.utils.torch_utils import get_grad_norm, preserve_optimizer_bindings
 
 if TYPE_CHECKING:
     from pymarlzooplus.controllers.basic_controller import basicController
@@ -229,6 +229,17 @@ class commformerLearner(matLearner):
             self.log_stats_t = t_env
 
         self.prep_rollout()
+
+    def cuda(self) -> None:
+        """Move the shared MAT model and preserve its separate graph optimizer.
+
+        Returns:
+            None: The graph and policy optimizers both refer to the moved parameters.
+        """
+        with preserve_optimizer_bindings(
+            [self.critic], [self.edge_optimizer], [self.edge_params]
+        ):
+            super().cuda()
 
     def save_models(self, path: str) -> None:
         """Save the shared policy/value checkpoint and communication-edge optimizer moments.

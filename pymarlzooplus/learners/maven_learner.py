@@ -26,8 +26,14 @@ from pymarlzooplus.modules.auxiliary.maven_models import (
     RNNAggregator as RNNAggregator,
 )
 from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -182,12 +188,13 @@ class mavenLearner:
         chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(3)
 
         # Calculate the Q-Values necessary for the target
-        target_mac_out = []
-        self.target_mac.init_hidden(batch.batch_size)
-        for t in range(batch.max_seq_length):
-            target_agent_outs = self.target_mac.forward(batch, t=t)
-            target_mac_out.append(target_agent_outs)
-        target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Skip first timestep
+        with th.no_grad():
+            target_mac_out = []
+            self.target_mac.init_hidden(batch.batch_size)
+            for t in range(batch.max_seq_length):
+                target_agent_outs = self.target_mac.forward(batch, t=t)
+                target_mac_out.append(target_agent_outs)
+            target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Skip first timestep
 
         # Mask out unavailable actions
         target_mac_out = target_mac_out.clone()
@@ -205,7 +212,8 @@ class mavenLearner:
         # Mix
         if self.mixer is not None:
             chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1], noise)
-            target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], noise)
+            with th.no_grad():
+                target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], noise)
 
         # ---------------- Trajectory discriminator ---------------- #
         mac_out = mac_out.clone()
@@ -322,15 +330,20 @@ class mavenLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        to_cuda(self.discrim)
-        to_cuda(self.rnn_agg)
-        if self.mixer is not None:
-            to_cuda(self.mixer)
-            to_cuda(self.target_mixer)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer, self.rnn_agg, self.discrim],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            to_cuda(self.discrim)
+            to_cuda(self.rnn_agg)
+            if self.mixer is not None:
+                to_cuda(self.mixer)
+                to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
@@ -340,7 +353,7 @@ class mavenLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Saves model weights, optimizer state and the target refresh schedule.
         """
         self.mac.save_models(path)
         save_states(path, {"target_agent.th": self.target_mac.agent})
@@ -350,6 +363,7 @@ class mavenLearner:
         save_states(
             path, {"discrim.th": self.discrim, "rnn_agg.th": self.rnn_agg, "opt.th": self.optimiser}
         )
+        save_delayed_state(path, {"last_target_update_episode": self.last_target_update_episode})
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -359,7 +373,8 @@ class mavenLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores delayed targets when present. Older files use the
+                original target initialization for this component.
         """
         self.mac.load_models(path)
         load_states(path, {"target_agent.th": self.target_mac.agent})
@@ -375,3 +390,5 @@ class mavenLearner:
         load_states(
             path, {"discrim.th": self.discrim, "rnn_agg.th": self.rnn_agg, "opt.th": self.optimiser}
         )
+        counters = load_delayed_state(path)
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

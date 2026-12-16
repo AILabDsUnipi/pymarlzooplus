@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import tempfile
 import unittest
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -115,7 +116,7 @@ class TestCheckpointRegressions(unittest.TestCase):
                     restored.load_models(directory)
                 self.assert_state_equal(restored.critic.state_dict(), learner.critic.state_dict())
                 self.assert_state_equal(
-                    restored.target_critic.state_dict(), learner.critic.state_dict()
+                    restored.target_critic.state_dict(), learner.target_critic.state_dict()
                 )
                 self.assert_state_equal(
                     restored.critic_optimiser.state_dict(), learner.critic_optimiser.state_dict()
@@ -138,6 +139,12 @@ class TestCheckpointRegressions(unittest.TestCase):
                 _, restored, _ = make_learner(args, scheme, groups)
                 with tempfile.TemporaryDirectory() as directory:
                     learner.save_models(directory)
+                    restored.load_models(directory)
+                    self.assert_state_equal(
+                        restored.target_mixer.state_dict(), learner.target_mixer.state_dict()
+                    )
+                    # Legacy checkpoints reconstruct the target from the online mixer.
+                    (Path(directory) / "targets.th").unlink()
                     restored.load_models(directory)
                 self.assert_state_equal(
                     restored.target_mixer.state_dict(), learner.mixer.state_dict()

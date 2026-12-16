@@ -9,7 +9,7 @@ import torch.nn as nn
 from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
 
 if TYPE_CHECKING:
-    from torch import Tensor, device
+    from torch import Tensor
 
 
 class rnnNonSharedAgent(nn.Module):
@@ -113,17 +113,3 @@ class rnnNonSharedAgent(nn.Module):
                 hiddens.append(h.unsqueeze(1))
                 qs.append(q.unsqueeze(1))
             return th.cat(qs, dim=-1).view(-1, q.size(-1)), th.cat(hiddens, dim=1)
-
-    def cuda(self, device: Union[str, device] = "cuda:0") -> None:
-        """Move each independently stored network to the requested CUDA device.
-
-        Args:
-            device (Union[str, device]): Device on which tensors or model parameters are stored,
-                for example cpu or cuda:0. Defaults to ``'cuda:0'``.
-
-        Returns:
-            None: No value is returned.
-        """
-        # TODO: Fix this in case of image inputs and different devices. Do the same for RNN agent
-        for a in self.agents:
-            a.cuda(device=device)

@@ -115,6 +115,26 @@ class TestExplorationComponents(unittest.TestCase):
             self.assertTrue(before["state"])
             assert_nested_equal(self, vars(restored.trainer.eoi_trainer)[name].state_dict(), before)
 
+    def test_maven_retains_only_independent_initial_features(self) -> None:
+        """Fill the deque twice and release the rollout storage and its gradients."""
+        case = make_case("maven", bandit_buffer_size=2, bandit_update_epochs=1)
+        states = case.batch["state"][:, 0].requires_grad_()
+        skills = case.explorer.sample(states)
+        for step in (10, 20):
+            case.explorer.train(states, skills, [1.0, -1.0], step)
+        self.assertEqual(len(case.explorer.buffer), 2)
+        expected = states.detach().clone()
+        with torch.no_grad():
+            states.zero_()
+        for index, (state, skill, reward) in enumerate(case.explorer.buffer):
+            torch.testing.assert_close(state, expected[index])
+            for value in (state, skill, reward):
+                self.assertEqual(value.device.type, "cpu")
+                self.assertFalse(value.requires_grad)
+                self.assertEqual(
+                    value.untyped_storage().nbytes(), value.numel() * value.element_size()
+                )
+
     def test_maven_skill_policy_sampling_learning_and_checkpoint(self):
         case = make_case("maven", bandit_batch_size=2, bandit_update_epochs=1)
         explorer = case.explorer

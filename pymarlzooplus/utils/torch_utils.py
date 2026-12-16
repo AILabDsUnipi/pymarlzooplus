@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Optional, Protocol, TypeVar, Union, cast
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, Iterator, List, Optional, Protocol, TypeVar, Union, cast
 
 import torch as th
 from torch import Tensor, nn
@@ -67,6 +68,48 @@ def to_cuda(module: _Movable, device: Optional[Union[str, th.device]] = None) ->
         else cast(_DeviceMovable, module).to(device)
     )
     return module if moved is None else moved
+
+
+@contextmanager
+def preserve_optimizer_bindings(
+    modules: Iterable[Optional[nn.Module]],
+    optimizers: Iterable[th.optim.Optimizer],
+    parameter_lists: Iterable[List[nn.Parameter]] = (),
+) -> Iterator[None]:
+    """Keep live parameter identities across a learner's in-place CUDA transfer.
+
+    PyTorch may replace parameters during conversion. The controller API also
+    permits a transfer after construction or checkpoint loading. Preserve group
+    order, optimizer moments and the lists used for gradient clipping in all cases.
+
+    Args:
+        modules: Online modules being moved. None denotes a disabled mixer.
+        optimizers: Optimizers owning parameters of those modules.
+        parameter_lists: Cached references used for clipping or manual updates.
+
+    Yields:
+        None: The caller moves the modules once, without changing their topology.
+
+    Raises:
+        RuntimeError: Conversion changed the number of registered parameters.
+    """
+    sources = [module for module in modules if module is not None]
+    before = [param for module in sources for param in module.parameters()]
+    yield
+    after = [param for module in sources for param in module.parameters()]
+    if len(before) != len(after):
+        raise RuntimeError("Device transfer changed the model parameter count")
+    replacements = {old: new for old, new in zip(before, after) if old is not new}
+    for params in parameter_lists:
+        params[:] = [replacements.get(param, param) for param in params]
+    for optimizer in optimizers:
+        # The public loader maps momentum tensors to the live parameter devices
+        # and handles optimizer-specific placement of scalar step counters.
+        state = optimizer.state_dict() if optimizer.state else None
+        for group in optimizer.param_groups:
+            group["params"] = [replacements.get(param, param) for param in group["params"]]
+        if state is not None:
+            optimizer.load_state_dict(state)
 
 
 @th.no_grad()

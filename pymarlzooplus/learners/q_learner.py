@@ -14,8 +14,14 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.mixers import build_mixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -179,14 +185,15 @@ class qLearner:
         )  # Remove the last dim
 
         # Calculate the Q-Values necessary for the target
-        target_mac_out = []
-        self.target_mac.init_hidden(batch.batch_size)
-        for t in range(batch.max_seq_length):
-            target_agent_outs = self.target_mac.forward(batch, t=t)
-            target_mac_out.append(target_agent_outs)
+        with th.no_grad():
+            target_mac_out = []
+            self.target_mac.init_hidden(batch.batch_size)
+            for t in range(batch.max_seq_length):
+                target_agent_outs = self.target_mac.forward(batch, t=t)
+                target_mac_out.append(target_agent_outs)
 
-        # We don't need the first timesteps Q-Value estimate for calculating targets
-        target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
+            # We don't need the first timesteps Q-Value estimate for calculating targets
+            target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, 1:] == 0] = -9999999
@@ -205,7 +212,8 @@ class qLearner:
         # mixing, the shared reward and termination flag broadcast over N.
         if self.mixer is not None:
             chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1])
-            target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
+            with th.no_grad():
+                target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
 
         if self.args.standardise_returns:
             target_max_qvals = target_max_qvals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
@@ -301,13 +309,18 @@ class qLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        if self.mixer is not None:
-            to_cuda(self.mixer)
-            to_cuda(self.target_mixer)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            if self.mixer is not None:
+                to_cuda(self.mixer)
+                to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -316,7 +329,7 @@ class qLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             return moments use ``return_normalization.th`` when enabled.
 
@@ -331,6 +344,15 @@ class qLearner:
             save_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:
             save_states(path, {"return_normalization.th": self.ret_ms})
+        save_delayed_state(
+            path,
+            {
+                "training_steps": self.training_steps,
+                "last_target_update_step": self.last_target_update_step,
+            },
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore models, optimizers and required running normalization state.
@@ -341,7 +363,7 @@ class qLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -354,7 +376,7 @@ class qLearner:
         if self.args.standardise_returns:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
-        # Not quite right, but we don't want to save target networks
+        # Start from the online weights for checkpoints predating targets.th.
         self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
@@ -362,3 +384,10 @@ class qLearner:
             )
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         load_states(path, {"opt.th": self.optimiser})
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
+        self.training_steps = counters.get("training_steps", 0)
+        self.last_target_update_step = counters.get("last_target_update_step", 0)

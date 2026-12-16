@@ -13,8 +13,14 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -159,20 +165,21 @@ class qtranLearner:
         )  # Remove the last dim
 
         # Calculate the Q-Values necessary for the target
-        target_mac_out = []
-        target_mac_hidden_states = []
-        self.target_mac.init_hidden(batch.batch_size)
-        for t in range(batch.max_seq_length):
-            target_agent_outs = self.target_mac.forward(batch, t=t)
-            target_mac_out.append(target_agent_outs)
-            target_mac_hidden_states.append(self.target_mac.hidden_states)
+        with th.no_grad():
+            target_mac_out = []
+            target_mac_hidden_states = []
+            self.target_mac.init_hidden(batch.batch_size)
+            for t in range(batch.max_seq_length):
+                target_agent_outs = self.target_mac.forward(batch, t=t)
+                target_mac_out.append(target_agent_outs)
+                target_mac_hidden_states.append(self.target_mac.hidden_states)
 
-        # We don't need the first timesteps Q-Value estimate for calculating targets
-        target_mac_out = th.stack(target_mac_out[:], dim=1)  # Concat across time
-        target_mac_hidden_states = th.stack(target_mac_hidden_states, dim=1)
-        target_mac_hidden_states = target_mac_hidden_states.reshape(
-            batch.batch_size, self.args.n_agents, batch.max_seq_length, -1
-        ).transpose(1, 2)  # btav
+            # We don't need the first timesteps Q-Value estimate for calculating targets
+            target_mac_out = th.stack(target_mac_out[:], dim=1)  # Concat across time
+            target_mac_hidden_states = th.stack(target_mac_hidden_states, dim=1)
+            target_mac_hidden_states = target_mac_hidden_states.reshape(
+                batch.batch_size, self.args.n_agents, batch.max_seq_length, -1
+            ).transpose(1, 2)  # btav
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, :] == 0] = -9999999  # From OG deepmarl
@@ -215,11 +222,12 @@ class qtranLearner:
                     device=batch.device,
                 )
                 max_actions_onehot = max_actions.scatter(3, target_max_actions[:, :], 1)
-            target_joint_qs, target_vs = self.target_mixer(
-                batch[:, 1:],
-                hidden_states=target_mac_hidden_states[:, 1:],
-                actions=max_actions_onehot[:, 1:],
-            )
+            with th.no_grad():
+                target_joint_qs, target_vs = self.target_mixer(
+                    batch[:, 1:],
+                    hidden_states=target_mac_hidden_states[:, 1:],
+                    actions=max_actions_onehot[:, 1:],
+                )
 
             # Td loss targets
             td_targets = (
@@ -349,13 +357,18 @@ class qtranLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.target_mac)
-        if self.mixer is not None:
-            to_cuda(self.mixer)
-            to_cuda(self.target_mixer)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.target_mac)
+            if self.mixer is not None:
+                to_cuda(self.mixer)
+                to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
@@ -365,12 +378,18 @@ class qtranLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Saves model weights, optimizer state and the target refresh schedule.
         """
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
         save_states(path, {"opt.th": self.optimiser})
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the learner's saved model and optimizer states from the checkpoint directory.
@@ -380,10 +399,11 @@ class qtranLearner:
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores delayed targets when present. Older files use the
+                original target initialization for this component.
         """
         self.mac.load_models(path)
-        # Not quite right but I don't want to save target networks
+        # Initialize legacy targets before applying any saved delayed state.
         self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
@@ -391,3 +411,9 @@ class qtranLearner:
             )
             self.target_mixer.load_state_dict(self.mixer.state_dict())
         load_states(path, {"opt.th": self.optimiser})
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

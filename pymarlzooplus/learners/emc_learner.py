@@ -17,8 +17,14 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.learners.vdn_learner import vdnLearner
 from pymarlzooplus.modules.mixers import build_mixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -192,10 +198,11 @@ class emcLearner:
         is_max_action = (max_action_index == actions).int().float()
 
         # Calculate the Q-Values necessary for the target
-        self.target_mac.init_hidden(batch.batch_size)
-        target_mac_out = self.target_mac.forward(batch, batch.max_seq_length, batch_inf=True)[
-            :, 1:, ...
-        ]
+        with th.no_grad():
+            self.target_mac.init_hidden(batch.batch_size)
+            target_mac_out = self.target_mac.forward(batch, batch.max_seq_length, batch_inf=True)[
+                :, 1:, ...
+            ]
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, 1:] == 0] = -9999999
@@ -215,14 +222,15 @@ class emcLearner:
             cur_max_actions_onehot = cur_max_actions_onehot.scatter_(3, cur_max_actions, 1)
         else:
             # Calculate the Q-Values necessary for the target
-            target_mac_out = []
-            self.target_mac.init_hidden(batch.batch_size)
-            for t in range(batch.max_seq_length):
-                target_agent_outs = self.target_mac.forward(batch, t=t)
-                target_mac_out.append(target_agent_outs)
-            # We don't need the first timesteps Q-Value estimate for calculating targets
-            target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
-            target_max_qvals = target_mac_out.max(dim=3)[0]
+            with th.no_grad():
+                target_mac_out = []
+                self.target_mac.init_hidden(batch.batch_size)
+                for t in range(batch.max_seq_length):
+                    target_agent_outs = self.target_mac.forward(batch, t=t)
+                    target_mac_out.append(target_agent_outs)
+                # We don't need the first timesteps Q-Value estimate for calculating targets
+                target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
+                target_max_qvals = target_mac_out.max(dim=3)[0]
 
         # Mix
         if mixer is not None:
@@ -253,35 +261,36 @@ class emcLearner:
                 )
                 chosen_action_qvals = ans_chosen + ans_adv
 
-            if self.args.double_q:
-                if self.args.mixer == "qplex_qatten":
-                    target_chosen, _, _ = self.target_mixer(
-                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
-                    )
-                    target_adv, _, _ = self.target_mixer(
-                        target_chosen_qvals,
-                        batch["state"][:, 1:],
-                        actions=cur_max_actions_onehot,
-                        max_q_i=target_max_qvals,
-                        is_v=False,
-                    )
-                    target_max_qvals = target_chosen + target_adv
+            with th.no_grad():
+                if self.args.double_q:
+                    if self.args.mixer == "qplex_qatten":
+                        target_chosen, _, _ = self.target_mixer(
+                            target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                        )
+                        target_adv, _, _ = self.target_mixer(
+                            target_chosen_qvals,
+                            batch["state"][:, 1:],
+                            actions=cur_max_actions_onehot,
+                            max_q_i=target_max_qvals,
+                            is_v=False,
+                        )
+                        target_max_qvals = target_chosen + target_adv
+                    else:
+                        target_chosen = self.target_mixer(
+                            target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                        )
+                        target_adv = self.target_mixer(
+                            target_chosen_qvals,
+                            batch["state"][:, 1:],
+                            actions=cur_max_actions_onehot,
+                            max_q_i=target_max_qvals,
+                            is_v=False,
+                        )
+                        target_max_qvals = target_chosen + target_adv
                 else:
-                    target_chosen = self.target_mixer(
-                        target_chosen_qvals, batch["state"][:, 1:], is_v=True
+                    target_max_qvals = self.target_mixer(
+                        target_max_qvals, batch["state"][:, 1:], is_v=True
                     )
-                    target_adv = self.target_mixer(
-                        target_chosen_qvals,
-                        batch["state"][:, 1:],
-                        actions=cur_max_actions_onehot,
-                        max_q_i=target_max_qvals,
-                        is_v=False,
-                    )
-                    target_max_qvals = target_chosen + target_adv
-            else:
-                target_max_qvals = self.target_mixer(
-                    target_max_qvals, batch["state"][:, 1:], is_v=True
-                )
         elif self.args.double_q:
             # Without a mixer the online argmax directly selects the bootstrap value.
             target_max_qvals = target_chosen_qvals
@@ -485,14 +494,19 @@ class emcLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac, self.args.device)
-        to_cuda(self.target_mac, self.args.device)
-        to_cuda(self.vdn_learner)
-        if self.mixer is not None:
-            to_cuda(self.mixer, self.args.device)
-            to_cuda(self.target_mixer, self.args.device)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer],
+            [self.optimiser],
+            [self.params],
+        ):
+            to_cuda(self.mac, self.args.device)
+            to_cuda(self.target_mac, self.args.device)
+            to_cuda(self.vdn_learner)
+            if self.mixer is not None:
+                to_cuda(self.mixer, self.args.device)
+                to_cuda(self.target_mixer, self.args.device)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -501,7 +515,7 @@ class emcLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             disabled reward normalization does not write a statistics file.
             The curiosity learner saves its separate history under ``curiosity/``.
@@ -519,6 +533,12 @@ class emcLearner:
         self.vdn_learner.save_models(str(curiosity_path))
         if self.args.standardise_rewards:
             save_states(path, {"reward_normalization.th": self.rew_ms})
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore models, optimizers and required running normalization state.
@@ -529,7 +549,7 @@ class emcLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
             The curiosity learner and its enabled normalization state are also required.
 
         Raises:
@@ -541,7 +561,7 @@ class emcLearner:
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
-        # Not quite right, but I don't want to save target networks
+        # Legacy checkpoints start from the corresponding online weights.
         self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
@@ -553,3 +573,9 @@ class emcLearner:
         load_states(path, {"opt.th": self.optimiser})
         curiosity_path = Path(path) / "curiosity"
         self.vdn_learner.load_models(str(curiosity_path))
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            mixer=self.target_mixer if self.mixer is not None else None,
+        )
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

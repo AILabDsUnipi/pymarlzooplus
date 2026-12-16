@@ -178,9 +178,8 @@ class TestPPOCheckpoint(unittest.TestCase):
 
         Returns:
             None: All four presets match policy/critic losses, actor/critic weights and
-            optimizer moments with normalization enabled or disabled. Batch, RNG and target
-            critic are matched to isolate reference-policy restoration from target resets.
-            The test never synchronizes the restored old policy itself.
+            optimizer moments with normalization enabled or disabled. Both learners receive
+            the same batch and RNG stream. Neither reference nor target is reset by the test.
         """
         for name in PRESETS:
             for normalized in (False, True):
@@ -188,10 +187,6 @@ class TestPPOCheckpoint(unittest.TestCase):
                     with self.subTest(name=name, normalized=normalized, epochs=epochs):
                         source = self._case(name, 19, normalized, epochs)
                         train_case(source)
-                        # The loader reconstructs the target critic from the online critic.
-                        source.learner.target_critic.load_state_dict(
-                            source.learner.critic.state_dict()
-                        )
                         collect_actions(source)
                         restored = self._case(name, 2027, normalized, epochs)
                         restored.batch = copy.deepcopy(source.batch)
@@ -201,6 +196,15 @@ class TestPPOCheckpoint(unittest.TestCase):
                             restored.learner.load_models(directory)
                         assert_nested_equal(
                             self, optimizer_snapshot(restored), optimizer_snapshot(source)
+                        )
+                        self.assertEqual(
+                            restored.learner.critic_training_steps,
+                            source.learner.critic_training_steps,
+                        )
+                        assert_nested_equal(
+                            self,
+                            restored.learner.target_critic.state_dict(),
+                            source.learner.target_critic.state_dict(),
                         )
                         # -------------- End Checkpoint round trip -------------- #
 

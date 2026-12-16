@@ -15,7 +15,12 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
-from pymarlzooplus.utils.torch_utils import get_grad_norm, huber_loss, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    get_grad_norm,
+    huber_loss,
+    preserve_optimizer_bindings,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -523,9 +528,14 @@ class matLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac.agent)
+        with preserve_optimizer_bindings(
+            [self.mac.agent],
+            [self.optimizer],
+            [self.actor_critic_params],
+        ):
+            to_cuda(self.mac.agent)
 
     def save_models(self, path: str) -> None:
         """Save the attached actor/critic, optimizer, and optional value-normalization state.

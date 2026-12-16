@@ -14,8 +14,14 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
-from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -166,14 +172,15 @@ class vdnLearner:
         # Calculate estimated Q-Values
         mac.init_hidden(batch.batch_size)
         self.predict_mac.init_hidden(batch.batch_size)
-        self.target_mac.init_hidden(batch.batch_size)
-        self.soft_target_mac.init_hidden(batch.batch_size)
-        target_mac_out = self.target_mac.forward(batch, batch.max_seq_length, batch_inf=True)[
-            :, 1:, ...
-        ]
-        soft_target_mac_out = self.soft_target_mac.forward(
-            batch, batch.max_seq_length, batch_inf=True
-        )[:, 1:, ...]
+        with th.no_grad():
+            self.target_mac.init_hidden(batch.batch_size)
+            self.soft_target_mac.init_hidden(batch.batch_size)
+            target_mac_out = self.target_mac.forward(batch, batch.max_seq_length, batch_inf=True)[
+                :, 1:, ...
+            ]
+            soft_target_mac_out = self.soft_target_mac.forward(
+                batch, batch.max_seq_length, batch_inf=True
+            )[:, 1:, ...]
 
         mac_out = mac.forward(batch, batch.max_seq_length, batch_inf=True)
         predict_mac_out = self.predict_mac.forward(batch, batch.max_seq_length, batch_inf=True)[
@@ -245,7 +252,8 @@ class vdnLearner:
         # Mix
         if self.mixer is not None:
             chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1])
-            target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
+            with th.no_grad():
+                target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
 
         # Calculate 1-step Q-Learning targets
         targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
@@ -409,16 +417,21 @@ class vdnLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac, self.args.device)
-        to_cuda(self.target_mac, self.args.device)
-        to_cuda(self.soft_target_mac, self.args.device)
-        to_cuda(self.predict_mac, self.args.device)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.mixer, self.predict_mac.agent],
+            [self.optimiser, self.predict_optimiser],
+            [self.params, self.predict_params],
+        ):
+            to_cuda(self.mac, self.args.device)
+            to_cuda(self.target_mac, self.args.device)
+            to_cuda(self.soft_target_mac, self.args.device)
+            to_cuda(self.predict_mac, self.args.device)
 
-        if self.mixer is not None:
-            to_cuda(self.mixer, self.args.device)
-            to_cuda(self.target_mixer, self.args.device)
+            if self.mixer is not None:
+                to_cuda(self.mixer, self.args.device)
+                to_cuda(self.target_mixer, self.args.device)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -427,7 +440,7 @@ class vdnLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             disabled reward normalization does not write a statistics file.
 
@@ -445,6 +458,12 @@ class vdnLearner:
         save_states(path, {"opt.th": self.optimiser, "predict_opt.th": self.predict_optimiser})
         if self.args.standardise_rewards:
             save_states(path, {"reward_normalization.th": self.rew_ms})
+        save_delayed_state(
+            path,
+            {"last_target_update_episode": self.last_target_update_episode},
+            agent=self.target_mac.agent,
+            soft_agent=self.soft_target_mac.agent,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore models, optimizers and required running normalization state.
@@ -455,7 +474,7 @@ class vdnLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            The learner's target-network synchronization follows its normal loading behavior.
+            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -466,7 +485,7 @@ class vdnLearner:
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
-        # Not quite right, but I don't want to save target networks
+        # Legacy checkpoints start from the corresponding online weights.
         self.target_mac.load_models(path)
         self.soft_target_mac.load_models(path)
         self.predict_mac.load_models("{}/predict_mac".format(path))
@@ -482,3 +501,9 @@ class vdnLearner:
             )
 
         load_states(path, {"opt.th": self.optimiser, "predict_opt.th": self.predict_optimiser})
+        counters = load_delayed_state(
+            path,
+            agent=self.target_mac.agent,
+            soft_agent=self.soft_target_mac.agent,
+        )
+        self.last_target_update_episode = counters.get("last_target_update_episode", 0)

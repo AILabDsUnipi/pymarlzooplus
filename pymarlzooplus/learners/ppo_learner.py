@@ -13,10 +13,16 @@ from torch.optim import Adam
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.checkpoint_utils import hard_update, load_states, save_states
+from pymarlzooplus.utils.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_states,
+    save_delayed_state,
+    save_states,
+)
 from pymarlzooplus.utils.learner_utils import train_value_critic
 from pymarlzooplus.utils.rl_utils import nstep_returns
-from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -134,17 +140,18 @@ class ppoLearner:
         mask = mask.repeat(1, 1, self.n_agents)
         critic_mask = mask.clone()
 
-        old_mac_out = []
-        self.old_mac.init_hidden(batch.batch_size)
-        for t in range(batch.max_seq_length - 1):
-            agent_outs = self.old_mac.forward(batch, t=t)
-            old_mac_out.append(agent_outs)
-        old_mac_out = th.stack(old_mac_out, dim=1)  # Concat over time
-        old_pi = old_mac_out
-        old_pi[mask == 0] = 1.0
+        with th.no_grad():
+            old_mac_out = []
+            self.old_mac.init_hidden(batch.batch_size)
+            for t in range(batch.max_seq_length - 1):
+                agent_outs = self.old_mac.forward(batch, t=t)
+                old_mac_out.append(agent_outs)
+            old_mac_out = th.stack(old_mac_out, dim=1)  # Concat over time
+            old_pi = old_mac_out
+            old_pi[mask == 0] = 1.0
 
-        old_pi_taken = th.gather(old_pi, dim=3, index=actions).squeeze(3)
-        old_log_pi_taken = th.log(old_pi_taken + 1e-10)
+            old_pi_taken = th.gather(old_pi, dim=3, index=actions).squeeze(3)
+            old_log_pi_taken = th.log(old_pi_taken + 1e-10)
 
         for k in range(self.args.ppo_epochs):
             mac_out = []
@@ -345,12 +352,17 @@ class ppoLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.old_mac)
-        to_cuda(self.mac)
-        to_cuda(self.critic)
-        to_cuda(self.target_critic)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.critic],
+            [self.agent_optimiser, self.critic_optimiser],
+            [self.agent_params, self.critic_params],
+        ):
+            to_cuda(self.old_mac)
+            to_cuda(self.mac)
+            to_cuda(self.critic)
+            to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
         """Save models, optimizers and each enabled normalizer's complete running history.
@@ -359,7 +371,7 @@ class ppoLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Writes model/optimizer files and required normalization state without
+            None: Saves delayed networks, refresh counters and enabled moments without
             changing live weights or statistics. Reward moments use ``reward_normalization.th``;
             return moments use ``return_normalization.th`` when enabled.
 
@@ -379,6 +391,15 @@ class ppoLearner:
             save_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:
             save_states(path, {"return_normalization.th": self.ret_ms})
+        save_delayed_state(
+            path,
+            {
+                "critic_training_steps": self.critic_training_steps,
+                "last_target_update_step": self.last_target_update_step,
+            },
+            critic=self.target_critic,
+            policy=self.old_mac.agent,
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the actor, PPO reference, critic, optimizers and required running moments.
@@ -390,8 +411,8 @@ class ppoLearner:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
             The PPO reference policy receives the loaded actor's weights in independent
-            storage, matching a completed training-call checkpoint. The target critic keeps
-            its usual synchronization from the loaded critic.
+            storage for legacy checkpoints. New checkpoints restore the saved reference,
+            delayed critic and update counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -408,8 +429,11 @@ class ppoLearner:
         # before the first resumed probability ratios, then keep it fixed across PPO epochs.
         self.old_mac.load_state(self.mac)
         load_states(path, {"critic.th": self.critic})
-        # Not quite right, but I don't want to save target networks
+        # Legacy checkpoints start from the corresponding online weights.
         self.target_critic.load_state_dict(self.critic.state_dict())
         load_states(
             path, {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser}
         )
+        counters = load_delayed_state(path, critic=self.target_critic, policy=self.old_mac.agent)
+        self.critic_training_steps = counters.get("critic_training_steps", 0)
+        self.last_target_update_step = counters.get("last_target_update_step", 0)

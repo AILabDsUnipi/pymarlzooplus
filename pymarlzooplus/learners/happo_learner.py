@@ -16,7 +16,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
-from pymarlzooplus.utils.torch_utils import huber_loss, to_cuda
+from pymarlzooplus.utils.torch_utils import huber_loss, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -841,10 +841,15 @@ class happoAgentLearner:
         """Move this learner's networks and associated training components to CUDA.
 
         Returns:
-            None: No value is returned.
+            None: Optimizers and gradient clipping retain the live parameters.
         """
-        to_cuda(self.mac)
-        to_cuda(self.critic)
+        with preserve_optimizer_bindings(
+            [self.mac.agent, self.critic],
+            [self.agent_optimiser, self.critic_optimiser],
+            [self.agent_params, self.critic_params],
+        ):
+            to_cuda(self.mac)
+            to_cuda(self.critic)
 
     def save_models(self, path: str) -> None:
         """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
