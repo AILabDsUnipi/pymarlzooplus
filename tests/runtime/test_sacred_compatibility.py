@@ -157,7 +157,12 @@ assert module_exists('_pymarl_sacred_cached_')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_invalid_environment_fails_the_experiment_process(self) -> None:
-        """Run the real entry point without opening a simulator or leaving run files."""
+        """Check that Sacred records the invalid backend even across Windows drives.
+
+        Returns:
+            None: The process must report the environment error and persist a failed
+                run with a readable reference to the original or snapshotted source.
+        """
         with tempfile.TemporaryDirectory() as directory:
             child = """
 import sys
@@ -186,8 +191,21 @@ main.pymarlzooplus([
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Unknown or unavailable environment", result.stdout + result.stderr)
-            record, = Path(directory).rglob("run.json")
-            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["status"], "FAILED")
+            (record,) = Path(directory).rglob("run.json")
+            run = json.loads(record.read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "FAILED")
+
+            # Hosted Windows runners put the checkout on D: and temporary output on C:.
+            # Sacred resolves each saved reference from the parent of the numbered run.
+            results = record.parent.parent
+            experiment = run["experiment"]
+            original = Path(experiment["base_dir"]) / "main.py"
+            saved = (results / dict(experiment["sources"])["main.py"]).resolve()
+            if original.drive.casefold() == results.drive.casefold():
+                self.assertEqual(saved, original.resolve())
+            else:
+                self.assertEqual(saved.parent, (results / "_sources").resolve())
+                self.assertEqual(saved.read_bytes(), original.read_bytes())
 
     def test_real_experiments_and_qmix_training(self) -> None:
         """Verify native and missing-API startup, metrics, files, and learned weights.

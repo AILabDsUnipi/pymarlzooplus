@@ -236,6 +236,8 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             Sacred applies remaining command-line overrides and calls ``my_main``. Result
             directories are created relative to the caller. Only directory components are
             encoded for cross-platform filenames; configuration labels remain unchanged.
+            When the source and results are on different Windows drives, Sacred
+            stores a local snapshot of the experiment sources beside the run.
 
     Returns:
         None: No value is returned.
@@ -305,7 +307,13 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             safe_path_component(str(config_dict["name"])),
             safe_path_component(str(map_name)),
         )
-        ex.observers = [(FileStorageObserver(file_obs_path, copy_sources=False))]
+        # Sacred records source paths relative to its results directory. A relative
+        # path cannot span Windows drives or UNC shares. Only in that case, let
+        # Sacred reference its own local source snapshots under _sources.
+        source_drive = os.path.splitdrive(os.path.abspath(__file__))[0]
+        results_drive = os.path.splitdrive(file_obs_path)[0]
+        copy_sources = os.path.normcase(source_drive) != os.path.normcase(results_drive)
+        ex.observers = [FileStorageObserver(file_obs_path, copy_sources=copy_sources)]
 
         # Define the main function to run
         # Sacred injects the finalized configuration and logger into my_main;
