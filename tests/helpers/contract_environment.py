@@ -10,7 +10,6 @@ from typing import Any, Callable, Dict, Sequence, Tuple, TypeVar, Union
 import numpy as np
 import torch
 
-
 _Environment = TypeVar("_Environment")
 
 
@@ -161,6 +160,16 @@ class ContractEnvironment:
             None: Marks the environment closed.
         """
         self.closed = True
+
+    def render_frame(self) -> np.ndarray:
+        """Identify the worker and timestep in the red and green channels.
+
+        Returns:
+            An odd-sized RGB image to exercise encoder padding and frame ordering.
+        """
+        frame = np.empty((17, 25, 3), dtype=np.uint8)
+        frame[:] = (30 + (self.seed % 2) * 120, self.t * 50, 20)
+        return frame
 
     def render(self) -> None:
         """Accept render requests without opening a display.

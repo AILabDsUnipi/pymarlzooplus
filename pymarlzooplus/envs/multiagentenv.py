@@ -147,6 +147,44 @@ class MultiAgentEnv(object):
         """
         raise NotImplementedError
 
+    def render_frame(self) -> ndarray:
+        """Read RGB pixels directly from a wrapped Gym simulator for video recording.
+
+        Returns:
+            A uint8 array with height, width and RGB axes. Separate camera views
+            from multi-view simulators are tiled horizontally in agent order.
+
+        Raises:
+            RuntimeError: No native RGB renderer is available or rendering failed.
+        """
+        import inspect
+
+        import numpy as np
+
+        try:
+            # Gymnasium wrappers no longer forward render(mode=...). The bundled
+            # simulators still select the camera mode on their native render call.
+            simulator = self.original_env.unwrapped
+            if "mode" in inspect.signature(simulator.render).parameters:
+                frame = simulator.render(mode="rgb_array")
+            else:
+                # Newer RWARE and LBF read render_mode on each call. Restore it
+                # even on failure so a separate interactive viewer keeps its mode.
+                previous = simulator.render_mode
+                try:
+                    simulator.render_mode = "rgb_array"
+                    frame = simulator.render()
+                finally:
+                    simulator.render_mode = previous
+            if isinstance(frame, (tuple, list)):
+                return np.concatenate(frame, axis=1)
+            return frame
+        except (Exception, SystemExit) as exc:
+            raise RuntimeError(
+                f"save_video could not obtain RGB frames from {type(self).__name__}. "
+                f"Check simulator rendering dependencies and display availability: {exc}"
+            ) from exc
+
     def render(self) -> None:
         """Render the current environment state through the underlying environment.
 

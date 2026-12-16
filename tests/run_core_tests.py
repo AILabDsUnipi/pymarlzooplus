@@ -43,6 +43,7 @@ MODULES = (
     "tests.plotting.test_latex_table_utils",
     "tests.components.test_proportional",
     "tests.components.test_prioritized_replay",
+    "tests.components.test_replay_checkpoint",
     "tests.components.test_ices_explorer",
     "tests.algorithms.test_algorithm_configs",
     "tests.algorithms.test_training_regressions",

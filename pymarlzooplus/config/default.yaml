@@ -26,13 +26,21 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 use_tensorboard: False # Log results to tensorboard. Options: true, false
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
+# Include replay_buffer.npz with save_model checkpoints and restore it on training resume.
+# Legacy checkpoints without replay start empty with a warning. Evaluation never loads replay.
+# Resume restores the sampler's process-wide RNG (NumPy for uniform, Python for prioritized).
+save_replay_buffer: False
 # Start a fresh run if a revision changes observation order, action meanings,
 # optimizer formats or reward units. Keep incompatible results in separate directories.
 checkpoint_path: "" # Directory containing numeric timestep folders
 evaluate: False # Evaluate checkpoint_path for test_nepisode episodes and quit. Options: true, false
-render: False # Render the environment when evaluating (only when evaluate == True). Options: true, false
+render: False # Show interactive rendering during evaluation, independently of save_video
 load_step: 0 # Checkpoint training step to restore. Options: 0 (latest checkpoint), positive step (nearest available checkpoint)
-save_replay: False # Saving the replay of the model loaded from checkpoint_path. Options: true, false
+# Either recording option evaluates checkpoint_path for test_nepisode episodes and exits.
+# One file per episode under the evaluation run, with matching numbers across both folders.
+save_replay: False # replays/*.npz with state, obs, avail_actions, actions, reward and end flags
+save_video: False # videos/*.mp4 requires RGB rendering and FFmpeg with libx264 on PATH
+video_fps: 30 # Positive integer playback rate. One frame at reset and one per environment step.
 local_results_path: "results" # Path for local results
 
 # --- RL hyperparameters ---

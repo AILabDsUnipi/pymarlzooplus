@@ -177,6 +177,45 @@ class TestTrainingTime(unittest.TestCase):
         self.learner.train.assert_not_called()
         self.learner.save_models.assert_not_called()
 
+    def test_recording_options_are_validated_before_rollout(self) -> None:
+        """Reject missing policies, invalid frame rates and unsavable training replay.
+
+        Returns:
+            None. No environments or large buffers are allocated on configuration failure.
+        """
+        self.args.save_video = True
+        with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+            self.run_sequential(self.args, self.logger)
+        self.args.checkpoint_path = self.args.results_path
+        for fps in (0, -1, 0.5, True, "30"):
+            self.args.video_fps = fps
+            with self.assertRaisesRegex(ValueError, "video_fps"):
+                self.run_sequential(self.args, self.logger)
+        self.args.save_video = False
+        self.args.checkpoint_path = ""
+        self.args.save_model = False
+        self.args.save_replay_buffer = True
+        with self.assertRaisesRegex(ValueError, "save_model"):
+            self.run_sequential(self.args, self.logger)
+        self.runner_factory.assert_not_called()
+        self.buffer_factory.assert_not_called()
+
+    def test_model_only_checkpoint_warns_when_replay_is_requested(self) -> None:
+        """Keep legacy model checkpoints usable when replay restoration is enabled.
+
+        Returns:
+            None. The run reports empty replay and proceeds with a training update.
+        """
+        self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
+        (Path(self.args.checkpoint_path) / "1").mkdir(parents=True)
+        self.args.save_replay_buffer = True
+        self.args.save_model = False
+        self.run_sequential(self.args, self.logger)
+        self.logger.console_logger.warning.assert_called_once()
+        warning = self.logger.console_logger.warning.call_args.args[0]
+        self.assertIn("empty replay", warning)
+        self.learner.train.assert_called_once()
+
     def test_bad_evaluation_checkpoint_paths_fail_before_rollout(self) -> None:
         """Reject invalid requests before starting any environment or allocating replay."""
         directory = Path(self.args.results_path) / "checkpoints"

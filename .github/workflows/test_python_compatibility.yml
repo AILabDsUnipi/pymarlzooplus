@@ -214,7 +214,7 @@ jobs:
           NUMPY_SPEC: ${{ matrix.numpy }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa ffmpeg
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install -r tests/requirements-torch.txt torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-waterworld.txt \
@@ -260,6 +260,8 @@ jobs:
             2>&1 | tee compatibility-artifacts/observation-accessors.log
       - name: Check exact Atari palette arithmetic and image preprocessing
         run: python -m unittest tests.images.test_pettingzoo_pixels -v
+      - name: Record and decode parallel evaluation videos
+        run: python -m unittest tests.rendering.test_video_recording -v
       - name: Check real OpenGL pixel buffers
         if: ${{ !cancelled() }}
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python -m unittest tests.rendering.test_rendering_pixels -v

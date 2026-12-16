@@ -130,7 +130,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
 def evaluate_sequential(
     args: SimpleNamespace, runner: Union[EpisodeRunner, ParallelRunner]
 ) -> None:
-    """Collect evaluation episodes and optionally save a replay. The caller owns cleanup.
+    """Collect evaluation episodes and optionally record each trajectory or video.
 
     The episode budget is normalized by ``args_sanity_check`` to at least one full
     collection batch. Each runner call collects ``runner.batch_size`` episodes,
@@ -139,20 +139,37 @@ def evaluate_sequential(
 
     Args:
         args (SimpleNamespace): Merged experiment settings, including the normalized
-            ``test_nepisode`` budget and optional ``save_replay`` request.
+            ``test_nepisode`` budget and separate trajectory and video options.
         runner (Union[EpisodeRunner, ParallelRunner]): Episode collector owning the
             environment instances, controller, and environment-step counter.
 
     Returns:
-        None: No value is returned.
+        None. Optional outputs are saved under the evaluation run directory.
+
+    Raises:
+        RuntimeError: An enabled video recording cannot be rendered or encoded.
     """
 
     # Match periodic evaluation: the episode budget counts episodes, not runner calls.
     n_test_runs = max(1, args.test_nepisode // runner.batch_size)
-    for _ in range(n_test_runs):
-        runner.run(test_mode=True)
+    for collection in range(n_test_runs):
+        first = collection * runner.batch_size + 1
+        if args.save_video:
+            from pymarlzooplus.utils.recording import record_videos
+
+            with record_videos(args.results_path, first, args.video_fps) as video:
+                batch, _ = runner.run(test_mode=True, video=video)
+        else:
+            batch, _ = runner.run(test_mode=True)
+        if args.save_replay:
+            from pymarlzooplus.utils.recording import save_trajectories
+
+            save_trajectories(args, batch, first, runner.t_env, runner.worker_seeds)
+        # Release this reference before reset allocates the next (possibly GPU) batch.
+        del batch
 
     if args.save_replay:
+        # Keep the original callback for external simulators with native replay support.
         runner.save_replay()
 
 
@@ -180,13 +197,23 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
     Raises:
         ValueError: A requested checkpoint is missing or has no numeric training
-            steps, or raw image replay exceeds the configured pixel budget.
+            steps, recording settings are invalid, replay is incompatible or raw
+            image replay exceeds the configured pixel budget.
     """
 
     validate_algorithm_config(args)
     validate_replay_config(args, le_REGISTRY[args.learner])
-    if (args.evaluate or args.save_replay) and not args.checkpoint_path:
-        raise ValueError("Evaluation and replay require a nonempty checkpoint_path")
+    evaluating = args.evaluate or args.save_replay or args.save_video
+    if evaluating and not args.checkpoint_path:
+        raise ValueError("Evaluation and recording require a nonempty checkpoint_path")
+    if args.save_video:
+        if type(args.video_fps) is not int or args.video_fps < 1:
+            raise ValueError("video_fps must be a positive integer")
+        if args.env == "pettingzoo":
+            # The RGB viewer can still display frames when interactive render is enabled.
+            args.env_args["render_mode"] = "rgb_array"
+    if args.save_replay_buffer and not (args.save_model or args.checkpoint_path):
+        raise ValueError("save_replay_buffer requires save_model or a checkpoint_path to resume")
 
     # ---------------- Checkpoint selection ---------------- #
     # Resolve the original directory name, including any leading zeroes, before
@@ -208,7 +235,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             timestep_to_load, directory = min(steps, key=lambda x: abs(x[0] - args.load_step))
         model_path = os.path.join(args.checkpoint_path, directory)
         counter = os.path.join(model_path, "episodes.txt")
-        if os.path.isfile(counter) and not (args.evaluate or args.save_replay):
+        if os.path.isfile(counter) and not evaluating:
             with open(counter, encoding="ascii") as saved:
                 episode = int(saved.read())
     # -------------- End Checkpoint selection -------------- #
@@ -232,7 +259,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         # the configured preprocessing derives actions_onehot from actions.
         scheme, groups, preprocess = build_episode_scheme(args, env_info)
 
-        if args.evaluate or args.save_replay:
+        ec_buffer = None
+        if evaluating:
             # Build the derived schema without allocating any training episodes,
             # priority trees, or episodic memory. The runner owns its live batch.
             buffer = EpisodeBatch(
@@ -310,13 +338,21 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 explorer.load_models(model_path)
             runner.t_env = timestep_to_load
 
-            if args.evaluate or args.save_replay:
+            if evaluating:
                 runner.log_train_stats_t = runner.t_env
                 evaluate_sequential(args, runner)
                 logger.log_stat("episode", runner.t_env, runner.t_env)
                 logger.print_recent_stats()
                 logger.console_logger.info("Finished Evaluation")
                 return
+
+            if args.save_replay_buffer:
+                from pymarlzooplus.components.buffers import replay_checkpoint
+
+                if not replay_checkpoint.load_replay_buffer(model_path, buffer, args, ec_buffer):
+                    logger.console_logger.warning(
+                        "No replay_buffer.npz in %s. Resuming with empty replay.", model_path
+                    )
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
@@ -429,6 +465,10 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                     saved.write(str(episode + args.batch_size_run))
                 if has_explorer is True:  # In this case, the explorer should be saved separately
                     explorer.save_models(save_path)
+                if args.save_replay_buffer:
+                    from pymarlzooplus.components.buffers import replay_checkpoint
+
+                    replay_checkpoint.save_replay_buffer(save_path, buffer, args, ec_buffer)
 
             # ------------------------------ End Checkpoint saving ------------------------------- #
 

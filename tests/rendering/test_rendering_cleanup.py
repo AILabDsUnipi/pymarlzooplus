@@ -71,7 +71,7 @@ class TestRenderingCleanup(unittest.TestCase):
                 self.assert_window_closed(window)
 
                 # The environment state is unchanged: only native resources reopen.
-                after = raw.render(mode="rgb_array")
+                after = environment.render_frame()
                 self.assertIsNot(raw.viewer, first_viewer)
                 np.testing.assert_array_equal(after, before)
                 reopened = raw.viewer.window

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.modules.explorers.ices_explorer import icesExplorer
     from pymarlzooplus.modules.explorers.maven_explorer import mavenExplorer
     from pymarlzooplus.utils.logger_utils import Logger
+    from pymarlzooplus.utils.recording import FrameSink
 
 
 def _worker_seeds(experiment_seed: int, count: int) -> List[int]:
@@ -186,8 +187,8 @@ class ParallelRunner:
             env_fn = env_REGISTRY[self.args.env]
             # Adding the slot to the seed overlaps streams for consecutive experiments
             # and overflows the maximum MPE seed. Spawn from the unmodified root instead.
-            seeds = _worker_seeds(self.args.env_args["seed"], self.batch_size)
-            for index, seed in enumerate(seeds):
+            self.worker_seeds = _worker_seeds(self.args.env_args["seed"], self.batch_size)
+            for index, seed in enumerate(self.worker_seeds):
                 parent_conn, worker_conn = context.Pipe()
                 self.parent_conns.append(parent_conn)
                 self.worker_conns.append(worker_conn)
@@ -543,12 +544,15 @@ class ParallelRunner:
         return pre_transition_data
 
     @th.no_grad()
-    def run(self, test_mode: bool = False) -> Tuple[EpisodeBatch, List[float]]:
+    def run(
+        self, test_mode: bool = False, video: Optional[FrameSink] = None
+    ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
         Args:
             test_mode (bool): Use evaluation action selection and statistics without increasing
-                the training environment-step counter. Defaults to ``False``.
+                the training environment-step counter. Defaults to False.
+            video: Optional callback receiving each worker's reset and post-step RGB frames.
 
         Returns:
             Tuple[EpisodeBatch, List[float]]: ``(batch, episode_returns)`` with initial and final
@@ -561,22 +565,42 @@ class ParallelRunner:
                 are cleaned up and the incomplete batch is not returned for replay.
         """
         try:
-            return self._run_episode(test_mode)
+            return self._run_episode(test_mode, video)
         except BaseException:
             self._abort_workers()
             raise
 
-    def _run_episode(self, test_mode: bool) -> Tuple[EpisodeBatch, List[float]]:
+    def _record_frames(self, video: FrameSink, workers: Sequence[int]) -> None:
+        """Collect one frame from each worker that just reset or stepped.
+
+        Args:
+            video: Parent-owned encoder callback indexed by the original batch slot.
+            workers: Workers whose preceding replies have already been received.
+
+        Returns:
+            None. All frame replies are consumed before another command is issued.
+        """
+        for index in workers:
+            self._send(index, "render_frame")
+        for index in workers:
+            video(index, self._receive(index))
+
+    def _run_episode(
+        self, test_mode: bool, video: Optional[FrameSink]
+    ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect the existing synchronized rollout under run's cleanup boundary.
 
         Args:
             test_mode: Select evaluation actions/statistics without advancing t_env.
+            video: Optional sink for reset and post-step frames from active workers.
 
         Returns:
             Tuple: Complete EpisodeBatch and per-worker episode returns in fixed
             batch order, including the final bootstrap-only observation position.
         """
         pre_transition_data = self.reset()
+        if video is not None:
+            self._record_frames(video, range(self.batch_size))
 
         episode_returns = [0 for _ in range(self.batch_size)]
         episode_lengths = [0 for _ in range(self.batch_size)]
@@ -675,6 +699,10 @@ class ParallelRunner:
                     pre_transition_data["state"].append(data["state"])
                     pre_transition_data["avail_actions"].append(data["avail_actions"])
                     pre_transition_data["obs"].append(data["obs"])
+
+            if video is not None:
+                # The pre-step active set still includes workers that ended on this step.
+                self._record_frames(video, envs_not_terminated)
 
             # Acknowledging side effects keeps render/save failures attached to the
             # correct command, rather than consuming them as the next step's reply.
@@ -858,6 +886,8 @@ def env_worker(
                 payload = env.get_stats()
             elif command == "get_print_info":
                 payload = _worker_print_info(env)
+            elif command == "render_frame":
+                payload = env.render_frame()
             elif command == "render":
                 env.render()
                 payload = None

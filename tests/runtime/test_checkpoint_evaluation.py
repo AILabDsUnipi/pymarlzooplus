@@ -6,10 +6,12 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from unittest import mock
 
+import numpy as np
 import torch
 
 from pymarlzooplus.utils.config_utils import validate_algorithm_config
@@ -17,12 +19,13 @@ from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
 from pymarlzooplus.utils.training_utils import build_episode_scheme
-from tests.helpers.component_helpers import ROOT, seed_everything, train_case
 from tests.components.test_prioritized_replay import buffers, per_buffers
+from tests.helpers.component_helpers import ROOT, seed_everything, train_case
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.utils.recording import FrameSink
 
 
 class TestCheckpointEvaluation(unittest.TestCase):
@@ -71,7 +74,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
         batch_size: int,
         requested: int,
         expected: int,
-        replay_only: bool = False,
+        replay: bool = False,
+        video: bool = False,
     ) -> None:
         """Restore trained weights, collect real episodes, and verify evaluation side effects.
 
@@ -80,7 +84,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
             batch_size: Number of environments per collection, one for the episode runner.
             requested: User's evaluation episode count before existing normalization.
             expected: Independently specified episode count after configuration normalization.
-            replay_only: Enter checkpoint evaluation via save_replay rather than evaluate.
+            replay: Request a NumPy trajectory for each episode.
+            video: Check the stream of RGB frames delivered by each worker.
 
         Returns:
             None: Requires the expected completed episodes, one evaluation summary, restored
@@ -120,10 +125,20 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 )
                 self.assertEqual(settings["test_nepisode"], expected)
                 case.args.test_nepisode = settings["test_nepisode"]
+                case.args.results_path = str(Path(directory) / "evaluation")
                 case.args.checkpoint_path = directory
                 case.args.load_step = 0
-                case.args.evaluate = not replay_only
-                case.args.save_replay = replay_only
+                case.args.evaluate = not (replay or video)
+                case.args.save_replay = replay
+                case.args.save_video = video
+                case.args.save_replay_buffer = True  # Never read training replay during evaluation.
+                sink = mock.Mock()
+                stream = mock.patch(
+                    "pymarlzooplus.utils.recording.record_videos",
+                    return_value=nullcontext(sink),
+                )
+                videos = stream.start()
+                self.addCleanup(stream.stop)
                 self.namespace.update(
                     r_REGISTRY={case.args.runner: mock.Mock(return_value=runner)},
                     mac_REGISTRY={case.args.mac: mock.Mock(return_value=case.mac)},
@@ -135,18 +150,21 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 collect = runner.run
                 completed_returns: List[float] = []
 
-                def record_collection(test_mode: bool = False) -> Tuple[EpisodeBatch, List[float]]:
+                def record_collection(
+                    test_mode: bool = False, video: Optional[FrameSink] = None
+                ) -> Tuple[EpisodeBatch, List[float]]:
                     """Count completed episodes from production runner results.
 
                     Args:
                         test_mode: Evaluation flag supplied by production orchestration.
+                        video: Optional frame sink to pass through to the collector.
 
                     Returns:
                         Tuple: Unmodified episode batch and per-episode returns. Terminal
                         transitions and final observation slots are checked before counting.
                     """
                     self.assertTrue(test_mode)
-                    batch, returns = collect(test_mode=test_mode)
+                    batch, returns = collect(test_mode=test_mode, video=video)
                     self.assertEqual(batch.batch_size, len(returns))
                     for index, value in enumerate(returns):
                         filled = int(batch["filled"][index].sum().item())
@@ -171,10 +189,42 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 self.assertEqual(runner.t_env, 123)
                 load_spy.assert_called_once_with(str(checkpoint))
                 train_spy.assert_not_called()
-                if replay_only:
+                replays = Path(case.args.results_path) / "replays"
+                if video:
+                    self.assertEqual(
+                        videos.call_args_list,
+                        [
+                            mock.call(case.args.results_path, i + 1, case.args.video_fps)
+                            for i in range(0, expected, batch_size)
+                        ],
+                    )
+                    for worker in range(batch_size):
+                        greens = [
+                            call.args[1][0, 0, 1]
+                            for call in sink.call_args_list
+                            if call.args[0] == worker
+                        ]
+                        sequence = [0, 50, 100] if worker % 2 == 0 else [0, 50, 100, 150, 200]
+                        self.assertEqual(greens, sequence * (expected // batch_size))
+                else:
+                    videos.assert_not_called()
+                if replay:
                     replay_spy.assert_called_once_with()
+                    paths = sorted(replays.glob("*.npz"))
+                    self.assertEqual(len(paths), expected)
+                    for index, (path, total) in enumerate(zip(paths, completed_returns)):
+                        self.assertEqual(path.name, f"episode_{index + 1:06d}.npz")
+                        with np.load(path, allow_pickle=False) as data:
+                            self.assertEqual(data["checkpoint_step"], 123)
+                            self.assertEqual(data["worker_id"], index % batch_size)
+                            self.assertEqual(data["reward"].sum(), total)
+                            self.assertEqual(len(data["obs"]), total + 1)
+                            self.assertEqual(len(data["actions"]), total)
+                            self.assertTrue(data["terminated"][-1].item())
+                            self.assertFalse(data["truncated"].any())
                 else:
                     replay_spy.assert_not_called()
+                    self.assertFalse(replays.exists())
 
                 summaries = [
                     call
@@ -207,6 +257,73 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     self.assertTrue(runner.env.closed)
                 # -------------- End Evaluation execution and checks -------------- #
 
+    def test_checkpoint_resumes_training_with_saved_episodes(self) -> None:
+        """Train a real QMIX learner on the first new episode after a checkpoint.
+
+        Returns:
+            None. A batch of two requires one episode from each invocation. Loading
+            the old episode also keeps its position when saving the next checkpoint.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            for step in (2, 4):
+                with self.subTest(step=step), runner_case("qmix") as (case, runner):
+                    args = case.args
+                    args.t_max = step
+                    args.batch_size = 2
+                    args.buffer_size = 5
+                    args.results_path = directory
+                    args.save_model = True
+                    args.save_replay_buffer = True
+                    if step == 4:
+                        args.checkpoint_path = str(Path(directory) / "models")
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        ReplayBuffer=buffers.ReplayBuffer,
+                    )
+                    with mock.patch.object(
+                        case.learner, "train", wraps=case.learner.train
+                    ) as train:
+                        self.namespace["run_sequential"](args, mock.Mock())
+                    self.assertEqual(train.call_count, int(step == 4))
+                    checkpoint = Path(directory) / "models" / str(step)
+                    self.assertTrue((checkpoint / "replay_buffer.npz").is_file())
+                    self.assertEqual((checkpoint / "episodes.txt").read_text(), str(step // 2))
+
+    def test_video_only_and_combined_recording(self) -> None:
+        """Exercise video-triggered evaluation, including uneven parallel episode lengths.
+
+        Returns:
+            None. The single runner produces only video and parallel workers produce both.
+        """
+        self.check_checkpoint_evaluation(False, 1, requested=2, expected=2, video=True)
+        self.check_checkpoint_evaluation(True, 2, requested=4, expected=4, replay=True, video=True)
+
+    def test_time_limit_trajectory_has_one_truncation(self) -> None:
+        """Keep final observations but exclude bootstrap actions and padding after a timeout.
+
+        Returns:
+            None. Compare saved arrays with step counts and the original worker seeds.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            with runner_case("qmix", parallel=True, time_limit=True) as (case, runner):
+                case.args.results_path = directory
+                case.args.save_replay = True
+                self.namespace["evaluate_sequential"](case.args, runner)
+                for worker, length in enumerate((2, 4)):
+                    path = Path(directory) / "replays" / f"episode_{worker + 1:06d}.npz"
+                    with np.load(path, allow_pickle=False) as data:
+                        self.assertEqual(data["worker_seed"], runner.worker_seeds[worker])
+                        self.assertEqual(len(data["actions"]), length)
+                        self.assertEqual(len(data["avail_actions"]), length + 1)
+                        self.assertEqual(data["obs"][-1, 0, 0], length)
+                        self.assertEqual(data["state"][-1, 0], length)
+                        self.assertFalse(data["terminated"].any())
+                        self.assertTrue(data["truncated"][-1].item())
+                        self.assertEqual(data["truncated"].sum(), 1)
+                self.assertFalse((Path(directory) / "videos").exists())
+
     def test_episode_runner_evaluates_requested_episodes(self) -> None:
         """Keep the one-environment evaluation budget and checkpoint behavior unchanged.
 
@@ -232,7 +349,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
         Returns:
             None: Collects eight episodes and requests replay saving once before releasing workers.
         """
-        self.check_checkpoint_evaluation(True, 4, requested=8, expected=8, replay_only=True)
+        self.check_checkpoint_evaluation(True, 4, requested=8, expected=8, replay=True)
 
 
 if __name__ == "__main__":

@@ -1493,6 +1493,14 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         return self.get_obs(), self.get_state()
 
+    def render_frame(self) -> ndarray:
+        """Capture a native frame without showing it in the interactive SDL viewer.
+
+        Returns:
+            The current RGB image from the backend initialized in rgb_array mode.
+        """
+        return self.original_env.render()
+
     def render(self) -> None:
         """Display RGB-array backends in an owned SDL window, retaining native human mode.
 

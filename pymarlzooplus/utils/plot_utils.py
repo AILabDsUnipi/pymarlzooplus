@@ -910,7 +910,7 @@ def _group_completed_runs(
         except (OSError, ValueError, AttributeError) as error:
             reason = str(error)
         if not reason:
-            if config.get("evaluate") or config.get("save_replay"):
+            if config.get("evaluate") or config.get("save_replay") or config.get("save_video"):
                 reason = "evaluation or replay"
             elif search_id is not None and config.get("search_id") != search_id:
                 reason = "different search"

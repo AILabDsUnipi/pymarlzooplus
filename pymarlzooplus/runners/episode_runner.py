@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.modules.explorers.ices_explorer import icesExplorer
     from pymarlzooplus.modules.explorers.maven_explorer import mavenExplorer
     from pymarlzooplus.utils.logger_utils import Logger
+    from pymarlzooplus.utils.recording import FrameSink
 
 
 class EpisodeRunner:
@@ -65,6 +66,7 @@ class EpisodeRunner:
         self._closed: bool = False
         self.batch_size = self.args.batch_size_run
         assert self.batch_size == 1
+        self.worker_seeds = [self.args.env_args["seed"]]
 
         # Initialize environment
         assert not (
@@ -186,20 +188,25 @@ class EpisodeRunner:
         self.t = 0
 
     @th.no_grad()
-    def run(self, test_mode: bool = False) -> Tuple[None, List[int]]:
+    def run(
+        self, test_mode: bool = False, video: Optional[FrameSink] = None
+    ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
         Args:
             test_mode (bool): Use evaluation action selection and statistics without increasing
-                the training environment-step counter. Defaults to ``False``.
+                the training environment-step counter. Defaults to False.
+            video: Optional callback receiving each worker's reset and post-step RGB frames.
 
         Returns:
-            Tuple[None, List[int]]: ``(batch, episode_returns)`` with initial and final
+            Tuple[EpisodeBatch, List[float]]: ``(batch, episode_returns)`` with initial and final
                 observations stored.  The stored terminated flag distinguishes genuine terminal
                 transitions from time-limit endings so value learners can retain the intended
                 bootstrap term.
         """
         self.reset()
+        if video is not None:
+            video(0, self.env.render_frame())
 
         terminated = False
         episode_return = 0
@@ -235,6 +242,8 @@ class EpisodeRunner:
             reward, terminated, env_info = self.env.step(actions[0])
 
             # Render
+            if video is not None:
+                video(0, self.env.render_frame())
             if test_mode and self.args.render:
                 self.env.render()
 

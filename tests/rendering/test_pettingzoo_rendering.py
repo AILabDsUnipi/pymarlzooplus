@@ -127,7 +127,7 @@ class TestPettingZooRendering(unittest.TestCase):
                             state,
                             np.stack(observations).astype(np.float32),
                         )
-                        frame = env.original_env.render()
+                        frame = env.render_frame()
                         self.assertEqual(frame.dtype, np.uint8)
                         self.assertEqual(frame.shape[-1], 3)
                         self.assertGreater(float(frame.std()), 0)

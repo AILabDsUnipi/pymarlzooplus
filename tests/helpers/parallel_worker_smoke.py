@@ -406,8 +406,12 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
             assert any(not torch.equal(old, new) for old, new in zip(before, parameters))
             gradients = [parameter.grad for parameter in parameters if parameter.grad is not None]
             assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
-            _, evaluation_returns = runner.run(test_mode=True)
+            video = mock.Mock()
+            _, evaluation_returns = runner.run(test_mode=True, video=video)
             assert evaluation_returns == [2.0, 4.0] and runner.t_env == 6
+            assert [
+                (call.args[0], int(call.args[1][0, 0, 1])) for call in video.call_args_list
+            ] == [(0, 0), (1, 0), (0, 50), (1, 50), (0, 100), (1, 100), (1, 150), (1, 200)]
             runner.save_replay()
             assert (output / "replay.txt").read_text() == "saved"
             # Large, valid array replies must complete before timeout and retain bytes.
