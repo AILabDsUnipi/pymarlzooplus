@@ -81,10 +81,67 @@ def _flatten_lists(_object: Iterable[Any]) -> Iterator[Any]:
             yield item
 
 
+def _search_seeds(config: Dict[str, Any], cli_count: Optional[int]) -> Sequence[int]:
+    """Resolve the repetitions shared by every setting in a search.
+
+    Args:
+        config: Search YAML with an optional top-level seeds count or list.
+        cli_count: Explicit --seeds count, or None when the option was omitted.
+
+    Returns:
+        The requested seed order before shuffling. Counts expand from zero,
+        defaulting to three repetitions if neither source supplied seeds.
+
+    Raises:
+        click.BadParameter: Both sources supplied seeds, the list repeats a
+            seed, or a seed falls outside NumPy's unsigned 32-bit range.
+    """
+    if "seeds" in config and cli_count is not None:
+        raise click.BadParameter(
+            "Specify seeds once, in YAML or via --seeds.", param_hint="--seeds"
+        )
+    spec = config.get("seeds", 3 if cli_count is None else cli_count)
+    if type(spec) is int and 1 <= spec <= 2**32:
+        return range(spec)
+    if not isinstance(spec, list) or not spec:
+        raise click.BadParameter(
+            "Expected a positive count or a nonempty list of integers.", param_hint="seeds"
+        )
+    if any(type(seed) is not int or not 0 <= seed < 2**32 for seed in spec):
+        raise click.BadParameter(
+            "Each seed must be an integer from 0 to 4294967295.", param_hint="seeds"
+        )
+    if len(set(spec)) != len(spec):
+        raise click.BadParameter("Duplicate seeds would repeat an experiment.", param_hint="seeds")
+    return spec
+
+
+def _grid_option(key: str, value: Any) -> str:
+    """Format one grid option while reserving seed selection for repetitions.
+
+    Args:
+        key: Algorithm, environment or training setting from either grid.
+        value: YAML value for this setting, including structured environment options.
+
+    Returns:
+        A single argument consumed by the experiment launcher.
+
+    Raises:
+        click.BadParameter: A grid setting would override the selected run seed.
+    """
+    if key in ("seed", "seeds", "env_args.seed") or (
+        key == "env_args" and isinstance(value, dict) and "seed" in value
+    ):
+        raise click.BadParameter(
+            "Move seed values out of the grid and into top-level seeds.", param_hint=key
+        )
+    return f"{key}={value}"
+
+
 def _compute_combinations(
     config: Dict[str, Any],
     shuffle: bool,
-    seeds: int,
+    seeds: Optional[int] = None,
 ) -> List[List[str]]:
     """Build command-line combinations for independent grids, groups, and seeds.
 
@@ -96,17 +153,21 @@ def _compute_combinations(
         config (Dict[str, Any]): Search configuration or expanded parameter combinations
             passed between Click subcommands.
         shuffle (bool): Whether to randomize the order of generated experiment combinations.
-        seeds (int): Number of repetitions, using integer seeds from zero to seeds - 1.
+        seeds: Explicit CLI repetition count, or None to use YAML seeds or the default.
 
     Returns:
         List[List[str]]: Cartesian products of the search option values, optionally
             shuffled.
+
+    Raises:
+        click.BadParameter: Seed values conflict or violate the repetition contract.
     """
+    repetitions = _search_seeds(config, seeds)
     combinations = []
     for k, v in config["grid-search"].items():
         if type(v) is not list:
             v = [v]
-        combinations.append([f"{k}={v_i}" for v_i in v])
+        combinations.append([_grid_option(k, v_i) for v_i in v])
 
     group_comb = []
     for _, v in config["grid-search-groups"].items():
@@ -114,7 +175,7 @@ def _compute_combinations(
         for d_i in v:
             d.update(d_i)
 
-        group_comb.append(tuple([f"{k}={v_i}" for k, v_i in d.items()]))
+        group_comb.append(tuple(_grid_option(k, v_i) for k, v_i in d.items()))
     if group_comb:
         combinations.append(group_comb)
 
@@ -128,8 +189,7 @@ def _compute_combinations(
 
     configs = [[f"hypergroup=hp_grp_{i}"] + c for i, c in enumerate(configs)]
 
-    configs = list(product(configs, [f"seed={i}" for i in range(seeds)]))
-    configs = [list(_flatten_lists(c)) for c in configs]
+    configs = [[*setting, f"seed={seed}"] for setting in configs for seed in repetitions]
 
     if shuffle:
         random.Random(1337).shuffle(configs)
@@ -516,9 +576,8 @@ def cli() -> None:
 @click.option(
     "--seeds",
     type=click.IntRange(min=1),
-    default=3,
-    show_default=True,
-    help="How many seeds to run",
+    default=None,
+    help="Run seeds 0 through N-1. Omit when using YAML seeds. Defaults to 3 repetitions.",
 )
 @click.option("--plot/--no-plot", default=True, help="Whether to plot results after running")
 @click.pass_context
@@ -526,7 +585,7 @@ def run(
     ctx: Context,
     config: LazyFile,
     shuffle: bool,
-    seeds: int,
+    seeds: Optional[int],
     plot: bool,
     yes: bool,
 ) -> None:
@@ -538,7 +597,7 @@ def run(
         config (LazyFile): UTF-8 YAML file opened only when the validated command reads it.
             The read context closes owned files immediately while preserving stdin.
         shuffle (bool): Whether to randomize the order of generated experiment combinations.
-        seeds (int): Positive number of seed repetitions for every parameter setting.
+        seeds: Explicit CLI repetition count, or None to use YAML seeds or the default.
         plot (bool): Whether locally should generate plots after a successful search.
         yes (bool): Whether to run the selected experiment commands without the interactive
             prompt.
@@ -547,7 +606,8 @@ def run(
         None: Stores an explicitly typed SearchContext for the selected subcommand.
 
     Raises:
-        click.BadParameter: YAML is invalid or lacks the two required grid mappings.
+        click.BadParameter: Invalid YAML, missing grid mappings, or conflicting or
+            invalid seed settings.
         click.ClickException: The grid produces no experiments.
     """
     try:

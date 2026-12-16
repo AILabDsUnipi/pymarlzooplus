@@ -1,3 +1,9 @@
+# Choose one top-level seeds option below, or pass --seeds N on the command line.
+# Omitting both runs seeds 0, 1 and 2. Each setting shares the same repetitions.
+# seeds: [42, 123, 456, 789, 1024]  # Explicit unique seeds
+# seeds: 3                          # Count, starting at zero
+# Keep seed and env_args.seed out of both grid sections.
+
 exclude: null
 grid-search:
 

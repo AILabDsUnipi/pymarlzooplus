@@ -12,7 +12,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, List, Sequence, TextIO, Tuple
+from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 from unittest import mock
 
 import click
@@ -75,12 +75,14 @@ class TestSearchLauncher(unittest.TestCase):
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
         return settings
 
-    def invoke(self, arguments: Sequence[str], seeds: int = 2, plot: bool = False) -> Result:
+    def invoke(
+        self, arguments: Sequence[str], seeds: Optional[int] = 2, plot: bool = False
+    ) -> Result:
         """Invoke the real Click tree with deterministic grid ordering.
 
         Args:
             arguments: Subcommand and any command-specific options.
-            seeds: Requested seed count for each parameter setting.
+            seeds: Requested CLI count. None leaves the option out for YAML/default tests.
             plot: Enable optional plotting in this invocation.
 
         Returns:
@@ -94,8 +96,7 @@ class TestSearchLauncher(unittest.TestCase):
                 str(self.config),
                 "--no-shuffle",
                 "--yes",
-                "--seeds",
-                str(seeds),
+                *(["--seeds", str(seeds)] if seeds is not None else []),
                 "--plot" if plot else "--no-plot",
                 *arguments,
             ],
@@ -334,6 +335,75 @@ class TestSearchLauncher(unittest.TestCase):
                 input="n\n",
             )
             self.assertNotEqual(result.exit_code, 0)
+            launch.assert_not_called()
+
+    def test_seed_sources_share_one_group_per_setting(self) -> None:
+        """Check custom ordering, counts and backward-compatible defaults via Click."""
+        for yaml_seeds, cli_count, expected in (
+            ([42, 0, 123, 4294967295], None, [42, 0, 123, 4294967295]),
+            (2, None, [0, 1]),
+            (None, 5, [0, 1, 2, 3, 4]),
+            (None, None, [0, 1, 2]),
+        ):
+            with self.subTest(yaml_seeds=yaml_seeds, cli_count=cli_count):
+                settings = self.write_config()
+                if yaml_seeds is not None:
+                    settings["seeds"] = yaml_seeds
+                self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+                with mock.patch.object(search, "_run_commands", return_value=[]) as launch:
+                    result = self.invoke(["locally"], seeds=cli_count)
+                self.assertEqual(result.exit_code, 0, result.output)
+                commands = launch.call_args.args[0]
+                self.assertEqual(len(commands), 2 * len(expected))
+                for index, command in enumerate(commands):
+                    group, offset = divmod(index, len(expected))
+                    self.assertIn(f"hypergroup=hp_grp_{group}", command)
+                    flags = [value for value in command if value.startswith("seed=")]
+                    self.assertEqual(flags, [f"seed={expected[offset]}"])
+
+    def test_single_uses_explicit_yaml_seed_at_selected_index(self) -> None:
+        """Verify the actual child receives its custom seed after the setting expands."""
+        settings = self.write_config()
+        settings["seeds"] = [9001, 17]
+        self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+        result = self.invoke(["single", "3"], seeds=None)
+        self.assertEqual(result.exit_code, 0, result.output)
+        (record,) = self.records()
+        self.assertIn("seed=17", record["arguments"])
+        self.assertIn("hypergroup=hp_grp_1", record["arguments"])
+
+    def test_seed_errors_stop_before_launch(self) -> None:
+        """Reject conflicting sources, invalid integers and hidden grid overrides."""
+        with mock.patch.object(search, "_run_commands") as launch:
+            for value in (None, 0, -1, True, 2.5, "3", [], [False], [-1], [2**32], [42, 42]):
+                with self.subTest(seeds=value):
+                    settings = self.write_config()
+                    settings["seeds"] = value
+                    self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+                    result = self.invoke(["locally"], seeds=None)
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    self.assertIn("seeds", result.output)
+
+            for value in (3, [0, 1, 2]):
+                settings = self.write_config()
+                settings["seeds"] = value
+                self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+                result = self.invoke(["locally"], seeds=3)
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn("--seeds", result.output)
+
+            for key, value in (("seed", 7), ("env_args.seed", [7, 8]), ("env_args", {"seed": 7})):
+                for grouped in (False, True):
+                    with self.subTest(key=key, grouped=grouped):
+                        settings = self.write_config()
+                        if grouped:
+                            settings["grid-search-groups"]["environment"].append({key: value})
+                        else:
+                            settings["grid-search"][key] = value
+                        self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+                        result = self.invoke(["locally"], seeds=None)
+                        self.assertEqual(result.exit_code, 2, result.output)
+                        self.assertIn("top-level seeds", result.output)
             launch.assert_not_called()
 
     def test_grid_only_repeats_each_setting_for_every_seed(self) -> None:

@@ -414,6 +414,25 @@ class TestPlotRendering(unittest.TestCase):
                 legacy = plot_utils._group_completed_runs(root, "A", None, None, True)
             self.assertEqual(legacy["A [legacy]"], [root / "5"])
 
+    def test_duplicate_effective_seed_cannot_bias_the_average(self) -> None:
+        """A fixed environment seed overrides distinct launcher seeds in historical logs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for run in (1, 2):
+                path = root / str(run)
+                write_results(path, make_results())
+                config = {"seed": run, "env_args": {"seed": 42}, "hypergroup": "hp_grp_0"}
+                (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate seed 42"):
+                plot_utils.plot_multiple_experiment_results(
+                    [root], ["QMIX"], "fixture", str(root / "plots"), False, False
+                )
+            # Reusing a seed across different settings is necessary for paired comparisons.
+            config["hypergroup"] = "hp_grp_1"
+            (root / "2" / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            groups = plot_utils._group_completed_runs(root, "A", None, None, False)
+            self.assertEqual(len(groups), 2)
+
     def test_csv_and_portable_export_keep_last_shared_step(self) -> None:
         """A longer second history contributes its endpoint to both the CSV and plot."""
         with tempfile.TemporaryDirectory() as tmp:

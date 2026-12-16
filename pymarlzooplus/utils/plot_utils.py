@@ -1018,9 +1018,10 @@ def _group_completed_runs(
         in the run and environment seeds share a curve.
 
     Raises:
-        ValueError: No eligible training logs remain for this algorithm.
+        ValueError: No eligible training logs remain or a setting repeats a known seed.
     """
     groups: Dict[Tuple[str, str], List[Path]] = {}
+    seen_seeds: Dict[Tuple[str, str, int], Path] = {}
     paths = [path for path in root.iterdir() if path.is_dir() and path.name.isdecimal()]
     for path in sorted(paths, key=lambda item: int(item.name)):
         record = path / "run.json"
@@ -1055,11 +1056,21 @@ def _group_completed_runs(
 
         # A manual launch can have no group label. Compare the effective
         # settings too, so different learning rates cannot share a curve.
-        config.pop("seed", None)
+        seed = config.pop("seed", None)
         if isinstance(config.get("env_args"), dict):
-            config["env_args"].pop("seed", None)
+            seed = config["env_args"].pop("seed", seed)
         group = "legacy" if legacy else str(config.get("hypergroup") or "manual")
         key = (group, json.dumps(config, sort_keys=True))
+        # A retry must not give one seed extra weight. Legacy logs can lack
+        # seed metadata, so check only runs with a known effective seed.
+        if type(seed) is int:
+            repetition = (*key, seed)
+            if repetition in seen_seeds:
+                raise ValueError(
+                    f"Duplicate seed {seed} in {seen_seeds[repetition]} and {path}. "
+                    "Select distinct repetitions for this setting."
+                )
+            seen_seeds[repetition] = path
         groups.setdefault(key, []).append(path)
 
     if not groups:
