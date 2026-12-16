@@ -73,6 +73,7 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
             AssertionError: The finalized thread limit was not applied before initialization.
         """
         assert torch.get_num_threads() == expected_threads
+        assert kwargs["seed"] == 19
         environment = ContractEnvironment(seed=kwargs["seed"])
         environments.append(environment)
         return environment
@@ -104,22 +105,27 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
     }
     invocation: Union[Dict[str, Any], List[str]] = params
     if use_cli:
+        # A null environment override explicitly requests fresh entropy, even
+        # when the launcher has already supplied a top-level seed.
+        params["env_args"]["seed"] = None
         invocation = [
             "pymarlzooplus/main.py",
             "--config=qmix",
             "--env-config=gymma",
             "with",
+            "seed=0",
             *[f"env_args.{name}={value}" for name, value in params["env_args"].items()],
             *[f"{name}={value}" for name, value in params["algo_args"].items()],
         ]
-    # Only the simulator and output root are substituted. Sacred, capture, logging,
+    # Fix the entropy source, simulator and output root. Sacred, capture, logging,
     # episode collection, replay, optimizer updates, checkpointing and plots are real.
     with mock.patch.dict(REGISTRY, {"gymma": make_environment}), mock.patch.object(
         main,
         "get_caller_path",
         return_value=str(directory),
-    ):
+    ), mock.patch.object(main, "generate_seed", return_value=19) as entropy:
         pymarlzooplus(invocation)
+        assert entropy.call_count == int(use_cli)
 
     assert torch.get_num_threads() == expected_threads
     assert len(environments) == 1 and environments[0].closed
@@ -129,7 +135,8 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
     metrics = json.loads((saved / "metrics.json").read_text())
     info = json.loads((saved / "info.json").read_text())
     assert record["status"] == "COMPLETED", record
-    assert config["env_args"]["seed"] == 19 and config["hidden_dim"] == 8
+    assert config["seed"] == config["env_args"]["seed"] == 19
+    assert config["hidden_dim"] == 8
     assert config["torch_num_threads"] == expected_threads
     assert config["worker_torch_num_threads"] == 1
     for key in ("loss", "training_time_seconds", "return_mean"):

@@ -111,6 +111,9 @@ def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Di
     Returns:
         Optional[Dict[str, Any]]: Loaded YAML mapping, or None when the named selector is
             absent.
+
+    Raises:
+        ValueError: A preset is malformed or an explicit seed is invalid.
     """
     config_name = None
     for _i, _v in enumerate(params):
@@ -130,7 +133,7 @@ def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Di
             try:
                 config_dict = yaml.load(f, Loader=yaml.FullLoader)
             except yaml.YAMLError as exc:
-                assert False, "{}.yaml error: {}".format(config_name, exc)
+                raise ValueError(f"{config_name}.yaml error: {exc}") from exc
 
         if arg_name == "--env-config":
             for param in params:
@@ -195,6 +198,9 @@ def format_params(params_dict: Dict[str, Any]) -> Tuple[List[str], Optional[Dict
     Returns:
         Tuple[List[str], Optional[Dict[str, Any]]]: Command-line parameters and any external
             configuration mapping selected by the invocation.
+
+    Raises:
+        TypeError: An explicit algo_args override is not a dictionary.
     """
     args = []
 
@@ -205,7 +211,8 @@ def format_params(params_dict: Dict[str, Any]) -> Tuple[List[str], Optional[Dict
     # Keep the "algo_args" as a dict if exists
     algo_params = None
     if "algo_args" in params_dict:
-        assert isinstance(params_dict["algo_args"], dict), f"type(params_dict): {type(params_dict)}"
+        if not isinstance(params_dict["algo_args"], dict):
+            raise TypeError("algo_args must be a dictionary")
         algo_params = params_dict["algo_args"]
 
     # Add the "--env-config=..." if exists
@@ -267,7 +274,7 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             try:
                 config_dict = yaml.load(f, Loader=yaml.FullLoader)
             except yaml.YAMLError as exc:
-                assert False, "default.yaml error: {}".format(exc)
+                raise ValueError(f"default.yaml error: {exc}") from exc
 
         # Load algorithm and env base configs
         env_config = _get_config(params, "--env-config", "envs")
@@ -279,6 +286,23 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         if algo_params is not None:
             # Parameters from the command line override the default ones and the ones from the config file
             config_dict = recursive_dict_update(config_dict, algo_params)
+
+        # Sacred reapplies explicit command-line values after config hooks. Resolve
+        # conflicts and explicit randomization before those values become immutable.
+        seed_flags = {}
+        for index, option in enumerate(params):
+            key, separator, value = option.replace(" ", "=", 1).partition("=")
+            if separator and key in ("seed", "env_args.seed"):
+                seed_flags[index] = (key, None if value == "None" else int(value))
+        if seed_flags:
+            overrides = dict(seed_flags.values())
+            seed = overrides.get(
+                "env_args.seed", config_dict["env_args"].get("seed", overrides.get("seed"))
+            )
+            if seed is None:
+                seed = generate_seed()
+            for index, (key, _) in seed_flags.items():
+                params[index] = f"{key}={seed}"
 
         # Define the map name for logging
         try:
@@ -298,6 +322,26 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
 
         # now add all the config to sacred
         ex.add_config(config_dict)
+
+        @ex.config_hook
+        def resolve_seed(
+            config: Dict[str, Any], command_name: str, logger: logging.Logger
+        ) -> Dict[str, Any]:
+            """Resolve CLI and preset seeds before Sacred creates the observer record.
+
+            Args:
+                config: Merged settings, including any explicit environment override.
+                command_name: Sacred command being configured.
+                logger: Experiment logger provided by Sacred.
+
+            Returns:
+                Both seed fields set to the same integer. An explicit environment
+                seed takes precedence, including None requesting fresh entropy.
+            """
+            seed = config["env_args"].get("seed", config.get("seed"))
+            if seed is None:
+                seed = generate_seed()
+            return {"seed": seed, "env_args": {"seed": seed}}
 
         # Create the observer
         results_path = os.path.join(get_caller_path(), "results")

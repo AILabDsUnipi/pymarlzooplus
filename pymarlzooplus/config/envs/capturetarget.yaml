@@ -2,7 +2,7 @@ env: "capturetarget"  # Environment wrapper selected by this configuration; sele
 
 env_args:
   key: null  # Environment ID; replace the null placeholder before running. Options: CaptureTarget-6x6-1t-2a-v0
-  seed: null  # Episode horizon
+  # Inherit the run seed. Set env_args.seed=None explicitly for a fresh seed.
   time_limit: 60  # Maximal steps for termination
   obs_one_hot: False  # Encode cells as one-hot vectors at y * grid width + x. Options: true, false
   target_flick_prob: 0.3  # The probability of not observing the target

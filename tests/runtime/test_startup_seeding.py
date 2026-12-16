@@ -11,6 +11,7 @@ from unittest import mock
 
 import numpy as np
 import torch
+import yaml
 
 from tests.helpers.import_helpers import load_functions
 from tests.components.test_proportional import Experience
@@ -118,6 +119,14 @@ class TestStartupSeeding(unittest.TestCase):
             entropy.assert_called_once_with(16)
         records[0]["entropy_calls"] = entropy.call_count
         return records[0]
+
+    def test_presets_inherit_the_search_seed(self) -> None:
+        """Use actual preset data to detect null overrides of a top-level seed."""
+        for name in ("capturetarget", "boxpushing"):
+            path = ROOT / "pymarlzooplus" / "config" / "envs" / f"{name}.yaml"
+            preset = yaml.safe_load(path.read_text(encoding="utf-8"))
+            with self.subTest(environment=name):
+                self.assertNotIn("seed", preset["env_args"])
 
     def test_environment_override_controls_all_rngs_and_replay(self) -> None:
         """Make identical resolved seeds independent of earlier experiment RNG state.

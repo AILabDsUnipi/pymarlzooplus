@@ -184,6 +184,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("maddpg", {"runner": "parallel"}, "episode"),
             ("maddpg_ns", {"obs_agent_id": True}, "obs_agent_id"),
             ("updet", {"obs_agent_id": True}, "obs_agent_id"),
+            ("updet", {"obs_individual_obs": True}, "obs_individual_obs"),
             ("updet", {"obs_last_action": True}, "obs_last_action"),
             ("cds", {"use_rnn": False}, "use_rnn"),
             ("emc", {"double_q": False}, "double_q"),
@@ -252,6 +253,14 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.subTest(setting=setting):
                 with self.assertRaisesRegex(AssertionError, setting):
                     happoController(None, None, configured_args("happo", **{setting: value}))
+
+    def test_optimized_python_still_validates_user_settings(self) -> None:
+        """Compile with the same assertion removal as Python's -O flag."""
+        path = ROOT / "pymarlzooplus" / "utils" / "config_utils.py"
+        namespace = {}
+        exec(compile(path.read_text(encoding="utf-8"), str(path), "exec", optimize=1), namespace)
+        with self.assertRaisesRegex(AssertionError, "batch_size_run"):
+            namespace["validate_algorithm_config"](configured_args("qmix", batch_size_run=0))
 
     def test_run_rejects_bad_config_before_constructing_environment(self) -> None:
         """Execute the actual run entry point with a runner that must never be reached.
