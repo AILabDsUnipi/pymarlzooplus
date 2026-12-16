@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from typing import Any, Callable, List, Tuple
+
+import numpy as np
+import pyro
+import torch
+from torch import Tensor
+
+from tests.helpers.component_helpers import (
+    collect_actions,
+    make_case,
+    policy_parameters,
+    seed_everything,
+    train_case,
+)
+
+
+def fixed_scores(forward: Callable[..., Tensor], scores: List[float]) -> Callable[..., Tensor]:
+    """Force known utilities without cutting the real model's backward path.
+
+    Args:
+        forward: Original controller forward method.
+        scores: One value per action, broadcast over all agents and steps.
+
+    Returns:
+        Callable: Controller output with a zero derivative and the prescribed scores.
+    """
+
+    def predict(*args: Any, **kwargs: Any) -> Tensor:
+        """Replace only the utility values of a real controller evaluation.
+
+        Args:
+            *args: Positional episode data and time selection.
+            **kwargs: Controller-specific rollout or full-sequence options.
+
+        Returns:
+            Tensor: Fixed utilities on the model device with the original graph.
+        """
+        output = forward(*args, **kwargs)
+        return output * 0 + output.new_tensor(scores)
+
+    return predict
+
+
+class TestLearningBoundaries(unittest.TestCase):
+    """Check policy support, scalar targets and optimizer ownership on small CPU batches."""
+
+    def setUp(self) -> None:
+        """Reset the Torch, NumPy and Pyro streams before each experiment."""
+        seed_everything()
+
+    def test_one_step_happo_and_nonshared_critic_inputs(self) -> None:
+        """Exercise actual backward passes with optional features and trimmed sequences."""
+        for name, options in (
+            ("happo", dict(batch_size=1, obs_individual_obs=True, obs_agent_id=True)),
+            ("happo", dict(batch_size=2, obs_agent_id=True)),
+            ("mappo_ns", dict(obs_individual_obs=True)),
+            ("maa2c_ns", dict(obs_individual_obs=True)),
+            ("maddpg_ns", dict(obs_last_action=True)),
+        ):
+            with self.subTest(name=name, options=options):
+                case = make_case(name, **options)
+                if name == "happo":
+                    case.batch = case.batch[:, :2]
+                    case.batch["terminated"].zero_()
+                    case.batch["terminated"][:, 0] = 1
+                collect_actions(case)
+                parameters = policy_parameters(case)
+                before = [p.detach().clone() for p in parameters]
+                train_case(case)
+                self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
+                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(parameters, before)))
+
+    def test_late_masking_keeps_only_executable_actions(self) -> None:
+        """The only legal action must have probability one during training and evaluation."""
+        for name in ("ippo", "mappo", "ia2c", "coma", "eoi", "happo", "ippo_ns"):
+            with self.subTest(name=name):
+                case = make_case(name, mask_before_softmax=False)
+                case.batch["avail_actions"].zero_()
+                case.batch["avail_actions"][..., 1] = 1
+                for test_mode in (True, False):
+                    self.assertTrue((collect_actions(case, test_mode) == 1).all())
+                    if name == "happo":
+                        self.assertLess(float(case.batch["log_probs"].abs().max()), 1e-6)
+                if name != "happo":
+                    case.mac.init_hidden(case.batch.batch_size)
+                    policy = case.mac.forward(case.batch, t=0)
+                    torch.testing.assert_close(policy, case.batch["avail_actions"][:, 0].float())
+
+    def test_one_legal_action_has_zero_intrinsic_policy_gradient(self) -> None:
+        """A deterministic legal distribution has zero entropy and score gradient."""
+        case = make_case("ices")
+        case.batch["avail_actions"].zero_()
+        case.batch["avail_actions"][..., 0] = 1
+        collect_actions(case)
+        before = [p.detach().clone() for p in case.mac.int_agent.parameters()]
+        train_case(case)
+        self.assertEqual(float(case.learner.logger.stats["int_grad_norm"]), 0.0)
+        self.assertEqual(float(case.learner.logger.stats["int_loss"]), 0.0)
+        for original, parameter in zip(before, case.mac.int_agent.parameters()):
+            torch.testing.assert_close(original, parameter, rtol=0, atol=0)
+
+    def test_emc_unmixed_bootstrap_uses_online_argmax(self) -> None:
+        """The target maximizer differs from the online maximizer by 99 reward units."""
+        case = make_case(
+            "emc",
+            mixer=None,
+            double_q=True,
+            standardise_rewards=False,
+            gamma=1.0,
+            curiosity_scale=0.0,
+            emdqn_loss_weight=0.0,
+        )
+        case.batch["avail_actions"].fill_(1)
+        case.batch["actions"].zero_()
+        case.batch["reward"].zero_()
+        case.batch["terminated"].zero_()
+        case.mac.forward = fixed_scores(case.mac.forward, [0.0, -1.0, -2.0])
+        target = case.learner.target_mac
+        target.forward = fixed_scores(target.forward, [1.0, 100.0, 0.0])
+        train_case(case)
+        self.assertEqual(case.learner.logger.stats["loss"], 1.0)
+
+    def test_tied_maddpg_targets_are_one_hot(self) -> None:
+        """Choose the first legal maximum once even when every legal score ties."""
+        case = make_case("maddpg")
+        target = case.learner.target_mac
+        with torch.no_grad():
+            for parameter in target.parameters():
+                parameter.zero_()
+        case.batch["avail_actions"].fill_(1)
+        case.batch["avail_actions"][..., 0] = 0
+        target.init_hidden(case.batch.batch_size)
+        actions = target.target_actions(case.batch, 0)
+        expected = torch.zeros_like(actions)
+        expected[..., 1] = 1
+        torch.testing.assert_close(actions, expected)
+
+    def test_scalar_diagnostics_count_each_valid_target_once(self) -> None:
+        """With zero discount and unit rewards both independent and joint critics report one."""
+        for name in ("iql", "coma"):
+            case = make_case(name, standardise_rewards=False, standardise_returns=False, gamma=0.0)
+            case.batch["reward"].fill_(1)
+            case.batch["filled"][0, 3:] = 0
+            train_case(case)
+            self.assertAlmostEqual(case.learner.logger.stats["target_mean"], 1.0)
+
+    def test_cds_divergence_ignores_illegal_preferences(self) -> None:
+        """A shared deterministic policy has zero diversity regardless of forbidden scores."""
+        case = make_case("cds")
+        values = torch.tensor([[[[0.0, 999.0, 0.0], [0.0, 0.0, 999.0]]]])
+        legal = torch.zeros_like(values)
+        legal[..., 0] = 1
+        for coefficient in (0.0, 0.5, 1.0):
+            reward = case.learner._cds_policy_divergence(values, coefficient, legal)
+            self.assertTrue(torch.equal(reward, torch.zeros_like(reward)))
+
+    def test_commformer_edge_cycle_survives_short_calls_and_reload(self) -> None:
+        """Only the fifth eligible minibatch updates edges, in either actor mode."""
+        for decentralized in (True, False):
+            with self.subTest(decentralized=decentralized):
+                options = dict(
+                    use_decentralized_actor=decentralized,
+                    ppo_epochs=1,
+                    ppo_num_minibatches=1,
+                    communication_graph_warmup_steps=1,
+                    use_bilevel=True,
+                )
+                case = make_case("commformer", **options)
+                initial = case.learner.critic.edges.detach().clone()
+                for step in range(1, 6):
+                    collect_actions(case)
+                    train_case(case, step)
+                self.assertFalse(case.learner.edge_optimizer.state)
+                torch.testing.assert_close(initial, case.learner.critic.edges)
+                with tempfile.TemporaryDirectory() as path:
+                    case.learner.save_models(path)
+                    restored = make_case("commformer", **options)
+                    restored.learner.load_models(path)
+                collect_actions(restored)
+                train_case(restored, 6)
+                self.assertTrue(restored.learner.edge_optimizer.state)
+                edges = restored.learner.critic.edges
+                self.assertTrue(torch.isfinite(edges).all())
+                self.assertFalse(torch.equal(initial, edges))
+
+    def test_maser_distance_ignores_a_zero_unavailable_coordinate(self) -> None:
+        """Compare learned distance parameters with and without a shared unavailable zero."""
+        results = []
+        for available in (False, True):
+            seed_everything()
+            case = make_case("maser", mixer="vdn", maser_subgoal_individual_q_weight=1.0)
+            case.batch["avail_actions"].fill_(1)
+            case.batch["avail_actions"][..., 2] = int(available)
+            case.batch["actions"].zero_()
+            case.learner.expl = 0
+            forward = case.mac.forward
+
+            def scores(batch: Any, t: int) -> Tensor:
+                """Produce orthogonal goal and successor utilities.
+
+                Args:
+                    batch: Real MASER replay sample.
+                    t: Current observation index.
+
+                Returns:
+                    Tensor: Agent scores sharing a zero-valued third coordinate.
+                """
+                output = forward(batch, t)
+                values = [2.0, 0.0, 0.0] if t == 0 else [0.0, 1.0, 0.0]
+                return output * 0 + output.new_tensor(values)
+
+            case.mac.forward = scores
+            case.learner.target_mac.forward = scores
+            before = [p.detach().clone() for p in case.learner.distance.parameters()]
+            train_case(case)
+            after = [p.detach().clone() for p in case.learner.distance.parameters()]
+            self.assertTrue(any(not torch.equal(a, b) for a, b in zip(before, after)))
+            results.append(after)
+        for left, right in zip(*results):
+            torch.testing.assert_close(left, right, rtol=0, atol=0)
+
+
+class TestWorldModelUpdates(unittest.TestCase):
+    """Exercise ICES' actual baseline optimizers and global and local Pyro updates."""
+
+    def fit(self, padding: float, terminal: bool) -> Tuple[Tensor, dict]:
+        """Run mixed-length rollouts with a horizon exceeding the longest trajectory.
+
+        Args:
+            padding: Value stored after the short episode's bootstrap observation.
+            terminal: Whether that short episode ends at a true terminal.
+
+        Returns:
+            Tuple: Final parameters and logged scalar metrics from both predictors.
+        """
+        seed_everything()
+        case = make_case(
+            "ices",
+            world_prediction_horizon=5,
+            hidden_dim=64,
+            world_latent_dim=16,
+            world_action_embed_dim=4,
+            learner_log_interval=1,
+        )
+        batch = case.batch
+        batch["state"].uniform_(0, 80)
+        batch["filled"][0, 3:] = 0
+        batch["state"][0, 3:] = padding
+        batch["terminated"][0].zero_()
+        batch["terminated"][0, 1] = int(terminal)
+        explorer = case.explorer
+        model = explorer.world_model
+        before = [p.detach().clone() for p in model.parameters()]
+        with pyro.get_param_store().scope(explorer._param_store_state):
+            for step in (10, 10, 11, 11):
+                explorer._train_world(batch, step)
+        self.assertTrue(any(not torch.equal(a, b) for a, b in zip(before, model.parameters())))
+        params = torch.cat([p.detach().flatten() for p in model.parameters()])
+        self.assertTrue(torch.isfinite(params).all())
+        stats = explorer.logger.stats
+        for suffix in ("global", "local"):
+            self.assertGreater(stats["world_grad_norm_" + suffix], 0)
+            self.assertGreater(stats["world_bl_grad_norm_" + suffix], 0)
+        self.assertTrue(np.isfinite(list(stats.values())).all())
+        return params, stats
+
+    def test_world_models_are_invariant_to_padding(self) -> None:
+        """Changing only unused successors cannot affect gradients, losses or weights."""
+        for terminal in (False, True):
+            left, stats = self.fit(0, terminal)
+            right, changed = self.fit(100, terminal)
+            torch.testing.assert_close(left, right, rtol=0, atol=0)
+            self.assertEqual(stats, changed)

@@ -212,6 +212,8 @@ class TestOutputPaths(unittest.TestCase):
                         sys.modules, {"sacred": sacred, "sacred.observers": observers}
                     ):
                         namespace["run"](SimpleNamespace(observers=[observer]), config, mock.Mock())
+                    namespace["threading"].enumerate.assert_not_called()
+                    logger.finish_wandb.assert_called_once_with()
                     namespace["run_sequential"].assert_called_once()
                     args = namespace["run_sequential"].call_args.kwargs["args"]
                     self.assert_component(args.unique_token)
@@ -230,6 +232,17 @@ class TestOutputPaths(unittest.TestCase):
                         self.assertEqual(path.name, args.unique_token)
                     else:
                         logger.setup_tb.assert_not_called()
+                        namespace["run_sequential"].side_effect = RuntimeError("update failed")
+                        with mock.patch.dict(
+                            sys.modules,
+                            {"sacred": sacred, "sacred.observers": observers},
+                        ), self.assertRaisesRegex(RuntimeError, "update failed"):
+                            namespace["run"](
+                                SimpleNamespace(observers=[observer]),
+                                config,
+                                mock.Mock(),
+                            )
+                        self.assertEqual(logger.finish_wandb.call_count, 2)
 
     def test_sacred_api_and_cli_paths_preserve_original_environment_identifiers(self) -> None:
         """Execute complete API/CLI configuration loading with real observer-directory creation.

@@ -613,6 +613,7 @@ def locally(obj: SearchContext, cpus: int) -> None:
         print("\nHyperparameter search finished. Triggering plots...")
         try:
             # Plotting dependencies are unnecessary for command generation or --no-plot.
+            from pymarlzooplus.utils.path_utils import safe_path_component
             from pymarlzooplus.utils.plot_utils import plot_multiple_experiment_results
 
             plot_config = config["plotting"]
@@ -620,13 +621,10 @@ def locally(obj: SearchContext, cpus: int) -> None:
             base_sacred_path = os.path.expanduser(plot_config["base_sacred_path"])
             base_save_path = os.path.expanduser(plot_config["base_save_path"])
             env_name = plot_config["env_name"]
+            environment_dir = safe_path_component(str(env_name))
 
             if "--config" not in config.get("grid-search", {}):
-                print(
-                    "\nError: 'grid-search' must contain '--config' to auto-generate plots. "
-                    "Skipping plotting."
-                )
-                return
+                raise click.ClickException("Auto-plotting requires --config in grid-search")
 
             algo_configs = config["grid-search"]["--config"]
             if not isinstance(algo_configs, list):
@@ -639,11 +637,14 @@ def locally(obj: SearchContext, cpus: int) -> None:
             for algo_config in algo_configs:
                 legend_name = legend_map.get(algo_config, algo_config.upper())
                 algo_names.append(legend_name)
-                path = os.path.join(base_sacred_path, algo_config, env_name)
-                os.makedirs(path, exist_ok=True)
+                path = os.path.join(
+                    base_sacred_path,
+                    safe_path_component(str(algo_config)),
+                    environment_dir,
+                )
                 paths_to_results.append(path)
 
-            path_to_save = os.path.join(base_save_path, env_name)
+            path_to_save = os.path.join(base_save_path, environment_dir)
 
             plot_train = plot_config.get("plot_train", False)
             plot_legend_bool = plot_config.get("plot_legend_bool", False)
@@ -660,13 +661,10 @@ def locally(obj: SearchContext, cpus: int) -> None:
             )
             print(f"\nSuccessfully generated plots and saved to: {path_to_save}")
 
-        except KeyError as e:
-            print(
-                f"\nError in 'plotting' config: Missing key {e}. Ensure 'base_sacred_path', "
-                "'base_save_path', and 'env_name' are set."
-            )
-        except Exception as e:
-            print(f"\nAn error occurred during plotting: {e}. Skipping plotting.")
+        except click.ClickException:
+            raise
+        except Exception as exc:
+            raise click.ClickException(f"Plotting failed: {exc}") from exc
     else:
         print("\nHyperparameter search finished. Plotting is disabled or not configured.")
 

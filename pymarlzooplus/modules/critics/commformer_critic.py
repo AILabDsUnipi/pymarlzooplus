@@ -122,10 +122,11 @@ class commformerCritic(nn.Module):
 
         relations = self.edge_return(exact=deterministic, steps=steps, total_step=total_step)
         relations = relations.unsqueeze(0)
-        # Broadcast one N-by-N communication graph across flattened rollout steps.
-        # Edge embeddings are (B*T, N, N, E); attention preserves one value and
-        # one encoded representation per agent at each step.
-        relations_embed = self.edges_embed(relations.long()).repeat(inputs.size(0), 1, 1, 1)
+        # Keep the binary embedding lookup differentiable through the straight-through
+        # graph, including for the shared decoder whose attention is not hard-masked.
+        absent, present = self.edges_embed.weight.unbind()
+        relations_embed = torch.lerp(absent, present, relations.unsqueeze(-1))
+        relations_embed = relations_embed.expand(inputs.size(0), -1, -1, -1)
 
         v, obs_rep = self.encoder(inputs, relations_embed, relations, dec_agent=self.dec_agent)
 

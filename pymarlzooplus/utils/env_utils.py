@@ -875,6 +875,9 @@ def check_env_installation(env_name: str, env_registry: Dict[str, str], logger: 
 
     Returns:
         None: No value is returned.
+
+    Raises:
+        ValueError: The requested backend is unknown or its dependencies are unavailable.
     """
 
     if env_name not in list(env_registry.keys()):
@@ -892,4 +895,4 @@ def check_env_installation(env_name: str, env_registry: Dict[str, str], logger: 
                 f"\nPlease choose one of the following: \n{env_REGISTRY_availability}"
                 "\n###########################################"
             )
-        exit(0)
+        raise ValueError(f"Unknown or unavailable environment: {env_name}")

@@ -713,7 +713,39 @@ You can save the learnt models to disk by setting `save_model = True`, which is 
 
 ## Loading models
 
-Learnt models can be loaded using the `checkpoint_path` parameter, after which the learning will proceed from the corresponding timestep. 
+Point `checkpoint_path` at the directory containing numeric timestep folders. By default,
+training resumes from the latest checkpoint. Both `evaluate=True` and `save_replay=True`
+require a checkpoint path and run evaluation only. Collection stops starting new episodes
+once `t_max` is reached. A rollout that has already started can finish beyond that budget.
+
+## Reproducing experiments after the training and simulator fixes
+
+Train fresh models for this revision. Earlier checkpoints and replay data can contain
+incompatible features, action meanings, optimizer state or reward statistics. Keep earlier
+results separate when comparing benchmarks.
+
+- **Learning.** IPPO and MAPPO require `training_updates_per_collection=1`. Set `ppo_epochs`
+  to repeat optimization on one rollout. CommFormer counts eligible minibatches across
+  calls and saves the graph update phase. With EMC reward standardization, the memory
+  stores the raw return and the discounted number of rewards in the same suffix.
+- **Particle environments.** SimpleReference and SimpleWorldComm use
+  `movement * number_of_messages + message` for agents who can move and speak.
+  MultiSpeakerListener recomputes pair rewards each step. SimpleSpread keeps the
+  [upstream collision convention](https://github.com/openai/multiagent-particle-envs/blob/83ba4d1aeb00282f7c4acd6912435b3ca642c227/multiagent/scenarios/simple_spread.py).
+- **Foraging and Warehouse.** Cooperative LBF v2 requires at least two adjacent loaders
+  and sufficient combined level. Blocked movement propagates through a chain. Warehouse
+  v1 uses Gymnasium dictionary flattening order, including categorical coordinates and
+  carrying status. Single-agent hard tasks start with one request.
+- **Observations.** PressurePlate occupancy reflects resolved moves. Capture Target uses
+  row-major rectangular grids. PettingZoo image slots follow agent names and Entombed
+  combines consecutive real frames even at a partial frame skip. Each Overcooked grid
+  retains its own recipe limits, cooking times and rewards.
+- **Plots.** Aggregate curves use measured steps inside the shared training interval.
+  Runs with no overlap cannot form a mean curve. Output paths escape reserved characters
+  while plot titles and saved metadata keep their original names.
+
+See the [numerical checks and implementation references](tests/README.md#learning-and-simulator-regressions)
+for the reference implementations and local choices.
 
 
 # Weights and Biases 

@@ -81,6 +81,34 @@ def key(memory: EpisodicMemoryBuffer, batch: EpisodeBatch, row: int, step: int) 
 class TestEMCMemory(unittest.TestCase):
     """Exercise complete collection batches, episode boundaries, and delayed index refreshes."""
 
+    def test_normalize_the_winning_suffix_with_current_statistics(self) -> None:
+        """Center every remaining reward at lookup, including after a change of moments."""
+        _, batch, memory = collection([[1, 3, 5]], [True])
+        memory.update_ec(batch)
+        memory.update_kdtree()
+        for mean, std in ((0.0, 1.0), (2.0, 3.0), (8.0, 0.25)):
+            actual = memory.ec_buffer.peek(
+                key(memory, batch, 0, 1),
+                None,
+                False,
+                reward_mean=mean,
+                reward_std=std,
+            )
+            self.assertAlmostEqual(actual, ((3 - mean) + 0.5 * (5 - mean)) / std)
+
+    def test_neighbors_follow_insertions_and_eviction(self) -> None:
+        """Check live keys after both growth and replacement of a previously indexed slot."""
+        _, _, memory = collection([[1]], [True])
+        store = type(memory.ec_buffer)(2, 1, "test")
+        store.add(np.array([0]), 3)
+        store.update_kdtree()
+        store.add(np.array([10]), 7)
+        self.assertEqual(store.knn_value(np.array([0]), 2), 5)
+        store.peek(np.array([10]), None, False)
+        store.add(np.array([30]), 9)
+        self.assertEqual(store.knn_value(np.array([0]), 1), 7)
+
+
     def test_complete_batch_keeps_independent_episode_returns(self) -> None:
         """Feed one unsliced batch through run.py's production memory-update block.
 
@@ -224,8 +252,8 @@ class TestEMCMemory(unittest.TestCase):
             self.assertEqual(memory.peek(key(memory, batch, row, 0), None, False), expected)
         self.assertIsNone(batch["state"].grad)
 
-    def test_legacy_numpy_snapshot_replaces_pending_entries(self) -> None:
-        """Restore the existing array-only format without keeping stale pending row indices.
+    def test_numpy_snapshot_replaces_pending_entries(self) -> None:
+        """Restore returns and discount weights without keeping stale pending row indices.
 
         Returns:
             None: Loaded entries remain queryable and accept maximum-return updates.
@@ -238,7 +266,9 @@ class TestEMCMemory(unittest.TestCase):
             np.save(Path(directory) / "states_0.npy", np.array([[4, 5, 6]], dtype=np.float32))
             np.save(Path(directory) / "q_values_decay_0.npy", np.array([7.0]))
             np.save(Path(directory) / "lru_0.npy", np.array([0.0]))
+            np.save(Path(directory) / "discount_mass_0.npy", np.array([1.5]))
             store.load(0)
+            self.assertEqual(store.discount_mass[0], 1.5)
         self.assertEqual(store.peek(np.array([4, 5, 6]), None, False), 7)
         self.assertIsNone(store.peek(np.array([1, 2, 3]), 1000, True))
         self.assertEqual(store.peek(np.array([4, 5, 6]), 9, True), 9)
@@ -281,8 +311,9 @@ class TestEMCMemory(unittest.TestCase):
                     ec_buffer=memory,
                     per_weights=np.ones(2),
                 )
-                # The logger divides by n_agents as well as the two valid transitions.
-                self.assertAlmostEqual(learner.logger.stats["e_m Q mean"], (2 + 7) / 4)
+                # Each of the two transitions contributes one joint value.
+                self.assertAlmostEqual(learner.logger.stats["e_m Q mean"], (2 + 7) / 2)
+                self.assertEqual(memory.hit_probability(), 1.0)
                 self.assertEqual(memory.qec_found, 2)
                 self.assertEqual(priorities.shape, (2,))
                 self.assertTrue(np.isfinite(priorities).all())

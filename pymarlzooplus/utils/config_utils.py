@@ -21,6 +21,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     Raises:
         AssertionError: A setting violates a supported component contract.
         AttributeError: A required configuration field is missing.
+        ValueError: Repeated PPO calls would replace the behavior policy.
     """
     assert args.runner in ("episode", "parallel"), "runner must be episode or parallel"
     assert args.batch_size_run > 0, "batch_size_run must be positive"
@@ -33,6 +34,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     assert args.training_updates_per_collection > 0, (
         "training_updates_per_collection must be positive"
     )
+
+    if args.learner == "ppo_learner" and args.training_updates_per_collection != 1:
+        raise ValueError("PPO requires training_updates_per_collection=1. Use ppo_epochs instead.")
+    if args.name == "updet":
+        assert not args.obs_agent_id, "UPDeT requires obs_agent_id=False"
+        assert not args.obs_last_action, "UPDeT requires obs_last_action=False"
 
     # Q learners consume unnormalized action values; policy learners consume
     # probabilities produced from logits. Swapping them silently changes the loss.

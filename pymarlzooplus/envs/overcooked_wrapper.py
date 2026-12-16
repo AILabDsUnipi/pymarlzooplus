@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import random
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -11,7 +10,7 @@ from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.episode_utils import apply_time_limit, episode_end_info
-from pymarlzooplus.utils.rendering_utils import RGBFrameViewer
+from pymarlzooplus.utils.rendering_utils import RGBFrameViewer, display_available
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -263,7 +262,7 @@ class _OvercookedWrapper(MultiAgentEnv):
 
         # Check the consistency between the 'render_bool' and the display capabilities of the machine
         self.render_capable = True
-        if self.render_bool is True and "DISPLAY" not in os.environ:
+        if self.render_bool is True and not display_available():
             self.render_bool = False
             self.internal_print_info = (
                 "\n\n###########################################################"
@@ -483,6 +482,7 @@ class _OvercookedWrapper(MultiAgentEnv):
         if seed is not None:
             self._seed = seed
 
+        self._info = {"TimeLimit.truncated": False}
         self._obs, _ = self._env.reset()
 
         return self.get_obs(), self.get_state()

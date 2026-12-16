@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import cv2
 import numpy as np
 import torch
 from gymnasium.utils import seeding
@@ -12,7 +10,7 @@ from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.env_utils import pettingzoo_make
 from pymarlzooplus.utils.episode_utils import episode_end_info
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
-from pymarlzooplus.utils.rendering_utils import RGBFrameViewer
+from pymarlzooplus.utils.rendering_utils import RGBFrameViewer, display_available
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space
@@ -60,6 +58,8 @@ class TimeLimitPZ(object):
         # Placeholders
         self._elapsed_steps = None
         self._obs_wrapper = None
+        self._last_frame: Optional[ndarray] = None
+        self.print_info: Optional[str] = None
 
     def timelimit_step(
         self,
@@ -87,114 +87,23 @@ class TimeLimitPZ(object):
         observations_combined = False
 
         if self._key == "entombed_cooperative_v3":
-            # In this step, agent 1 is moving
-            (
-                previous_observations_,
-                previous_rewards_,
-                previous_terminations_,
-                previous_truncations_,
-                _,
-            ) = self._step_with_limit(actions)
-            previous_terminations__all = any(
-                [termination for termination in previous_terminations_.values()]
+            # Two movement frames followed by two no-ops. The last interval may
+            # stop at any substep. Keep real consecutive frames across calls.
+            idle = {agent: 0 for agent in actions}
+            rewards = {}
+            for command in (actions, actions, idle, idle):
+                frames, reward, terminations, truncations, infos = self._step_with_limit(command)
+                for agent, value in reward.items():
+                    rewards[agent] = rewards.get(agent, 0.0) + value
+                previous = self._last_frame
+                self._last_frame = frames["first_0"].copy()
+                if any(terminations.values()) or any(truncations.values()):
+                    break
+            observations = self._obs_wrapper.entombed_cooperative_v3_get_combined_images(
+                previous if previous is not None else self._last_frame,
+                frames["second_0"],
             )
-            previous_truncations__all = any(
-                [truncation for truncation in previous_truncations_.values()]
-            )
-
-            if previous_terminations__all is False and previous_truncations__all is False:
-                # In this step, agent 2 is moving
-                observations_, rewards_, terminations_, truncations_, _ = (
-                    self._step_with_limit(actions)
-                )
-                terminations__all = any([termination for termination in terminations_.values()])
-                truncations__all = any([truncation for truncation in truncations_.values()])
-
-                if terminations__all is False and truncations__all is False:
-                    ## Perform no action 2 times in order to sync obs and actions
-                    no_actions = {"first_0": 0, "second_0": 0}
-
-                    # First no action
-                    (
-                        previous_observations,
-                        previous_rewards,
-                        previous_terminations,
-                        previous_truncations,
-                        _,
-                    ) = self._step_with_limit(no_actions)
-                    previous_obs = list(previous_observations.values())[0]
-                    previous_terminations_all = any(
-                        [termination for termination in previous_terminations.values()]
-                    )
-                    previous_truncations_all = any(
-                        [truncation for truncation in previous_truncations.values()]
-                    )
-
-                    if previous_terminations_all is False and previous_truncations_all is False:
-                        # Second no action
-                        observations, rewards, terminations, truncations, infos = (
-                            self._step_with_limit(no_actions)
-                        )
-                        current_obs = list(observations.values())[1]
-
-                        # Get the combined obs
-                        observations = (
-                            self._obs_wrapper.entombed_cooperative_v3_get_combined_images(
-                                previous_obs, current_obs
-                            )
-                        )
-
-                        observations_combined = True
-                        rewards = {
-                            reward_key: sum(
-                                [reward, reward_, previous_reward, previous_reward_]
-                            )
-                            for (
-                                reward_key,
-                                reward,
-                                reward_,
-                                previous_reward,
-                                previous_reward_,
-                            ) in zip(
-                                rewards.keys(),
-                                rewards.values(),
-                                rewards_.values(),
-                                previous_rewards.values(),
-                                previous_rewards_.values(),
-                            )
-                        }
-
-                    else:  # Third step termination case
-                        # Keep the final observation for truncation bootstrapping.
-                        observations = previous_observations
-                        rewards = {
-                            reward_key: sum([reward_, previous_reward, previous_reward_])
-                            for (reward_key, reward_, previous_reward, previous_reward_) in zip(
-                                rewards_.keys(),
-                                rewards_.values(),
-                                previous_rewards.values(),
-                                previous_rewards_.values(),
-                            )
-                        }
-                        terminations = previous_terminations
-                        truncations = previous_truncations
-                else:  # Second step termination case
-                    # Keep the final observation for truncation bootstrapping.
-                    observations = observations_
-                    rewards = {
-                        reward_key: sum([reward_, previous_reward_])
-                        for (reward_key, reward_, previous_reward_) in zip(
-                            rewards_.keys(), rewards_.values(), previous_rewards_.values()
-                        )
-                    }
-                    terminations = terminations_
-                    truncations = truncations_
-            else:  # First step termination case
-                # Keep the final observation for truncation bootstrapping.
-                observations = previous_observations_
-                rewards = previous_rewards_
-                terminations = previous_terminations_
-                truncations = previous_truncations_
+            observations_combined = True
 
         elif self._key == "space_invaders_v2":
             # After extensive investigation, we found out that the "move" actions should be applied at the first step
@@ -215,7 +124,7 @@ class TimeLimitPZ(object):
                 previous_truncations,
                 _,
             ) = self._step_with_limit(move_actions)
-            previous_obs = list(previous_observations.values())[0]
+            previous_obs = previous_observations["first_0"].copy()
             previous_terminations_all = any(
                 [termination for termination in previous_terminations.values()]
             )
@@ -228,7 +137,7 @@ class TimeLimitPZ(object):
                 observations, rewards, terminations, truncations, infos = self._step_with_limit(
                     fire_actions
                 )
-                current_obs = list(observations.values())[1]
+                current_obs = observations["second_0"]
 
                 # Combine the two states to get the full state after applying the actions
                 observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
@@ -241,10 +150,7 @@ class TimeLimitPZ(object):
 
                 observations_combined = True
                 rewards = {
-                    reward_key: sum([reward, previous_reward])
-                    for (reward_key, reward, previous_reward) in zip(
-                        rewards.keys(), rewards.values(), previous_rewards.values()
-                    )
+                    agent: value + previous_rewards[agent] for agent, value in rewards.items()
                 }
 
             else:  # First step termination case
@@ -257,26 +163,12 @@ class TimeLimitPZ(object):
         else:
             observations, rewards, terminations, truncations, infos = self._step_with_limit(actions)
 
-        # An ending on an intermediate Atari substep still needs the same palette
-        # masking as ordinary observations. Use only frames actually returned by the
-        # backend; never step a finished environment or substitute a reset image.
-        if not observations_combined and self._key in (
-            "entombed_cooperative_v3",
-            "space_invaders_v2",
-        ):
-            first = observations["first_0"].copy()
-            second = observations["second_0"].copy()
-            if self._key == "entombed_cooperative_v3":
-                observations = self._obs_wrapper.entombed_cooperative_v3_get_combined_images(
-                    first,
-                    second,
-                )
-            else:
-                observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
-                    first,
-                    second,
-                    lives_visible=bool(self.env.unwrapped.ale.getRAM()[120]),
-                )
+        if not observations_combined and self._key == "space_invaders_v2":
+            observations = self._obs_wrapper.space_invaders_v2_get_combined_images(
+                observations["first_0"].copy(),
+                observations["second_0"].copy(),
+                lives_visible=bool(self.env.unwrapped.ale.getRAM()[120]),
+            )
         infos = dict(infos)
         infos["TimeLimit.truncated"] = any(truncations.values())
 
@@ -327,7 +219,11 @@ class TimeLimitPZ(object):
                 reset metadata from the wrapped parallel environment.
         """
         self._elapsed_steps = 0
-        return self.env.reset(seed=seed, options=options)
+        self._last_frame = None
+        observations, infos = self.env.reset(seed=seed, options=options)
+        if self._key == "entombed_cooperative_v3":
+            self._last_frame = observations["first_0"].copy()
+        return observations, infos
 
     def close(self) -> None:
         """Release the underlying environment and any rendering resources.
@@ -434,6 +330,7 @@ class ObservationPZ(object):
             image_encoder_use_cuda,
         )
         self.print_info = self.image_encoder.print_info
+        self.observation_agents: List[str] = []
         self.observation_space = self.image_encoder.observation_space
 
         self.partial_observation = partial_observation
@@ -489,6 +386,14 @@ class ObservationPZ(object):
             Union[Dict[str, ndarray], ndarray, Sequence[ndarray]]: Preprocessed or encoded agent
                 observations in the representation selected by the wrapper configuration.
         """
+        if isinstance(observations, dict):
+            # The backend may reorder or omit keys, including on an agent's final step.
+            self.observation_agents = [
+                agent for agent in self.env.env.possible_agents if agent in observations
+            ]
+            observations = {agent: observations[agent] for agent in self.observation_agents}
+            if not observations:
+                return ()
         return self.image_encoder.observation(observations)
 
     def reset(
@@ -616,6 +521,8 @@ class ObservationPZ(object):
             image_a = self.replace_color(image_a, color, [0, 0, 0])
             current_objects |= np.all(image_b == color, axis=-1)
         # Calculate the absolute difference between images
+        import cv2
+
         diff = cv2.absdiff(image_a, image_b)
         # Convert the difference to grayscale in order to handle a single threshold for all channels
         diff_gray = cv2.cvtColor(diff, cv2.COLOR_RGB2GRAY)
@@ -861,7 +768,7 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         # Check the consistency between the 'render_mode' and the display capabilities of the machine
         self.render_capable = True
-        if self.render_mode == "human" and "DISPLAY" not in os.environ:
+        if self.render_mode == "human" and not display_available():
             self.render_mode = "rgb_array"
             self.internal_print_info = (
                 "\n\n###########################################################"
@@ -990,24 +897,13 @@ class _PettingZooWrapper(MultiAgentEnv):
         self.__env = TimeLimitPZ(self.original_env, key, max_episode_steps=self.episode_limit)
         # In the case of "entombed_cooperative_v3" and "space_invaders_v2" games,
         # fix the "self.episode_limit" after passing it to the "TimeLimitPZ"
-        if key == "entombed_cooperative_v3":
-            # At each timestep, we apply 4 pettingzoo timesteps,
-            # in order to synchronize actions and obs
-            assert self.episode_limit % 4 == 0, (
-                "When 'entombed_cooperative_v3' is used the specified 'episode_limit' should be divisible by 4: {}".format(
-                    self.episode_limit
-                )
-            )
-            self.episode_limit = int(self.episode_limit / 4)
-        elif key == "space_invaders_v2":
-            # At each timestep, we apply 2 pettingzoo timesteps,
-            # in order to synchronize actions and obs
-            assert self.episode_limit % 2 == 0, (
-                "When 'space_invaders_v2' is used the specified 'episode_limit' should be divisible by 2: {}".format(
-                    self.episode_limit
-                )
-            )
-            self.episode_limit = int(self.episode_limit / 2)
+        # Reset consumes one native frame for flicker correction. A final partial
+        # action still needs a transition slot when the remaining budget is uneven.
+        if key in ("entombed_cooperative_v3", "space_invaders_v2"):
+            stride = 4 if key == "entombed_cooperative_v3" else 2
+            if self.episode_limit < 2:
+                raise ValueError("Atari requires a reset frame and at least one action frame")
+            self.episode_limit = (self.episode_limit - 1 + stride - 1) // stride
 
         # Define Observation wrapper
         self.original_observation_space = self.__env.observation_space(
@@ -1156,8 +1052,10 @@ class _PettingZooWrapper(MultiAgentEnv):
                 queued. Reading clears the stored message.
         """
         # Get print info from image encoder
-        print_info = self._env.print_info
-        self._env.print_info = None
+        print_info = None
+        if self._env is not None:
+            print_info = self._env.print_info
+            self._env.print_info = None
 
         # Get print info from the current class
         if self.internal_print_info is not None:
@@ -1189,11 +1087,16 @@ class _PettingZooWrapper(MultiAgentEnv):
                 supported, followed by ``episode_limit`` metadata for truncation-only endings.
         """
 
-        # Fix the actions' type
-        # The controller uses positional agent axes; PettingZoo uses names. Keep
-        # this ordering consistent with get_obs when converting actions.
+        # Team policies use fixed slots. The public parallel API and sample_actions
+        # follow the live list, which can shrink or change order after any step.
+        live = list(self.original_env.agents)
+        names = self._agent_prefix if self.sum_rewards else live
+        if len(actions) != len(names):
+            raise ValueError(f"Expected {len(names)} actions, received {len(actions)}")
         fixed_actions = {}
-        for action_idx, action in enumerate(actions):
+        for agent, action in zip(names, actions):
+            if agent not in live:
+                continue
             if isinstance(action, (np.int64, np.int32, np.float64, np.float32)) or (
                 isinstance(action, np.ndarray)
                 and str(action.dtype) in ["int64", "int32", "float64", "float32"]
@@ -1213,12 +1116,14 @@ class _PettingZooWrapper(MultiAgentEnv):
                 raise NotImplementedError(
                     f"Not supported action type! type(action): {type(action)}"
                 )
-            fixed_actions[self._agent_prefix[action_idx]] = tmp_action
+            fixed_actions[agent] = tmp_action
 
         # Apply action for each agent
         self._obs, rewards, terminations, truncations, self._info = self.step_function(
             fixed_actions
         )
+        if self._is_image:
+            self._align_images()
 
         if self.sum_rewards is True:  # The case of fully cooperative tasks
             # Add all rewards together
@@ -1233,15 +1138,6 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         else:  # The case of non-fully cooperative tasks
             # Handle the observation format. It should return a dictionary in the format of PettingZoo.
-            if self._is_image is True:
-                assert isinstance(self._obs, tuple)
-                self._obs = {
-                    _agent_prefix: self._obs[agent_id]
-                    for agent_id, _agent_prefix in enumerate(self._agent_prefix)
-                }
-            else:
-                assert isinstance(self._obs, dict)
-            # Handle the timelimit truncation
             timelimit_truncated = self._info["TimeLimit.truncated"]
             del self._info["TimeLimit.truncated"]
             return (
@@ -1252,6 +1148,28 @@ class _PettingZooWrapper(MultiAgentEnv):
                     "infos": self._info,
                     "TimeLimit.truncated": timelimit_truncated,
                 },
+            )
+
+    def _align_images(self) -> None:
+        """Restore named image ownership after encoding a compact observation batch.
+
+        Returns:
+            None: Keep returned IDs in individual mode. For teams, restore missing
+            slots after encoding, here or in the worker for deferred RGB frames.
+        """
+        if self.centralized_image_encoding:
+            # The worker encoder consumes the ordered RGB mapping directly.
+            frames = self._obs[0] if self._obs else {}
+            self._obs = (frames,) if self.sum_rewards else frames
+            return
+        named = dict(zip(self._env.observation_agents, self._obs))
+        if not self.sum_rewards:
+            self._obs = named
+        elif len(named) != self.n_agents:
+            dtype = np.uint8 if self.trainable_cnn else np.float32
+            self._obs = tuple(
+                named[agent] if agent in named else np.zeros(self.observation_space, dtype)
+                for agent in self._agent_prefix
             )
 
     def get_obs(self) -> Union[ndarray, Sequence[ndarray]]:
@@ -1446,7 +1364,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         if isinstance(self.action_space, int):
             avail_actions = []
             for agent_id in range(self.n_agents):
-                avail_agent = self.get_avail_agent_actions(self._agent_prefix[agent_id])
+                avail_agent = self.get_avail_agent_actions(agent_id)
                 avail_actions.append(avail_agent)
 
             return avail_actions
@@ -1463,9 +1381,8 @@ class _PettingZooWrapper(MultiAgentEnv):
             Sequence[int]: Binary legal-action mask of length n_actions for the selected agent.
         """
         if isinstance(self.action_space, int):
-            return self._env.action_space(agent_id).n * [
-                1
-            ]  # 1 indicates availability of actions
+            name = self._agent_prefix[agent_id]
+            return [1] * int(self.original_env.action_space(name).n)
         else:
             raise NotImplementedError
 
@@ -1480,14 +1397,20 @@ class _PettingZooWrapper(MultiAgentEnv):
         else:
             raise NotImplementedError
 
-    def sample_actions(self) -> Sequence[int]:
-        """Sample an action for each agent using this adapter's action representation.
+    def sample_actions(self) -> Sequence[Union[int, ndarray]]:
+        """Sample actions in the order expected by the next step.
 
         Returns:
-            Sequence[int]: One sampled discrete action index per agent.
+            Sequence[Union[int, ndarray]]: Live actions in individual mode, or fixed team
+                slots with a discarded placeholder for each departed agent.
         """
         sampled_actions = []
-        for agent in self.original_env.agents:
+        live = self.original_env.agents
+        names = self._agent_prefix if self.sum_rewards else live
+        for agent in names:
+            if agent not in live:
+                sampled_actions.append(0)
+                continue
             agent_sampled_action = self.original_env.action_space(agent).sample()
             if isinstance(agent_sampled_action, np.ndarray):
                 assert self.key in ["waterworld_v4", "multiwalker_v9"], f"self.key: {self.key}"
@@ -1514,26 +1437,30 @@ class _PettingZooWrapper(MultiAgentEnv):
                 and centralized state, in that order.
         """
 
-        # Control seed
+        self._info = {"TimeLimit.truncated": False}
         if seed is None:
-            self._seed = self.np_random.choice(np.iinfo(np.int32).max)
+            self._seed = int(self.np_random.integers(np.iinfo(np.int32).max))
         else:
-            self.np_random, self._seed = seeding.np_random(self._seed)
+            self.np_random, self._seed = seeding.np_random(seed)
 
         if self.key in ["entombed_cooperative_v3", "space_invaders_v2"]:
             # Here we fix the flickering issue of Atari 'entombed_cooperative_v3' and 'space_invaders_v2'
             # games when resetting the game.
 
             # Reset only the original environment and get the obs
-            previous_observations, previous_infos = self.original_env.reset(seed=self._seed)
-            previous_obs = list(previous_observations.values())[0]
+            previous_observations, _ = self._env.env.reset(seed=self._seed)
+            previous_obs = previous_observations["first_0"].copy()
 
             # Perform no action in order to sync obs and actions
             no_actions = {"first_0": 0, "second_0": 0}
             observations, rewards, terminations, truncations, infos = self.original_env.step(
                 no_actions
             )
-            current_obs = list(observations.values())[1]
+            current_obs = observations["second_0"]
+            if any(terminations.values()) or any(truncations.values()):
+                raise RuntimeError("Atari episode ended during reset synchronization")
+            if self.key == "entombed_cooperative_v3":
+                self._env.env._last_frame = observations["first_0"].copy()
             reward = sum(rewards.values())
             assert reward == 0, (
                 f"Reward greater than 0 found during resetting the game! Reward: {reward}"
@@ -1561,16 +1488,8 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         else:
             self._obs, _ = self._env.reset(seed=self._seed)
-            if self.sum_rewards is False:  # The case of non-fully cooperative tasks
-                # Handle the observation format. It should return a dictionary in the format of PettingZoo.
-                if self._is_image is True:
-                    assert isinstance(self._obs, tuple)
-                    self._obs = {
-                        _agent_prefix: self._obs[agent_id]
-                        for agent_id, _agent_prefix in enumerate(self._agent_prefix)
-                    }
-                else:
-                    assert isinstance(self._obs, dict)
+        if self._is_image:
+            self._align_images()
 
         return self.get_obs(), self.get_state()
 
@@ -1625,11 +1544,16 @@ class _PettingZooWrapper(MultiAgentEnv):
             None: Repeatedly safe viewer cleanup followed by backend cleanup, even
                 if releasing the viewer raises an exception.
         """
+        backend = self._env if self._env is not None else self.original_env
+        if backend is None:
+            return
+        self._env = None
+        self.original_env = None
         try:
             if self._frame_viewer is not None:
                 self._frame_viewer.close()
         finally:
-            self._env.close()
+            backend.close()
 
     def seed(self) -> Optional[int]:
         """Return the seed currently stored by this adapter.

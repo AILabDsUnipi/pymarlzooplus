@@ -3,8 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
 
-import torch as th
-
+from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
 
 if TYPE_CHECKING:
@@ -94,13 +93,7 @@ class magicController(basicController):
         )
 
         if self.agent_output_type == "pi_logits":
-            if self.args.mask_before_softmax:
-                agent_outs = agent_outs.clone()
-                reshaped_avail_actions = avail_actions.reshape(
-                    ep_batch.batch_size * self.n_agents, -1
-                )
-                agent_outs[reshaped_avail_actions == 0] = -1e10
-            agent_outs = th.nn.functional.softmax(agent_outs, dim=-1)
+            agent_outs = legal_policy(agent_outs, avail_actions, self.args.mask_before_softmax)
 
         agent_outs = agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
         if return_critic_inputs:

@@ -255,12 +255,12 @@ class qLearner:
             )
             self.logger.log_stat(
                 "q_taken_mean",
-                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "target_mean",
-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.log_stats_t = t_env

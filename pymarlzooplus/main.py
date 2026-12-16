@@ -134,18 +134,10 @@ def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Di
 
         if arg_name == "--env-config":
             for param in params:
-                if "env_args.seed" in param:
-                    if "=" in params[params.index(param)]:
-                        config_dict["env_args"]["seed"] = int(
-                            params[params.index(param)].split("=")[1]
-                        )
-                    else:
-                        assert " " in params[params.index(param)], (
-                            f"'env_args.seed': {params[params.index(param)]}"
-                        )
-                        config_dict["env_args"]["seed"] = int(
-                            params[params.index(param)].split(" ")[1]
-                        )
+                key, separator, value = param.replace(" ", "=", 1).partition("=")
+                if key == "env_args.seed" and separator:
+                    # format_params serializes an explicit null as the Python literal None.
+                    config_dict["env_args"]["seed"] = None if value == "None" else int(value)
                     break
 
         return config_dict

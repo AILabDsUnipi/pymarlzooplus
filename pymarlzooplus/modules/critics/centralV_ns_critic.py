@@ -171,7 +171,7 @@ class centralVNonSharedCritic(IndependentCritic):
         if isinstance(input_shape, int):  # vector input
             # observations
             if self.args.obs_individual_obs:
-                input_shape += scheme["obs"]["vshape"]
+                input_shape += scheme["obs"]["vshape"] * self.n_agents
             # last actions
             if self.args.obs_last_action:
                 input_shape += scheme["actions_onehot"]["vshape"][0] * self.n_agents

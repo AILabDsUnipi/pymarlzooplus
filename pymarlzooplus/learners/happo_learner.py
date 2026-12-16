@@ -345,8 +345,10 @@ class happoAgentLearner:
 
         # Edit mac
         self.mac = mac
-        self.mac.n_agents = 1
+        # Size identity features for the team before narrowing to one policy slot.
         input_shape = self.mac._get_input_shape(scheme)
+        self.mac.policy_id = agent_id
+        self.mac.n_agents = 1
         self.mac._build_agents(input_shape)
 
         self.agent_params = list(mac.parameters())
@@ -792,6 +794,9 @@ class happoAgentLearner:
         fields.update(
             {key: batch[key][:, :max_ts] for key in ("state", "reward", "terminated", "filled")}
         )
+        if self.args.obs_individual_obs:
+            # The centralized critic consumes all observations, the actor only its own.
+            fields["team_obs"] = batch["obs"][:, :max_ts]
         fields.update(
             mask=transition_mask(batch), returns=returns, advantages=advantages, factor=factor
         )

@@ -189,14 +189,14 @@ class happoRnnAgent(nn.Module):
                 # shape: [timesteps, batch_size, hidden_dim] --> [timesteps*batch_size, hidden_dim]
                 masks = masks.transpose(0, 1).reshape(batch_size * epi_len, 1)
 
-            if x.size(0) == hidden_states.size(0):  # Used in inference
+            if len(initial_x_shape) == 2 and x.size(0) == hidden_states.size(0):
                 x, h = self.rnn(
                     x.unsqueeze(0),
                     (hidden_states * masks.repeat(1, 1).unsqueeze(-1)).transpose(0, 1).contiguous(),
                 )
                 x = x.squeeze(0)
                 h = h.transpose(0, 1)
-            else:  # Used in inference
+            else:  # Preserve the sequence axis even for a single training step.
                 # x is a (T, N, -1) tensor that has been flattened to (T * N, -1)
                 N = hidden_states.size(0)
                 T = int(x.size(0) / N)

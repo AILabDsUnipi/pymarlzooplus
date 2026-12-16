@@ -243,7 +243,11 @@ class PressurePlate(gym.Env):
                 n_agents
                 * [
                     spaces.Box(
-                        np.array([0] * self.action_space_dim), np.array([1] * self.action_space_dim)
+                        low=np.zeros(self.action_space_dim, dtype=np.float32),
+                        high=np.array(
+                            [1] * (self.action_space_dim - 2) + [width - 1, height - 1],
+                            dtype=np.float32,
+                        ),
                     )
                 ]
             )
@@ -292,6 +296,7 @@ class PressurePlate(gym.Env):
         """
         if seed is not None:
             self.np_random, self._seed = seeding.np_random(seed)
+            self.agent_order = list(range(self.n_agents))
 
         return self._seed
 
@@ -343,6 +348,11 @@ class PressurePlate(gym.Env):
             else:
                 # NOOP
                 pass
+
+        # Publish one consistent occupancy layer after all sequential moves resolve.
+        self.grid[_LAYER_AGENTS].fill(0)
+        for agent in self.agents:
+            self.grid[_LAYER_AGENTS, agent.y, agent.x] = 1
 
         # check if a plate was pressed by the right agent
         # Door state follows occupancy by the assigned agent, so another agent
@@ -441,6 +451,7 @@ class PressurePlate(gym.Env):
         if seed is not None:
             # setting seed
             super().reset(seed=seed, options=options)
+            self.agent_order = list(range(self.n_agents))
 
         # Grid wipe
         self.grid = np.zeros((5, *self.grid_size))

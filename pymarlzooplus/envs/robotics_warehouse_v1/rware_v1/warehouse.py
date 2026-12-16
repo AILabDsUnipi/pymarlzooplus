@@ -809,7 +809,9 @@ class Warehouse(gym.Env):
         """
         self.fast_obs = False
 
-        self._obs_bits_for_self = 4 + len(Direction)
+        # Match Gymnasium flatten: coordinate categories, carrying category, heading, road.
+        location_width = 2 if self.normalised_coordinates else sum(self.grid_size)
+        self._obs_bits_for_self = location_width + 2 + len(Direction) + 1
         self._obs_bits_per_agent = 1 + len(Direction) + self.msg_bits
         self._obs_bits_per_shelf = 2
         self._obs_bits_for_requests = 2
@@ -1063,13 +1065,19 @@ class Warehouse(gym.Env):
             obs = _VectorWriter(self.observation_space[agent.id - 1].shape[0])
 
             if self.normalised_coordinates:
-                agent_x = agent.x / (self.grid_size[1] - 1)
-                agent_y = agent.y / (self.grid_size[0] - 1)
+                obs.write([
+                    agent.x / (self.grid_size[1] - 1),
+                    agent.y / (self.grid_size[0] - 1),
+                ])
             else:
-                agent_x = agent.x
-                agent_y = agent.y
-
-            obs.write([agent_x, agent_y, int(agent.carrying_shelf is not None)])
+                # MultiDiscrete flattening emits a separate one-hot for each coordinate.
+                axes = ((agent.x, self.grid_size[1]), (agent.y, self.grid_size[0]))
+                for coordinate, size in axes:
+                    obs.skip(coordinate)
+                    obs.write([1.0])
+                    obs.skip(size - coordinate - 1)
+            carrying = int(agent.carrying_shelf is not None)
+            obs.write([1 - carrying, carrying])
             direction = np.zeros(4)
             direction[agent.dir.value] = 1.0
             obs.write(direction)
@@ -1104,7 +1112,10 @@ class Warehouse(gym.Env):
             agent_y = agent.y
         # --- self data
         obs["self"] = {
-            "location": np.array([agent_x, agent_y]),
+            "location": np.array(
+                [agent_x, agent_y],
+                dtype=np.float32 if self.normalised_coordinates else np.int64,
+            ),
             "carrying_shelf": [int(agent.carrying_shelf is not None)],
             "direction": agent.dir.value,
             "on_highway": [int(self._is_highway(agent.x, agent.y))],

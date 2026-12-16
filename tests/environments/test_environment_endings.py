@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import os
+import sys
 import unittest
+from unittest import mock
 
 import numpy as np
+from gymnasium import spaces
 
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
+from pymarlzooplus.utils.rendering_utils import display_available
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 
 
@@ -49,6 +54,10 @@ class TestEnvironmentEndings(unittest.TestCase):
                                     np.asarray(environment.get_obs()),
                                     [[2, 0, 0], [2, 1, 0]],
                                 )
+                                previous = environment.get_info()
+                                environment.reset()
+                                self.assertIsNot(previous, environment.get_info())
+                                self.assertFalse(environment.get_info()["TimeLimit.truncated"])
                             finally:
                                 environment.close()
                             self.assertTrue(environment.original_env.closed)
@@ -96,6 +105,7 @@ class TestEnvironmentEndings(unittest.TestCase):
                             time_limit = TimeLimitPZ(backend, "fixture", 1 if capped else 5)
                             time_limit.reset()
                             wrapper = _PettingZooWrapper.__new__(_PettingZooWrapper)
+                            wrapper.original_env = backend
                             wrapper.sum_rewards = cooperative
                             wrapper._is_image = False
                             wrapper._agent_prefix = list(backend.possible_agents)
@@ -119,6 +129,75 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 )
                             np.testing.assert_array_equal(wrapper.get_obs()["first_0"], [1, 0, 0])
                             time_limit.close()
+
+    def test_native_windows_and_headless_linux_display_checks(self) -> None:
+        """Check native display support independently of Linux display variables."""
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(sys, "platform", "win32"):
+                self.assertTrue(display_available())
+            with mock.patch.object(sys, "platform", "linux"):
+                self.assertFalse(display_available())
+                os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+                self.assertTrue(display_available())
+
+    def test_named_availability_vector_info_and_classic_cleanup(self) -> None:
+        """Use named backend spaces and close classic and parallel resources once."""
+        for key in ("cooperative_pong_v5", "chess_v6"):
+            backend = ParallelEndingBackend()
+            backend.max_cycles = 5
+            backend.max_num_agents = 2
+            backend.action_space = dict.fromkeys(backend.agents, spaces.Discrete(3)).__getitem__
+            backend.observation_space = mock.Mock(return_value=spaces.Box(0, 1, shape=(3,)))
+            with mock.patch(
+                "pymarlzooplus.envs.pettingzoo_wrapper.pettingzoo_make",
+                return_value=backend,
+            ):
+                wrapper = _PettingZooWrapper(key=key, seed=7)
+            if key == "cooperative_pong_v5":
+                self.assertIsNone(wrapper.get_print_info())
+                self.assertEqual(wrapper.get_avail_agent_actions(0), [1, 1, 1])
+                self.assertEqual(wrapper.get_avail_actions(), [[1, 1, 1]] * 2)
+            with mock.patch.object(backend, "close", wraps=backend.close) as close:
+                wrapper.close()
+                wrapper.close()
+                close.assert_called_once_with()
+
+    def test_entombed_preserves_opposite_phase_at_every_cap(self) -> None:
+        """Combine alternating players across full, partial and single-frame intervals."""
+        for cap in range(1, 9):
+            backend = ParallelEndingBackend(image=True)
+            original = backend.observations
+
+            def alternating() -> dict:
+                """Expose only one player on each synthetic native frame.
+
+                Returns:
+                    dict: Two keyed RGB copies containing the same visible player.
+                """
+                frames = original()
+                for frame in frames.values():
+                    frame[30 if backend.t % 2 else 40, 30] = 0
+                return frames
+
+            backend.observations = alternating
+            wrapper = TimeLimitPZ(backend, "entombed_cooperative_v3", cap)
+            images = ObservationPZ.__new__(ObservationPZ)
+            images.partial_observation = False
+            wrapper._obs_wrapper = images
+            for _ in range(2):
+                wrapper.reset()
+                while backend.t < cap:
+                    observations, _, _, truncated, _ = wrapper.timelimit_step(
+                        {"first_0": 0, "second_0": 0}
+                    )
+                self.assertEqual(backend.t, cap)
+                self.assertTrue(all(truncated.values()))
+                for frame in observations.values():
+                    np.testing.assert_array_equal(frame[30, 30], [232, 232, 74])
+                    np.testing.assert_array_equal(frame[40, 30], [197, 124, 238])
+            wrapper.close()
+
+
 
     def test_every_atari_substep_keeps_a_processed_final_observation(self) -> None:
         """Stop Atari inside action synchronization without extra steps or unmasked final views.

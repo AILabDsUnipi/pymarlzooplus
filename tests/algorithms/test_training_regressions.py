@@ -67,7 +67,7 @@ class TestTrainingTime(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.args = configured_args(
             "qmix",
-            t_max=1,
+            t_max=2,
             batch_size=1,
             batch_size_run=1,
             training_updates_per_collection=1,
@@ -162,6 +162,52 @@ class TestTrainingTime(unittest.TestCase):
             self.runner.t_env += 1
         return self.batch, 0.0
 
+    def test_evaluation_and_replay_require_a_model(self) -> None:
+        """Reject both requests before collection, even when saving is enabled."""
+        for evaluate in (True, False):
+            self.args.evaluate = evaluate
+            self.args.save_replay = not evaluate
+            with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+                self.run_sequential(self.args, self.logger)
+        self.runner.run.assert_not_called()
+        self.learner.train.assert_not_called()
+        self.learner.save_models.assert_not_called()
+
+    def test_bad_evaluation_checkpoint_paths_fail_before_rollout(self) -> None:
+        """Reject missing and empty directories and release the owned runner each time."""
+        directory = Path(self.args.results_path) / "checkpoints"
+        self.args.checkpoint_path = str(directory)
+        self.args.evaluate = True
+        with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+            self.run_sequential(self.args, self.logger)
+        self.runner.close_env.assert_called_once_with()
+        self.runner.close_env.reset_mock()
+
+        directory.mkdir()
+        self.args.evaluate = False
+        self.args.save_replay = True
+        with self.assertRaisesRegex(ValueError, "numeric timestep"):
+            self.run_sequential(self.args, self.logger)
+        self.runner.close_env.assert_called_once_with()
+        self.runner.run.assert_not_called()
+        self.learner.train.assert_not_called()
+        self.learner.save_models.assert_not_called()
+
+    def test_zero_budget_never_starts_an_episode(self) -> None:
+        """A zero budget has no transitions to train on or save."""
+        self.args.t_max = 0
+        self.run_sequential(self.args, self.logger)
+        self.runner.run.assert_not_called()
+        self.learner.train.assert_not_called()
+
+    def test_exact_budget_saves_final_step_between_intervals(self) -> None:
+        """Finish on the last allowed transition even with a long save interval."""
+        self.args.save_model_interval = 100
+        self.run_sequential(self.args, self.logger)
+        self.assertEqual(self.runner.t_env, 2)
+        self.assertEqual(Path(self.learner.save_models.call_args.args[0]).name, "2")
+
+
     def test_duration_includes_training_evaluation_and_saving_only(self) -> None:
         """Record two loop iterations while excluding setup and environment cleanup.
 
@@ -191,7 +237,7 @@ class TestTrainingTime(unittest.TestCase):
         """
         self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
         (Path(self.args.checkpoint_path) / "100").mkdir(parents=True)
-        self.args.t_max = 101
+        self.args.t_max = 102
         self.learner.load_models.side_effect = lambda path: self.advance_clock(100.0)
         self.run_sequential(self.args, self.logger)
         self.logger.log_stat.assert_any_call("training_time_seconds", 34.0, 102)
@@ -312,7 +358,12 @@ class TestTrainingRegressions(unittest.TestCase):
         for enabled in (False, True):
             with self.subTest(use_bilevel=enabled):
                 torch.manual_seed(19)
-                _, _, learner, batch = rollout("commformer", ppo_epochs=5, use_bilevel=enabled)
+                _, _, learner, batch = rollout(
+                    "commformer",
+                    ppo_epochs=5,
+                    use_bilevel=enabled,
+                    communication_graph_warmup_steps=0,
+                )
                 edges_before = [parameter.detach().clone() for parameter in learner.edge_params]
                 model_before = [
                     parameter.detach().clone() for parameter in learner.actor_critic_params

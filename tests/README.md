@@ -940,3 +940,51 @@ The fast suite runs on CPU. Algorithm-specific runner contracts use threads with
 pipes; separate worker lifecycle tests use actual spawned OS processes. Existing
 simulator workflows cover environment integration. CUDA execution still requires a
 GPU-equipped environment.
+
+## Learning and simulator regressions
+
+`tests.algorithms.test_learning_boundaries` uses real optimizers to check single-step
+recurrence, legal policy support, graph learning across checkpoint restores, the EMC
+Double Q target, MASER distance features and ICES padding invariance. The component and
+runner suites check sliced replay, per-worker EOI decisions, terminal targets and
+gradient-free collection. `tests.environments.test_simulator_dynamics` checks registered
+layouts, movement and speech, observation values and interleaved Overcooked grids.
+
+Run the additional simulator tests with the pixel-job dependencies and pytest.
+
+```bash
+python -m unittest tests.environments.test_simulator_dynamics -v
+python -m pytest --import-mode=importlib -q pymarlzooplus/envs/robotics_warehouse_v1/tests pymarlzooplus/envs/lb_foraging_v2/tests
+```
+
+These references describe the objectives and implementations used for the checks.
+The IPPO row links the corresponding EPyMARL learner. The legal-action, padding and
+numerical safeguards below cover cases where the reference implementation assumes
+a fixed action set or full trajectories.
+
+| Paper | Implementation checked | Behavior tested in PyMARLzoo+ |
+| --- | --- | --- |
+| [ICES](https://proceedings.mlr.press/v235/li24aw.html) | [LXXXXR/ICES](https://github.com/LXXXXR/ICES/blob/2fcc47385b840a444e7f54c1b0fadfc9729b7d31/ICES_SMAC/src/learners/ices_nq_learner.py) | Learn global and masked-action state differences on the same valid pairs. Sample and score the intrinsic policy on the same legal support. |
+| [EOI](https://proceedings.mlr.press/v139/jiang21g/jiang21g.pdf) | [jiechuanjiang/EOI_on_SMAC](https://github.com/jiechuanjiang/EOI_on_SMAC/blob/ff0340688c0ad6bce923369ee83b37ff8fd4eedb/main.py) | Train the classifier and the intrinsic value function on actual transitions. Restrict the successor maximum to executable actions. |
+| [EMC](https://proceedings.neurips.cc/paper/2021/file/1e8ca836c962598551882e689265c1c5-Paper.pdf) | [kikojay/EMC](https://github.com/kikojay/EMC/blob/ff0b6d0b3247eea8853b28ce692b0d82c9b5fdb6/pymarl/src/learners/qplex_curiosity_vdn_learner.py) | Keep the best observed raw return. For Eq. 7, transform its entire suffix with current reward moments before adding the immediate reward. |
+| [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py) | Use cosine dissimilarity of utility vectors. Zero unavailable coordinates so the action-selection penalty cannot determine distance. |
+| [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |
+| [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | Alternate graph and policy optimization. Carry the five-minibatch cycle across calls after warmup and preserve the graph gradient through binary embeddings. |
+| [HAPPO](https://arxiv.org/pdf/2109.11251) | [PKU-MARL/TRPO-PPO-in-MARL](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. |
+| [MAPPO](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract.html) | [marlbenchmark/on-policy](https://github.com/marlbenchmark/on-policy/blob/de66d7a4b23fac2513f56f96f73b3f5cb96695ac/onpolicy/algorithms/r_mappo/r_mappo.py) | Use one fixed set of behavior log probabilities for all optimization epochs. |
+| [MADDPG](https://arxiv.org/pdf/1706.02275) | [openai/maddpg](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/trainer/maddpg.py) | Build the target critic input from the target actors. The discrete PyMARL adaptation chooses exactly one legal action per agent. |
+| [COMA](https://arxiv.org/pdf/1705.08926) | [oxwhirl/pymarl](https://github.com/oxwhirl/pymarl/blob/c971afdceb34635d31b778021b0ef90d7af51e86/src/learners/coma_learner.py) | Count every valid agent in the critic reduction. Preserve the counterfactual baseline. |
+| [IPPO](https://arxiv.org/pdf/2011.09533) | [uoe-agents/epymarl](https://github.com/uoe-agents/epymarl/blob/d905e55941786f7541b47cfd417ec01974567486/src/learners/ppo_learner.py) | Keep the rollout policy fixed for the full clipped-ratio update. Use PPO epochs for multiple passes. |
+| [PPO](https://arxiv.org/pdf/1707.06347) | [openai/baselines](https://github.com/openai/baselines/blob/ea25b9e8b234e6ee1bca43083f8f3cf974143998/baselines/ppo2/model.py) | Compute the likelihood ratio against the stored behavior distribution. |
+
+For EMC, let `G` be the best raw return and `D = 1 + gamma + ... + gamma^(h-1)`
+its discounted reward count. A lookup under current moments uses
+`(G - D * mean) / std`. A terminal successor has zero continuation. Truncation
+does not invent a zero memory entry. The original [memory update](https://github.com/kikojay/EMC/blob/ff0b6d0b3247eea8853b28ce692b0d82c9b5fdb6/pymarl/src/components/episodic_memory_buffer.py)
+operates on raw rewards. Setting `standardise_rewards=False` selects that scale.
+
+The [CommFormer attention code](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/algorithm/cformer.py)
+uses binary relation embeddings. Interpolating the two entries with a straight-through
+binary graph preserves the forward selection and gives the shared actor a gradient path.
+ICES clamps log scales before exponentiation and omits invalid rows from the variational
+likelihood. The independent logging intervals report both predictors' current gradients.

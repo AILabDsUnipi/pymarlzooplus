@@ -52,6 +52,11 @@ class TestPackageMetadata(unittest.TestCase):
             setup_path.write_bytes(source)
             (root / "README.md").write_text(readme, encoding="utf-8")
             (root / "requirements.txt").write_text(requirements, encoding="utf-8")
+            # Exercise discovery with both namespaces present, including a nested test.
+            for package in ("pymarlzooplus", "tests", "tests/plotting"):
+                directory = root / package
+                directory.mkdir()
+                (directory / "__init__.py").touch()
             namespace = {
                 "__name__": "__main__",
                 "__file__": str(setup_path),
@@ -70,6 +75,8 @@ class TestPackageMetadata(unittest.TestCase):
                         exec(compile(source, str(setup_path), "exec"), namespace)
                 paths = list(root.glob("*.egg-info/PKG-INFO"))
                 self.assertEqual(len(paths), 1, output.getvalue())
+                packages = (paths[0].parent / "top_level.txt").read_text(encoding="utf-8")
+                self.assertEqual(packages.splitlines(), ["pymarlzooplus"])
                 return (
                     Parser().parsestr(paths[0].read_text(encoding="utf-8")),
                     (paths[0].parent / "requires.txt").read_text(encoding="utf-8"),

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import unittest
 from typing import Dict
+from unittest import mock
 
 import numpy as np
+from gymnasium import spaces
 from numpy import ndarray
 from torch import nn
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
+from pymarlzooplus.runners.parallel_runner import _worker_observation
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 from tests.images.test_image_encoder_layouts import StridedEmbeddingModel, process_images
@@ -69,7 +72,7 @@ def make_pettingzoo_accessor_fixture(mode: str, cooperative: bool) -> _PettingZo
             construction and pretrained weights are replaced; adapter methods remain real.
             Frozen features use the existing deterministic PyTorch embedding fixture.
     """
-    backend = AccessorBackend(image=mode != "vector", reverse=mode in ("vector", "deferred"))
+    backend = AccessorBackend(image=mode != "vector", reverse=True)
     time_limit = TimeLimitPZ(backend, "fixture", 5)
     wrapper = _PettingZooWrapper.__new__(_PettingZooWrapper)
     wrapper.original_env = backend
@@ -200,6 +203,82 @@ class TestObservationAccessors(unittest.TestCase):
         finally:
             environment.close()
 
+    def test_explicit_worker_seeds_and_departing_image_agents(self) -> None:
+        """Forward seeds exactly and preserve the surviving agent's own features."""
+        for survivor in ("first_0", "second_0"):
+            environment = make_pettingzoo_accessor_fixture("encoded", False)
+            self.addCleanup(environment.close)
+            backend = environment.original_env
+            with mock.patch.object(backend, "reset", wraps=backend.reset) as reset:
+                environment.reset(seed=1234)
+                environment.reset()
+                environment.reset(seed=1234)
+                environment.reset()
+                seeds = [call.kwargs["seed"] for call in reset.call_args_list]
+                self.assertEqual(seeds[::2], [1234, 1234])
+                self.assertEqual(seeds[1], seeds[3])
+
+            backend.agents = [survivor]
+            result = (
+                {survivor: backend.observations()[survivor]},
+                {survivor: 0.0},
+                {survivor: False},
+                {survivor: False},
+                {survivor: {}},
+            )
+            with mock.patch.object(
+                backend,
+                "action_space",
+                create=True,
+                return_value=spaces.Discrete(3),
+            ), mock.patch.object(backend, "step", return_value=result) as step:
+                actions = environment.sample_actions()
+                environment.step(actions)
+                step.assert_called_once_with({survivor: actions[0]})
+            self.assertEqual(list(environment.get_obs()), [survivor])
+            expected = 0 if survivor == "first_0" else 1000
+            self.assertEqual(environment.get_obs()[survivor][0], expected)
+            previous = environment.get_info()
+            environment.reset(seed=7)
+            self.assertIsNot(environment.get_info(), previous)
+            self.assertFalse(environment.get_info()["TimeLimit.truncated"])
+
+
+    def test_teams_preserve_slots_after_local_and_shared_encoding(self) -> None:
+        """Missing images contribute zero features even when the encoder has a bias."""
+        source = make_pettingzoo_accessor_fixture("encoded", True)
+        self.addCleanup(source.close)
+        encoder = source._env.image_encoder
+        for mode in ("encoded", "deferred"):
+            environment = make_pettingzoo_accessor_fixture(mode, True)
+            self.addCleanup(environment.close)
+            environment.observation_space = (24,)
+            environment.action_space = 3
+            environment.reset(seed=7)
+            backend = environment.original_env
+            backend.agents = ["second_0"]
+            with mock.patch.object(
+                backend,
+                "action_space",
+                create=True,
+                return_value=spaces.Discrete(3),
+            ), mock.patch.object(backend, "step") as step:
+                for names in (["second_0"], []):
+                    frames = {name: backend.observations()[name] for name in names}
+                    step.return_value = (frames, {}, {}, {}, {})
+                    actions = environment.sample_actions()
+                    environment.step(actions)
+                    step.assert_called_with({"second_0": actions[1]})
+                    payload = _worker_observation(
+                        environment,
+                        encoder if mode == "deferred" else None,
+                    )
+                    expected = np.zeros((2, 24), dtype=np.float32)
+                    if names:
+                        expected[1] = np.arange(24, dtype=np.float32) + 1000
+                    np.testing.assert_array_equal(payload["obs"], expected)
+                    np.testing.assert_array_equal(payload["state"], expected.flatten())
+
     def test_pettingzoo_image_representations_after_reset_and_step(self) -> None:
         """Preserve processed image tuples/dictionaries and deferred raw RGB payloads.
 
@@ -237,7 +316,7 @@ class TestObservationAccessors(unittest.TestCase):
                                 if mode == "raw":
                                     expected = expected.transpose(2, 0, 1)
                             if mode == "deferred":
-                                self.assertEqual(list(observations[0]), ["second_0", "first_0"])
+                                self.assertEqual(list(observations[0]), ["first_0", "second_0"])
                                 cached = observations[0][agent]
                             elif cooperative:
                                 cached = observations[agent_id]

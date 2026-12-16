@@ -30,6 +30,8 @@ def insert_episodes(
         None: Mutates destination data, occupied count, and insertion cursor.
         Writes that cross the capacity boundary are split into ordered segments.
     """
+    if episodes.max_seq_length > buffer.max_seq_length:
+        raise ValueError("Episode exceeds replay storage length")
     if buffer.buffer_index + episodes.batch_size <= buffer.buffer_size:
         start = buffer.buffer_index
         stop = start + episodes.batch_size
@@ -39,6 +41,10 @@ def insert_episodes(
             slice(0, episodes.max_seq_length),
             mark_filled=False,  # Copy the source mask rather than marking padding valid.
         )
+        # Trimmed batches leave old slots beyond their bootstrap observation.
+        if episodes.max_seq_length < buffer.max_seq_length:
+            for field in buffer.data.transition_data.values():
+                field[start:stop, episodes.max_seq_length :].zero_()
         buffer.update(episodes.data.episode_data, slice(start, stop))
         if on_insert is not None:
             on_insert(episodes.batch_size)

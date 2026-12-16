@@ -31,6 +31,9 @@ for scenario_name, gymkey in _particles.items():
             "reset_callback": scenario.reset_world,
             "reward_callback": scenario.reward,
             "observation_callback": scenario.observation,
+            "post_step_callback": (
+                scenario.post_step if scenario_name == "multi_speaker_listener" else None
+            ),
         },
     )
 

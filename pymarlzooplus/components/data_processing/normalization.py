@@ -134,10 +134,18 @@ class RunningMeanStd(object):
         Returns:
             None: Updates mean, variance and count in place; empty inputs preserve all three.
             This method does not detach inputs. Callers own any gradient boundary.
+
+        Raises:
+            ValueError: Trailing feature dimensions disagree with the configured shape.
         """
         if arr.numel() == 0:
             return
-        arr = arr.reshape(-1, arr.size(-1))
+        shape = self.mean.shape
+        if shape and arr.shape[-len(shape) :] != shape:
+            raise ValueError(f"Expected trailing feature shape {shape}, got {arr.shape}")
+        if not shape and arr.ndim > 1 and arr.size(-1) != 1:
+            raise ValueError("Scalar statistics expect one value per sample")
+        arr = arr.reshape(-1, *shape)
         batch_mean = th.mean(arr, dim=0)
         # Merging moments requires population variance, including singleton batches.
         batch_var = th.var(arr, dim=0, unbiased=False)
@@ -207,6 +215,8 @@ class RunningMeanStd(object):
         """
         if batch_count == 0:
             return
+        if batch_mean.shape != self.mean.shape or batch_var.shape != self.var.shape:
+            raise ValueError("Batch moments must match the configured feature shape")
         # The between-mean correction preserves the variance of the combined
         # samples instead of simply averaging two batch variances.
         delta = batch_mean - self.mean
@@ -365,7 +375,9 @@ class PopArt(nn.Module):
             input_vector = th.from_numpy(input_vector)
         input_vector = input_vector.to(self.running_mean)
 
-        if train:
+        if input_vector.shape[self.norm_axes :] != self.running_mean.shape:
+            raise ValueError("PopArt feature shape does not match the running moments")
+        if train and input_vector.numel() > 0:
             # Detach input before adding it to running means to avoid backpropagating through it on
             # subsequent batches.
             detached_input = input_vector.detach()

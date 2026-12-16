@@ -214,6 +214,7 @@ class ParallelEndingBackend:
         Returns:
             None: Starts an open backend at timestep zero.
         """
+        self.agents = list(self.possible_agents)
         self.terminal_at = terminal_at
         self.truncated_at = truncated_at
         self.image = image

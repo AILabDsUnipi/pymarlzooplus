@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 import os
+import pickle
 import tempfile
 import unittest
 from pathlib import Path
@@ -387,6 +388,76 @@ class TestPlotRendering(unittest.TestCase):
             self.assertEqual(data.loc["training_time_num_runs", "QPLEX"], 0)
             np.testing.assert_array_equal(data.loc["test_overall_mean_max_reward"], 12.0)
 
+    def test_alignment_retains_brackets_and_handles_disjoint_ranges(self) -> None:
+        """Cover both seed orders, a shared endpoint, and an empty intersection."""
+        align = plot_utils.calculate_mean_and_std_of_multiple_exps
+        for order in (1, -1):
+            means, std, steps, count = align(
+                [[1, 11], [1, 6]][::order],
+                [[0, 10], [0, 5]][::order],
+            )
+            self.assertEqual(count, 2)
+            np.testing.assert_array_equal(steps, [1, 6])
+            np.testing.assert_array_equal(means, [0, 5])
+            np.testing.assert_array_equal(std, [0, 0])
+        means, std, steps, count = align([[5], [7]], [[2], [3]])
+        self.assertEqual((len(means), len(std), len(steps), count), (0, 0, 0, 2))
+
+    def test_task_averages_use_common_step_values(self) -> None:
+        """Different evaluation intervals must align by step regardless of input order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = []
+            for last in (10, 100):
+                path = root / f"task-{last}.pkl"
+                series = [None] * 10
+                series[5] = np.array([0.0, 1.0])
+                series[9] = np.array([1, last])
+                data = {"all_results_list": [series], "algo_names": ["QMIX"]}
+                path.write_bytes(pickle.dumps(data))
+                paths.append(str(path))
+            for order in (1, -1):
+                with patch.object(plot_utils.plt, "plot", wraps=plot_utils.plt.plot) as lines:
+                    plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark(
+                        paths[::order],
+                        "benchmark:example",
+                        str(root),
+                        plot_legend_bool=False,
+                    )
+                steps, values = lines.call_args.args
+                np.testing.assert_array_equal(steps, [1, 10])
+                np.testing.assert_allclose(values, [0, (1 + 9 / 99) / 2])
+
+    def test_unicode_json_and_portable_plot_files(self) -> None:
+        """Read UTF-8 logs and verify real files including suffixes on Windows."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            labels = {"title": "\u03b1\u03b2\U0001f601"}
+            source = root / "labels.json"
+            for escaped in (False, True):
+                source.write_text(json.dumps(labels, ensure_ascii=escaped), encoding="utf-8")
+                self.assertEqual(plot_utils.base_read_json(str(source)), labels)
+            write_results(root / "qmix" / "1", make_results())
+            output = root / "plots"
+            plot_utils.plot_multiple_experiment_results(
+                [str(root / "qmix")],
+                ["QMIX"],
+                "lbforaging:example",
+                str(output),
+                plot_train=True,
+                plot_legend_bool=False,
+            )
+            names = {path.name for path in output.iterdir()}
+            for metric in ("return_mean", "normalized_return_mean"):
+                filename = f"{metric}_env=lbforaging%3Aexample.png"
+                self.assertIn(filename, names)
+                self.assertEqual((output / filename).read_bytes()[:4], b"\x89PNG")
+            csv_path = output / "best_rewards_env=lbforaging%3Aexample.csv"
+            self.assertIn("QMIX", pd.read_csv(csv_path).columns)
+            data = pickle.loads((output / "all_results_env=lbforaging%3Aexample.pkl").read_bytes())
+            self.assertEqual(data["env_name"], "lbforaging:example")
+
+
     def test_benchmark_constant_task_and_distinct_evaluation_steps(self) -> None:
         """Average constant and varying tasks on each algorithm's own evaluation axis.
 
@@ -445,8 +516,8 @@ class TestPlotRendering(unittest.TestCase):
             curves = {call.kwargs["label"]: call.args for call in lines.call_args_list}
             x_qplex, y_qplex = curves["QPLEX"]
             x_maa2c, y_maa2c = curves["MAA2C"]
-            np.testing.assert_allclose(x_qplex[[0, -1]], [1, 125])
-            np.testing.assert_allclose(x_maa2c[[0, -1]], [1, 250])
+            np.testing.assert_allclose(x_qplex[[0, -1]], [25, 125])
+            np.testing.assert_allclose(x_maa2c[[0, -1]], [250, 250])
             np.testing.assert_allclose(y_qplex, np.interp(x_qplex, [25, 125], [0.5, 0.0]))
             np.testing.assert_allclose(y_maa2c, 0.25)
             self.assertEqual(bands.call_count, 2)

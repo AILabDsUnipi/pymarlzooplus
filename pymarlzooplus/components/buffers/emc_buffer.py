@@ -48,6 +48,8 @@ class NearestNeighborMemory:
         self.capacity: int = capacity
         self.states: ndarray = np.empty((capacity, z_dim), dtype=np.float32)
         self.q_values_decay: ndarray = np.zeros(capacity)
+        # Keep the effective reward count of the trajectory that won each raw maximum.
+        self.discount_mass: ndarray = np.zeros(capacity)
         self.lru: ndarray = np.zeros(capacity)
         self.curr_capacity: int = 0
         self.tm: float = 0.0
@@ -64,7 +66,7 @@ class NearestNeighborMemory:
         """Restore array-only NumPy snapshots and replace both lookup indices.
 
         The derived pending-write index is not part of the checkpoint format.
-        Loading errors retain the legacy stdout reporting behavior.
+        The discounted reward counts must belong to this same snapshot.
 
         Args:
             action (Union[int, str]): Action identifier incorporated into the per-action memory
@@ -73,25 +75,22 @@ class NearestNeighborMemory:
         Returns:
             None: Updates checkpoint files or the existing instance's restored state.
         """
-        try:
-            assert os.path.exists(self.bufpath)
-            lru = np.load(os.path.join(self.bufpath, "lru_%d.npy" % action))
-            cap = lru.shape[0]
-            self.curr_capacity = cap
-            self.tm = np.max(lru) + 0.01
-            self.buildnum = self.buildnum_max
-
-            self.states[:cap] = np.load(os.path.join(self.bufpath, "states_%d.npy" % action))
-            self.q_values_decay[:cap] = np.load(
-                os.path.join(self.bufpath, "q_values_decay_%d.npy" % action)
-            )
-            self.lru[:cap] = lru
-            self.tree = KDTree(self.states[: self.curr_capacity])
-            self.build_tree = True
-            self._pending_indices.clear()
-            print("load %d-th buffer success, cap=%d" % (action, cap))
-        except:
-            print("load %d-th buffer failed" % action)
+        lru = np.load(os.path.join(self.bufpath, "lru_%d.npy" % action))
+        cap = len(lru)
+        self.states[:cap] = np.load(os.path.join(self.bufpath, "states_%d.npy" % action))
+        self.q_values_decay[:cap] = np.load(
+            os.path.join(self.bufpath, "q_values_decay_%d.npy" % action)
+        )
+        self.discount_mass[:cap] = np.load(
+            os.path.join(self.bufpath, "discount_mass_%d.npy" % action)
+        )
+        self.lru[:cap] = lru
+        self.curr_capacity = cap
+        self.tm = float(np.max(lru)) + 0.01 if cap else 0.0
+        self._pending_indices.clear()
+        self.build_tree = False
+        self.tree = None
+        self.update_kdtree()
 
     def save(self, action: Union[int, str]) -> None:
         """Write occupied states, returns, and recency values to action-indexed NumPy snapshots.
@@ -112,10 +111,20 @@ class NearestNeighborMemory:
             os.path.join(self.bufpath, "q_values_decay_%d" % action),
             self.q_values_decay[: self.curr_capacity],
         )
+        np.save(
+            os.path.join(self.bufpath, "discount_mass_%d" % action),
+            self.discount_mass[: self.curr_capacity],
+        )
         np.save(os.path.join(self.bufpath, "lru_%d" % action), self.lru[: self.curr_capacity])
 
     def peek(
-        self, key: ndarray, value_decay: Optional[Union[float, Tensor]], modify: bool
+        self,
+        key: ndarray,
+        value_decay: Optional[Union[float, Tensor]],
+        modify: bool,
+        discount_mass: float = 1.0,
+        reward_mean: float = 0.0,
+        reward_std: float = 1.0,
     ) -> Optional[float]:
         """Look up a matching projected state and optionally increase its stored return.
 
@@ -132,6 +141,9 @@ class NearestNeighborMemory:
                 single-element tensor. Read-only callers may pass None.
             modify (bool): Whether a successful memory lookup may replace the stored return with
                 a better value.
+            discount_mass: Sum of discount powers for the candidate trajectory.
+            reward_mean: Current per-step centering offset, applied only on read.
+            reward_std: Current positive per-step divisor, applied only on read.
 
         Returns:
             Optional[float]: Stored discounted return for a matching key; None indicates an
@@ -160,13 +172,15 @@ class NearestNeighborMemory:
         self.tm += 0.01
         if modify and value_decay > self.q_values_decay[index]:
             self.q_values_decay[index] = value_decay
-        return float(self.q_values_decay[index])
+            self.discount_mass[index] = discount_mass
+        # A change in the running mean shifts every discounted reward in the suffix.
+        centered = self.q_values_decay[index] - reward_mean * self.discount_mass[index]
+        return float(centered / reward_std)
 
     def knn_value(self, key: ndarray, knn: int) -> Union[float, Tuple[float, float]]:
         """Average returns over up to knn neighbors and refresh their recency.
 
-        The populated-tree path returns a scalar average. The existing empty or
-        unbuilt-tree path returns the pair ``(0.0, 0.0)``.
+        Rebuild after insertion or eviction so the neighbor set reflects live slots.
 
         Args:
             key (ndarray): Projected global-state vector used for exact or nearest-neighbor
@@ -175,10 +189,17 @@ class NearestNeighborMemory:
 
         Returns:
             Union[float, Tuple[float, float]]: Mean discounted return across the selected
-                neighbors. The existing empty/unbuilt-index path returns (0.0, 0.0).
+                neighbors. Empty memory returns (0.0, 0.0).
+
+        Raises:
+            ValueError: The requested neighborhood size is not positive.
         """
+        if knn <= 0:
+            raise ValueError("knn must be positive")
+        if self._pending_indices:
+            self.update_kdtree()
         knn = min(self.curr_capacity, knn)
-        if self.curr_capacity == 0 or self.build_tree is False:
+        if self.curr_capacity == 0:
             return 0.0, 0.0
 
         dist, ind = self.tree.query([key], k=knn)
@@ -193,7 +214,12 @@ class NearestNeighborMemory:
 
         return q_decay
 
-    def add(self, key: ndarray, value_decay: Union[float, Tensor]) -> None:
+    def add(
+        self,
+        key: ndarray,
+        value_decay: Union[float, Tensor],
+        discount_mass: float = 1.0,
+    ) -> None:
         """Insert a missing key and return, evicting the least recently used entry if full.
 
         Call ``peek(..., modify=True)`` first to improve an existing entry. This
@@ -205,6 +231,7 @@ class NearestNeighborMemory:
             value_decay (Union[float, Tensor]): Scalar discounted episodic return associated
                 with the projected state; larger observed returns replace older values. Update
                 callers may supply a single-element tensor.
+            discount_mass: Discounted count of rewards represented by this return.
 
         Returns:
             None: No value is returned.
@@ -219,6 +246,7 @@ class NearestNeighborMemory:
             self.curr_capacity += 1
         self.states[index] = key
         self.q_values_decay[index] = value_decay
+        self.discount_mass[index] = discount_mass
         self.lru[index] = self.tm
         self._pending_indices[self.states[index].tobytes()] = index
         self.tm += 0.01
@@ -283,12 +311,10 @@ class EpisodicMemoryBuffer:
             scale=1.0 / np.sqrt(args.emdqn_latent_dim),
             size=(args.emdqn_latent_dim, state_dim),
         )
-        self.q_episodic_memory_cwatch = []
         self.args = args
-        self.update_counter = 0
-        self.qecwatch = []
-        self.qec_found = 0
-        self.update_counter = 0
+        self.qec_found: int = 0
+        self.lookup_count: int = 0
+        self.update_counter: int = 0
 
     def update_kdtree(self) -> None:
         """Refresh the underlying nearest-neighbor index after memory changes.
@@ -366,32 +392,34 @@ class EpisodicMemoryBuffer:
 
             last_step = int(steps[-1])
             observed_return = 0.0
+            discount_mass = 0.0
             if terminated[row, last_step]:
-                self._store_return(states[row, last_step + 1], 0.0)
+                self._store_return(states[row, last_step + 1], 0.0, 0.0)
             for step in reversed(steps):
                 observed_return = float(rewards[row, step]) + self.args.gamma * observed_return
-                self._store_return(states[row, step], observed_return)
+                discount_mass = 1.0 + self.args.gamma * discount_mass
+                self._store_return(states[row, step], observed_return, discount_mass)
 
-    def _store_return(self, state: ndarray, observed_return: float) -> None:
+    def _store_return(self, state: ndarray, observed_return: float, discount_mass: float) -> None:
         """Project a detached state and retain the best return observed for its key.
 
         Args:
             state (ndarray): One CPU vector or raw-image state, flattened before the
                 fixed Gaussian projection. No learned representation is involved.
             observed_return (float): Discounted sum of actual collected rewards.
+            discount_mass: Discounted count of the rewards in this suffix.
 
         Returns:
             None: Improves a matching entry or inserts a new one with LRU eviction.
         """
         key = np.dot(self.random_projection, state.reshape(-1))
-        if self.ec_buffer.peek(key, observed_return, modify=True) is None:
-            self.ec_buffer.add(key, observed_return)
+        if self.ec_buffer.peek(key, observed_return, True, discount_mass) is None:
+            self.ec_buffer.add(key, observed_return, discount_mass)
 
     def hit_probability(self) -> float:
-        """Compute the recorded lookup-hit ratio using learner-maintained hit and update counters.
+        """Compute the empirical hit rate over valid successor queries.
 
         Returns:
-            float: Compute the recorded lookup-hit ratio using learner-maintained hit and update
-                counters.
+            float: Fraction of queries with matches, or zero before the first lookup.
         """
-        return 1.0 * self.qec_found / self.args.batch_size / self.update_counter
+        return self.qec_found / self.lookup_count if self.lookup_count else 0.0

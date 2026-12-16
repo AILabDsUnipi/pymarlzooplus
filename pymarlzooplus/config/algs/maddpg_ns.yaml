@@ -20,7 +20,7 @@ prioritized_buffer_beta: 0.4         # Initial importance-sampling correction ex
 prioritized_buffer_beta_finish: 1.0  # Final correction exponent, reached linearly over t_max environment steps
 
 # --- Observations ---
-obs_agent_id: False        # Append a one-hot agent identifier to network inputs. Options: true, false
+obs_agent_id: False  # Unsupported by this architecture. Options: false
 obs_last_action: False     # Append the previous action as a one-hot input. Options: true, false
 obs_individual_obs: False  # Append each agent's local observation to critic inputs. Options: true, false
 

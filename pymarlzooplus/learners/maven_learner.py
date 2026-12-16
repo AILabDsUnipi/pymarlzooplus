@@ -291,12 +291,12 @@ class mavenLearner:
             self.logger.log_stat(
                 "q_taken_mean",
                 (chosen_action_qvals * mask_expanded).sum().item()
-                / (mask_elems * self.args.n_agents),
+                / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "target_mean",
-                (targets * mask_expanded).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * mask_expanded).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat("discrim_loss", averaged_discrim_loss.item(), t_env)

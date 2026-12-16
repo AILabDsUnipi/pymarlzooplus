@@ -305,20 +305,24 @@ class vdnLearner:
             self.logger.log_stat("vdn prediction loss", prediction_loss.item(), t_env)
             self.logger.log_stat("vdn predict grad_norm", predict_grad_norm.item(), t_env)
             self.logger.log_stat(
-                "vdn intrinsic rewards", intrinsic_rewards.sum().item() / mask_elems, t_env
+                "vdn intrinsic rewards", (intrinsic_rewards * mask).sum().item() / mask_elems, t_env
             )
-            self.logger.log_stat("vdn extrinsic rewards", rewards.sum().item() / mask_elems, t_env)
+            self.logger.log_stat(
+                "vdn extrinsic rewards",
+                (rewards * mask).sum().item() / mask_elems,
+                t_env,
+            )
             self.logger.log_stat(
                 "vdn td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
             )
             self.logger.log_stat(
                 "vdn q_taken_mean",
-                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "vdn target_mean",
-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * mask).sum().item() / mask_elems,
                 t_env,
             )
 

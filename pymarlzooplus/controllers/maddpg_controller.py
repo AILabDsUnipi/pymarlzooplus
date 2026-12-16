@@ -299,10 +299,7 @@ class maddpgController:
 
 
 def onehot_from_logits(logits: Tensor, eps: float = 0.0) -> Tensor:
-    """Mark every maximal logit with one and all other entries with zero.
-
-    Tied maxima produce multiple ones. The eps argument is retained by the existing interface
-    but is not used.
+    """Choose one action per row, breaking ties at the first maximal logit.
 
     Args:
         logits (Tensor): Per-action scores with the action axis last; controller selection
@@ -312,12 +309,9 @@ def onehot_from_logits(logits: Tensor, eps: float = 0.0) -> Tensor:
             this implementation does not read it directly.
 
     Returns:
-        Tensor: Float indicator tensor with ones at all maximal logits, retaining the logits
-            shape.
+        Tensor: Floating one-hot actions with the shape and device of the logits.
     """
-    # get best (according to current policy) actions in one-hot form
-    argmax_acs = (logits == logits.max(-1, keepdim=True)[0]).float()
-    return argmax_acs
+    return th.zeros_like(logits).scatter_(-1, logits.argmax(dim=-1, keepdim=True), 1.0)
 
 
 def sample_gumbel(

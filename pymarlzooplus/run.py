@@ -4,7 +4,6 @@ import datetime
 import logging
 import os
 import pprint
-import threading
 import time
 from os.path import abspath, dirname
 from types import SimpleNamespace
@@ -52,8 +51,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         _config (Dict[str, Any]): Experiment settings, adjusted by ``args_sanity_check``.
         _log (logging.Logger): Console logger supplied by Sacred. Training or evaluation is
             delegated to ``run_sequential``. Afterwards this function generates result
-            plots, finishes the optional W&B run, and attempts to join outstanding non-main
-            threads.
+            plots and finalizes its own W&B session even if training fails.
 
     Returns:
         None: No value is returned.
@@ -107,43 +105,28 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         tb_exp_direc = os.path.join(tb_logs_direc, unique_token)
         logger.setup_tb(tb_exp_direc)
 
-    # Connect optional W&B and the shared Sacred observer to the same logger.
-    logger.setup_wandb(args, _config, map_name, results_dir)
-    logger.setup_sacred(_run)
     # ------------------------- End Experiment configuration and logging ------------------------- #
 
-    # -------------------- Training, output finalization, and thread shutdown -------------------- #
-    run_sequential(args=args, logger=logger)
+    # --------------------------- Training and output finalization --------------------------- #
+    try:
+        logger.setup_wandb(args, _config, map_name, results_dir)
+        logger.setup_sacred(_run)
+        run_sequential(args=args, logger=logger)
 
-    # Wait a little bit before creating the plots to save the corresponding files
-    time.sleep(10)
-
-    # Plot results
-    _log.info("Creating plots ...")
-    plot_single_experiment_results(results_dir, algo_name=_config["name"], env_name=map_name)
-
-    # Clean up after finishing
-    logger.finish_wandb()
-    _log.info("Exiting Main")
-
-    _log.info("Stopping all threads")
-    for t in threading.enumerate():
-        if t.name != "MainThread":
-            _log.info("Thread {} is alive! Is daemon: {}".format(t.name, t.daemon))
-            t.join(timeout=2)
-            if t.is_alive():
-                _log.info(f"Thread {t.name} did not terminate.")
-            else:
-                _log.info(f"Thread {t.name} has joined successfully.")
-
-    _log.info("Exiting script")
-    # ------------------ End Training, output finalization, and thread shutdown ------------------ #
+        # Wait for Sacred to persist the last metrics before reading them back.
+        time.sleep(10)
+        _log.info("Creating plots ...")
+        plot_single_experiment_results(results_dir, algo_name=_config["name"], env_name=map_name)
+    finally:
+        # Runner shutdown owns its workers. The caller may have unrelated live threads.
+        logger.finish_wandb()
+    # ------------------------- End Training and output finalization ------------------------- #
 
 
 def evaluate_sequential(
     args: SimpleNamespace, runner: Union[EpisodeRunner, ParallelRunner]
 ) -> None:
-    """Collect evaluation episodes, optionally save a replay, and close the runner.
+    """Collect evaluation episodes and optionally save a replay. The caller owns cleanup.
 
     The episode budget is normalized by ``args_sanity_check`` to at least one full
     collection batch. Each runner call collects ``runner.batch_size`` episodes,
@@ -168,8 +151,6 @@ def evaluate_sequential(
     if args.save_replay:
         runner.save_replay()
 
-    runner.close_env()
-
 
 def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     """Assemble the PyMARL components and drive collection and optimization.
@@ -191,11 +172,17 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             the training loop.
 
     Returns:
-        None: No value is returned.
+        None: The runner is closed on every exit path.
+
+    Raises:
+        ValueError: Evaluation or replay has no checkpoint directory, or the requested
+            directory contains no numeric training steps.
     """
 
     validate_algorithm_config(args)
     validate_replay_config(args, le_REGISTRY[args.learner])
+    if (args.evaluate or args.save_replay) and not args.checkpoint_path:
+        raise ValueError("Evaluation and replay require a nonempty checkpoint_path")
 
     # Init runner so we can get env info
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
@@ -277,6 +264,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             timesteps = []
 
             if not os.path.isdir(args.checkpoint_path):
+                if args.evaluate or args.save_replay:
+                    raise ValueError(f"Invalid checkpoint_path directory: {args.checkpoint_path}")
                 logger.console_logger.info(
                     "Checkpoint directory {} doesn't exist".format(args.checkpoint_path)
                 )
@@ -288,6 +277,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 # Check if they are dirs the names of which are numbers
                 if os.path.isdir(full_name) and name.isdigit():
                     timesteps.append(int(name))
+
+            if not timesteps:
+                raise ValueError("checkpoint_path contains no numeric timestep directories")
 
             if args.load_step == 0:
                 # choose the max timestep
@@ -327,7 +319,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         # ------------------------------------ Training loop ------------------------------------- #
         # A monotonic clock measures elapsed time independently of system-clock adjustments.
         training_start_time = time.perf_counter()
-        while runner.t_env <= args.t_max:
+        while runner.t_env < args.t_max:
             # Collection produces B episodes with T+1 observations and T transitions.
             episode_batch, episode_return = runner.run(test_mode=False)
 
@@ -405,7 +397,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             if args.save_model and (
                 runner.t_env - model_save_time >= args.save_model_interval
                 or model_save_time == 0  # First episode
-                or runner.t_env > args.t_max  # Last episode
+                or runner.t_env >= args.t_max  # Include exact-boundary final checkpoints.
             ):
                 model_save_time = runner.t_env
                 save_path = os.path.join(args.results_path, "models", str(runner.t_env))

@@ -42,6 +42,44 @@ class TestExplorationComponents(unittest.TestCase):
         torch.testing.assert_close(explorer.select_actions(actions.clone(), 0, True, data), actions)
         np.testing.assert_array_equal(data["obs"], original_observations)
 
+    def test_eoi_successor_availability_and_terminal_bootstrap(self) -> None:
+        """Only legal successors on continuing or truncated rows affect the IVF gradient."""
+        for terminal in (True, False):
+            case = make_case("eoi", eoi_batch_size=16)
+            trainer = case.explorer.trainer.eoi_trainer
+            trainer.gamma = 1.0
+            trainer.alpha_intrinsic_r = 0.0
+            case.batch = case.batch[:, :2]
+            case.batch["actions"].zero_()
+            case.batch["terminated"][:, 0] = int(terminal)
+            case.batch["avail_actions"][:, 1] = 0
+            if not terminal:
+                case.batch["avail_actions"][:, 1, :, 0] = 1
+            with torch.no_grad():
+                for model in (trainer.ivf, trainer.ivf_tar):
+                    for parameter in model.parameters():
+                        parameter.zero_()
+                trainer.ivf_tar.fc3.bias.copy_(torch.tensor([1.0, 0.0, 100.0]))
+            case.explorer.train(case.batch)
+            expected = 0.0 if terminal else -2.0 / 3.0
+            self.assertAlmostEqual(float(trainer.ivf.fc3.bias.grad.sum()), expected, places=6)
+
+    def test_eoi_keeps_original_worker_flags_when_batches_shrink(self) -> None:
+        """Test either survivor against opposite exploration choices in compact row zero."""
+        case = make_case("eoi", eoi_action_override_prob=1)
+        explorer = case.explorer
+        explorer.ivf_flag = [False, True]
+        data = {
+            "obs": case.batch["obs"][:1, 0].numpy(),
+            "avail_actions": np.tile(np.array([0, 1, 0]), (1, 2, 1)),
+        }
+        for worker in (0, 1):
+            data["worker_ids"] = [worker]
+            actions = torch.zeros(1, 2, dtype=torch.long)
+            selected = explorer.select_actions(actions, 3, False, data)
+            self.assertEqual(int(selected.sum()), worker)
+
+
     def test_eoi_trains_all_valid_transitions_including_terminal_and_remainder(self):
         case = make_case("eoi", eoi_batch_size=5)
         case.batch["terminated"][0].zero_()

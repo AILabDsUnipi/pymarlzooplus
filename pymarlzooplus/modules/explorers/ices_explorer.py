@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Union
 
 import numpy as np
 import pyro
@@ -10,7 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.auxiliary.ices_models import (
     icesBaselineStatePredictor as icesBaselineStatePredictor,
 )
@@ -27,7 +27,7 @@ from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )
-from pymarlzooplus.utils.torch_utils import get_grad_norm, to_cuda
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -108,7 +108,10 @@ class icesExplorer:
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
                 to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
-        self.world_log_stats_t = -args.learner_log_interval - 1
+        self.world_log_stats_t: Dict[str, int] = {
+            "global": -args.learner_log_interval - 1,
+            "local": -args.learner_log_interval - 1,
+        }
         self.world_flag = True
 
     def _setup_optimizers(self) -> None:
@@ -201,162 +204,95 @@ class icesExplorer:
                 self._train_world(episode_sample, t_env)
 
     def _train_world(self, batch: EpisodeBatch, t_env: int) -> None:
-        """Fit global and action-masked local next-state models using valid replay transitions.
-
-        Scope Pyro parameters to this explorer so multiple instances do not share variational
-        state.
+        """Fit one alternating global or local model inside the caller's Pyro scope.
 
         Args:
-            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
-                axes; the final observation is reserved for bootstrapping.
-            t_env (int): Total environment interactions collected so far; used for schedules and
-                logging rather than gradient-update counts.
+            batch: Replay observations [batch, time, ...] and joint actions. A final
+                observation can be a destination, including after a time limit.
+            t_env: Collection step for independent global and local metric intervals.
 
         Returns:
-            None: No value is returned.
+            None: Update the baseline and conditional VAE once per nonempty horizon.
         """
-        # update two model iteratively
-        n_mini = self.pred_s_len
-        idxes = np.arange(1, n_mini + 1)
-        # ranom order of [1,2,...,n_mini]
-        np.random.shuffle(idxes)
-
-        # (bs, seq_len, s_dim)
-        states = batch["state"]
+        states = batch["state"].detach()
         if states.ndim == 6:
-            # Pixel states are represented in [0, 1], so their differences fit [-1, 1].
             states = states.flatten(start_dim=2) / 255.0
-        s = states[:, :-1, :]
-        # (bs, seq_len, n_agents)
-        a = batch["actions"][:, :-1, :, 0].long()
-        n_agents = a.shape[-1]
-
-        terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float()
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
-
+        actions = batch["actions"][:, :-1, :, 0].long()
+        valid = transition_mask(batch).squeeze(-1).bool()
         if self.world_flag:
-            (
-                pred_bl_loss_global_log,
-                world_bl_grad_norm_global_log,
-                pred_loss_global_log,
-                world_grad_norm_log,
-            ) = (0, 0, 0, 0)
-
-            for idx in idxes:
-                s_prime = states[:, idx:, :]
-                bs, seq_len_cut, _ = s_prime.shape
-                s_ori = s[:, :seq_len_cut, :]
-                s_diff = (s_prime - s_ori).reshape(bs * seq_len_cut, -1)
-                s_ori = s_ori.reshape(bs * seq_len_cut, -1)
-                a_all = a[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
-                mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
-
-                s_diff_pred = self.world_model.baseline_net_global(s_ori, a_all)
-                # The horizon idx pairs s_t with s_(t+idx); state differences are
-                # (B*T_cut, S) and the mask broadcasts from (B*T_cut, 1). MSE
-                # retains its default mean over all entries, including zeroed padding.
-                pred_bl_loss_global = F.mse_loss(
-                    s_diff.detach() * mask_sample, s_diff_pred * mask_sample
-                )
-                self.world_bl_optimizer_global.zero_grad()
-                pred_bl_loss_global.backward()
-                world_bl_grad_norm_global = nn.utils.clip_grad_norm_(
-                    self.world_model.baseline_net_global.parameters(),
-                    self.args.grad_norm_clip,
-                )
-                self.world_bl_optimizer_global.step()
-
-                # learn prediction network
-                world_grad_norm = get_grad_norm(self.world_model.parameters()).item()
-                # SVI optimizes the CVAE negative ELBO (reconstruction and latent
-                # regularization); the deterministic baseline has its own optimizer.
-                pred_loss_global = self.world_svi_global.step(
-                    s_ori * mask_sample,
-                    (a_all * mask_sample).long(),
-                    s_prime=s_diff.detach() * mask_sample,
-                )
-
-                pred_bl_loss_global_log += pred_bl_loss_global.item()
-                world_bl_grad_norm_global_log += world_bl_grad_norm_global.item()
-                pred_loss_global_log += pred_loss_global
-                world_grad_norm_log += world_grad_norm
-
-            if t_env - self.world_log_stats_t >= self.args.learner_log_interval:
-                pred_bl_loss_global_log /= n_mini
-                world_bl_grad_norm_global_log /= n_mini
-                pred_loss_global_log /= n_mini
-                world_grad_norm_log /= n_mini
-                self.logger.log_stat("pred_bl_loss_global", pred_bl_loss_global_log, t_env)
-                self.logger.log_stat(
-                    "world_bl_grad_norm_global", world_bl_grad_norm_global_log, t_env
-                )
-                self.logger.log_stat("pred_loss_global", pred_loss_global_log, t_env)
-                self.logger.log_stat("world_grad_norm", world_grad_norm_log, t_env)
-                self.world_log_stats_t = t_env
+            name = "global"
+            baseline = self.world_model.baseline_net_global
+            optimizer = self.world_bl_optimizer_global
+            svi = self.world_svi_global
         else:
-            (
-                pred_bl_loss_local_log,
-                world_bl_grad_norm_local_log,
-                pred_loss_local_log,
-                world_grad_norm_log,
-            ) = (0, 0, 0, 0)
+            name = "local"
+            baseline = self.world_model.baseline_net_local
+            optimizer = self.world_bl_optimizer_local
+            svi = self.world_svi_local
+        log_now = t_env - self.world_log_stats_t[name] >= self.args.learner_log_interval
+        totals = np.zeros(4)
+        updates = 0
 
-            for idx in idxes:
-                s_prime = states[:, idx:, :]
-                bs, seq_len_cut, _ = s_prime.shape
-                s_ori = s[:, :seq_len_cut, :]
-                s_diff = (s_prime - s_ori).reshape(bs * seq_len_cut, -1)
-                s_ori = s_ori.reshape(bs * seq_len_cut, -1)
-                a_all = a[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
-                mask_sample = mask[:, :seq_len_cut, :].reshape(bs * seq_len_cut, -1)
-                a_masked = a_all.clone()
-                a_mask = torch.ones_like(a_masked)
-                one_pos = to_cuda(torch.randint(n_agents, (bs * seq_len_cut, 1)), self.args.device)
-                a_mask.scatter_(1, index=one_pos, src=torch.zeros_like(a_mask))
-                # Hide one randomly selected action per transition using sentinel -1.
-                # The local model must predict the state change without that action;
-                # the global model above conditions on the full joint action.
-                a_masked = ((a_masked + 1) * a_mask - 1).long()
+        squared: List[Tensor] = []
 
-                s_diff_pred = self.world_model.baseline_net_local(s_ori, a_masked)
-                pred_bl_loss_local = F.mse_loss(
-                    s_diff.detach() * mask_sample, s_diff_pred * mask_sample
-                )
-                self.world_bl_optimizer_local.zero_grad()
-                pred_bl_loss_local.backward()
-                world_bl_grad_norm_local = nn.utils.clip_grad_norm_(
-                    self.world_model.baseline_net_local.parameters(),
-                    self.args.grad_norm_clip,
-                )
-                self.world_bl_optimizer_local.step()
+        def record_norm(gradient: Tensor) -> None:
+            """Accumulate the squared L2 norm without retaining the autograd graph.
 
-                # learn prediction network
-                world_grad_norm = get_grad_norm(self.world_model.parameters()).item()
-                pred_loss_local = self.world_svi_local.step(
-                    s_ori * mask_sample,
-                    (a_masked * mask_sample).long(),
-                    s_prime=s_diff.detach() * mask_sample,
-                )
+            Args:
+                gradient: One world-model parameter gradient, on its own device.
 
-                pred_bl_loss_local_log += pred_bl_loss_local.item()
-                world_bl_grad_norm_local_log += world_bl_grad_norm_local.item()
-                pred_loss_local_log += pred_loss_local
-                world_grad_norm_log += world_grad_norm
+            Returns:
+                None: Leave the optimizer gradient unchanged.
+            """
+            squared.append(gradient.detach().double().square().sum())
 
-            if t_env - self.world_log_stats_t >= self.args.learner_log_interval:
-                pred_bl_loss_local_log /= n_mini
-                world_bl_grad_norm_local_log /= n_mini
-                pred_loss_local_log /= n_mini
-                world_grad_norm_log /= n_mini
-                self.logger.log_stat("pred_bl_loss_local", pred_bl_loss_local_log, t_env)
-                self.logger.log_stat(
-                    "world_bl_grad_norm_local", world_bl_grad_norm_local_log, t_env
-                )
-                self.logger.log_stat("pred_loss_local", pred_loss_local_log, t_env)
-                self.logger.log_stat("world_grad_norm", world_grad_norm_log, t_env)
-                self.world_log_stats_t = t_env
+        horizons = np.arange(1, min(self.pred_s_len, valid.size(1)) + 1)
+        np.random.shuffle(horizons)
+        for offset in horizons:
+            horizon = int(offset)
+            # Zero-filled rows still contribute a Gaussian likelihood. Select actual
+            # transitions before either forward pass and never cross an episode end.
+            pairs = valid.unfold(1, horizon, 1).all(dim=-1)
+            if not pairs.any():
+                continue
+            source = states[:, :-horizon][pairs]
+            change = states[:, horizon:][pairs] - source
+            joint = actions[:, : pairs.size(1)][pairs]
+            if not self.world_flag:
+                # The local predictor hides exactly one agent using the -1 embedding.
+                hidden = torch.randint(joint.size(1), (len(joint), 1), device=joint.device)
+                joint.scatter_(1, hidden, -1)
 
+            loss = F.mse_loss(baseline(source, joint), change)
+            optimizer.zero_grad()
+            loss.backward()
+            norm = nn.utils.clip_grad_norm_(baseline.parameters(), self.args.grad_norm_clip)
+            optimizer.step()
+            optimizer.zero_grad()
+
+            # SVI clears its gradients before returning. Measure only this backward pass
+            # and release temporary hooks even if Pyro raises during optimization.
+            squared.clear()
+            handles = []
+            if log_now:
+                for parameter in self.world_model.parameters():
+                    if parameter.requires_grad:
+                        handles.append(parameter.register_hook(record_norm))
+            try:
+                variational_loss = svi.step(source, joint, s_prime=change)
+            finally:
+                for handle in handles:
+                    handle.remove()
+            if log_now:
+                grad_norm = sum(value.item() for value in squared) ** 0.5
+                totals += [loss.item(), norm.item(), variational_loss, grad_norm]
+            updates += 1
+
+        if log_now and updates:
+            metrics = ("pred_bl_loss", "world_bl_grad_norm", "pred_loss", "world_grad_norm")
+            for metric, value in zip(metrics, totals / updates):
+                self.logger.log_stat(f"{metric}_{name}", float(value), t_env)
+            self.world_log_stats_t[name] = t_env
         self.world_flag = not self.world_flag
 
     def get_intrinsic_rewards(self, batch: EpisodeBatch) -> Tensor:

@@ -223,7 +223,9 @@ class maserLearner:
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, 1:] == 0] = -9999999  # Q values
-        target_ind_q[avail_actions[:, :-1] == 0] = -9999999  # Q values
+        # Distance supervision compares utility vectors. Selection sentinels would
+        # dominate their cosine similarity, so unavailable coordinates contribute zero.
+        target_ind_q = target_ind_q.masked_fill(avail_actions[:, :-1] == 0, 0.0)
 
         ## Max over target Q-Values
         # Get actions that maximise live Q (for double q-learning)
@@ -422,12 +424,12 @@ class maserLearner:
             )
             self.logger.log_stat(
                 "q_taken_mean",
-                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "target_mean",
-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.log_stats_t = t_env

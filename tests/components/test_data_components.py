@@ -87,6 +87,29 @@ class TestSelection(unittest.TestCase):
 
 
 class TestNormalization(unittest.TestCase):
+    def test_scalar_moments_round_trip_and_reject_wrong_width(self) -> None:
+        """A trailing singleton must not change the checkpoint's scalar shape."""
+        moments = normalization.RunningMeanStd(epsilon=0)
+        moments.update(torch.tensor([[3.0], [5.0]]))
+        restored = normalization.RunningMeanStd()
+        restored.load_state_dict(moments.state_dict())
+        self.assertEqual(restored.mean.shape, torch.Size([]))
+        self.assertEqual(restored.mean.item(), 4.0)
+        with self.assertRaises(ValueError):
+            restored.update(torch.ones(3, 2))
+        self.assertEqual(restored.count, 2)
+
+    def test_empty_popart_batch_preserves_moments(self) -> None:
+        """Ignore empty batches and reject invalid widths before touching statistics."""
+        model = normalization.PopArt(2)
+        before = copy.deepcopy(model.state_dict())
+        self.assertEqual(model(torch.empty(0, 2)).numel(), 0)
+        with self.assertRaises(ValueError):
+            model(torch.ones(3, 1))
+        assert_nested_equal(self, model.state_dict(), before)
+        self.assertTrue(torch.isfinite(model(torch.tensor([[2.0, 3.0]]))).all())
+
+
     def test_running_moments_match_population_statistics_across_partitions(self):
         data = torch.tensor([[1.0, 9.0], [3.0, 7.0], [5.0, 5.0], [7.0, 3.0]])
         for chunks in ((data,), (data[:1], data[1:3], data[3:])):
@@ -154,6 +177,44 @@ class TestEpisodeStorage(unittest.TestCase):
         self.assertEqual(batch.max_t_filled().item(), 1)
         batch.to("cpu")
         self.assertEqual(batch["obs"].device.type, "cpu")
+
+    def test_index_metadata_transforms_and_extension(self) -> None:
+        """Preserve axes, masks, constants and action preprocessing after selection."""
+        batch = self.batch(3)
+        batch.update({"tag": [[1], [2], [3]]})
+        batch["filled"].fill_(1)
+        self.assertEqual(batch[-1].batch_size, 1)
+        self.assertEqual(batch[-1]["tag"].item(), 3)
+        for selector in (torch.tensor([0, 2]), np.array([True, False, True]), [0, 2]):
+            selected = batch[selector, -1]
+            self.assertEqual((selected.batch_size, selected.max_seq_length), (2, 1))
+            self.assertEqual(selected["tag"].flatten().tolist(), [1.0, 3.0])
+            selected.extend({"extra": {"vshape": 1}})
+            self.assertTrue(selected["filled"].all())
+            self.assertEqual(selected["extra"].sum().item(), 0)
+            selected.update({"actions": torch.full((2, 1, 2, 1), 2)})
+            self.assertTrue((selected["actions_onehot"].argmax(-1) == 2).all())
+        for times in (np.array([3, 1, 0]), torch.tensor([1, 3]), slice(None, None, 2)):
+            with self.assertRaises(IndexError):
+                batch[:, times]
+
+    def test_short_overwrites_clear_uniform_and_prioritized_replay(self) -> None:
+        """Replace a full ring slot with one transition and its final observation."""
+        per, = load_modules("components.buffers.per_buffer")
+        args = small_args("qmix", replay_burn_in_episodes=1)
+        for replay in (
+            buffers.ReplayBuffer(self.scheme, self.groups, args, 1, 4, preprocess=self.preprocess),
+            per.PrioritizedReplayBuffer(self.scheme, self.groups, 1, 4, 0.6, self.preprocess),
+        ):
+            batch = self.batch(1)
+            batch["obs"].fill_(10)
+            batch["filled"].fill_(1)
+            replay.insert_episode_batch(batch)
+            replay.insert_episode_batch(batch[:, :2])
+            self.assertEqual(replay["filled"].flatten().tolist(), [1, 1, 0, 0])
+            self.assertEqual(replay["obs"][:, 2:].count_nonzero().item(), 0)
+            self.assertEqual(replay["obs"][:, 1].mean().item(), 10)
+
 
     def test_regular_replay_wraparound_retains_complete_episodes(self):
         args = small_args("qmix", replay_burn_in_episodes=2)

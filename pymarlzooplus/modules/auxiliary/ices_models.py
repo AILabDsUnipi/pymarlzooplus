@@ -179,7 +179,8 @@ class icesCvaeEncoder(nn.Module):
         xy = torch.cat([x_s, x_a_embedding, y_s_prime], dim=-1)
         z_param = self.mlp(xy)
         z_mu, z_sigma = torch.chunk(z_param, 2, dim=-1)
-        z_sigma = torch.exp(z_sigma)
+        # Bound log scales before exp so sampling and the Gaussian variance stay finite.
+        z_sigma = torch.exp(z_sigma.clamp(min=-5.0, max=5.0))
 
         return z_mu, z_sigma
 
@@ -246,7 +247,8 @@ class icesCvaeDecoder(nn.Module):
         # Normalized image differences lie in [-1, 1]; retain the original
         # vector model's bounded-mean parameterization as well.
         y_mu = self.non_linear(y_mu)
-        y_sigma = torch.exp(y_sigma)
+        # The likelihood squares this scale. Clamping after exp cannot repair overflow.
+        y_sigma = torch.exp(y_sigma.clamp(min=-5.0, max=5.0))
 
         return y_mu, y_sigma
 

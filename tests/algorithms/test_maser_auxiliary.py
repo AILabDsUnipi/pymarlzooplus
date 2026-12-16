@@ -232,7 +232,7 @@ class TestMaserAuxiliary(unittest.TestCase):
         self.assertEqual(len(goals), batch.batch_size * case.args.n_agents)
         live_q = torch.stack(live_outputs[:-1], dim=1)
         target_q = torch.stack(target_outputs[:-1], dim=1)
-        target_q = target_q.masked_fill(batch["avail_actions"][:, :-1] == 0, -9999999)
+        target_q = target_q.masked_fill(batch["avail_actions"][:, :-1] == 0, 0.0)
         scores = learner.alpha * mixer_inputs[1]
         scores += (1 - learner.alpha) * mixer_outputs[1] / case.args.n_agents
         expected_auxiliary = torch.zeros_like(reductions[2])

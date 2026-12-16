@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 import sys
 from typing import TYPE_CHECKING, Optional, Protocol
 
@@ -10,6 +11,19 @@ if TYPE_CHECKING:
     from pygame._sdl2.video import Renderer, Texture
     from pygame._sdl2.video import Window as SDLWindow
     from pyglet.window import Window
+
+
+def display_available() -> bool:
+    """Check for a desktop display without requiring X11 on native platforms.
+
+    Returns:
+        bool: Windows and macOS can initialize a native viewer directly. Unix
+        sessions need an X11 or Wayland display. Backends handle initialization errors.
+    """
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
 
 
 class _WindowOwner(Protocol):

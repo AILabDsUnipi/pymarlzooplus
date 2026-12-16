@@ -13,6 +13,32 @@ if TYPE_CHECKING:
     from torch import Tensor
 
 
+def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -> Tensor:
+    """Normalize on legal actions for both sampling and policy-gradient scoring.
+
+    Args:
+        logits: Floating action scores, with arbitrary leading axes.
+        available: Matching availability indicators, possibly with unflattened agent axes.
+        mask_before_softmax: Mask logits directly or renormalize the legal probability mass.
+
+    Returns:
+        Tensor: Differentiable probabilities shaped like the logits. Empty padding rows
+        are zero and have no gradient. Only live rows are submitted to a sampler.
+    """
+    legal = available.reshape_as(logits).bool()
+    masked = logits.masked_fill(~legal, -th.inf)
+    # Padded recurrent chunks can have no legal action. Avoid softmax of all -inf.
+    masked = masked.masked_fill(~legal.any(dim=-1, keepdim=True), 0.0)
+    if mask_before_softmax:
+        return masked.softmax(dim=-1).masked_fill(~legal, 0.0)
+
+    # Renormalizing after softmax cancels its original denominator. Shift by the legal
+    # maximum so even very large illegal logits cannot underflow all legal weights.
+    weights = (masked - masked.amax(dim=-1, keepdim=True)).exp().masked_fill(~legal, 0.0)
+    return weights / weights.sum(dim=-1, keepdim=True).clamp_min(1.0)
+
+
+
 class MultinomialActionSelector:
     """Sample available actions from policy probabilities, with optional greedy evaluation.
 
@@ -219,16 +245,14 @@ class SoftPoliciesSelector:
     ) -> Tuple[Tensor, Tensor]:
         """Sample [batch, agents] action indices from the supplied probabilities.
 
-        This selector relies on upstream policy processing rather than applying
-        ``avail_actions`` itself. HAPPO additionally receives the selected actions'
-        log probabilities, which are stored for its later importance-ratio update.
+        Reapply availability at the sampling boundary. HAPPO also records the log
+        probability under this same distribution for its importance ratio.
 
         Args:
             agent_inputs (Tensor): Per-action scores with the action axis last; controller
                 selection usually uses shape (batch, agents, actions).
             avail_actions (Tensor): Legal-action indicator with the same leading axes and final
-                action axis as the policy scores; zero marks an unavailable action. Accepted for
-                interface compatibility; this implementation does not read it directly.
+                action axis as the policy scores. Zero marks an unavailable action.
             t_env (int): Total environment interactions collected so far; used for schedules and
                 logging rather than gradient-update counts. Accepted for interface
                 compatibility; this implementation does not read it directly.
@@ -240,7 +264,7 @@ class SoftPoliciesSelector:
             Tuple[Tensor, Tensor]: Sampled actions and their categorical log probabilities, both
                 retaining the batch and agent axes.
         """
-        m = Categorical(agent_inputs)
+        m = Categorical(agent_inputs.masked_fill(avail_actions == 0, 0.0))
         picked_actions = m.sample().long()
 
         if self.algo_name == "happo":

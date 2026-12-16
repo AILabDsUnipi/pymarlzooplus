@@ -15,6 +15,7 @@ MODULES = (
     "tests.infrastructure.test_import_helpers",
     "tests.infrastructure.test_test_layout",
     "tests.components.test_modular_components",
+    "tests.algorithms.test_learning_boundaries",
     "tests.algorithms.test_nstep_returns",
     "tests.algorithms.test_truncation_masks",
     "tests.algorithms.test_cds_numerical_stability",

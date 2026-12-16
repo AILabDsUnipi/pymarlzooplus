@@ -156,6 +156,39 @@ assert module_exists('_pymarl_sacred_cached_')
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_invalid_environment_fails_the_experiment_process(self) -> None:
+        """Run the real entry point without opening a simulator or leaving run files."""
+        with tempfile.TemporaryDirectory() as directory:
+            child = """
+import sys
+from pymarlzooplus import main
+main.get_caller_path = lambda: sys.argv[1]
+main.pymarlzooplus([
+    "main.py",
+    "--config=qmix",
+    "--env-config=gymma",
+    "--capture=no",
+    "with",
+    "env=unknown_backend",
+    "env_args.key=fixture",
+    "batch_size_run=1",
+    "runner=episode",
+    "use_cuda=False",
+    "use_cuda_cnn_modules=False",
+])
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", child, directory],
+                capture_output=True,
+                encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                timeout=90,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unknown or unavailable environment", result.stdout + result.stderr)
+            record, = Path(directory).rglob("run.json")
+            self.assertEqual(json.loads(record.read_text(encoding="utf-8"))["status"], "FAILED")
+
     def test_real_experiments_and_qmix_training(self) -> None:
         """Verify native and missing-API startup, metrics, files, and learned weights.
 
@@ -172,7 +205,8 @@ assert module_exists('_pymarl_sacred_cached_')
                     result = subprocess.run(
                         [sys.executable, "-m", "tests.helpers.sacred_smoke", str(directory), mode],
                         capture_output=True,
-                        text=True,
+                        encoding="utf-8",
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                         timeout=180,
                     )
                     (directory / "smoke.log").write_text(

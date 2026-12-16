@@ -4,7 +4,7 @@ import threading
 import unittest
 from contextlib import contextmanager
 from multiprocessing import Pipe
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence, Tuple, Union
 from unittest import mock
 
@@ -19,7 +19,6 @@ from tests.helpers.component_helpers import (
     train_case,
 )
 from tests.helpers.contract_environment import ContractEnvironment
-from tests.helpers.import_helpers import isolated_project_imports
 
 if TYPE_CHECKING:
     from multiprocessing.connection import Connection
@@ -163,15 +162,17 @@ def runner_case(
     case.args.env = "contract_env"
     case.args.env_args = dict(seed=0, time_limit=time_limit)
     case.args.test_nepisode = case.args.batch_size_run
-    environments = ModuleType("pymarlzooplus.envs")
-    environments.REGISTRY = {"contract_env": ContractEnvironment}
-    environments.REGISTRY_availability = {"contract_env": True}
-    with isolated_project_imports({"pymarlzooplus.envs": environments}):
-        episode_module, parallel_module = load_modules(
-            "runners.episode_runner", "runners.parallel_runner"
-        )
+    episode_module, parallel_module = load_modules(
+        "runners.episode_runner", "runners.parallel_runner"
+    )
     context = SimpleNamespace(Process=ThreadWorker, Pipe=bounded_pipe)
-    with mock.patch.object(parallel_module, 'get_context', return_value=context):
+    # A previous simulator test may already have imported the real registry.
+    # Patch the binding read by this runner and restore it on every exit.
+    module = parallel_module if parallel else episode_module
+    registry = {"contract_env": ContractEnvironment}
+    with mock.patch.object(module, "env_REGISTRY", registry), mock.patch.object(
+        parallel_module, "get_context", return_value=context
+    ):
         cls = parallel_module.ParallelRunner if parallel else episode_module.EpisodeRunner
         runner = cls(case.args, Logger())
         scheme = {
@@ -231,6 +232,39 @@ class TestRunners(unittest.TestCase):
                 batch["actions_onehot"][episode, : length + 1],
                 torch.nn.functional.one_hot(actions.squeeze(-1), 3).float(),
             )
+
+    def test_metadata_failure_closes_newly_opened_environment(self) -> None:
+        """A constructor failure occurs before the training loop can own the runner."""
+        with mock.patch.object(
+            ContractEnvironment,
+            "get_print_info",
+            side_effect=RuntimeError("metadata failed"),
+        ), mock.patch.object(ContractEnvironment, "close", autospec=True) as close:
+            with self.assertRaisesRegex(RuntimeError, "metadata failed"), runner_case("qmix"):
+                self.fail("Construction should have failed")
+            close.assert_called_once()
+
+    def test_recurrent_collection_does_not_retain_graphs(self) -> None:
+        """Both runner types collect train and evaluation data outside autograd."""
+        for parallel in (True, False):
+            with runner_case("qmix", parallel=parallel) as (case, runner):
+                for test_mode in (True, False):
+                    runner.run(test_mode=test_mode)
+                    self.assertIsNone(case.mac.hidden_states.grad_fn)
+                    self.assertFalse(case.mac.hidden_states.requires_grad)
+                    self.assertTrue(torch.is_grad_enabled())
+
+    def test_eoi_truncation_uses_exactly_the_collected_transitions(self) -> None:
+        """A short worker's final observation is a destination, never a new source."""
+        with runner_case("eoi", parallel=True, time_limit=True) as (case, runner):
+            batch, returns = runner.run()
+            trainer = case.explorer.trainer.eoi_trainer
+            with mock.patch.object(trainer, "train", wraps=trainer.train) as update:
+                case.explorer.train(batch)
+            rows = sum(len(call.args[0]) for call in update.call_args_list)
+            self.assertEqual(returns, [2.0, 4.0])
+            self.assertEqual(rows, 12)
+
 
     def test_episode_runner_records_terminal_bootstrap_and_evaluation_counters(self) -> None:
         """Distinguish terminal/time-limit masks and keep evaluation out of training counts.

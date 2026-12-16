@@ -7,6 +7,7 @@ import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import (
     REGISTRY as action_REGISTRY,
+    legal_policy,
 )
 from pymarlzooplus.components.data_processing.agent_inputs import (
     agent_input_shape,
@@ -166,16 +167,7 @@ class basicController:
 
         # Softmax the agent outputs if they're policy logits
         if self.agent_output_type == "pi_logits":
-            # Mask logits before normalization so unavailable actions receive negligible
-            # probability; value-based action masking is handled by the selector.
-            if self.args.mask_before_softmax is True:
-                # Make the logits for unavailable actions very negative to minimise their effect on the softmax
-                reshaped_avail_actions = avail_actions.reshape(
-                    ep_batch.batch_size * self.n_agents, -1
-                )
-                agent_outs[reshaped_avail_actions == 0] = -1e10
-
-            agent_outs = th.nn.functional.softmax(agent_outs, dim=-1)
+            agent_outs = legal_policy(agent_outs, avail_actions, self.args.mask_before_softmax)
         return agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
 
     def init_hidden(self, batch_size: int) -> None:

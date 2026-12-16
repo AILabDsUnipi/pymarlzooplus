@@ -498,7 +498,8 @@ class CaptureTarget(gym.Env):
             ndarray: Encode positions as one-hot grid-location observations.
         """
         one_hot_vector = np.zeros((self.n_agent, self.x_len * self.y_len))
-        index = positions[:, 1] * self.y_len + positions[:, 0]
+        coordinates = np.asarray(positions)
+        index = coordinates[:, 1] * self.x_len + coordinates[:, 0]
         one_hot_vector[np.arange(self.n_agent), index] = 1
         return one_hot_vector
 

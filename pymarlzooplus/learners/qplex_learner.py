@@ -114,7 +114,11 @@ class qplexLearner:
 
     @staticmethod
     @th.no_grad()
-    def _cds_policy_divergence(q_values: Tensor, identity_coef: float) -> Tensor:
+    def _cds_policy_divergence(
+        q_values: Tensor,
+        identity_coef: float,
+        available: Optional[Tensor] = None,
+    ) -> Tensor:
         """Compute detached CDS policy-diversity rewards using stable log probabilities.
 
         The reference policy is the arithmetic mean of the agents' unscaled softmax
@@ -124,9 +128,9 @@ class qplexLearner:
 
         Args:
             q_values: Finite floating-point action utilities with axes (batch, time,
-                agents, actions), excluding the final bootstrap observation. Uses
-                all action entries, preserving the existing CDS reward definition.
-            identity_coef: Existing CDS logit scale; scaled utilities must be finite.
+                agents, actions), excluding the final bootstrap observation.
+            identity_coef: Logit scale applied before restricting the comparison support.
+            available: Matching legal actions. Omit for an unrestricted action space.
 
         Returns:
             Tensor: Detached per-agent divergence with axes (batch, agents, time, 1),
@@ -134,12 +138,19 @@ class qplexLearner:
                 combines this reward with other intrinsic terms; TD transition masks
                 and terminal/truncation bootstrapping remain in the learner.
         """
+        scaled = identity_coef * q_values
+        if available is not None:
+            # Apply the mask after scaling, including at a zero identity coefficient.
+            # A finite floor also keeps fully padded rows and 0 log(0/0) harmless.
+            floor = th.finfo(q_values.dtype).min
+            q_values = q_values.masked_fill(available == 0, floor)
+            scaled = scaled.masked_fill(available == 0, floor)
         log_policy = th.log_softmax(q_values, dim=-1)
         # Average probabilities across agents, not logits or log probabilities.
         log_mean_policy = th.logsumexp(log_policy, dim=2, keepdim=True) - math.log(
             q_values.shape[2]
         )
-        log_comparison_policy = th.log_softmax(identity_coef * q_values, dim=-1)
+        log_comparison_policy = th.log_softmax(scaled, dim=-1)
         divergence = (
             log_comparison_policy.exp() * (log_comparison_policy - log_mean_policy)
         ).sum(dim=-1)
@@ -378,7 +389,7 @@ class qplexLearner:
                 )
 
                 pi_diverge = self._cds_policy_divergence(
-                    mac_out[:, :-1], self.args.cds_identity_coef
+                    mac_out[:, :-1], self.args.cds_identity_coef, avail_actions[:, :-1]
                 )
 
                 intrinsic_rewards = self.args.cds_identity_coef * log_q_o - log_p_o
@@ -535,12 +546,12 @@ class qplexLearner:
             )
             self.logger.log_stat(
                 "q_taken_mean",
-                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "target_mean",
-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.log_stats_t = t_env

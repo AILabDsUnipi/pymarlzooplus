@@ -504,6 +504,7 @@ class ParallelRunner:
 
         return pre_transition_data
 
+    @th.no_grad()
     def run(self, test_mode: bool = False) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
@@ -558,7 +559,10 @@ class ParallelRunner:
 
             # In the case of EOI, choose actions based on the explorer.
             actions = self.explorer_hooks.select_actions(
-                actions, self.t, test_mode, pre_transition_data
+                actions,
+                self.t,
+                test_mode,
+                dict(pre_transition_data, worker_ids=envs_not_terminated),
             )
 
             cpu_actions = to_cuda(actions, "cpu").numpy()
@@ -723,15 +727,13 @@ class ParallelRunner:
 def _worker_observation(
     env: MultiAgentEnv,
     image_encoder: Optional[ImageEncoder],
-    stepping: bool,
 ) -> Dict[str, Any]:
     """Collect the successor inputs without changing existing image/vector layouts.
 
     Args:
         env: Initialized environment owned by this worker.
-        image_encoder: Optional shared frozen encoder supplied by the runner.
-        stepping: Step observations wrap the image dictionary in a one-element tuple;
-            reset observations already have the encoder's expected input layout.
+        image_encoder: Optional shared frozen encoder supplied for PettingZoo teams.
+            Named frames can be wrapped in a one-element tuple on reset or step.
 
     Returns:
         Dict: State, availability mask, and per-agent observations in environment
@@ -741,9 +743,17 @@ def _worker_observation(
     state = env.get_state()
     obs = env.get_obs()
     if image_encoder is not None:
-        obs = image_encoder.observation(obs[0] if stepping else obs)
-        # Agent-major vectors (agents, features) flatten to the same centralized
-        # state as before; no policy/replay tensor calculation changes here.
+        # Only the PettingZoo adapter defers encoding. Encode actual frames only,
+        # since a black image can produce nonzero features in a frozen encoder.
+        frames = obs[0] if isinstance(obs, tuple) else obs
+        obs = image_encoder.observation(frames) if frames else ()
+        if len(obs) != len(avail_actions):
+            named = dict(zip(frames, obs))
+            obs = tuple(
+                named[name] if name in named else np.zeros(env.get_obs_size(), np.float32)
+                for name in env.get_agent_prefix()
+            )
+        # Flatten the complete team, including any zero-filled departed slots.
         state = np.concatenate(obs, axis=0).astype(np.float32)
     return {"state": state, "avail_actions": avail_actions, "obs": obs}
 
@@ -799,11 +809,11 @@ def env_worker(
             command, data = remote.recv()
             if command == "step":
                 reward, terminated, env_info = env.step(data)
-                payload = _worker_observation(env, image_encoder, stepping=True)
+                payload = _worker_observation(env, image_encoder)
                 payload.update(reward=reward, terminated=terminated, info=env_info)
             elif command == "reset":
                 env.reset()
-                payload = _worker_observation(env, image_encoder, stepping=False)
+                payload = _worker_observation(env, image_encoder)
             elif command == "get_env_info":
                 payload = env.get_env_info()
             elif command == "get_stats":

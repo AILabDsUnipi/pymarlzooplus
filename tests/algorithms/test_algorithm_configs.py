@@ -183,6 +183,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("maddpg", {"critic_type": "maddpg_critic_ns"}, "critic_type"),
             ("maddpg", {"runner": "parallel"}, "episode"),
             ("maddpg_ns", {"obs_agent_id": True}, "obs_agent_id"),
+            ("updet", {"obs_agent_id": True}, "obs_agent_id"),
+            ("updet", {"obs_last_action": True}, "obs_last_action"),
             ("cds", {"use_rnn": False}, "use_rnn"),
             ("emc", {"double_q": False}, "double_q"),
             ("qplex", {"mixer": "dmaq"}, "mixer"),
@@ -202,6 +204,14 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 vars(args).update(changes)
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
+
+    def test_ppo_reuses_rollouts_only_within_one_update(self) -> None:
+        """Reject a second old-policy refresh before a new collection."""
+        for name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
+            args = configured_args(name, training_updates_per_collection=2)
+            with self.assertRaisesRegex(ValueError, "ppo_epochs"):
+                validate_algorithm_config(args)
+
 
     def test_supported_nondefault_combinations_pass_validation(self) -> None:
         """Keep supported feed-forward, mixer, and runner alternatives available.

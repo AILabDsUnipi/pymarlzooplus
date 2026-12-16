@@ -207,12 +207,8 @@ class TestNstepLearners(unittest.TestCase):
         self.assertTrue(any(not torch.equal(old, new) for old, new in zip(before, after)))
         self.assertTrue(all(torch.isfinite(parameter).all() for parameter in after))
         self.assertTrue(all(p.grad is None for p in case.learner.target_critic.parameters()))
-        stats = dict(case.learner.logger.stats)
-        if case.args.learner == "coma_learner":
-            # COMA divides its summed agent values by the number of transitions;
-            # A2C/PPO divide by the expanded transition-agent mask instead.
-            stats["target_mean"] /= case.args.n_agents
-        return stats
+        # Learners now report the mean over the same valid transition-agent pairs.
+        return dict(case.learner.logger.stats)
 
     def test_true_terminal_targets_in_all_affected_configurations(self) -> None:
         """Require correct numeric targets through all eleven shipped configurations.

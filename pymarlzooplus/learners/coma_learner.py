@@ -286,6 +286,8 @@ class comaLearner:
         # Bootstrap targets supervise the live network without receiving gradients
         # from this regression loss. Target synchronization happens separately.
         td_error = q_taken - targets.detach()
+        # Count each agent's valid scalar TD target once, including in the critic loss.
+        mask = mask.expand_as(td_error)
         masked_td_error = td_error * mask
 
         loss = (masked_td_error**2).sum() / mask.sum()

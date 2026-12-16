@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import pickle
+import unittest
+
+import gymnasium as gym
+import numpy as np
+
+from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper
+from pymarlzooplus.envs.gym_wrapper import _GymmaWrapper
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
+    Action,
+    OvercookedGridworld,
+    SoupState,
+)
+from pymarlzooplus.envs.pressureplate_wrapper import _PressurePlateWrapper
+from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import ObserationType
+
+
+class TestParticleActions(unittest.TestCase):
+    """Compare native actions, world state and rewards with the Gymma interface."""
+
+    def test_cartesian_movement_and_messages(self) -> None:
+        """Every joint index has a distinct effect with exactly one message."""
+        for task, count in (("SimpleReference", 50), ("SimpleWorldComm", 20)):
+            wrapper = _GymmaWrapper(key=f"mpe:{task}-v0", seed=29)
+            self.addCleanup(wrapper.close)
+            wrapper.reset()
+            native = wrapper.original_env.unwrapped
+            self.assertEqual(wrapper.get_total_actions(), count)
+            self.assertTrue(all(len(row) == count for row in wrapper.get_avail_actions()))
+            effects = set()
+            for index in range(count):
+                native.step([index] + [0] * (native.n - 1))
+                action = native.world.agents[0].action
+                self.assertEqual(action.c.sum(), 1)
+                effects.add((tuple(action.u), tuple(action.c)))
+            self.assertEqual(len(effects), count)
+            self.assertEqual(sum(any(u) and any(c) for u, c in effects), 4 * count // 5)
+
+    def test_shared_rewards_are_recomputed_after_motion(self) -> None:
+        """The two copies of each pair reward must reflect the current positions."""
+        wrapper = _GymmaWrapper(key="mpe:MultiSpeakerListener-v0", seed=29)
+        self.addCleanup(wrapper.close)
+        wrapper.reset()
+        native = wrapper.original_env.unwrapped
+        scenario = native.reward_callback.__self__
+        rewards = []
+        for _ in range(3):
+            reward, _, _ = wrapper.step([1] * wrapper.n_agents)
+            self.assertAlmostEqual(reward, 2 * sum(scenario.calc_rewards(native.world)))
+            rewards.append(reward)
+        self.assertEqual(len(set(rewards)), 3)
+
+    def test_direct_reset_restarts_only_an_explicit_seed(self) -> None:
+        """Replay the world RNG even when bypassing Gymma's explicit seed method."""
+        wrapper = _GymmaWrapper(key="mpe:SimpleSpread-3-v0", seed=29)
+        self.addCleanup(wrapper.close)
+        native = wrapper.original_env.unwrapped
+        first, _ = native.reset(seed=29)
+        continued, _ = native.reset()
+        replayed, _ = native.reset(seed=29)
+        np.testing.assert_array_equal(first, replayed)
+        self.assertFalse(np.array_equal(first, continued))
+
+
+class TestGridDynamics(unittest.TestCase):
+    """Check observable state and physical interactions in registered simulators."""
+
+    def test_pressure_plate_occupancy_seed_and_bounds(self) -> None:
+        """The occupancy layer follows resolved movement in all three layouts."""
+        for count in (4, 5, 6):
+            wrapper = _PressurePlateWrapper(key=f"pressureplate-linear-{count}p-v0", seed=42)
+            self.addCleanup(wrapper.close)
+            initial, _ = wrapper.reset(seed=42)
+            native = wrapper.original_env.unwrapped
+            self.assertTrue(native.observation_space.contains(tuple(initial)))
+            wrapper.step([3] + [4] * (count - 1))
+            current = wrapper.get_obs_agent(0)
+            np.testing.assert_array_equal(current[-2:], initial[0][-2:] + [1, 0])
+            np.testing.assert_array_equal(current[:25].reshape(5, 5)[2, 1:3], [0, 1])
+            repeated, _ = wrapper.reset(seed=42)
+            np.testing.assert_array_equal(initial, repeated)
+
+    def test_rectangular_one_hot_is_bijective(self) -> None:
+        """Both rectangular orientations map each cell to its row-major offset."""
+        for width, height in ((4, 6), (6, 4)):
+            wrapper = _CaptureTargetWrapper(
+                key="CaptureTarget-6x6-1t-2a-v0",
+                time_limit=60,
+                seed=1,
+                grid_dim=(width, height),
+                obs_one_hot=True,
+            )
+            self.addCleanup(wrapper.close)
+            wrapper.reset(seed=1)
+            native = wrapper.original_env.unwrapped
+            for y in range(height):
+                for x in range(width):
+                    one_hot = native.one_hot_positions([(x, y)] * native.n_agent)
+                    self.assertTrue((one_hot.sum(axis=1) == 1).all())
+                    self.assertTrue((one_hot.argmax(axis=1) == y * width + x).all())
+
+    def test_warehouse_flat_observations_equal_dictionary_values(self) -> None:
+        """Check message offsets, normalized coordinates, shelf flags and actual values."""
+        for bits in (0, 5):
+            for normalized in (False, True):
+                options = dict(msg_bits=bits, normalised_coordinates=normalized)
+                slow = gym.make(
+                    "rware-tiny-2ag-hard-v1",
+                    observation_type=ObserationType.DICT,
+                    **options,
+                )
+                fast = gym.make("rware-tiny-2ag-hard-v1", **options)
+                self.addCleanup(slow.close)
+                self.addCleanup(fast.close)
+                slow_obs, _ = slow.reset(seed=17)
+                fast_obs, _ = fast.reset(seed=17)
+                for _ in range(3):
+                    self.assertTrue(slow.observation_space.contains(slow_obs))
+                    for space, obs, flat in zip(slow.observation_space, slow_obs, fast_obs):
+                        np.testing.assert_array_equal(gym.spaces.flatten(space, obs), flat)
+                    actions = slow.action_space.sample()
+                    slow_obs = slow.step(actions)[0]
+                    fast_obs = fast.step(actions)[0]
+
+
+class TestRecipeIsolation(unittest.TestCase):
+    """Interleave real grids, successor copies and dictionary-key lookups."""
+
+    def test_grids_keep_rewards_limits_and_cook_times(self) -> None:
+        """Different ingredient limits and payoffs must survive alternation and pickling."""
+        layout = ["XSPXX", "O1 2O", "X   X", "XDXXX"]
+        grids = []
+        for size, reward in ((3, 20), (2, 100)):
+            config = dict(num_items_for_soup=size, delivery_reward=reward, cook_time=size + 1)
+            grid = OvercookedGridworld.from_grid(layout, config)
+            grids.append((grid, size, reward))
+        for grid, size, reward in grids * 2:
+            state = grid.get_standard_start_state()
+            self.assertEqual(max(len(order.ingredients) for order in state.all_orders), size)
+            soup = SoupState.get_soup(
+                state.players[0].position,
+                num_onions=size,
+                book=grid.recipe_book,
+            )
+            self.assertTrue(soup.is_full)
+            with self.assertRaises(ValueError):
+                soup.add_ingredient_from_str("onion")
+            soup.auto_finish()
+            self.assertEqual(soup.cook_time, size + 1)
+            state.players[0].set_object(soup)
+            restored = pickle.loads(pickle.dumps(state))
+            for current in (state, state.deepcopy(), restored):
+                _, info = grid.get_state_transition(current, (Action.INTERACT, Action.STAY))
+                self.assertEqual(info["sparse_reward_by_agent"], [reward, 0])
+
+    def test_soup_multiplicity_affects_planner_keys(self) -> None:
+        """An extra onion distinguishes soup and game states in dictionaries."""
+        grid = OvercookedGridworld.from_grid(["XSPXX", "O1 2O", "X   X", "XDXXX"])
+        states = [grid.get_standard_start_state() for _ in range(2)]
+        for size, state in enumerate(states, 1):
+            player = state.players[0]
+            player.set_object(SoupState.get_soup(player.position, num_onions=size))
+        self.assertNotEqual(*states)
+        lookup = {state: i for i, state in enumerate(states)}
+        self.assertEqual(len(lookup), 2)
+        for i, state in enumerate(states):
+            self.assertEqual(lookup[state.deepcopy()], i)

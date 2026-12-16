@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch as th
@@ -96,6 +96,7 @@ class EpisodeBatch:
         batch_size: int,
         max_seq_length: int,
         preprocess: Dict[str, Tuple[str, Sequence[Transform]]],
+        reserve_mask: bool = True,
     ) -> None:
         """Expand preprocessing metadata, reserve the filled mask, and allocate field tensors.
 
@@ -111,6 +112,7 @@ class EpisodeBatch:
                 include one additional bootstrap observation.
             preprocess (Dict[str, Tuple[str, Sequence[Transform]]]): Mapping from source fields
                 to a derived field name and the transforms applied when the source is written.
+            reserve_mask: Allocate the filled mask only for a new batch.
 
         Returns:
             None: No value is returned.
@@ -133,11 +135,8 @@ class EpisodeBatch:
                     self.scheme[new_k]["episode_const"] = self.scheme[k]["episode_const"]
 
         assert "filled" not in scheme, '"filled" is a reserved key for masking.'
-        scheme.update(
-            {
-                "filled": {"vshape": (1,), "dtype": th.long},
-            }
-        )
+        if reserve_mask:
+            scheme["filled"] = {"vshape": (1,), "dtype": th.long}
 
         for field_key, field_info in scheme.items():
             assert "vshape" in field_info, "Scheme must define vshape for {}".format(field_key)
@@ -181,14 +180,28 @@ class EpisodeBatch:
                 contains the number of cooperating agents. Defaults to ``None``.
 
         Returns:
-            None: No value is returned.
+            None: Allocate new fields without disturbing existing values or transforms.
+
+        Raises:
+            ValueError: A new field or group conflicts with the existing schema.
         """
+        if self.scheme.keys() & scheme.keys():
+            raise ValueError("Cannot replace existing episode fields")
+        combined = self.groups.copy()
+        for key, size in (groups or {}).items():
+            if key in combined and combined[key] != size:
+                raise ValueError(f"Cannot resize group {key}")
+            combined[key] = size
         self._setup_data(
             scheme,
-            self.groups if groups is None else groups,
+            combined,
             self.batch_size,
             self.max_seq_length,
+            {},
+            reserve_mask=False,
         )
+        self.scheme.update(scheme)
+        self.groups = combined
 
     def to(self, device: Union[str, device]) -> None:
         """Move all stored tensors to device in place and update the batch device marker.
@@ -243,7 +256,8 @@ class EpisodeBatch:
                 if mark_filled:
                     # A written position is present even if its reward or observation is zero;
                     # learners must use this mask rather than infer padding from tensor values.
-                    target["filled"][slices] = 1
+                    if "filled" in target:
+                        target["filled"][slices] = 1
                     mark_filled = False
                 _slices = slices
             elif k in self.data.episode_data:
@@ -344,6 +358,11 @@ class EpisodeBatch:
                 self.batch_size,
                 self.max_seq_length,
                 data=new_data,
+                preprocess={
+                    key: rule
+                    for key, rule in self.preprocess.items()
+                    if key in item and rule[0] in item
+                },
                 device=self.device,
             )
             return ret
@@ -355,34 +374,20 @@ class EpisodeBatch:
             for k, v in self.data.episode_data.items():
                 new_data.episode_data[k] = v[item[0]]
 
-            ret_bs = self._get_num_items(item[0], self.batch_size)
-            ret_max_t = self._get_num_items(item[1], self.max_seq_length)
-
-            ret = EpisodeBatch(
-                self.scheme, self.groups, ret_bs, ret_max_t, data=new_data, device=self.device
+            if new_data.transition_data:
+                ret_bs, ret_max_t = next(iter(new_data.transition_data.values())).shape[:2]
+            else:
+                ret_bs = next(iter(new_data.episode_data.values())).shape[0]
+                ret_max_t = len(range(self.max_seq_length)[item[1]])
+            return EpisodeBatch(
+                self.scheme,
+                self.groups,
+                ret_bs,
+                ret_max_t,
+                data=new_data,
+                preprocess=self.preprocess,
+                device=self.device,
             )
-            return ret
-
-    def _get_num_items(
-        self, indexing_item: Union[int, slice, Sequence[int], ndarray, Tensor], max_size: int
-    ) -> Optional[int]:
-        """Compute the number of selected entries for list, array, or slice indexing.
-
-        Args:
-            indexing_item (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous
-                slice, or explicit index collection selecting batch/time entries.
-            max_size (int): Maximum number of entries retained before circular or
-                least-recently-used replacement.
-
-        Returns:
-            Optional[int]: Compute the number of selected entries for list, array, or slice
-                indexing.
-        """
-        if isinstance(indexing_item, list) or isinstance(indexing_item, np.ndarray):
-            return len(indexing_item)
-        elif isinstance(indexing_item, slice):
-            _range = indexing_item.indices(max_size)
-            return 1 + (_range[1] - _range[0] - 1) // _range[2]
 
     def _new_data_sn(self) -> SimpleNamespace:
         """Create empty transition-data and episode-data mappings for a batch view.
@@ -397,42 +402,43 @@ class EpisodeBatch:
         return new_data
 
     def _parse_slices(
-        self, items: Union[str, int, slice, Tuple[Any, ...], Sequence[int], ndarray, Tensor]
-    ) -> List[Union[slice, Sequence[int], ndarray, Tensor]]:
-        """Normalize indexing to batch/time selectors while preserving singleton axes for integer
-        indices.
+        self,
+        items: Union[int, slice, Tuple[Any, ...], Sequence[int], ndarray, Tensor],
+    ) -> Tuple[Union[slice, Sequence[int], ndarray, Tensor], slice]:
+        """Preserve both leading dimensions and keep replay transitions consecutive.
 
         Args:
-            items (Union[str, int, slice, Tuple[Any, ...], Sequence[int], ndarray, Tensor]): Field
-                name, field-name tuple, or batch/time selection. Time selections must remain
-                contiguous.
+            items: Episode selection or pair of episode and time selectors. A batch
+                mask or index vector selects rows in the tensor's own indexing order.
 
         Returns:
-            List[Union[slice, Sequence[int], ndarray, Tensor]]: Normalized batch and time
-                selectors in that order; scalar indices become length-one slices.
+            Tuple: Batch selector and contiguous time slice for PyTorch tuple indexing.
+
+        Raises:
+            IndexError: Scalar outside the batch, malformed selection or noncontiguous time.
         """
+        selectors = items if isinstance(items, tuple) else (items, slice(None))
+        if len(selectors) != 2:
+            raise IndexError("Expected batch and time selectors")
         parsed = []
-        # Only batch slice given, add full time slice
-        if (
-            isinstance(items, slice)  # slice a:b
-            or isinstance(items, int)  # int i
-            or (isinstance(items, (list, np.ndarray, th.LongTensor, th.cuda.LongTensor)))  # [a,b,c]
-        ):
-            items = (items, slice(None))
-
-        # Need the time indexing to be contiguous
-        if isinstance(items[1], list):
-            raise IndexError("Indexing across Time must be contiguous")
-
-        for item in items:
-            # TODO: stronger checks to ensure only supported options get through
-            if isinstance(item, int):
-                # Convert single indices to slices
-                parsed.append(slice(item, item + 1))
-            else:
-                # Leave slices and lists as is
-                parsed.append(item)
-        return parsed
+        for axis, (item, size) in enumerate(zip(selectors, (self.batch_size, self.max_seq_length))):
+            if isinstance(item, (np.ndarray, th.Tensor)) and item.ndim == 0:
+                item = item.item()
+            if isinstance(item, (int, np.integer)) and not isinstance(item, (bool, np.bool_)):
+                if not -size <= item < size:
+                    raise IndexError(f"Index {item} outside axis of size {size}")
+                index = int(item) % size
+                item = slice(index, index + 1)
+            elif axis == 1:
+                if not isinstance(item, slice) or item.step not in (None, 1):
+                    raise IndexError("Indexing across Time must be contiguous")
+            elif not isinstance(item, slice):
+                if isinstance(item, (list, tuple, range)):
+                    item = np.asarray(item) if len(item) else np.empty(0, dtype=np.int64)
+                if not isinstance(item, (np.ndarray, th.Tensor)) or item.ndim != 1:
+                    raise IndexError("Expected a one-dimensional batch selector")
+            parsed.append(item)
+        return parsed[0], parsed[1]
 
     def max_t_filled(self) -> Tensor:
         """Return the largest filled-position count across episodes as a tensor.

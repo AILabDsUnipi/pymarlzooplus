@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import torch as th
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
@@ -75,23 +76,29 @@ class EpisodeRunner:
         )
         self.env = env_REGISTRY[self.args.env](**self.args.env_args)
         # Get info from environment to be printed
-        print_info = self.env.get_print_info()
-        if print_info != "None" and print_info is not None:
-            # Simulate the message format of the logger defined in _logging.py
-            current_time = datetime.datetime.now().strftime("%H:%M:%S")
-            self.logger.console_logger.info(f"\n[INFO {current_time}] episode_runner {print_info}")
+        try:
+            print_info = self.env.get_print_info()
+            if print_info != "None" and print_info is not None:
+                # Simulate the message format of the logger defined in _logging.py
+                current_time = datetime.datetime.now().strftime("%H:%M:%S")
+                self.logger.console_logger.info(
+                    f"\n[INFO {current_time}] episode_runner {print_info}"
+                )
 
-        self.episode_limit = self.env.episode_limit
-        self.t = 0
-        self.t_env = 0
+            self.episode_limit = self.env.episode_limit
+            self.t = 0
+            self.t_env = 0
 
-        self.train_returns = []
-        self.test_returns = []
-        self.train_stats = {}
-        self.test_stats = {}
+            self.train_returns = []
+            self.test_returns = []
+            self.train_stats = {}
+            self.test_stats = {}
 
-        # Log the first run
-        self.log_train_stats_t = -1000000
+            # Log the first run
+            self.log_train_stats_t = -1000000
+        except BaseException:
+            self.close_env()
+            raise
 
     def setup(
         self,
@@ -178,6 +185,7 @@ class EpisodeRunner:
         self.env.reset()
         self.t = 0
 
+    @th.no_grad()
     def run(self, test_mode: bool = False) -> Tuple[None, List[int]]:
         """Collect complete episodes and return their batch and episode returns.
 

@@ -4,7 +4,8 @@ import copy
 import itertools
 import warnings
 from collections import Counter, defaultdict
-from functools import reduce
+from contextvars import ContextVar
+from functools import cached_property, reduce
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -27,7 +28,6 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.actions import (
     Direction,
 )
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
-    OvercookedException,
     classproperty,
     pos_distance,
     read_layout_dict,
@@ -42,48 +42,182 @@ if TYPE_CHECKING:
     )
 
 
-class Recipe:
-    """Canonical ingredient multiset with globally configured cooking times and delivery values.
-
-    Recipes are cached by sorted ingredients. Public ingredient mutation is prohibited so
-    recipes can serve as mapping keys; the class configuration supplies task-specific time and
-    reward rules.
+class _RecipeBook:
+    """Own one layout's ingredient limit, order economics and recipe cache.
 
     Args:
-        ingredients (Sequence[str]): Ingredient names forming the recipe or soup, with
-            repeated names representing multiple ingredients.
+        conf: Recipe settings copied from the owning grid. The cache contains
+            canonical ingredient tuples and is never reused across configurations.
     """
 
-    MAX_NUM_INGREDIENTS = 3
+    def __init__(self, conf: Dict[str, Any]) -> None:
+        """Validate and retain independent cooking and reward settings.
+
+        Args:
+            conf: Optional per-order, per-ingredient or fixed rewards and times.
+
+        Raises:
+            ValueError: Invalid capacity or conflicting reward and time definitions.
+        """
+        self.config = copy.deepcopy(conf)
+        self.limit: int = conf.get("max_num_ingredients", conf.get("num_items_for_soup", 3))
+        if not isinstance(self.limit, int) or self.limit < 1:
+            raise ValueError("Soup capacity must be a positive integer")
+        self.cache: Dict[Tuple[str, ...], Recipe] = {}
+        self._cook_time = None
+        self._delivery_reward = None
+        self._value_mapping = None
+        self._time_mapping = None
+        self._onion_value = None
+        self._onion_time = None
+        self._tomato_value = None
+        self._tomato_time = None
+
+        ## Basic checks for validity ##
+
+        # Mutual Exclusion
+        if (
+            "tomato_time" in conf
+            and not "onion_time" in conf
+            or "onion_time" in conf
+            and not "tomato_time" in conf
+        ):
+            raise ValueError("Must specify both 'onion_time' and 'tomato_time'")
+        if (
+            "tomato_value" in conf
+            and not "onion_value" in conf
+            or "onion_value" in conf
+            and not "tomato_value" in conf
+        ):
+            raise ValueError("Must specify both 'onion_value' and 'tomato_value'")
+        if "tomato_value" in conf and "delivery_reward" in conf:
+            raise ValueError("'delivery_reward' incompatible with '<ingredient>_value'")
+        if "tomato_value" in conf and "recipe_values" in conf:
+            raise ValueError("'recipe_values' incompatible with '<ingredient>_value'")
+        if "recipe_values" in conf and "delivery_reward" in conf:
+            raise ValueError("'delivery_reward' incompatible with 'recipe_values'")
+        if "tomato_time" in conf and "cook_time" in conf:
+            raise ValueError("'cook_time' incompatible with '<ingredient>_time")
+        if "tomato_time" in conf and "recipe_times" in conf:
+            raise ValueError("'recipe_times' incompatible with '<ingredient>_time'")
+        if "recipe_times" in conf and "cook_time" in conf:
+            raise ValueError("'delivery_reward' incompatible with 'recipe_times'")
+
+        # recipe_ lists and orders compatibility
+        if "recipe_values" in conf:
+            if not "all_orders" in conf or not conf["all_orders"]:
+                raise ValueError("Must specify 'all_orders' if 'recipe_values' specified")
+            if not len(conf["all_orders"]) == len(conf["recipe_values"]):
+                raise ValueError(
+                    "Number of recipes in 'all_orders' must be the same as number in 'recipe_values"
+                )
+        if "recipe_times" in conf:
+            if not "all_orders" in conf or not conf["all_orders"]:
+                raise ValueError("Must specify 'all_orders' if 'recipe_times' specified")
+            if not len(conf["all_orders"]) == len(conf["recipe_times"]):
+                raise ValueError(
+                    "Number of recipes in 'all_orders' must be the same as number in 'recipe_times"
+                )
+
+        ## Configure ##
+
+        if "cook_time" in conf:
+            self._cook_time = conf["cook_time"]
+
+        if "delivery_reward" in conf:
+            self._delivery_reward = conf["delivery_reward"]
+
+        if "recipe_values" in conf:
+            self._value_mapping = {
+                tuple(sorted(recipe["ingredients"])): value
+                for (recipe, value) in zip(conf["all_orders"], conf["recipe_values"])
+            }
+
+        if "recipe_times" in conf:
+            self._time_mapping = {
+                tuple(sorted(recipe["ingredients"])): time
+                for (recipe, time) in zip(conf["all_orders"], conf["recipe_times"])
+            }
+
+        if "tomato_time" in conf:
+            self._tomato_time = conf["tomato_time"]
+
+        if "onion_time" in conf:
+            self._onion_time = conf["onion_time"]
+
+        if "tomato_value" in conf:
+            self._tomato_value = conf["tomato_value"]
+
+        if "onion_value" in conf:
+            self._onion_value = conf["onion_value"]
+
+    def all_recipes(self) -> Set[Recipe]:
+        """Enumerate exactly the nonempty multisets allowed by this layout.
+
+        Returns:
+            Set[Recipe]: Canonical objects sharing this book's settings.
+        """
+        return {
+            Recipe(items, self)
+            for size in range(1, self.limit + 1)
+            for items in itertools.combinations_with_replacement(Recipe.ALL_INGREDIENTS, size)
+        }
+
+    def __reduce__(self) -> Tuple[type, Tuple[Dict[str, Any]]]:
+        """Reconstruct settings without serializing the cyclic recipe cache.
+
+        Returns:
+            Tuple: Book constructor and its independent configuration.
+        """
+        return type(self), (self.config,)
+
+
+# Standalone factory calls can use the current context's defaults. Grids, states,
+# soups and recipes always retain their own book, even after another grid is created.
+_default_recipes = ContextVar("overcooked_recipes", default=_RecipeBook({}))
+
+
+class Recipe:
+    """Canonical ingredient multiset bound to its originating recipe book.
+
+    Args:
+        ingredients: Ingredient names including duplicates.
+        book: Layout-specific cooking and delivery settings.
+    """
+
+    @classproperty
+    def MAX_NUM_INGREDIENTS(cls) -> int:
+        """Look up the standalone factory capacity.
+
+        Returns:
+            int: Maximum ingredients in the calling context.
+        """
+        return _default_recipes.get().limit
 
     TOMATO = "tomato"
     ONION = "onion"
     ALL_INGREDIENTS = [ONION, TOMATO]
 
-    ALL_RECIPES_CACHE = {}
     STR_REP = {"tomato": "†", "onion": "ø"}
 
-    _computed = False
-    _configured = False
-    _conf = {}
-
-    def __new__(cls, ingredients: Sequence[str]) -> Recipe:
-        """Validate configured ingredients and reuse the cached recipe for the same sorted
-        multiset.
+    def __new__(
+        cls,
+        ingredients: Sequence[str],
+        book: Optional[_RecipeBook] = None,
+    ) -> Recipe:
+        """Intern a valid multiset only within its own layout.
 
         Args:
-            ingredients (Sequence[str]): Ingredient names forming the recipe or soup, with
-                repeated names representing multiple ingredients.
+            ingredients: Nonempty sequence of ingredient names.
+            book: Owning layout or the standalone factory default.
 
         Returns:
-            Recipe: Validate configured ingredients and reuse the cached recipe for the same
-                sorted multiset.
+            Recipe: Canonical recipe for this configuration.
+
+        Raises:
+            ValueError: Unknown ingredients, empty recipe or overfull soup.
         """
-        if not cls._configured:
-            raise OvercookedException(
-                "Recipe class must be configured before recipes can be created"
-            )
-        # Some basic argument verification
+        book = book or _default_recipes.get()
         if not ingredients or not hasattr(ingredients, "__iter__") or len(ingredients) == 0:
             raise ValueError(
                 "Invalid input recipe. Must be ingredients iterable with non-zero length"
@@ -95,40 +229,23 @@ class Recipe:
                         elem, cls.ALL_INGREDIENTS
                     )
                 )
-        if not len(ingredients) <= cls.MAX_NUM_INGREDIENTS:
-            raise ValueError(
-                "Recipe of length {0} is invalid. Recipe can contain at most {1} ingredients".format(
-                    len(ingredients), cls.MAX_NUM_INGREDIENTS
-                )
-            )
-        # Ingredient order does not define a different recipe. Canonical instances
-        # let recipe lookups and order lists share the same multiset representation.
-        key = hash(tuple(sorted(ingredients)))
-        if key in cls.ALL_RECIPES_CACHE:
-            return cls.ALL_RECIPES_CACHE[key]
-        cls.ALL_RECIPES_CACHE[key] = super(Recipe, cls).__new__(cls)
-        return cls.ALL_RECIPES_CACHE[key]
+        if len(ingredients) > book.limit:
+            raise ValueError(f"Recipe can contain at most {book.limit} ingredients")
+        key = tuple(sorted(ingredients))
+        if key not in book.cache:
+            recipe = super().__new__(cls)
+            recipe._book = book
+            recipe._ingredients = key
+            book.cache[key] = recipe
+        return book.cache[key]
 
-    def __init__(self, ingredients: Sequence[str]) -> None:
-        """Store the ingredients supplied to the canonical recipe instance.
-
-        Args:
-            ingredients (Sequence[str]): Ingredient names forming the recipe or soup, with
-                repeated names representing multiple ingredients.
+    def __getnewargs__(self) -> Tuple[Sequence[str], _RecipeBook]:
+        """Preserve the recipe's owner during pickle reconstruction.
 
         Returns:
-            None: Initializes the instance in place.
+            Tuple: Canonical ingredient names and the grid's recipe book.
         """
-        self._ingredients = ingredients
-
-    def __getnewargs__(self) -> Tuple[Sequence[str]]:
-        """Return constructor arguments needed to reconstruct the recipe during serialization.
-
-        Returns:
-            Tuple[Sequence[str]]: constructor arguments needed to reconstruct the recipe during
-                serialization.
-        """
-        return (self._ingredients,)
+        return self._ingredients, self._book
 
     def __int__(self) -> int:
         """Encode ingredient counts into a sortable integer, with a separate range for mixed
@@ -142,8 +259,8 @@ class Recipe:
         num_onions = len([_ for _ in self.ingredients if _ == Recipe.ONION])
 
         mixed_mask = int(bool(num_tomatoes * num_onions))
-        mixed_shift = (Recipe.MAX_NUM_INGREDIENTS + 1) ** len(Recipe.ALL_INGREDIENTS)
-        encoding = num_onions + (Recipe.MAX_NUM_INGREDIENTS + 1) * num_tomatoes
+        mixed_shift = (self._book.limit + 1) ** len(Recipe.ALL_INGREDIENTS)
+        encoding = num_onions + (self._book.limit + 1) * num_tomatoes
 
         return mixed_mask * encoding * mixed_shift + encoding
 
@@ -245,7 +362,7 @@ class Recipe:
             Recipe: Reconstructed, loaded, or copied Recipe instance with the fields described
                 above.
         """
-        return Recipe(self.ingredients)
+        return self
 
     def __deepcopy__(self, memo: Dict[int, Any]) -> Recipe:
         """Copy the ingredient representation and resolve its canonical recipe instance.
@@ -259,22 +376,7 @@ class Recipe:
             Recipe: Reconstructed, loaded, or copied Recipe instance with the fields described
                 above.
         """
-        ingredients_cpy = copy.deepcopy(self.ingredients)
-        return Recipe(ingredients_cpy)
-
-    @classmethod
-    def _compute_all_recipes(cls) -> None:
-        """Populate the recipe cache with every allowed ingredient multiset up to the configured
-        size.
-
-        Returns:
-            None: No value is returned.
-        """
-        for i in range(cls.MAX_NUM_INGREDIENTS):
-            for ingredient_list in itertools.combinations_with_replacement(
-                cls.ALL_INGREDIENTS, i + 1
-            ):
-                cls(ingredient_list)
+        return self
 
     @property
     def ingredients(self) -> Tuple[str, ...]:
@@ -311,18 +413,18 @@ class Recipe:
             float: Recipe delivery value or potential score after the configured bonuses and
                 discounts.
         """
-        if self._delivery_reward:
-            return self._delivery_reward
-        if self._value_mapping and self in self._value_mapping:
-            return self._value_mapping[self]
-        if self._onion_value and self._tomato_value:
+        if self._book._delivery_reward:
+            return self._book._delivery_reward
+        if self._book._value_mapping and self.ingredients in self._book._value_mapping:
+            return self._book._value_mapping[self.ingredients]
+        if self._book._onion_value and self._book._tomato_value:
             num_onions = len(
                 [ingredient for ingredient in self.ingredients if ingredient == self.ONION]
             )
             num_tomatoes = len(
                 [ingredient for ingredient in self.ingredients if ingredient == self.TOMATO]
             )
-            return self._tomato_value * num_tomatoes + self._onion_value * num_onions
+            return self._book._tomato_value * num_tomatoes + self._book._onion_value * num_onions
         return 20
 
     @property
@@ -333,18 +435,18 @@ class Recipe:
         Returns:
             int: Cooking duration or remaining cooking ticks for the current recipe.
         """
-        if self._cook_time:
-            return self._cook_time
-        if self._time_mapping and self in self._time_mapping:
-            return self._time_mapping[self]
-        if self._onion_time and self._tomato_time:
+        if self._book._cook_time:
+            return self._book._cook_time
+        if self._book._time_mapping and self.ingredients in self._book._time_mapping:
+            return self._book._time_mapping[self.ingredients]
+        if self._book._onion_time and self._book._tomato_time:
             num_onions = len(
                 [ingredient for ingredient in self.ingredients if ingredient == self.ONION]
             )
             num_tomatoes = len(
                 [ingredient for ingredient in self.ingredients if ingredient == self.TOMATO]
             )
-            return self._onion_time * num_onions + self._tomato_time * num_tomatoes
+            return self._book._onion_time * num_onions + self._book._tomato_time * num_tomatoes
         return 20
 
     def to_dict(self) -> Dict[str, Any]:
@@ -364,11 +466,11 @@ class Recipe:
                 the ingredient limit.
         """
         neighbors = []
-        if len(self.ingredients) == self.MAX_NUM_INGREDIENTS:
+        if len(self.ingredients) == self._book.limit:
             return neighbors
         for ingredient in self.ALL_INGREDIENTS:
             new_ingredients = [*self.ingredients, ingredient]
-            new_recipe = Recipe(new_ingredients)
+            new_recipe = Recipe(new_ingredients, self._book)
             neighbors.append(new_recipe)
         return neighbors
 
@@ -379,126 +481,28 @@ class Recipe:
         Returns:
             Set[Recipe]: Cached set of all recipes permitted by the active recipe configuration.
         """
-        if not cls._computed:
-            cls._compute_all_recipes()
-            cls._computed = True
-        return set(cls.ALL_RECIPES_CACHE.values())
+        return _default_recipes.get().all_recipes()
 
     @classproperty
     def configuration(cls) -> Dict[str, Any]:
-        """Return the active recipe configuration, raising before initial configuration.
+        """Read standalone recipe settings without exposing mutable internal state.
 
         Returns:
-            Dict[str, Any]: Named configuration fields required to reconstruct the corresponding
-                recipe or gridworld.
+            Dict: Independent copy of the current context's recipe configuration.
         """
-        if not cls._configured:
-            raise ValueError("Recipe class not yet configured")
-        return cls._conf
+        return copy.deepcopy(_default_recipes.get().config)
 
     @classmethod
     def configure(cls, conf: Dict[str, Any]) -> None:
-        """Validate mutually exclusive reward/time settings and apply the shared recipe
-        configuration.
+        """Set defaults for standalone recipe factories in the calling context.
 
         Args:
-            conf (Dict[str, Any]): Named recipe, gridworld, or serialized-player fields consumed
-                by this operation.
+            conf: Ingredient capacity and compatible reward and cooking options.
 
         Returns:
-            None: No value is returned.
+            None: Existing grids and their recipes retain their settings.
         """
-        cls._conf = conf
-        cls._configured = True
-        cls._computed = False
-        cls.MAX_NUM_INGREDIENTS = conf.get("max_num_ingredients", 3)
-
-        cls._cook_time = None
-        cls._delivery_reward = None
-        cls._value_mapping = None
-        cls._time_mapping = None
-        cls._onion_value = None
-        cls._onion_time = None
-        cls._tomato_value = None
-        cls._tomato_time = None
-
-        ## Basic checks for validity ##
-
-        # Mutual Exclusion
-        if (
-            "tomato_time" in conf
-            and not "onion_time" in conf
-            or "onion_time" in conf
-            and not "tomato_time" in conf
-        ):
-            raise ValueError("Must specify both 'onion_time' and 'tomato_time'")
-        if (
-            "tomato_value" in conf
-            and not "onion_value" in conf
-            or "onion_value" in conf
-            and not "tomato_value" in conf
-        ):
-            raise ValueError("Must specify both 'onion_value' and 'tomato_value'")
-        if "tomato_value" in conf and "delivery_reward" in conf:
-            raise ValueError("'delivery_reward' incompatible with '<ingredient>_value'")
-        if "tomato_value" in conf and "recipe_values" in conf:
-            raise ValueError("'recipe_values' incompatible with '<ingredient>_value'")
-        if "recipe_values" in conf and "delivery_reward" in conf:
-            raise ValueError("'delivery_reward' incompatible with 'recipe_values'")
-        if "tomato_time" in conf and "cook_time" in conf:
-            raise ValueError("'cook_time' incompatible with '<ingredient>_time")
-        if "tomato_time" in conf and "recipe_times" in conf:
-            raise ValueError("'recipe_times' incompatible with '<ingredient>_time'")
-        if "recipe_times" in conf and "cook_time" in conf:
-            raise ValueError("'delivery_reward' incompatible with 'recipe_times'")
-
-        # recipe_ lists and orders compatibility
-        if "recipe_values" in conf:
-            if not "all_orders" in conf or not conf["all_orders"]:
-                raise ValueError("Must specify 'all_orders' if 'recipe_values' specified")
-            if not len(conf["all_orders"]) == len(conf["recipe_values"]):
-                raise ValueError(
-                    "Number of recipes in 'all_orders' must be the same as number in 'recipe_values"
-                )
-        if "recipe_times" in conf:
-            if not "all_orders" in conf or not conf["all_orders"]:
-                raise ValueError("Must specify 'all_orders' if 'recipe_times' specified")
-            if not len(conf["all_orders"]) == len(conf["recipe_times"]):
-                raise ValueError(
-                    "Number of recipes in 'all_orders' must be the same as number in 'recipe_times"
-                )
-
-        ## Configure ##
-
-        if "cook_time" in conf:
-            cls._cook_time = conf["cook_time"]
-
-        if "delivery_reward" in conf:
-            cls._delivery_reward = conf["delivery_reward"]
-
-        if "recipe_values" in conf:
-            cls._value_mapping = {
-                cls.from_dict(recipe): value
-                for (recipe, value) in zip(conf["all_orders"], conf["recipe_values"])
-            }
-
-        if "recipe_times" in conf:
-            cls._time_mapping = {
-                cls.from_dict(recipe): time
-                for (recipe, time) in zip(conf["all_orders"], conf["recipe_times"])
-            }
-
-        if "tomato_time" in conf:
-            cls._tomato_time = conf["tomato_time"]
-
-        if "onion_time" in conf:
-            cls._onion_time = conf["onion_time"]
-
-        if "tomato_value" in conf:
-            cls._tomato_value = conf["tomato_value"]
-
-        if "onion_value" in conf:
-            cls._onion_value = conf["onion_value"]
+        _default_recipes.set(_RecipeBook(conf))
 
     @classmethod
     def generate_random_recipes(
@@ -731,6 +735,7 @@ class SoupState(ObjectState):
             when cooking has started. Defaults to ``-1``.
         cook_time (Optional[int]): Elapsed or required cooking ticks; the soup state
             determines when cooking has started. Defaults to ``None``.
+        book: Layout settings retained through cooking and copying.
         kwargs (Any): Additional named options forwarded to the wrapped implementation or
             configuration builder. Accepted for interface compatibility; this implementation
             does not read it directly.
@@ -742,6 +747,7 @@ class SoupState(ObjectState):
         ingredients: Sequence[ObjectState] = (),
         cooking_tick: int = -1,
         cook_time: Optional[int] = None,
+        book: Optional[_RecipeBook] = None,
         **kwargs: Any,
     ) -> None:
         """Represents a soup object. An object becomes a soup the instant it is placed in a pot. The
@@ -762,6 +768,7 @@ class SoupState(ObjectState):
                 when cooking has started. Defaults to ``-1``.
             cook_time (Optional[int]): Elapsed or required cooking ticks; the soup state
                 determines when cooking has started. Defaults to ``None``.
+            book: Recipe settings retained for this soup, including when copied.
             kwargs (Any): Additional named options forwarded to the wrapped implementation or
                 configuration builder. Accepted for interface compatibility; this implementation
                 does not read it directly.
@@ -770,7 +777,8 @@ class SoupState(ObjectState):
             None: Initializes the instance in place.
         """
         super(SoupState, self).__init__("soup", position)
-        self._ingredients = ingredients
+        self._book = book or _default_recipes.get()
+        self._ingredients = list(ingredients)
         self._cooking_tick = cooking_tick
         self._recipe = None
         self._cook_time = cook_time
@@ -790,12 +798,7 @@ class SoupState(ObjectState):
             and self.name == other.name
             and self.position == other.position
             and self._cooking_tick == other._cooking_tick
-            and all(
-                [
-                    this_i == other_i
-                    for this_i, other_i in zip(self._ingredients, other._ingredients)
-                ]
-            )
+            and self._ingredients == other._ingredients
         )
 
     def __hash__(self) -> int:
@@ -879,7 +882,7 @@ class SoupState(ObjectState):
         if self.is_idle:
             raise ValueError("Recipe is not determined until soup begins cooking")
         if not self._recipe:
-            self._recipe = Recipe(self.ingredients)
+            self._recipe = Recipe(self.ingredients, self._book)
         return self._recipe
 
     @property
@@ -943,7 +946,7 @@ class SoupState(ObjectState):
             bool: whether the soup cannot accept ingredients because it is cooking/ready or at
                 capacity.
         """
-        return not self.is_idle or len(self.ingredients) == Recipe.MAX_NUM_INGREDIENTS
+        return not self.is_idle or len(self.ingredients) >= self._book.limit
 
     def is_valid(self) -> bool:
         """Check ingredient positions and the configured maximum ingredient count.
@@ -953,7 +956,7 @@ class SoupState(ObjectState):
         """
         if not all([ingredient.position == self.position for ingredient in self._ingredients]):
             return False
-        if len(self.ingredients) > Recipe.MAX_NUM_INGREDIENTS:
+        if len(self.ingredients) > self._book.limit:
             return False
         return True
 
@@ -1046,6 +1049,8 @@ class SoupState(ObjectState):
             self.position,
             [ingredient.deepcopy() for ingredient in self._ingredients],
             self._cooking_tick,
+            cook_time=self._cook_time,
+            book=self._book,
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1121,6 +1126,7 @@ class SoupState(ObjectState):
         num_tomatoes: int = 0,
         cooking_tick: int = -1,
         finished: bool = False,
+        book: Optional[_RecipeBook] = None,
         **kwargs: Any,
     ) -> SoupState:
         """Build a soup from onion/tomato counts and optional cooking/finished settings after
@@ -1137,6 +1143,7 @@ class SoupState(ObjectState):
                 when cooking has started. Defaults to ``-1``.
             finished (bool): Whether the rollout has reached its terminal or stopping condition.
                 Defaults to ``False``.
+            book: Grid configuration for capacity and cooking time.
             kwargs (Any): Additional named options forwarded to the wrapped implementation or
                 configuration builder. Accepted for interface compatibility; this implementation
                 does not read it directly.
@@ -1147,7 +1154,8 @@ class SoupState(ObjectState):
         """
         if num_onions < 0 or num_tomatoes < 0:
             raise ValueError("Number of active ingredients must be positive")
-        if num_onions + num_tomatoes > Recipe.MAX_NUM_INGREDIENTS:
+        book = book or _default_recipes.get()
+        if num_onions + num_tomatoes > book.limit:
             raise ValueError("Too many ingredients specified for this soup")
         if cooking_tick >= 0 and num_tomatoes + num_onions == 0:
             raise ValueError("_cooking_tick must be -1 for empty soup")
@@ -1156,7 +1164,7 @@ class SoupState(ObjectState):
         onions = [ObjectState(Recipe.ONION, position) for _ in range(num_onions)]
         tomatoes = [ObjectState(Recipe.TOMATO, position) for _ in range(num_tomatoes)]
         ingredients = onions + tomatoes
-        soup = cls(position, ingredients, cooking_tick)
+        soup = cls(position, ingredients, cooking_tick, book=book)
         if finished:
             soup.auto_finish()
         return soup
@@ -1381,6 +1389,7 @@ class OvercookedState(object):
         bonus_orders: Sequence[Dict[str, Any]] = (),
         all_orders: Sequence[Dict[str, Any]] = (),
         timestep: int = 0,
+        book: Optional[_RecipeBook] = None,
         **kwargs: Any,
     ) -> None:
         """players (list(PlayerState)): Currently active PlayerStates (index corresponds to number)
@@ -1401,6 +1410,7 @@ class OvercookedState(object):
                 the allowed recipe set. Defaults to ``()``.
             timestep (int): Step or episode counter used by the rollout, state, or stopping
                 rule. Defaults to ``0``.
+            book: Recipe settings shared by this state and its successor states.
             kwargs (Any): Additional named options forwarded to the wrapped implementation or
                 configuration builder. Accepted for interface compatibility; this implementation
                 does not read it directly.
@@ -1408,8 +1418,9 @@ class OvercookedState(object):
         Returns:
             None: Initializes the instance in place.
         """
-        bonus_orders = [Recipe.from_dict(order) for order in bonus_orders]
-        all_orders = [Recipe.from_dict(order) for order in all_orders]
+        self._book = book or _default_recipes.get()
+        bonus_orders = [Recipe(order["ingredients"], self._book) for order in bonus_orders]
+        all_orders = [Recipe(order["ingredients"], self._book) for order in all_orders]
 
         for pos, obj in objects.items():
             assert obj.position == pos
@@ -1524,7 +1535,7 @@ class OvercookedState(object):
         Returns:
             List[Recipe]: Sorted recipes allowed for delivery or receiving bonus rewards.
         """
-        return sorted(self._all_orders) if self._all_orders else sorted(Recipe.ALL_RECIPES)
+        return sorted(self._all_orders or self._book.all_recipes())
 
     @property
     def bonus_orders(self) -> List[Recipe]:
@@ -1615,6 +1626,7 @@ class OvercookedState(object):
         players_pos_and_or: Sequence[Tuple[Tuple[int, int], Tuple[int, int]]],
         bonus_orders: Sequence[Dict[str, Any]] = (),
         all_orders: Sequence[Dict[str, Any]] = (),
+        book: Optional[_RecipeBook] = None,
     ) -> OvercookedState:
         """Make a dummy OvercookedState with no objects based on the passed in player
         positions and orientations and order list
@@ -1627,6 +1639,8 @@ class OvercookedState(object):
             all_orders (Sequence[Dict[str, Any]]): Serialized recipes describing bonus orders or
                 the allowed recipe set. Defaults to ``()``.
 
+            book: Recipe settings for the new state.
+
         Returns:
             OvercookedState: Reconstructed, loaded, or copied OvercookedState instance with the
                 fields described above.
@@ -1636,6 +1650,7 @@ class OvercookedState(object):
             objects={},
             bonus_orders=bonus_orders,
             all_orders=all_orders,
+            book=book,
         )
 
     @classmethod
@@ -1644,6 +1659,7 @@ class OvercookedState(object):
         player_positions: Sequence[Tuple[int, int]],
         bonus_orders: Sequence[Dict[str, Any]] = (),
         all_orders: Sequence[Dict[str, Any]] = (),
+        book: Optional[_RecipeBook] = None,
     ) -> OvercookedState:
         """Make a dummy OvercookedState with no objects and with players facing
         North based on the passed in player positions and order list
@@ -1656,12 +1672,14 @@ class OvercookedState(object):
             all_orders (Sequence[Dict[str, Any]]): Serialized recipes describing bonus orders or
                 the allowed recipe set. Defaults to ``()``.
 
+            book: Recipe settings for the new state.
+
         Returns:
             OvercookedState: Reconstructed, loaded, or copied OvercookedState instance with the
                 fields described above.
         """
         dummy_pos_and_or = [(pos, Direction.NORTH) for pos in player_positions]
-        return cls.from_players_pos_and_or(dummy_pos_and_or, bonus_orders, all_orders)
+        return cls.from_players_pos_and_or(dummy_pos_and_or, bonus_orders, all_orders, book)
 
     def deepcopy(self) -> OvercookedState:
         """Copy players, objects, order lists, and timestep into an independent state.
@@ -1676,6 +1694,7 @@ class OvercookedState(object):
             bonus_orders=[order.to_dict() for order in self.bonus_orders],
             all_orders=[order.to_dict() for order in self.all_orders],
             timestep=self.timestep,
+            book=self._book,
         )
 
     def time_independent_equal(self, other: OvercookedState) -> bool:
@@ -1917,11 +1936,15 @@ class OvercookedGridworld(object):
         """
         self._configure_recipes(start_all_orders, num_items_for_soup, **kwargs)
         self.start_all_orders = (
-            [r.to_dict() for r in Recipe.ALL_RECIPES] if not start_all_orders else start_all_orders
+            start_all_orders
+            or [recipe.to_dict() for recipe in self.recipe_book.all_recipes()]
         )
         if old_dynamics:
-            assert all([len(order["ingredients"]) == 3 for order in self.start_all_orders]), (
-                "Only accept orders with 3 items when using the old_dynamics"
+            assert all(
+                len(order["ingredients"]) == self.recipe_book.limit
+                for order in self.start_all_orders
+            ), (
+                "Old dynamics require orders matching the configured soup capacity"
             )
         self.height = len(terrain)
         self.width = len(terrain[0])
@@ -2055,13 +2078,22 @@ class OvercookedGridworld(object):
         Returns:
             None: No value is returned.
         """
+        capacity = kwargs.pop("max_num_ingredients", num_items_for_soup)
         self.recipe_config = {
-            "num_items_for_soup": num_items_for_soup,
-            "all_orders": start_all_orders,
+            "num_items_for_soup": capacity,
+            "all_orders": copy.deepcopy(start_all_orders),
             **kwargs,
         }
+        _default_recipes.set(self.recipe_book)
 
-        Recipe.configure(self.recipe_config)
+    @cached_property
+    def recipe_book(self) -> _RecipeBook:
+        """Resolve this grid's own cache, including grids read from bundled planners.
+
+        Returns:
+            _RecipeBook: Stable recipe settings independent of other active layouts.
+        """
+        return _RecipeBook(self.recipe_config)
 
     #####################
     # BASIC CLASS UTILS #
@@ -2101,6 +2133,9 @@ class OvercookedGridworld(object):
             rew_shaping_params=copy.deepcopy(self.reward_shaping_params),
             layout_name=self.layout_name,
             start_all_orders=self.start_all_orders,
+            old_dynamics=self.old_dynamics,
+            order_bonus=self.order_bonus,
+            **{key: value for key, value in self.recipe_config.items() if key != "all_orders"},
         )
 
     @property
@@ -2118,6 +2153,9 @@ class OvercookedGridworld(object):
             "start_bonus_orders": self.start_bonus_orders,
             "rew_shaping_params": copy.deepcopy(self.reward_shaping_params),
             "start_all_orders": self.start_all_orders,
+            "old_dynamics": self.old_dynamics,
+            "order_bonus": self.order_bonus,
+            **{key: value for key, value in self.recipe_config.items() if key != "all_orders"},
         }
 
     ##############
@@ -2193,6 +2231,7 @@ class OvercookedGridworld(object):
             self.start_player_positions,
             bonus_orders=self.start_bonus_orders,
             all_orders=self.start_all_orders,
+            book=self.recipe_book,
         )
         return start_state
 
@@ -2232,6 +2271,7 @@ class OvercookedGridworld(object):
                 start_pos,
                 bonus_orders=self.start_bonus_orders,
                 all_orders=self.start_all_orders,
+                book=self.recipe_book,
             )
 
             if rnd_obj_prob_thresh == 0:
@@ -2241,11 +2281,12 @@ class OvercookedGridworld(object):
             # For each pot, add a random number of onions and tomatoes with prob rnd_obj_prob_thresh
             # Begin the soup cooking with probability rnd_obj_prob_thresh
             pots = self.get_pot_states(start_state)["empty"]
+            upper = self.recipe_book.limit + 1
             for pot_loc in pots:
                 p = np.random.rand()
                 if p < rnd_obj_prob_thresh:
-                    n = int(np.random.randint(low=1, high=4))
-                    m = int(np.random.randint(low=0, high=4 - n))
+                    n = int(np.random.randint(low=1, high=upper))
+                    m = int(np.random.randint(low=0, high=upper - n))
                     q = np.random.rand()
                     cooking_tick = 0 if q < rnd_obj_prob_thresh else -1
                     start_state.objects[pot_loc] = SoupState.get_soup(
@@ -2253,6 +2294,7 @@ class OvercookedGridworld(object):
                         num_onions=n,
                         num_tomatoes=m,
                         cooking_tick=cooking_tick,
+                        book=self.recipe_book,
                     )
 
             # For each player, add a random object with prob rnd_obj_prob_thresh
@@ -2261,8 +2303,8 @@ class OvercookedGridworld(object):
                 if p < rnd_obj_prob_thresh:
                     # Different objects have different probabilities
                     obj = np.random.choice(["dish", "onion", "soup"], p=[0.2, 0.6, 0.2])
-                    n = int(np.random.randint(low=1, high=4))
-                    m = int(np.random.randint(low=0, high=4 - n))
+                    n = int(np.random.randint(low=1, high=upper))
+                    m = int(np.random.randint(low=0, high=upper - n))
                     if obj == "soup":
                         player.set_object(
                             SoupState.get_soup(
@@ -2270,6 +2312,7 @@ class OvercookedGridworld(object):
                                 num_onions=n,
                                 num_tomatoes=m,
                                 finished=True,
+                                book=self.recipe_book,
                             )
                         )
                     else:
@@ -2477,7 +2520,9 @@ class OvercookedGridworld(object):
 
                     if not new_state.has_object(i_pos):
                         # The pot was empty, add soup to it
-                        new_state.add_object(SoupState(i_pos, ingredients=[]))
+                        new_state.add_object(
+                            SoupState(i_pos, ingredients=[], book=self.recipe_book)
+                        )
 
                     # Add ingredient if possible
                     soup = new_state.get_object(i_pos)
@@ -2542,6 +2587,8 @@ class OvercookedGridworld(object):
                 discounts.
         """
 
+        # Externally supplied soups also score according to the receiving layout.
+        recipe = Recipe(recipe.ingredients, self.recipe_book)
         if not discounted:
             if recipe not in state.all_orders:
                 return 0
@@ -2705,7 +2752,7 @@ class OvercookedGridworld(object):
             if obj.name == "soup":
                 # automatically starts cooking when the pot has 3 ingredients
                 if self.old_dynamics and (
-                    not obj.is_cooking and not obj.is_ready and len(obj.ingredients) == 3
+                    not obj.is_cooking and not obj.is_ready and obj.is_full
                 ):
                     obj.begin_cooking()
                 if obj.is_cooking:
@@ -3060,8 +3107,10 @@ class OvercookedGridworld(object):
         """
         return pot_states["cooking"]
 
-    @staticmethod
-    def get_full_but_not_cooking_pots(pot_states: Dict[str, Any]) -> List[Tuple[int, int]]:
+    def get_full_but_not_cooking_pots(
+        self,
+        pot_states: Dict[str, Any],
+    ) -> List[Tuple[int, int]]:
         """Return idle pots containing the maximum allowed number of ingredients.
 
         Args:
@@ -3072,7 +3121,7 @@ class OvercookedGridworld(object):
             List[Tuple[int, int]]: Grid locations satisfying the requested terrain, occupancy,
                 or cooking-state condition.
         """
-        return pot_states["{}_items".format(Recipe.MAX_NUM_INGREDIENTS)]
+        return pot_states["{}_items".format(self.recipe_book.limit)]
 
     def get_full_pots(self, pot_states: Dict[str, Any]) -> List[Tuple[int, int]]:
         """Combine actively cooking, ready, and fully filled idle pot locations.
@@ -3091,8 +3140,7 @@ class OvercookedGridworld(object):
             + self.get_full_but_not_cooking_pots(pot_states)
         )
 
-    @staticmethod
-    def get_partially_full_pots(pot_states: Dict[str, Any]) -> List[Tuple[int, int]]:
+    def get_partially_full_pots(self, pot_states: Dict[str, Any]) -> List[Tuple[int, int]]:
         """Combine idle pot locations with a positive ingredient count below capacity.
 
         Args:
@@ -3105,7 +3153,7 @@ class OvercookedGridworld(object):
         """
         return list(
             set().union(
-                *[pot_states["{}_items".format(i)] for i in range(1, Recipe.MAX_NUM_INGREDIENTS)]
+                *[pot_states["{}_items".format(i)] for i in range(1, self.recipe_book.limit)]
             )
         )
 
@@ -3267,7 +3315,7 @@ class OvercookedGridworld(object):
         best_value = 0
         if not recipe:
             for ingredient in Recipe.ALL_INGREDIENTS:
-                stack.append(Recipe([ingredient]))
+                stack.append(Recipe([ingredient], self.recipe_book))
         else:
             stack.append(recipe)
 
@@ -3674,8 +3722,10 @@ class OvercookedGridworld(object):
             bool: True if the highest valued soup possible is the same before and after the
                 potting
         """
-        old_recipe = Recipe(old_soup.ingredients) if old_soup.ingredients else None
-        new_recipe = Recipe(new_soup.ingredients)
+        old_recipe = (
+            Recipe(old_soup.ingredients, self.recipe_book) if old_soup.ingredients else None
+        )
+        new_recipe = Recipe(new_soup.ingredients, self.recipe_book)
         old_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, old_recipe))
         new_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, new_recipe))
         return old_val == new_val
@@ -3695,7 +3745,7 @@ class OvercookedGridworld(object):
         Returns:
             bool: True if there exists a non-zero reward soup possible from new ingredients
         """
-        new_recipe = Recipe(new_soup.ingredients)
+        new_recipe = Recipe(new_soup.ingredients, self.recipe_book)
         new_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, new_recipe))
         return new_val > 0
 
@@ -3713,8 +3763,10 @@ class OvercookedGridworld(object):
         Returns:
             bool: True if no non-zero reward soup is possible from new ingredients
         """
-        old_recipe = Recipe(old_soup.ingredients) if old_soup.ingredients else None
-        new_recipe = Recipe(new_soup.ingredients)
+        old_recipe = (
+            Recipe(old_soup.ingredients, self.recipe_book) if old_soup.ingredients else None
+        )
+        new_recipe = Recipe(new_soup.ingredients, self.recipe_book)
         old_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, old_recipe))
         new_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, new_recipe))
         return old_val > 0 and new_val == 0
@@ -3735,7 +3787,9 @@ class OvercookedGridworld(object):
             bool: True if ingredient added to a soup that was already gauranteed to be worth at
                 most 0 points
         """
-        old_recipe = Recipe(old_soup.ingredients) if old_soup.ingredients else None
+        old_recipe = (
+            Recipe(old_soup.ingredients, self.recipe_book) if old_soup.ingredients else None
+        )
         old_val = self.get_recipe_value(state, self.get_optimal_possible_recipe(state, old_recipe))
         return old_val == 0
 
@@ -4451,16 +4505,11 @@ class OvercookedGridworld(object):
             float: Recipe delivery value or potential score after the configured bonuses and
                 discounts.
         """
-        if not hasattr(Recipe, "_tomato_value") or not hasattr(Recipe, "_onion_value"):
-            raise ValueError(
-                "Potential function requires Recipe onion and tomato values to work properly"
-            )
-
         # Constants needed for potential function
         potential_params = {
             "gamma": gamma,
-            "tomato_value": Recipe._tomato_value if Recipe._tomato_value else 13,
-            "onion_value": Recipe._onion_value if Recipe._onion_value else 21,
+            "tomato_value": self.recipe_book._tomato_value or 13,
+            "onion_value": self.recipe_book._onion_value or 21,
             **POTENTIAL_CONSTANTS.get(self.layout_name, POTENTIAL_CONSTANTS["default"]),
         }
         pot_states = self.get_pot_states(state)
@@ -4492,7 +4541,7 @@ class OvercookedGridworld(object):
             idle_soups,
             key=lambda soup: self.get_optimal_possible_recipe(
                 state,
-                Recipe(soup.ingredients),
+                Recipe(soup.ingredients, self.recipe_book),
                 discounted=True,
                 potential_params=potential_params,
                 return_value=True,
@@ -4606,7 +4655,7 @@ class OvercookedGridworld(object):
         # Iterate over idle soups in decreasing order of value so we greedily prioritize higher valued soups
         for soup in idle_soups:
             # Calculate optimal recipe
-            curr_recipe = Recipe(soup.ingredients)
+            curr_recipe = Recipe(soup.ingredients, self.recipe_book)
             opt_recipe = self.get_optimal_possible_recipe(
                 state,
                 curr_recipe,

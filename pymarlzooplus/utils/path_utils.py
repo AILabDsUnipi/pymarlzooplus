@@ -16,7 +16,7 @@ def safe_path_component(label: str) -> str:
         str: Nonempty single component with no separators or Windows-reserved name.
             The empty label becomes ``%``; literal percent becomes ``%25``. Filesystem
             case sensitivity and path-length limits still apply. The label is unchanged
-            in configuration and metadata; only directory construction uses this value.
+            in configuration and metadata; directory and filename construction use this value.
     """
     if not label:
         return "%"

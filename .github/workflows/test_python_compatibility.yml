@@ -226,7 +226,8 @@ jobs:
             2>&1 | tee compatibility-artifacts/warehouse-seeding.log
       - name: Check LBF v2 seeded levels, resets and complete rollouts
         run: |
-          python -m unittest tests.environments.test_lbf_seeding -v \
+          xvfb-run -a python -m unittest tests.environments.test_lbf_seeding \
+            tests.environments.test_simulator_dynamics -v \
             2>&1 | tee compatibility-artifacts/lbf-seeding.log
       - name: Check Capture Target seeded movement and complete rollouts
         run: |
@@ -243,8 +244,9 @@ jobs:
           mkdir -p compatibility-artifacts
           python -m unittest tests.environments.test_environment_endings tests.runners.test_runner_endings -v \
             2>&1 | tee compatibility-artifacts/episode-endings.log
-          python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
-            -k 'inactivity or time_limit' -q \
+          python -m pytest --import-mode=importlib -q \
+            pymarlzooplus/envs/robotics_warehouse_v1/tests \
+            pymarlzooplus/envs/lb_foraging_v2/tests \
             2>&1 | tee -a compatibility-artifacts/episode-endings.log
       - name: Check observation encodings, values, shapes and ownership
         if: ${{ !cancelled() }}
@@ -461,7 +463,8 @@ jobs:
       - name: Check LBF v2 seeds and resets with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python -m unittest tests.environments.test_lbf_seeding -v \
+          xvfb-run -a python -m unittest tests.environments.test_lbf_seeding \
+            tests.environments.test_simulator_dynamics -v \
             2>&1 | tee compatibility-artifacts/lbf-seeding.log
       - name: Check Capture Target seeds with complete dependencies
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -476,8 +479,9 @@ jobs:
             tests.environments.test_environment_endings tests.runners.test_runner_endings \
             tests.environments.test_real_environment_endings tests.environments.test_gym_flattening -v \
             2>&1 | tee compatibility-artifacts/episode-endings.log
-          python -m pytest pymarlzooplus/envs/robotics_warehouse_v1/tests/test_env.py \
-            -k 'inactivity or time_limit' -q \
+          python -m pytest --import-mode=importlib -q \
+            pymarlzooplus/envs/robotics_warehouse_v1/tests \
+            pymarlzooplus/envs/lb_foraging_v2/tests \
             2>&1 | tee -a compatibility-artifacts/episode-endings.log
       - name: Upload focused episode-ending evidence
         uses: actions/upload-artifact@v4

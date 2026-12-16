@@ -73,6 +73,7 @@ class commformerLearner(matLearner):
 
         # Hyperparameters
         self.use_bilevel = args.use_bilevel
+        self.graph_minibatches: int = 0
         self.post_stable = args.freeze_communication_graph
         self.post_ratio = args.communication_graph_freeze_fraction
 
@@ -106,7 +107,7 @@ class commformerLearner(matLearner):
                 later averaging and logging.
             steps (int): Current or total environment-step budget used to schedule
                 communication-graph learning. Defaults to ``0``.
-            index (int): Zero-based entry or graph-node index in the corresponding collection.
+            index (int): Zero-based minibatch count across calls after dense warmup.
                 Defaults to ``0``.
             total_step (int): Current or total environment-step budget used to schedule
                 communication-graph learning. Defaults to ``0``.
@@ -151,6 +152,7 @@ class commformerLearner(matLearner):
         # configured stabilization window; the other steps update actor/critic weights.
         update_edges = (
             self.use_bilevel
+            and steps > self.critic.warmup
             and (index + 1) % 5 == 0
             and (not self.post_stable or steps <= int(self.post_ratio * total_step))
         )
@@ -204,7 +206,6 @@ class commformerLearner(matLearner):
         train_stats = None
         self.prep_training()
 
-        step_idx = 0
         prepared_data = self.prepare_data(batch, returns, advantages)
         for _ in range(self.epochs):
             for indices in self.minibatch_indices(len(prepared_data["obs"])):
@@ -215,10 +216,11 @@ class commformerLearner(matLearner):
                     mini_batch,
                     train_stats,
                     steps=t_env,
-                    index=step_idx,
+                    index=self.graph_minibatches,
                     total_step=self.args.t_max,
                 )
-                step_idx += 1
+                if t_env > self.critic.warmup:
+                    self.graph_minibatches += 1
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             ts_logged = len(train_stats["value_loss"])
@@ -239,7 +241,13 @@ class commformerLearner(matLearner):
             None: Updates checkpoint files or the existing instance's restored state.
         """
         super().save_models(path)
-        th.save(self.edge_optimizer.state_dict(), str(Path(path) / "edge_opt.th"))
+        th.save(
+            {
+                "optimizer": self.edge_optimizer.state_dict(),
+                "minibatches": self.graph_minibatches,
+            },
+            str(Path(path) / "edge_opt.th"),
+        )
 
     def load_models(self, path: str) -> None:
         """Restore the policy/value checkpoint and the separately optimized communication graph.
@@ -252,6 +260,6 @@ class commformerLearner(matLearner):
             None: Updates checkpoint files or the existing instance's restored state.
         """
         super().load_models(path)
-        self.edge_optimizer.load_state_dict(
-            th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
-        )
+        graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
+        self.edge_optimizer.load_state_dict(graph["optimizer"])
+        self.graph_minibatches = graph["minibatches"]

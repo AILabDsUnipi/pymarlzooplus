@@ -136,7 +136,7 @@ class maddpgNonSharedCritic(IndependentCritic):
             input_shape += self.n_actions * self.n_agents
             # last actions
             if self.args.obs_last_action:
-                self.input_shape += self.n_actions
+                input_shape += self.n_actions
         elif isinstance(input_shape, tuple):  # image input
             self.is_image = True
             # state: Change the number of agents to 1 for compatibility with the way that CNN infer the input shape

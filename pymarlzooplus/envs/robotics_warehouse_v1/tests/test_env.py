@@ -200,7 +200,7 @@ def test_obs_space_0() -> None:
         reward_type=RewardType.GLOBAL,
         observation_type=ObserationType.DICT,
     )
-    obs = env.reset()
+    obs, _ = env.reset()
     assert env.observation_space[0]["self"].contains(obs[0]["self"])
     assert env.observation_space[0].contains(obs[0])
     assert env.observation_space.contains(obs)
@@ -226,7 +226,7 @@ def test_obs_space_1() -> None:
         max_steps=None,
         reward_type=RewardType.GLOBAL,
     )
-    obs = env.reset()
+    obs, _ = env.reset()
     for _ in range(200):
         obs, _, _, _, _ = env.step(env.action_space.sample())
         assert env.observation_space.contains(obs)
@@ -250,7 +250,7 @@ def test_obs_space_2() -> None:
         max_steps=None,
         reward_type=RewardType.GLOBAL,
     )
-    obs = env.reset()
+    obs, _ = env.reset()
     for s, o in zip(env.observation_space, obs):
         assert len(gym.spaces.flatten(s, o)) == env._obs_length
 
@@ -384,7 +384,7 @@ def test_fast_obs_0() -> None:
 
     for _ in range(10):
         slow_obs = [env._make_obs(agent) for agent in env.agents]
-        env._use_fast_obs()
+        env.observation_space = env._use_fast_obs()
         fast_obs = [env._make_obs(agent) for agent in env.agents]
         assert len(fast_obs) == 2
         assert len(slow_obs) == 2
@@ -392,10 +392,9 @@ def test_fast_obs_0() -> None:
         flattened_slow = [spaces.flatten(osp, obs) for osp, obs in zip(slow_obs_space, slow_obs)]
 
         for i in range(len(fast_obs)):
-            print(slow_obs[0])
             assert list(fast_obs[i]) == list(flattened_slow[i])
 
-        env._use_slow_obs()
+        env.observation_space = env._use_slow_obs()
         env.step(env.action_space.sample())
 
 
@@ -414,7 +413,7 @@ def test_fast_obs_1() -> None:
 
     for _ in range(10):
         slow_obs = [env._make_obs(agent) for agent in env.agents]
-        env._use_fast_obs()
+        env.observation_space = env._use_fast_obs()
         fast_obs = [env._make_obs(agent) for agent in env.agents]
         assert len(fast_obs) == 3
         assert len(slow_obs) == 3
@@ -422,10 +421,9 @@ def test_fast_obs_1() -> None:
         flattened_slow = [spaces.flatten(osp, obs) for osp, obs in zip(slow_obs_space, slow_obs)]
 
         for i in range(len(fast_obs)):
-            print(slow_obs[0])
             assert list(fast_obs[i]) == list(flattened_slow[i])
 
-        env._use_slow_obs()
+        env.observation_space = env._use_slow_obs()
         env.step(env.action_space.sample())
 
 
@@ -444,7 +442,7 @@ def test_fast_obs_2() -> None:
 
     for _ in range(10):
         slow_obs = [env._make_obs(agent) for agent in env.agents]
-        env._use_fast_obs()
+        env.observation_space = env._use_fast_obs()
         fast_obs = [env._make_obs(agent) for agent in env.agents]
         assert len(fast_obs) == 3
         assert len(slow_obs) == 3
@@ -452,8 +450,7 @@ def test_fast_obs_2() -> None:
         flattened_slow = [spaces.flatten(osp, obs) for osp, obs in zip(slow_obs_space, slow_obs)]
 
         for i in range(len(fast_obs)):
-            print(slow_obs[0])
             assert list(fast_obs[i]) == list(flattened_slow[i])
 
-        env._use_slow_obs()
+        env.observation_space = env._use_slow_obs()
         env.step(env.action_space.sample())

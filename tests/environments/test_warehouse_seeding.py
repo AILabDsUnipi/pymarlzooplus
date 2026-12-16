@@ -246,6 +246,21 @@ class TestWarehouseSeeding(unittest.TestCase):
                 second.reset()
                 self.assertEqual(warehouse_state(first), warehouse_state(second))
 
+    def test_every_single_agent_hard_task_can_deliver_its_first_request(self) -> None:
+        """Drive a requested shelf into a goal and check replenishment in each map size."""
+        for size in ("tiny", "small", "medium", "large"):
+            wrapper = _GymmaWrapper(key=f"rware:rware-{size}-1ag-hard-v1", seed=17)
+            self.addCleanup(wrapper.close)
+            wrapper.reset()
+            native = wrapper.original_env.unwrapped
+            self.assertEqual(len(native.request_queue), 1)
+            delivered = prepare_delivery(native)
+            _, rewards, _, _, _ = native.step([Action.FORWARD.value])
+            self.assertEqual(rewards, [1.0])
+            self.assertEqual(len(native.request_queue), 1)
+            self.assertNotEqual(native.request_queue[0].id, delivered)
+
+
     def test_initial_positions_and_requests_remain_unique_and_valid(self) -> None:
         """Preserve sampling without replacement while selecting robots, headings, and shelves.
 

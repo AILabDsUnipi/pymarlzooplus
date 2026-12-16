@@ -101,7 +101,7 @@ def run_scenario(parallel: bool, mode: str) -> Dict[str, object]:
                 hook.remove()
             full_target = 1.0 + case.args.gamma * 10.0
             expected_mean = (full_target + (1.0 if terminal else full_target)) / 2.0
-            reported_mean = float(case.learner.logger.stats["target_mean"]) * case.args.n_agents
+            reported_mean = float(case.learner.logger.stats["target_mean"])
             assert abs(reported_mean - expected_mean) < 1e-5, (reported_mean, expected_mean)
             parameters = list(case.mac.parameters())
             assert all(torch.isfinite(parameter).all() for parameter in parameters)

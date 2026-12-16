@@ -126,6 +126,19 @@ class TestConfigEncoding(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return text
 
+    def test_environment_seed_round_trip_through_public_arguments(self) -> None:
+        """Retain the distinction between generated, zero and explicit positive seeds."""
+        for seed in (None, 0, 7):
+            invocation = {
+                "config": "qmix",
+                "env-config": "gymma",
+                "env_args": {"key": "sample", "seed": seed},
+            }
+            params, _ = self.namespace["format_params"](invocation)
+            preset = self.namespace["_get_config"](params, "--env-config", "envs")
+            self.assertEqual(preset["env_args"]["seed"], seed)
+
+
     def test_bundled_pettingzoo_preset(self) -> None:
         """Load the supplied Unicode comments and preserve selector/seed handling.
 

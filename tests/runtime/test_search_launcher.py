@@ -365,7 +365,7 @@ class TestSearchLauncher(unittest.TestCase):
         """
         settings = self.write_config(**{"--config": "qmix"})
         settings["plotting"] = {
-            "env_name": "fixture",
+            "env_name": "lbforaging:fixture",
             "base_sacred_path": str(self.root / "sacred"),
             "base_save_path": str(self.root / "plots"),
         }
@@ -380,8 +380,24 @@ class TestSearchLauncher(unittest.TestCase):
         self.assertEqual(kwargs["algo_names"], ["QMIX"])
         self.assertEqual(
             kwargs["paths_to_results"],
-            [str(self.root / "sacred" / "qmix" / "fixture")],
+            [str(self.root / "sacred" / "qmix" / "lbforaging%3Afixture")],
         )
+
+    def test_plot_errors_propagate_after_successful_training(self) -> None:
+        """A successful child cannot mask a failure to read the requested results."""
+        settings = self.write_config(**{"--config": "qmix"})
+        settings["plotting"] = {
+            "env_name": "lbforaging:fixture",
+            "base_sacred_path": str(self.root / "sacred"),
+            "base_save_path": str(self.root / "plots"),
+        }
+        self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+        plots = ModuleType("pymarlzooplus.utils.plot_utils")
+        plots.plot_multiple_experiment_results = mock.Mock(side_effect=OSError("bad plot"))
+        with mock.patch.dict(sys.modules, {plots.__name__: plots}):
+            result = self.invoke(["locally", "--cpus", "1"], seeds=1, plot=True)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("Plotting failed: bad plot", result.output)
 
     def test_spawn_failure_reaps_an_already_started_experiment(self) -> None:
         """Clean up active experiments when a later executable cannot start.

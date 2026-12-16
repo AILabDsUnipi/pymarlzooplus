@@ -324,9 +324,8 @@ class happoCritic(nn.Module):
             "In case of state image, obs_individual_obs is not supported."
         )
         if self.args.obs_individual_obs:
-            inputs.append(
-                batch["obs"][:, ts].view(bs, max_t, -1).unsqueeze(2).repeat(1, 1, self.n_agents, 1)
-            )
+            observations = batch["team_obs"] if isinstance(batch, dict) else batch["obs"]
+            inputs.append(observations[:, ts].reshape(bs, max_t, -1).unsqueeze(2))
 
         # last actions
         if self.args.obs_last_action:

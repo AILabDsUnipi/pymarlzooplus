@@ -775,12 +775,10 @@ class ForagingEnv(Env):
                     reward=a.reward if a == player else None,
                 )
                 for a in self.players
-                if (
-                    min(self._transform_to_neighborhood(player.position, self.sight, a.position))
-                    >= 0
+                if all(
+                    abs(origin - target) <= self.sight
+                    for origin, target in zip(player.position, a.position)
                 )
-                and max(self._transform_to_neighborhood(player.position, self.sight, a.position))
-                <= 2 * self.sight
             ],
             # todo also check max?
             field=np.copy(self.neighborhood(*player.position, self.sight)),
@@ -1052,10 +1050,21 @@ class ForagingEnv(Env):
 
         # and do movements for non-colliding players
 
-        for k, v in collisions.items():
-            if len(v) > 1:  # make sure no more than a player will arrive at location
-                continue
-            v[0].position = k
+        # Resolve all proposals before mutating positions. A blocked mover remains
+        # an obstacle for every agent behind it. Uncontested swaps and cycles survive.
+        moves = {
+            occupants[0]: destination
+            for destination, occupants in collisions.items()
+            if len(occupants) == 1 and occupants[0].position != destination
+        }
+        blocked = {player.position for player in self.players if player not in moves}
+        while blocked:
+            stopped = [player for player, target in moves.items() if target in blocked]
+            blocked = {player.position for player in stopped}
+            for player in stopped:
+                del moves[player]
+        for player, destination in moves.items():
+            player.position = destination
 
         # Finally, process the loadings:
         while loading_players:
@@ -1073,7 +1082,8 @@ class ForagingEnv(Env):
 
             loading_players = loading_players - set(adj_players)
 
-            if adj_player_level < food:
+            # Fixed-level cooperative tasks still require two simultaneous loaders.
+            if adj_player_level < food or (self.force_coop and len(adj_players) < 2):
                 # failed to load
                 for a in adj_players:
                     a.reward -= self.penalty

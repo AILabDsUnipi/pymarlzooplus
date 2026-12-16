@@ -282,9 +282,16 @@ class emcLearner:
                 target_max_qvals = self.target_mixer(
                     target_max_qvals, batch["state"][:, 1:], is_v=True
                 )
+        elif self.args.double_q:
+            # Without a mixer the online argmax directly selects the bootstrap value.
+            target_max_qvals = target_chosen_qvals
 
         # Build episodic-memory targets from previously observed returns.
         ec_buffer.update_counter += 1
+        reward_mean, reward_std = 0.0, 1.0
+        if self.args.standardise_rewards:
+            reward_mean = self.rew_ms.mean.item()
+            reward_std = self.rew_ms.var.sqrt().item()
         qec_input = chosen_action_qvals.clone().detach()
         qec_input_new = []
         for i in range(batch.batch_size):
@@ -297,24 +304,24 @@ class emcLearner:
                 z = np.dot(
                     ec_buffer.random_projection, batch["state"][i][j].detach().flatten().cpu()
                 )
-                q = ec_buffer.peek(z, None, modify=False)
+                ec_buffer.lookup_count += 1
+                q = ec_buffer.ec_buffer.peek(
+                    z,
+                    None,
+                    modify=False,
+                    reward_mean=reward_mean,
+                    reward_std=reward_std,
+                )
                 if q is not None:
                     # A terminal successor may share its key with a nonterminal state
                     # that has a positive stored return. Its future is still zero here.
                     qec_tmp[j - 1] = (
                         self.args.gamma * (1 - terminated[i, j - 1]) * q + rewards[i, j - 1]
                     )
-                    ec_buffer.qecwatch.append(q)
                     ec_buffer.qec_found += 1
             qec_input_new.append(qec_tmp)
         qec_input_new = th.stack(qec_input_new, dim=0)
-        episodic_q_hit_pro = (
-            1.0
-            * ec_buffer.qec_found
-            / batch.batch_size
-            / ec_buffer.update_counter
-            / batch.max_seq_length
-        )
+        episodic_q_hit_pro = ec_buffer.hit_probability()
         # Calculate 1-step Q-learning targets.
         targets = (
             intrinsic_rewards + rewards + self.args.gamma * (1 - terminated) * target_max_qvals
@@ -371,7 +378,7 @@ class emcLearner:
             mask_elems = mask.sum().item()
             self.logger.log_stat(
                 "e_m Q mean",
-                (qec_input_new * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (qec_input_new * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat("em_ Q hit probability", episodic_q_hit_pro, t_env)
@@ -383,12 +390,12 @@ class emcLearner:
             )
             self.logger.log_stat(
                 "q_taken_mean",
-                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "target_mean",
-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * mask).sum().item() / mask_elems,
                 t_env,
             )
             self.log_stats_t = t_env

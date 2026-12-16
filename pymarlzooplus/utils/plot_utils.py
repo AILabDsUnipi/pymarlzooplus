@@ -15,6 +15,8 @@ import pandas as pd
 import yaml
 from matplotlib import pyplot as plt
 
+from pymarlzooplus.utils.path_utils import safe_path_component
+
 if TYPE_CHECKING:
     from numpy import ndarray
 
@@ -86,7 +88,7 @@ def base_read_json(json_path: str) -> Any:
     )
 
     # Open the file for reading
-    with open(json_path, "r") as file:
+    with open(json_path, "r", encoding="utf-8") as file:
         # Load data from the file into a Python dictionary
         data = json.load(file)
 
@@ -461,8 +463,9 @@ def calculate_mean_and_std_of_multiple_exps(
 ) -> Tuple[Union[float, ndarray], Union[float, ndarray], ndarray, int]:
     """Aggregate repeated runs over their shared time horizon.
 
-    Truncate to the earliest ending run, interpolate onto a common timeline, and return mean,
-    standard deviation, timeline, and number of runs.
+    Use the union of measured steps inside the intersection of the runs' ranges.
+    Retain both interpolation neighbors even if a bracket falls outside that range.
+    Disjoint ranges yield empty arrays, since extrapolation would invent measurements.
 
     Args:
         x_data_list (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
@@ -473,51 +476,27 @@ def calculate_mean_and_std_of_multiple_exps(
     Returns:
         Tuple[Union[float, ndarray], Union[float, ndarray], ndarray, int]: Tuple containing
             ``mean_data``, ``std_data``, ``common_timeline``, ``n_samples`` in that order.
+
+    Raises:
+        ValueError: A curve is empty, misaligned or has decreasing step coordinates.
     """
+    if not len(x_data_list) or len(x_data_list) != len(mean_data_list):
+        raise ValueError("Expected one timeline per nonempty result series")
+    curves = []
+    for steps, values in zip(x_data_list, mean_data_list):
+        x, y = np.asarray(steps), np.asarray(values)
+        if x.ndim != 1 or x.shape != y.shape or not x.size or np.any(x[1:] < x[:-1]):
+            raise ValueError("Expected matching, nonempty curves ordered by training step")
+        # Sacred may record multiple values at a step. Keep the final observation.
+        last = np.r_[x[1:] != x[:-1], True]
+        curves.append((x[last], y[last]))
 
-    def truncate_data(
-        x: Union[ndarray, Sequence[float], Sequence[ndarray]],
-        y: Union[ndarray, Sequence[float], Sequence[ndarray]],
-        max_time: int,
-    ) -> Tuple[Any, Any]:
-        """Truncate data to minimum max_time
-
-        Args:
-            x (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
-                aligned with the corresponding environment-step coordinates.
-            y (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
-                aligned with the corresponding environment-step coordinates.
-            max_time (int): Largest environment-step coordinate retained when aligning
-                experiment curves.
-
-        Returns:
-            Tuple[Any, Any]: Tuple containing ``x[valid_indices]``, ``y[valid_indices]`` in that
-                order.
-        """
-        valid_indices = x <= max_time
-        return x[valid_indices], y[valid_indices]
-
-    # Step 1: Find the maximum common ending timestep
-    max_common_time = min([max(x) for x in x_data_list])
-
-    # Step 2: Truncate all datasets
-    truncated_data = [
-        truncate_data(np.array(x), np.array(y), max_common_time)
-        for x, y in zip(x_data_list, mean_data_list)
-    ]
-
-    # Step 3: Define a common set of timesteps and interpolate
-    # Increase the data resolution by a factor of 10.
-    common_timeline = np.linspace(1, max_common_time, num=len(truncated_data[0][0]) * 10)
-    interpolated_data = np.array([np.interp(common_timeline, x, y) for x, y in truncated_data])
-
-    # Step 4: Calculate mean and standard deviation
-    mean_data = np.mean(interpolated_data, axis=0)
-    std_data = np.std(interpolated_data, axis=0)
-
-    n_samples = interpolated_data.shape[0]
-
-    return mean_data, std_data, common_timeline, n_samples
+    start = max(x[0] for x, _ in curves)
+    end = min(x[-1] for x, _ in curves)
+    timeline = np.unique(np.concatenate([x for x, _ in curves]))
+    timeline = timeline[(timeline >= start) & (timeline <= end)]
+    aligned = np.stack([np.interp(timeline, x, y) for x, y in curves])
+    return aligned.mean(axis=0), aligned.std(axis=0), timeline, len(curves)
 
 
 def create_multiple_exps_plot(
@@ -726,7 +705,8 @@ def create_multiple_exps_plot(
     if plot_legend_bool:
         _plot_custom_legend()
 
-    path_to_save_plot = os.path.join(path_to_save, f"return_mean_env={env_name}")
+    label = safe_path_component(env_name)
+    path_to_save_plot = os.path.join(path_to_save, f"return_mean_env={label}.png")
     plt.savefig(path_to_save_plot, bbox_inches="tight")
     plt.close()
 
@@ -735,7 +715,7 @@ def create_multiple_exps_plot(
     if plot_legend_bool:
         _plot_custom_legend()
 
-    path_to_save_plot = os.path.join(path_to_save, f"normalized_return_mean_env={env_name}")
+    path_to_save_plot = os.path.join(path_to_save, f"normalized_return_mean_env={label}.png")
     plt.savefig(path_to_save_plot, bbox_inches="tight")
     plt.close()
 
@@ -1012,7 +992,7 @@ def calculate_mean_best_reward_over_multiple_experiments(
         df.loc["training_time_num_runs"] = [len(durations) for durations in training_times]
 
     # Save reward and timing statistics together.
-    file_path = os.path.join(path_to_save, f"best_rewards_env={env_name}.csv")
+    file_path = os.path.join(path_to_save, f"best_rewards_env={safe_path_component(env_name)}.csv")
     df.to_csv(file_path)
 
 
@@ -1121,6 +1101,8 @@ def plot_multiple_experiment_results(
         (norm_test_mean_data, norm_test_std_data, _, _) = calculate_mean_and_std_of_multiple_exps(
             x_test_return_data_list, test_normalized_return_mean_data_list
         )
+        if not common_timeline.size or not test_common_timeline.size:
+            raise ValueError(f"No overlapping seed steps for {algo_names[len(all_results)]}")
         all_results.append(
             [
                 mean_data,
@@ -1161,7 +1143,8 @@ def plot_multiple_experiment_results(
     )
 
     ## Save 'all_results' to use them for extracting average plots per algorithm aver all tasks of each benchmark
-    pickle_file_path = os.path.join(path_to_save, f"all_results_env={env_name}.pkl")
+    label = safe_path_component(env_name)
+    pickle_file_path = os.path.join(path_to_save, f"all_results_env={label}.pkl")
     # Open a pickle file for writing
     with open(pickle_file_path, "wb") as file:
         # Serialize the dictionary and write it to the file
@@ -1181,8 +1164,8 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     """Plot each algorithm's mean normalized evaluation return across benchmark tasks.
 
     Scale each task using the full range of evaluation means across its algorithms.
-    A constant task contributes zero for every algorithm. Each curve uses the
-    shortest evaluation timeline available for that algorithm across its tasks.
+    A constant task contributes zero for every algorithm. Each curve uses measured
+    evaluation steps in the interval shared by that algorithm's tasks.
 
     Args:
         paths_to_pickle_results: One aggregate pickle per task, produced by
@@ -1197,6 +1180,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
 
     Raises:
         AssertionError: A task has no usable score bounds.
+        ValueError: Tasks have no common evaluation steps.
     """
 
     all_results_dict = {}
@@ -1238,14 +1222,6 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             # Episode and parallel runners can evaluate at different step counts.
             all_common_timelines_dict[algo_name].append(all_algo_results[algo_name_idx][9])
 
-    # Calculate the minimum common timeline for each algo
-    for alg_name, alg_common_timelines in all_common_timelines_dict.items():
-        temp_min_common_timeline = alg_common_timelines[0]
-        for alg_common_timeline in alg_common_timelines:
-            if len(temp_min_common_timeline) > len(alg_common_timeline):
-                temp_min_common_timeline = alg_common_timeline
-        all_common_timelines_dict[alg_name] = temp_min_common_timeline
-
     # Font size configuration
     title_fontsize = 18
     label_fontsize = 16
@@ -1278,18 +1254,20 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
         else:
             extra_plot_legends.append(plot_legend)
 
-        # Keep the results according to the minimum common timeline
-        min_common_time = min(
-            min([len(x) for x in alg_results]), len(all_common_timelines_dict[alg_name])
+        # Tasks can sample different evaluation steps even when their lengths agree.
+        mean_alg_results, std_alg_results, timeline, n_samples = (
+            calculate_mean_and_std_of_multiple_exps(
+                all_common_timelines_dict[alg_name],
+                alg_results,
+            )
         )
-        alg_results = [alg_result[:min_common_time] for alg_result in alg_results]
-
-        # Calculate mean
-        mean_alg_results = np.mean(alg_results, axis=0)
+        if not timeline.size:
+            plt.close()
+            raise ValueError(f"No overlapping evaluation steps for {alg_name}")
 
         # Plot the test data
         (line,) = plt.plot(
-            all_common_timelines_dict[alg_name][:min_common_time],
+            timeline,
             mean_alg_results,
             label=plot_legend,
             color=color,
@@ -1302,15 +1280,11 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             extra_lines.append(line)
 
         ## Add std
-        # Calculate standard deviation
-        std_alg_results = np.std(alg_results, axis=0)
-        # Calculate the upper and lower bounds of the standard deviation
-        n_samples = len(alg_results)
         std_upper = mean_alg_results + 1.15 * std_alg_results / np.sqrt(n_samples)  # 75%
         std_lower = mean_alg_results - 1.15 * std_alg_results / np.sqrt(n_samples)  # 75%
         # Add a shaded area for the standard deviation
         plt.fill_between(
-            all_common_timelines_dict[alg_name][:min_common_time],
+            timeline,
             std_lower,
             std_upper,
             alpha=0.2,
@@ -1339,7 +1313,8 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     # Save and close
     if os.path.exists(path_to_save) is False:
         os.makedirs(path_to_save)
-    path_to_save_plot = os.path.join(path_to_save, f"benchmark={plot_title}")
+    label = safe_path_component(plot_title)
+    path_to_save_plot = os.path.join(path_to_save, f"benchmark={label}.png")
     plt.savefig(path_to_save_plot, bbox_inches="tight")
     plt.close()
 

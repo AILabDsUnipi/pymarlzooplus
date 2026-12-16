@@ -16,7 +16,6 @@ from typing import (
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from gymnasium.spaces import MultiDiscrete
 from gymnasium.utils import seeding
 
 if TYPE_CHECKING:
@@ -74,6 +73,7 @@ class MultiAgentEnv(gym.Env):
         info_callback: Optional[Callable[[Agent, World], Dict[str, Any]]] = None,
         done_callback: Optional[Callable[[Agent, World], bool]] = None,
         shared_viewer: bool = True,
+        post_step_callback: Optional[Callable[[World], None]] = None,
     ) -> None:
         """Initialize the state and configuration for this object.
 
@@ -99,6 +99,7 @@ class MultiAgentEnv(gym.Env):
                 termination for the selected agent. Defaults to ``None``.
             shared_viewer (bool): Whether every agent shares one rendering camera. Defaults to
                 ``True``.
+            post_step_callback: Invalidate scenario caches once after each physics update.
 
         Returns:
             None: Initializes the instance in place.
@@ -115,6 +116,7 @@ class MultiAgentEnv(gym.Env):
         self.observation_callback = observation_callback
         self.info_callback = info_callback
         self.done_callback = done_callback
+        self.post_step_callback = post_step_callback
         # environment parameters
         self.discrete_action_space = True
         # if true, action is a number 0...N, otherwise action is a one-hot N-dimensional vector
@@ -153,15 +155,8 @@ class MultiAgentEnv(gym.Env):
                 total_action_space.append(c_action_space)
             # total action space
             if len(total_action_space) > 1:
-                # all action spaces are discrete, so simplify to MultiDiscrete action space
-                if all(
-                    [isinstance(act_space, spaces.Discrete) for act_space in total_action_space]
-                ):
-                    act_counts = [space.n for space in total_action_space]
-                    act_space = MultiDiscrete(act_counts)
-                    act_space.n = int(np.prod(act_space.nvec))
-                else:
-                    act_space = spaces.Tuple(total_action_space)
+                # A controller samples one categorical index over the Cartesian product.
+                act_space = spaces.Discrete(int(np.prod([s.n for s in total_action_space])))
                 self.action_space.append(act_space)  # type: ignore[override]
             else:
                 self.action_space.append(total_action_space[0])  # type: ignore[override]
@@ -220,15 +215,6 @@ class MultiAgentEnv(gym.Env):
                 diagnostics, in that order.
         """
 
-        action_space = self.action_space.spaces
-
-        one_hot_actions = []
-        for act, acsp in zip(action_n, action_space):
-            one_hot = np.zeros(acsp.n)
-            one_hot[act] = 1.0
-            one_hot_actions.append(one_hot)
-        action_n = one_hot_actions
-
         obs_n = []
         reward_n = []
         done_n = []
@@ -241,7 +227,9 @@ class MultiAgentEnv(gym.Env):
         # The scenario sees the state after all agents' controls have been applied
         # in one shared physics step.
         self.world.step()
-        # record observation for each agent
+        if self.post_step_callback is not None:
+            self.post_step_callback(self.world)
+
         for agent in self.agents:
             obs_n.append(self._get_obs(agent))
             reward_n.append(self._get_reward(agent))
@@ -285,6 +273,7 @@ class MultiAgentEnv(gym.Env):
         if seed is not None:
             # setting seed
             super().reset(seed=seed, options=options)
+            self.world.seed(seed)
 
         # reset world
         self.reset_callback(self.world)
@@ -394,14 +383,21 @@ class MultiAgentEnv(gym.Env):
         agent.action.u = np.zeros(self.world.dim_p)
         agent.action.c = np.zeros(self.world.dim_c)
         # process action
-        if isinstance(action_space, MultiDiscrete):
-            act = []
-            size = action_space.nvec
-            index = 0
-            for s in size:
-                act.append(action[index : (index + s)])
-                index += s
-            action = act
+        # Decode a joint index into one movement and one message. Single-component
+        # policies keep their original ordering (including the no-movement action).
+        if isinstance(action_space, spaces.Discrete):
+            if not action_space.contains(action):
+                raise ValueError(f"Invalid particle action {action} for {action_space}")
+            if agent.movable and not agent.silent:
+                movement, message = divmod(int(action), self.world.dim_c)
+                components = [(movement, 2 * self.world.dim_p + 1), (message, self.world.dim_c)]
+            else:
+                components = [(int(action), action_space.n)]
+            action = []
+            for index, width in components:
+                vector = np.zeros(width)
+                vector[index] = 1.0
+                action.append(index if self.discrete_action_input else vector)
         else:
             action = [action]
 

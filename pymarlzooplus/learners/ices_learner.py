@@ -266,11 +266,13 @@ class icesLearner:
         # Pick the Q-Values for the actions taken by each agent
         # Intrinsic logits have shape (B, T+1, N, A). Summing entropy over A
         # and gathering executed actions both produce (B, T, N) learning signals.
-        int_mac_out_pi = F.log_softmax(int_mac_out, dim=-1)
-        int_entropy = -th.sum(int_mac_out_pi * F.softmax(int_mac_out, dim=-1), dim=-1)[:, :-1]
-        int_mac_out_pi = th.gather(int_mac_out_pi[:, :-1], dim=3, index=actions).squeeze(
-            3
-        )  # Remove the last dim
+        # Score the same conditional distribution as the rollout selector. Finite
+        # padding logits avoid NaNs in entropy for rows with no available actions.
+        legal = avail_actions[:, :-1].bool()
+        logits = int_mac_out[:, :-1].masked_fill(~legal, th.finfo(int_mac_out.dtype).min)
+        log_pi = F.log_softmax(logits, dim=-1).masked_fill(~legal, 0.0)
+        int_entropy = -(log_pi * logits.softmax(dim=-1)).sum(dim=-1)
+        int_mac_out_pi = log_pi.gather(dim=3, index=actions).squeeze(3)
 
         with th.no_grad():
             int_rewards = self.explorer.get_intrinsic_rewards(batch)
@@ -322,18 +324,18 @@ class icesLearner:
             self.logger.log_stat("grad_norm", grad_norm, t_env)
             self.logger.log_stat("int_grad_norm", int_grad_norm, t_env)
             self.logger.log_stat("int_c_grad_norm", int_c_grad_norm, t_env)
-            mask_elems = mask.sum().item()
+            mask_elems = td_mask.sum().item()
             self.logger.log_stat(
                 "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
             )
             self.logger.log_stat(
                 "q_taken_mean",
-                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (chosen_action_qvals * td_mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat(
                 "target_mean",
-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+                (targets * td_mask).sum().item() / mask_elems,
                 t_env,
             )
             self.logger.log_stat("intrinsic_reward_mean", int_rewards.mean().item(), t_env)

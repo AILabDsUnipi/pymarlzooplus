@@ -10,6 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
+from pymarlzooplus.components.buffers.regular_buffer import transition_mask
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
@@ -152,26 +153,22 @@ class eoiExplorer(object):
             test_mode (bool): Whether to use the configured evaluation policy instead of
                 training-time exploration.
             data (Dict[str, Any]): Runner transition fields, including per-environment
-                observations and available actions.
+                observations and available actions. Parallel batches include worker_ids
+                mapping compact rows to persistent rollout slots.
 
         Returns:
             Tensor: Optionally replace one agent's action with its greedy intrinsic-value
                 action.
         """
 
-        # batch_size
-        bs = len(data["obs"])
-        for batch_idx in range(bs):
+        workers = data.get("worker_ids", range(len(data["obs"])))
+        for batch_idx, worker in enumerate(workers):
             if t == 0:
-                if len(self.ivf_flag) < batch_idx + 1:
+                while len(self.ivf_flag) <= worker:
                     self.ivf_flag.append(False)
-                self.ivf_flag[batch_idx] = np.random.rand() < self.episode_ratio
-            else:
-                assert len(self.ivf_flag) >= bs, (
-                    f"len(self.ivf_flag): {len(self.ivf_flag)}, bs: {bs}"
-                )
+                self.ivf_flag[worker] = np.random.rand() < self.episode_ratio
 
-            if (test_mode is False) & (self.ivf_flag[batch_idx] is True):
+            if not test_mode and self.ivf_flag[worker]:
                 if np.random.rand() < self.explore_ratio:
                     obs = data["obs"][batch_idx]
 
@@ -443,7 +440,12 @@ class eoiTrainer(object):
         self.device = device
 
     def train(
-        self, obs: ndarray, obs_next: ndarray, actions: ndarray, episode_end: ndarray
+        self,
+        obs: ndarray,
+        obs_next: ndarray,
+        actions: ndarray,
+        episode_end: ndarray,
+        next_available: ndarray,
     ) -> None:
         r"""Update identity classification and intrinsic TD prediction on one transition minibatch.
 
@@ -467,6 +469,8 @@ class eoiTrainer(object):
                 EOI trainer converts these arrays to tensors on its model device.
             episode_end (ndarray): Sampled observations, action indices, or episode-end flags.
                 The EOI trainer converts these arrays to tensors on its model device.
+            next_available: Legal successor actions per sampled agent, in row order.
+                A true terminal can have no legal action. A time limit can bootstrap.
 
         Returns:
             None: No value is returned.
@@ -506,10 +510,12 @@ class eoiTrainer(object):
         q_intrinsic = self.ivf(obs)
         tar_q_intrinsic = q_intrinsic.clone().detach()
         # Get max intrinsic Q-values for next obs
-        next_q_intrinsic = self.ivf_tar(obs_next).max(axis=1, keepdim=True)[0]
-        next_q_intrinsic = (self.alpha_intrinsic_r * intrinsic_r) + (
-            self.gamma * (1 - episode_end) * next_q_intrinsic
-        )
+        with torch.no_grad():
+            legal = torch.as_tensor(next_available, device=self.device, dtype=torch.bool)
+            next_values = self.ivf_tar(obs_next).masked_fill(~legal, -torch.inf)
+            bootstrap = next_values.amax(dim=1, keepdim=True)
+            bootstrap.masked_fill_(episode_end.bool() | ~legal.any(dim=1, keepdim=True), 0.0)
+            next_q_intrinsic = self.alpha_intrinsic_r * intrinsic_r + self.gamma * bootstrap
         # Replace only the executed action target in each (M, A) row. Other
         # actions retain detached current predictions and have zero residual;
         # the detached bootstrap also separates IVF learning from the classifier.
@@ -586,8 +592,7 @@ class eoiBatchTrainer(object):
         observations = episode_sample["obs"]
         actions = episode_sample["actions"][:, :-1].reshape(-1, 1)
         ends = episode_sample["terminated"][:, :-1]
-        mask = episode_sample["filled"][:, :-1].float().clone()
-        mask[:, 1:] *= 1 - ends[:, :-1].float()
+        mask = transition_mask(episode_sample)
         mask = mask.expand(-1, -1, self.n_agent).reshape(-1)
         indices = mask.nonzero(as_tuple=True)[0]
         ends = ends.expand(-1, -1, self.n_agent).reshape(-1, 1)
@@ -610,4 +615,5 @@ class eoiBatchTrainer(object):
                 following.detach().cpu().numpy(),
                 actions[rows].cpu().numpy(),
                 ends[rows].cpu().numpy(),
+                episode_sample["avail_actions"][episodes, times + 1, agents].cpu().numpy(),
             )

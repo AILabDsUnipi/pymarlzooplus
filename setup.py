@@ -15,7 +15,7 @@ setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/AILabDsUnipi/pymarlzooplus",
-    packages=find_packages(),
+    packages=find_packages(include=["pymarlzooplus", "pymarlzooplus.*"]),
     include_package_data=True,
     license="Apache License 2.0",
     install_requires=required,

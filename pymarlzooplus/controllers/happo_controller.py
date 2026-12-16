@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 
 import torch as th
 
+from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
 
 if TYPE_CHECKING:
@@ -60,6 +61,7 @@ class happoController(basicController):
             "HAPPO requires action_selector='soft_policies'"
         )
         super().__init__(scheme, groups, args)
+        self.policy_id: int = 0
 
     def select_actions(
         self,
@@ -102,7 +104,7 @@ class happoController(basicController):
             return self.learner.select_actions(ep_batch, t_ep, t_env, bs, test_mode)
 
         # Only select actions for the selected batch elements in bs
-        avail_actions = ep_batch["avail_actions"][:, t_ep, agent_id].unsqueeze(2)
+        avail_actions = ep_batch["avail_actions"][:, t_ep, agent_id].unsqueeze(1)
 
         agent_outputs = self.forward(ep_batch, t_ep, test_mode=test_mode, agent_id=agent_id)
 
@@ -205,18 +207,9 @@ class happoController(basicController):
 
         # Softmax the agent outputs if they're policy logits
         if self.agent_output_type == "pi_logits":
-            if self.args.mask_before_softmax is True:
-                if batch_inf is False:
-                    reshaped_avail_actions = avail_actions.reshape(
-                        ep_batch["batch_size"] * self.n_agents, -1
-                    )
-                else:
-                    reshaped_avail_actions = avail_actions.transpose(1, 2).reshape(
-                        ep_batch["batch_size"] * self.n_agents, epi_len, -1
-                    )
-                # Make the logits for unavailable actions very negative to minimise their effect on the softmax
-                agent_outs[reshaped_avail_actions == 0] = -1e10
-            agent_outs = th.nn.functional.softmax(agent_outs, dim=-1)
+            if batch_inf:
+                avail_actions = avail_actions.transpose(1, 2)
+            agent_outs = legal_policy(agent_outs, avail_actions, self.args.mask_before_softmax)
 
         if batch_inf is False:
             return agent_outs.view(ep_batch["batch_size"], self.n_agents, -1)
@@ -275,6 +268,10 @@ class happoController(basicController):
             batch_obs = batch["obs"]
             batch_actions_onehot = batch["actions_onehot"]
 
+        if self.args.obs_agent_id:
+            # Each actor owns a single slot even when replay contains the entire team.
+            identity = th.eye(self.args.n_agents, device=batch_obs.device)[self.policy_id]
+
         if batch_inf is False:
             inputs = [batch_obs[:, t]]
 
@@ -284,9 +281,7 @@ class happoController(basicController):
                 else:
                     inputs.append(batch_actions_onehot[:, t - 1])
             if self.args.obs_agent_id:
-                inputs.append(
-                    th.eye(self.n_agents, device=batch.device).unsqueeze(0).expand(bs, -1, -1)
-                )
+                inputs.append(identity.view(1, 1, -1).expand(bs, 1, -1))
 
             if self.is_image is False:
                 inputs = th.cat([x.reshape(bs * self.n_agents, -1) for x in inputs], dim=1)
@@ -306,11 +301,7 @@ class happoController(basicController):
                 last_actions[:, 1:] = batch_actions_onehot[:, : t - 1]
                 inputs.append(last_actions)
             if self.args.obs_agent_id:
-                inputs.append(
-                    th.eye(self.n_agents, device=batch.device)
-                    .view(1, 1, self.n_agents, self.n_agents)
-                    .expand(bs, t, -1, -1)
-                )
+                inputs.append(identity.view(1, 1, 1, -1).expand(bs, t, 1, -1))
 
             if self.is_image:
                 # Keep the sequence axis: each agent's CNN features feed its own recurrent history.
