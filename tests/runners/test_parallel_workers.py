@@ -63,9 +63,10 @@ class TestParallelWorkers(unittest.TestCase):
             None: Every injected failure must complete its cleanup within the test budget.
         """
         report = self.run_group("faults")
-        expected = 21 if os.name == "posix" else 20
-        self.assertEqual(len(report), expected)
-        self.assertEqual(len({row["scenario"] for row in report}), expected)
+        scenarios = {row["scenario"] for row in report}
+        self.assertEqual(len(report), 21)
+        self.assertEqual(len(scenarios), 21)
+        self.assertIn("partial_reply", scenarios)
 
     def test_successful_rollouts_and_real_learner_updates(self) -> None:
         """Preserve ordering, masks, returns, side effects, and real optimizer updates.

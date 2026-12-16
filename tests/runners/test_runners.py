@@ -5,13 +5,12 @@ import unittest
 from contextlib import contextmanager
 from multiprocessing import Pipe
 from types import ModuleType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence, Tuple, Union
 from unittest import mock
 
-import numpy as np
 import torch
 
-from tests.helpers.import_helpers import isolated_project_imports
+from tests.components.test_prioritized_replay import OneHot
 from tests.helpers.component_helpers import (
     Logger,
     load_modules,
@@ -19,7 +18,8 @@ from tests.helpers.component_helpers import (
     seed_everything,
     train_case,
 )
-from tests.components.test_prioritized_replay import OneHot
+from tests.helpers.contract_environment import ContractEnvironment
+from tests.helpers.import_helpers import isolated_project_imports
 
 if TYPE_CHECKING:
     from multiprocessing.connection import Connection
@@ -28,137 +28,6 @@ if TYPE_CHECKING:
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.runners.parallel_runner import ParallelRunner
     from tests.helpers.component_helpers import AlgorithmCase
-
-
-class ContractEnvironment:
-    """Model two agents and staggered episode endings without simulator dependencies.
-
-    Args:
-        seed (int): Even seeds end at two steps; odd seeds end at four.
-        time_limit (bool): Mark termination as a collection limit for bootstrap tests.
-
-    Attributes:
-        t (int): Current episode step, reset independently of runner training counts.
-        closed (bool): Records whether the owning runner released the environment.
-    """
-
-    def __init__(self, seed: int = 0, time_limit: bool = False) -> None:
-        """Configure deterministic episode lengths and initial resource state.
-
-        Args:
-            seed (int): Selects the deterministic episode length and observation ID.
-            time_limit (bool): Whether the final transition remains bootstrappable.
-
-        Returns:
-            None: Initializes an open environment at timestep zero.
-        """
-        self.seed = seed
-        self.episode_limit = 4
-        self.length = 2 if seed % 2 == 0 else 4
-        self.time_limit = time_limit
-        self.closed = False
-        self.t = 0
-
-    def reset(self) -> None:
-        """Start a new episode while retaining the configured agent identity.
-
-        Returns:
-            None: Resets the episode timestep to zero.
-        """
-        self.t = 0
-
-    def get_obs(self) -> np.ndarray:
-        """Expose timestep, agent index, and seed as deterministic local features.
-
-        Returns:
-            ndarray: Float32 observations shaped ``[2 agents, 3 features]``.
-        """
-        return np.array([[self.t, 0, self.seed], [self.t, 1, self.seed]], dtype=np.float32)
-
-    def get_state(self) -> np.ndarray:
-        """Combine both agents' local observations into a centralized state.
-
-        Returns:
-            ndarray: Flattened float32 state containing six features.
-        """
-        return self.get_obs().reshape(-1)
-
-    def get_avail_actions(self) -> np.ndarray:
-        """Reserve one invalid action to expose masking errors during collection.
-
-        Returns:
-            ndarray: Int64 availability shaped ``[2 agents, 3 actions]``.
-        """
-        return np.array([[1, 1, 0], [1, 1, 0]], dtype=np.int64)
-
-    def step(
-        self, actions: Union[np.ndarray, torch.Tensor, Sequence[int]]
-    ) -> Tuple[float, bool, Dict[str, bool]]:
-        """Validate chosen actions, advance one transition, and signal the episode end.
-
-        Args:
-            actions: Two CPU action indices, one per agent, in any reshapeable layout.
-
-        Returns:
-            Tuple[float, bool, Dict[str, bool]]: Unit reward, termination flag, and
-            time-limit information consumed by the runner's bootstrap mask.
-
-        Raises:
-            AssertionError: A runner selects an unavailable action.
-        """
-        actions = np.asarray(actions).reshape(2)
-        if not self.get_avail_actions()[np.arange(2), actions].all():
-            raise AssertionError("Runner selected an unavailable action")
-        self.t += 1
-        return 1.0, self.t >= self.length, {"episode_limit": self.time_limit}
-
-    def get_env_info(self) -> Dict[str, int]:
-        """Declare storage/network dimensions before runner setup.
-
-        Returns:
-            Dict[str, int]: Agent/action counts, vector shapes, and episode limit.
-        """
-        return dict(n_agents=2, n_actions=3, state_shape=6, obs_shape=3, episode_limit=4)
-
-    def get_print_info(self) -> None:
-        """Provide no optional startup message for the worker handshake.
-
-        Returns:
-            None: Signals that the environment has no information to print.
-        """
-        return None
-
-    def get_stats(self) -> Dict[str, Any]:
-        """Keep the worker statistics protocol available without simulator metrics.
-
-        Returns:
-            Dict[str, Any]: An empty mapping of environment statistics.
-        """
-        return {}
-
-    def close(self) -> None:
-        """Record environment ownership cleanup for assertions.
-
-        Returns:
-            None: Marks the environment closed.
-        """
-        self.closed = True
-
-    def render(self) -> None:
-        """Accept render requests without opening a display.
-
-        Returns:
-            None: This deterministic environment has no rendering resources.
-        """
-        pass
-
-    def save_replay(self) -> None:
-        """Accept the replay protocol without creating simulator artifacts.
-
-        Returns:
-            None: No replay file is produced by this fixture.
-        """
-        pass
 
 
 class BoundedConnection:

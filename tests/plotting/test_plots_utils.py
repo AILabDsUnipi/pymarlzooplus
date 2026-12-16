@@ -9,23 +9,28 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
+import yaml
 from matplotlib import image as mpl_image
 
+from pymarlzooplus import search
 from pymarlzooplus.utils.plot_utils import (
     plot_average_per_algo_for_all_tasks_of_a_benchmark,
     plot_multiple_experiment_results,
     plot_single_experiment_results,
 )
+from tests.helpers.paths import FIXTURE_ROOT, REPO_ROOT
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ALGORITHMS = (("qplex", "QPLEX"), ("maa2c", "MAA2C"))
 ENVIRONMENTS = ("pistonball_v6", "cooperative_pong_v5")
 SEARCH_SEEDS = 3
+SEARCH_TIMEOUT_SECONDS = 3600
 
 
 def preserve_plot_evidence(source: Path, label: str) -> None:
@@ -47,7 +52,11 @@ def preserve_plot_evidence(source: Path, label: str) -> None:
 
 
 def generate_training_results(directory: Path) -> Path:
-    """Run the existing real search once in an isolated output directory.
+    """Run the real plotting grid in two phases sharing one deadline and results tree.
+
+    QPLEX collects one episode per process, so independent seeds can run together.
+    MAA2C already creates ten environment workers per run. Serialize its searches
+    to bound memory while retaining the same algorithms, budgets, tasks and seeds.
 
     Args:
         directory (Path): Empty, caller-owned directory for search scripts and results.
@@ -58,67 +67,103 @@ def generate_training_results(directory: Path) -> Path:
 
     Raises:
         RuntimeError: Search exits unsuccessfully; its log is retained in CI artifacts.
-        subprocess.TimeoutExpired: Search exceeds one hour. Its owned process tree is
+        subprocess.TimeoutExpired: Training exceeds one hour. Its owned process tree is
             terminated before the caller cleans up the temporary directory.
     """
     # search.py locates main.py beside itself. This launcher calls the real entry
     # point while get_caller_path() places results in our temporary directory.
-    shutil.copy2(PROJECT_ROOT / "pymarlzooplus" / "search.py", directory / "search.py")
+    shutil.copy2(REPO_ROOT / "pymarlzooplus" / "search.py", directory / "search.py")
     (directory / "main.py").write_text(
         "import sys\n\nfrom pymarlzooplus.main import pymarlzooplus\n\n"
         "if __name__ == '__main__':\n    pymarlzooplus(sys.argv[:])\n",
         encoding="utf-8",
     )
+    settings = yaml.safe_load((FIXTURE_ROOT / "search.config.yaml").read_text(encoding="utf-8"))
+    algorithms = settings["grid-search"]["--config"]
+    assert algorithms == [name for name, _ in ALGORITHMS], algorithms
+    deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
+    for algorithm in algorithms:
+        settings["grid-search"]["--config"] = [algorithm]
+        config = directory / (algorithm + ".yaml")
+        config.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+        cpus = min(SEARCH_SEEDS, os.cpu_count() or 1) if algorithm == "qplex" else 1
+        run_training_phase(config, cpus, deadline)
+    return directory / "results" / "sacred"
+
+
+def run_training_phase(config: Path, cpus: int, deadline: float) -> None:
+    """Execute one algorithm's complete search through the production launcher.
+
+    Args:
+        config: Single-algorithm YAML beside the isolated search and training scripts.
+        cpus: Maximum concurrent training processes, independent of environment workers.
+        deadline: Shared monotonic deadline for both algorithms, in seconds.
+
+    Returns:
+        None: Write this phase's log and leave the raw Sacred results for validation.
+
+    Raises:
+        RuntimeError: One or more experiments failed.
+        subprocess.TimeoutExpired: The shared deadline expired before or during this phase.
+    """
+    directory = config.parent
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(
-        filter(None, (str(PROJECT_ROOT), environment.get("PYTHONPATH", "")))
+        filter(None, (str(REPO_ROOT), environment.get("PYTHONPATH", "")))
     )
     command = [
         sys.executable,
         str(directory / "search.py"),
         "run",
         "--config",
-        str(PROJECT_ROOT / "tests" / "fixtures" / "search.config.yaml"),
+        str(config),
         "--yes",
         "--no-plot",
+        "--no-shuffle",
         "--seeds",
         str(SEARCH_SEEDS),
         "locally",
         "--cpus",
-        "1",
+        str(cpus),
     ]
     # Each test creates its own aggregates; search must not generate prerequisites.
-    log_path = directory / "search.log"
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired(command, SEARCH_TIMEOUT_SECONDS)
+    log_path = config.with_suffix(".log")
     with log_path.open("w", encoding="utf-8") as log:
-        with subprocess.Popen(
-            command,
-            cwd=str(directory),
-            env=environment,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=os.name == "posix",
-        ) as process:
-            try:
-                returncode = process.wait(timeout=3600)
-            except BaseException:
-                if process.poll() is None:
-                    # Release this fixture's workers and training children as well.
-                    if os.name == "posix":
-                        os.killpg(process.pid, signal.SIGTERM)
+        if os.name == "nt":
+            # A job owns the launcher, the venv redirector and all nested workers.
+            with closing(
+                search._Experiment(command, cwd=str(directory), env=environment, stdout=log)
+            ) as job:
+                returncode = job.poll()
+                while returncode is None:
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, SEARCH_TIMEOUT_SECONDS)
+                    time.sleep(0.1)
+                    returncode = job.poll()
+        else:
+            with subprocess.Popen(
+                command,
+                cwd=str(directory),
+                env=environment,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            ) as process:
+                try:
+                    returncode = process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except BaseException:
+                    if process.poll() is None:
+                        # The launcher owns separate sessions for training children.
+                        # Interrupt it so its finally block also stops those sessions.
+                        os.killpg(process.pid, signal.SIGINT)
                         try:
                             process.wait(timeout=10)
                         except subprocess.TimeoutExpired:
                             os.killpg(process.pid, signal.SIGKILL)
                             process.wait(timeout=10)
-                    else:
-                        subprocess.run(
-                            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                            check=False,
-                            capture_output=True,
-                            timeout=15,
-                        )
-                        process.wait(timeout=10)
-                raise
+                    raise
     if returncode != 0:
         raise RuntimeError(
             "search.py failed with exit code {}:\n{}".format(
@@ -126,7 +171,6 @@ def generate_training_results(directory: Path) -> Path:
                 log_path.read_text(encoding="utf-8")[-12000:],
             )
         )
-    return directory / "results" / "sacred"
 
 
 def validate_training_results(root: Path) -> Dict[Tuple[str, str], List[Path]]:
@@ -158,6 +202,7 @@ def validate_training_results(root: Path) -> Dict[Tuple[str, str], List[Path]]:
                 parent,
                 len(paths),
             )
+            seeds = []
             for path in paths:
                 for filename in ("config.json", "run.json", "info.json"):
                     assert (path / filename).is_file(), "Missing {} in {}".format(filename, path)
@@ -166,6 +211,10 @@ def validate_training_results(root: Path) -> Dict[Tuple[str, str], List[Path]]:
                 assert record["status"] == "COMPLETED", "Unfinished run: {}".format(path)
                 assert config["name"] == algorithm, "Wrong algorithm in {}".format(path)
                 assert config["env_args"]["key"] == environment, "Wrong task in {}".format(path)
+                seeds.append(config["seed"])
+            assert sorted(seeds) == list(range(SEARCH_SEEDS)), (
+                "Unexpected seeds in {}: {}".format(parent, seeds)
+            )
             runs[algorithm, environment] = paths
     return runs
 

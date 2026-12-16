@@ -205,7 +205,10 @@ The interruption fixture also starts an environment-worker stand-in that ignores
 SIGTERM on POSIX, so the test verifies descendant cleanup and forced termination.
 These tests run before the core suite in all eight Python/NumPy combinations and
 belong to `tests.run_core_tests`. Windows additionally runs them on Python 3.8 and
-3.14 to exercise path handling and `taskkill /T` process-tree cleanup.
+3.14 to exercise path handling and native Windows job objects. Each training process
+joins a private job before its first instruction executes. Closing the job stops
+the whole tree, including workers left behind if the launcher exits abruptly.
+Windows tests also verify merged output, handle cleanup and failed job assignment.
 
 Search commands keep their existing `run ... single INDEX` and `run ... locally`
 interface. `--seeds` and `--cpus` require positive integers; `single` indices are
@@ -377,11 +380,13 @@ include their shared test helpers so fixture changes cannot bypass their jobs.
 
 ## Python, NumPy, rendering, and pixel compatibility
 
-`test_python_compatibility.yml` runs 33 independent jobs with fail-fast disabled:
+`test_python_compatibility.yml` runs 35 independent jobs with fail-fast disabled:
 
 | Job family | Matrix | Checks |
 | --- | --- | --- |
 | Core | Python 3.8-3.14, plus Python 3.12 with NumPy 2 | Compile all modules; complete algorithm/component suite; Sacred experiments and short QMIX training; metrics, rendering and plotting-test independence; branch coverage |
+| Windows configuration and search | Python 3.8 and 3.14 | Native paths, packaging and UTF-8 defaults, launcher arguments and process-tree cleanup |
+| Windows runtime | Python 3.8 and 3.14 | Sacred output capture, real worker failures and rollouts, two-phase plotting grid and plotting isolation |
 | Pixels/Waterworld/OpenGL | Same eight combinations | Exact Atari RGB values, saturated frame combination, partial observations, raw image preprocessing, NumPy/PyTorch conversions, actual OpenGL/SDL pixels, native-window cleanup and interpreter shutdown, Waterworld reset/steps and RGB/human rendering |
 | Frozen encoders | Same eight combinations | Contiguous/strided embedding regression; real ResNet18, SlimSAM and CLIP weights; feature values/order, minibatching, unchanged pixels and gradient-free inference |
 | Environments | Python 3.8-3.14 | Clean wheel installation and dependency metadata, `pip check`, installed Sacred experiment, Atari ROMs, all existing environment API cases, real Atari palettes, exact Overcooked/PettingZoo display pixels, all pretrained encoders, all existing training cases, and training-to-plot integration |
@@ -427,12 +432,19 @@ repetitions and failed runs. Deliberately disabled plotting calls must fail even
 stale plots or newly generated aggregate directories already exist. These fast checks
 run in all eight core compatibility jobs and save `order-verification.json` plus plots.
 
-`tests.plotting.test_plots_utils` retains real search/training in shared class setup: both
-algorithms, both PettingZoo environments, three seeds and the existing search budgets.
-It runs from an isolated temporary launcher so result numbering and old repository
-outputs cannot affect the tests. Each test owns fresh outputs; the benchmark explicitly
-generates its own per-environment pickles. All expected PNGs are decoded and checked,
-and aggregate metadata must include every algorithm and repetition. The default
+`tests.plotting.test_plots_utils` runs all 12 real experiments in shared class setup.
+The two phases share one hour and retain both PettingZoo environments, the same
+training budgets and seeds 0, 1 and 2. QPLEX runs up to three independent experiments
+at a time. MAA2C runs one at a time because each experiment starts ten environment
+workers. The isolated launcher saves a YAML file and a log per algorithm.
+The fast isolation suite exercises both phases with real launcher subprocesses and
+checks the complete argument grid against the original fixture. Duplicate seeds fail
+validation even when all twelve result directories exist.
+
+Each test owns fresh outputs. The benchmark explicitly generates its own per-environment
+pickles, uses each algorithm's evaluation timeline and maps constant task scores to
+zero before averaging. All expected PNGs are decoded and checked, and aggregate
+metadata must include every algorithm and repetition. The default
 unittest loader is used without a custom order. Training-to-plot integration runs
 before the long algorithm loop and uploads separate `plots-python-*` artifacts.
 Temporary files are cleaned up after archiving when CI is enabled.
@@ -452,9 +464,9 @@ fresh plotting still run. The standalone benchmark is selected with
 specs, cached modules without specs, and exception chaining. Fresh subprocesses
 exercise both the interpreter's native API state and a deliberately removed
 attribute, so older Python jobs also exercise the fallback. The real public entry
-point runs QMIX with the existing deterministic two-agent environment fixture;
-the runner, replay, optimizer, Sacred observer, capture, checkpointing and plotting
-are unchanged. Assertions check finite persisted metrics, changed checkpoint
+point runs QMIX with the existing deterministic two-agent environment fixture.
+Sacred selects its native capture mode (Python streams on Windows, file descriptors
+on POSIX). Assertions check stdout and stderr, finite persisted metrics, changed checkpoint
 weights and environment closure. This focused test does not replace the real
 simulator training jobs. The core compatibility artifacts retain both subprocesses'
 logs, configurations, metrics, checkpoints and verification reports under `sacred/`.
@@ -851,7 +863,9 @@ Cleanup is idempotent and reports backend close errors or surviving resources.
 `tests.runners.test_parallel_workers` uses fresh interpreters and actual spawned processes.
 It injects initialization/reset/step/metadata/render/replay/statistics/close exceptions,
 partial startup, abrupt process death, parent EOF, hangs, interruption, a full outgoing
-pipe, and a partial incoming message. The POSIX case also verifies killing a worker
+pipe, and a partial incoming message. For the partial frame alone, Windows uses a
+socket-backed connection because its native named pipes preserve message boundaries.
+Other cases retain native pipes. The POSIX case also verifies killing a worker
 that ignores SIGTERM. Successful QMIX, MAVEN, EOI, HAPPO, MAT, and CommFormer rollouts
 retain observation ordering, final-state/termination masks, returns, evaluation counts,
 large payload bytes, and real optimizer updates. Every scenario checks processes,
@@ -861,8 +875,9 @@ parent I/O threads, pipes, and repeated cleanup.
 python -m unittest tests.runners.test_parallel_workers -v
 ```
 
-These tests run first in the CPU suite across all eight Python/NumPy combinations,
-and repeat with the complete dependency stack on Python 3.8-3.14. CI retains
+These tests run in the CPU suite across all eight Python/NumPy combinations, in
+the Windows runtime jobs on Python 3.8 and 3.14, and with the complete dependency
+stack on Python 3.8-3.14. CI retains
 `parallel-workers/` reports and stdout/stderr. An outer subprocess deadline protects
 the test workflow if the production timeout behavior regresses.
 

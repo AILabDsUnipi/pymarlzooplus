@@ -7,9 +7,16 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import product
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Sequence
+from typing import IO, TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Sequence, Union
+
+if os.name == "nt":
+    import _winapi
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
 
 import click
 import yaml
@@ -143,7 +150,244 @@ def _build_command(combination: Sequence[str]) -> List[str]:
     return [sys.executable, MAIN_PY_PATH, *options, "with", *overrides]
 
 
-def _stop_processes(processes: Sequence[subprocess.Popen]) -> None:
+if os.name == "nt":
+    # Keep search.py usable as a standalone script. Popen closes the primary thread
+    # handle, so use the same Windows creation API directly to retain it until resume.
+    _CREATE_SUSPENDED = 0x00000004
+    _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+    class _JobLimits(ctypes.Structure):
+        """Match JOBOBJECT_EXTENDED_LIMIT_INFORMATION with pointer-sized fields.
+
+        Attributes:
+            limit_flags: Only KILL_ON_JOB_CLOSE is enabled. The other fields model
+                the native structure's layout and retain their zero defaults.
+        """
+
+        # The basic limits are followed by six 64-bit IO_COUNTERS and four SIZE_T
+        # memory limits. Native alignment must match both 32- and 64-bit interpreters.
+        _fields_ = [
+            ("process_time", ctypes.c_longlong),
+            ("job_time", ctypes.c_longlong),
+            ("limit_flags", wintypes.DWORD),
+            ("minimum_working_set", ctypes.c_size_t),
+            ("maximum_working_set", ctypes.c_size_t),
+            ("active_process_limit", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t),
+            ("priority_class", wintypes.DWORD),
+            ("scheduling_class", wintypes.DWORD),
+            ("io_counters", ctypes.c_ulonglong * 6),
+            ("memory_limits", ctypes.c_size_t * 4),
+        ]
+
+    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.POINTER(_JobLimits),
+        wintypes.DWORD,
+    ]
+    _kernel.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel.ResumeThread.argtypes = [wintypes.HANDLE]
+    _kernel.ResumeThread.restype = wintypes.DWORD
+
+    def _redirect_output(stream: IO, handles: ExitStack) -> subprocess.STARTUPINFO:
+        """Duplicate standard handles for one redirected child without sharing the job.
+
+        Args:
+            stream: Caller-owned open file receiving both stdout and stderr.
+            handles: Startup cleanup stack that closes temporary inheritable duplicates.
+
+        Returns:
+            subprocess.STARTUPINFO: Explicit handle list restricted to shared streams.
+
+        Raises:
+            OSError: A standard handle could not be duplicated.
+        """
+        owner = _winapi.GetCurrentProcess()
+        inherited = []
+
+        def duplicate(handle: int) -> int:
+            """Make one temporary inheritable copy while retaining caller ownership.
+
+            Args:
+                handle: Native file or console handle of the launching process.
+
+            Returns:
+                int: Windows handle valid through the upcoming CreateProcess call.
+            """
+            copy = _winapi.DuplicateHandle(
+                owner,
+                handle,
+                owner,
+                0,
+                True,
+                _winapi.DUPLICATE_SAME_ACCESS,
+            )
+            handles.callback(_winapi.CloseHandle, copy)
+            # As in subprocess.Popen, special console handles cannot appear in the
+            # explicit inheritance list. Windows supplies them via the console.
+            if copy & 3 != 3 or _winapi.GetFileType(copy) != _winapi.FILE_TYPE_CHAR:
+                inherited.append(copy)
+            return copy
+
+        output = duplicate(msvcrt.get_osfhandle(stream.fileno()))
+        stdin = _winapi.GetStdHandle(_winapi.STD_INPUT_HANDLE)
+        return subprocess.STARTUPINFO(
+            dwFlags=_winapi.STARTF_USESTDHANDLES,
+            hStdInput=duplicate(stdin) if stdin is not None else None,
+            hStdOutput=output,
+            hStdError=output,
+            lpAttributeList={"handle_list": inherited},
+        )
+
+    class _Experiment:
+        """Own one Windows training process and every worker it starts.
+
+        Args:
+            command: Executable followed by the unquoted training arguments.
+            cwd: Optional working directory for the command.
+            env: Optional complete environment for the command.
+            stdout: Optional caller-owned file for both output streams.
+
+        Attributes:
+            _job: Private, non-inheritable Windows job handle for this process tree.
+            _process: Direct child handle retained until its exit status is collected.
+            _status: Cached exit code, or None until it is successfully collected.
+            _closed: True once handle release has begun, including on cleanup errors.
+        """
+
+        def __init__(
+            self,
+            command: Sequence[str],
+            *,
+            cwd: Optional[Union[str, os.PathLike]] = None,
+            env: Optional[Dict[str, str]] = None,
+            stdout: Optional[IO] = None,
+        ) -> None:
+            """Start a suspended process so no child can escape the job during setup.
+
+            Args:
+                command: Argument vector, including the selected Python executable.
+                cwd: Child working directory, defaulting to the current directory.
+                env: Child environment, inherited when omitted.
+                stdout: Open file to receive stdout and stderr, inherited when omitted.
+
+            Returns:
+                None: The process starts running only after assignment succeeds.
+
+            Raises:
+                OSError: Creation, job assignment or resumption failed. A suspended
+                    child is terminated and all partially acquired handles are closed.
+            """
+            self._closed: bool = False
+            self._status: Optional[int] = None
+            arguments = subprocess.list2cmdline(command)
+            directory = os.fsdecode(cwd) if cwd is not None else None
+            sys.audit("subprocess.Popen", None, arguments, directory, env)
+            self._job: int = _kernel.CreateJobObjectW(None, None)
+            if not self._job:
+                raise ctypes.WinError(ctypes.get_last_error())
+            with ExitStack() as rollback:
+                rollback.callback(_winapi.CloseHandle, self._job)
+                # The launcher owns the only job handle. Windows therefore also
+                # stops training and workers if the launcher itself is killed.
+                limits = _JobLimits(limit_flags=_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+                if not _kernel.SetInformationJobObject(
+                    self._job,
+                    _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    ctypes.byref(limits),
+                    ctypes.sizeof(limits),
+                ):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                with ExitStack() as streams:
+                    startup = subprocess.STARTUPINFO()
+                    if stdout is not None:
+                        startup = _redirect_output(stdout, streams)
+                    self._process: int
+                    self._process, thread, _, _ = _winapi.CreateProcess(
+                        None,
+                        arguments,
+                        None,
+                        None,
+                        bool(startup.lpAttributeList["handle_list"]),
+                        _CREATE_SUSPENDED,
+                        env,
+                        directory,
+                        startup,
+                    )
+                rollback.callback(_winapi.CloseHandle, self._process)
+                rollback.callback(_winapi.TerminateProcess, self._process, 1)
+                try:
+                    if not _kernel.AssignProcessToJobObject(self._job, self._process):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    if _kernel.ResumeThread(thread) == 0xFFFFFFFF:
+                        raise ctypes.WinError(ctypes.get_last_error())
+                finally:
+                    _winapi.CloseHandle(thread)
+                rollback.pop_all()
+
+        def poll(self) -> Optional[int]:
+            """Check completion without waiting for a running experiment.
+
+            Returns:
+                Optional[int]: Original child exit code once stopped, otherwise None.
+                    Reap any remaining workers when their training process exits.
+            """
+            if not self._closed:
+                if _winapi.WaitForSingleObject(self._process, 0) == _winapi.WAIT_OBJECT_0:
+                    self.close()
+            return self._status
+
+        def close(self) -> None:
+            """Terminate this job's remaining processes and release both owned handles.
+
+            Returns:
+                None: Repeated cleanup preserves the collected exit code.
+
+            Raises:
+                OSError: Windows could not terminate the job or read the exit status.
+                TimeoutError: The direct child did not exit within the shutdown budget.
+            """
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                _winapi.CloseHandle(self._job)
+                timeout_ms = int(_SHUTDOWN_TIMEOUT * 1000)
+                if _winapi.WaitForSingleObject(self._process, timeout_ms) != _winapi.WAIT_OBJECT_0:
+                    raise TimeoutError("Windows training process did not stop in time")
+                self._status = _winapi.GetExitCodeProcess(self._process)
+            finally:
+                _winapi.CloseHandle(self._process)
+
+else:
+    _Experiment = subprocess.Popen
+
+
+def _start_process(command: Sequence[str]) -> _Experiment:
+    """Start an experiment in its own operating-system process group or Windows job.
+
+    Args:
+        command: Executable and unquoted arguments, passed without a shell.
+
+    Returns:
+        _Experiment: A directly owned process with a nonblocking exit-status check.
+
+    Raises:
+        OSError: The command could not start or its process tree could not be isolated.
+    """
+    if os.name == "nt":
+        return _Experiment(command)
+    return subprocess.Popen(list(command), shell=False, start_new_session=True)
+
+
+def _stop_processes(processes: Sequence[_Experiment]) -> None:
     """Stop owned experiments and their workers, then reap every direct child.
 
     Args:
@@ -151,29 +395,20 @@ def _stop_processes(processes: Sequence[subprocess.Popen]) -> None:
 
     Returns:
         None: POSIX process groups receive SIGTERM and then SIGKILL after a shared grace
-            period. Windows uses taskkill /T to include descendants before reaping parents.
+            period. Windows stops the private job for each experiment, including workers.
 
     Raises:
         OSError: The operating system refuses process cleanup.
+        TimeoutError: A Windows process did not stop within the shutdown budget.
         subprocess.TimeoutExpired: A child remains unreaped even after forced termination.
     """
     if not processes:
         return
     if os.name == "nt":
-        # Windows terminate() affects only the direct process; /T includes environment
-        # workers. Restrict taskkill to the PIDs created and retained by this invocation.
-        for process in processes:
-            if process.poll() is None:
-                subprocess.run(
-                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=_SHUTDOWN_TIMEOUT,
-                    check=False,
-                )
-                if process.poll() is None:
-                    process.kill()
-            process.wait(timeout=_SHUTDOWN_TIMEOUT)
+        # Attempt every cleanup even if Windows reports an error for one job.
+        with ExitStack() as cleanup:
+            for process in processes:
+                cleanup.callback(process.close)
         return
 
     # Each experiment has its own session/process group, so signals cannot reach
@@ -221,18 +456,14 @@ def _run_commands(commands: Sequence[Sequence[str]], cpus: int) -> List[int]:
     """
     if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
         raise ValueError("cpus must be a positive integer")
-    active: Dict[int, subprocess.Popen] = {}
+    active: Dict[int, _Experiment] = {}
     statuses = [0] * len(commands)
     next_index = 0
     try:
         while next_index < len(commands) or active:
             while next_index < len(commands) and len(active) < cpus:
                 try:
-                    active[next_index] = subprocess.Popen(
-                        list(commands[next_index]),
-                        shell=False,
-                        start_new_session=os.name != "nt",
-                    )
+                    active[next_index] = _start_process(commands[next_index])
                 except OSError as error:
                     raise click.ClickException(
                         f"Cannot start combination {next_index}: {error}"

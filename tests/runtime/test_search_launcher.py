@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, List, Sequence, TextIO, Tuple
@@ -388,24 +389,23 @@ class TestSearchLauncher(unittest.TestCase):
         Returns:
             None: The launch error names its combination and the existing direct child is reaped.
         """
-        real_popen = subprocess.Popen
-        children: List[subprocess.Popen] = []
+        real_start = search._start_process
+        children: List[search._Experiment] = []
 
-        def tracked_popen(arguments: Sequence[str], **kwargs: Any) -> subprocess.Popen:
+        def tracked_start(arguments: Sequence[str]) -> search._Experiment:
             """Record real children created by the production scheduler.
 
             Args:
                 arguments: Executable and argument list forwarded without alteration.
-                **kwargs: Production Popen settings, including process-group ownership.
 
             Returns:
-                subprocess.Popen: The real child handle retained for a post-failure assertion.
+                search._Experiment: Real child retained for a post-failure assertion.
             """
-            process = real_popen(arguments, **kwargs)
+            process = real_start(arguments)
             children.append(process)
             return process
 
-        with mock.patch.object(search.subprocess, "Popen", side_effect=tracked_popen):
+        with mock.patch.object(search, "_start_process", side_effect=tracked_start):
             with self.assertRaisesRegex(click.ClickException, "Cannot start combination 1"):
                 search._run_commands(
                     [
@@ -424,19 +424,18 @@ class TestSearchLauncher(unittest.TestCase):
             None: The parent is reaped and both live listening sockets disappear; POSIX
                 requires group escalation and Windows requires descendant-aware termination.
         """
-        real_popen = subprocess.Popen
-        children: List[subprocess.Popen] = []
+        real_start = search._start_process
+        children: List[search._Experiment] = []
         records: List[Dict[str, Any]] = []
 
-        def interrupt_after_ready(arguments: Sequence[str], **kwargs: Any) -> subprocess.Popen:
+        def interrupt_after_ready(arguments: Sequence[str]) -> search._Experiment:
             """Interrupt the second launch only after the first experiment's worker is ready.
 
             Args:
                 arguments: Production argv or the deliberate interruption marker.
-                **kwargs: Popen options forwarded for real children and Windows taskkill.
 
             Returns:
-                subprocess.Popen: Real process handle when the launch is not interrupted.
+                search._Experiment: Real process handle when the launch is not interrupted.
 
             Raises:
                 KeyboardInterrupt: Both parent and descendant are alive at the second launch.
@@ -450,12 +449,12 @@ class TestSearchLauncher(unittest.TestCase):
                         raise KeyboardInterrupt
                     time.sleep(0.02)
                 self.fail("Training and descendant worker did not both become ready")
-            process = real_popen(arguments, **kwargs)
+            process = real_start(arguments)
             children.append(process)
             return process
 
         started = time.monotonic()
-        with mock.patch.object(search.subprocess, "Popen", side_effect=interrupt_after_ready):
+        with mock.patch.object(search, "_start_process", side_effect=interrupt_after_ready):
             with self.assertRaises(KeyboardInterrupt):
                 search._run_commands(
                     [
@@ -471,6 +470,120 @@ class TestSearchLauncher(unittest.TestCase):
             with self.assertRaises(OSError):
                 with socket.create_connection(("127.0.0.1", record["port"]), timeout=0.2):
                     self.fail("A stopped training process or worker still accepts connections")
+
+    @unittest.skipUnless(os.name == "nt", "Windows job assignment is platform-specific")
+    def test_denied_job_assignment_reaps_child_before_training_starts(self) -> None:
+        """Verify rollback when a Windows host refuses to isolate the training process.
+
+        Returns:
+            None: The real child is stopped without executing the training script. A
+            duplicate handle lets the test verify termination after launcher cleanup.
+        """
+        import _winapi
+        import ctypes
+
+        owner = _winapi.GetCurrentProcess()
+        observed: List[int] = []
+
+        def deny_assignment(job: int, child: int) -> int:
+            """Keep an independent child handle and simulate a refused assignment.
+
+            Args:
+                job: Private Windows job created by the launcher.
+                child: Suspended process handle whose lifetime the launcher owns.
+
+            Returns:
+                int: Zero with the Windows access-denied error set.
+            """
+            duplicate = _winapi.DuplicateHandle(
+                owner,
+                child,
+                owner,
+                0,
+                False,
+                _winapi.DUPLICATE_SAME_ACCESS,
+            )
+            self.addCleanup(_winapi.CloseHandle, duplicate)
+            observed.append(duplicate)
+            ctypes.set_last_error(5)
+            return 0
+
+        with mock.patch.object(
+            search._kernel,
+            "AssignProcessToJobObject",
+            side_effect=deny_assignment,
+        ):
+            with self.assertRaisesRegex(click.ClickException, "Cannot start combination 0"):
+                search._run_commands([self.child_command("denied")], cpus=1)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(_winapi.WaitForSingleObject(observed[0], 5000), _winapi.WAIT_OBJECT_0)
+        self.assertEqual(self.records(), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows job handles are platform-specific")
+    def test_abrupt_launcher_exit_stops_job_and_releases_inherited_pipes(self) -> None:
+        """Stop a live experiment even if the launcher exits without running cleanup.
+
+        Returns:
+            None: Both output streams reach the outer process, and the child cannot
+            survive the loss of the launcher's private job handle. A finite fallback
+            lifetime prevents the deliberately orphaned fixture from hanging CI.
+        """
+        child = (
+            "import pathlib, sys, time\n"
+            "print('child stdout', flush=True)\n"
+            "print('child stderr', file=sys.stderr, flush=True)\n"
+            "pathlib.Path(sys.argv[1]).touch()\n"
+            "time.sleep(8)\n"
+            "print('child survived', flush=True)\n"
+        )
+        launcher = (
+            "import os, pathlib, sys, time\n"
+            "from pymarlzooplus import search\n"
+            "experiment = search._start_process([sys.executable, '-c', *sys.argv[1:]])\n"
+            "deadline = time.monotonic() + 10\n"
+            "while not pathlib.Path(sys.argv[2]).exists():\n"
+            "    if time.monotonic() >= deadline: raise TimeoutError('No training marker')\n"
+            "    time.sleep(0.02)\n"
+            "os._exit(23)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", launcher, child, str(self.root / "ready")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(result.stdout.strip(), "child stdout")
+        self.assertEqual(result.stderr.strip(), "child stderr")
+
+    @unittest.skipUnless(os.name == "nt", "Windows job handles are platform-specific")
+    def test_redirected_job_preserves_merged_log_directory_and_environment(self) -> None:
+        """Run an experiment as the plotting integration does, with a caller-owned log.
+
+        Returns:
+            None: Both output streams share the log, the selected directory and
+            environment reach the child, and closing the job leaves the log usable.
+        """
+        program = (
+            "import os, pathlib, sys\n"
+            "print(os.environ['SEARCH_FIXTURE'], flush=True)\n"
+            "print(pathlib.Path.cwd().name, file=sys.stderr, flush=True)\n"
+        )
+        with (self.root / "search.log").open("w+", encoding="utf-8") as log:
+            with closing(
+                search._Experiment(
+                    [sys.executable, "-c", program],
+                    cwd=self.root,
+                    env=dict(os.environ, SEARCH_FIXTURE="experiment"),
+                    stdout=log,
+                )
+            ) as process:
+                deadline = time.monotonic() + 10
+                while process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(process.poll(), 0)
+            log.seek(0)
+            self.assertEqual(log.read().splitlines(), ["experiment", self.root.name])
 
     def test_import_does_not_load_plotting_or_training_dependencies(self) -> None:
         """Keep search preparation usable with only its direct Click and YAML dependencies.

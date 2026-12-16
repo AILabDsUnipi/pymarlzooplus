@@ -6,11 +6,16 @@ import json
 import os
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Dict, Sequence, Tuple
 from unittest import mock
 
+import yaml
+
+from pymarlzooplus import search
+from tests.helpers.paths import FIXTURE_ROOT
 from tests.plotting import test_plots_utils as integration
 from tests.plotting.test_plot_metrics import make_results, write_results
 
@@ -161,6 +166,83 @@ class TestPlotIntegrationIsolation(unittest.TestCase):
                 write_fixture(root, **overrides)
                 with self.assertRaises(AssertionError):
                     integration.validate_training_results(root)
+
+    def test_training_phases_run_the_complete_grid_with_one_deadline(self) -> None:
+        """Exercise both real search subprocesses with a lightweight training entry point.
+
+        Returns:
+            None: All twelve command lines preserve the original grid and seed values.
+            Only the episode runner may execute multiple seeds concurrently, and time
+            spent by the first phase counts against the second phase's deadline.
+        """
+        phase = integration.run_training_phase
+        limits = {}
+        deadlines = []
+
+        def record_phase(config: Path, cpus: int, deadline: float) -> None:
+            """Record the launcher arguments in place of expensive environment training.
+
+            Args:
+                config: Isolated phase configuration written by the plotting fixture.
+                cpus: Number of experiments the scheduler may run concurrently.
+                deadline: Absolute monotonic limit inherited by this phase.
+
+            Returns:
+                None: Real children publish one JSON record per task and seed.
+            """
+            limits[config.stem] = cpus
+            deadlines.append(deadline)
+            (config.parent / "main.py").write_text(
+                "import sys\n"
+                "from tests.helpers.search_launcher_child import main\n"
+                "main(sys.argv[1:] + ['output=' + sys.argv[1].split('=', 1)[1]])\n",
+                encoding="utf-8",
+            )
+            phase(config, cpus, deadline)
+
+        with mock.patch.object(os, "cpu_count", return_value=4), mock.patch.object(
+            integration,
+            "run_training_phase",
+            side_effect=record_phase,
+        ):
+            integration.generate_training_results(self.root)
+
+        self.assertEqual(limits, {"qplex": 3, "maa2c": 1})
+        self.assertEqual(len(deadlines), 2)
+        self.assertEqual(deadlines[0], deadlines[1])
+        settings = yaml.safe_load((FIXTURE_ROOT / "search.config.yaml").read_text(encoding="utf-8"))
+        with redirect_stdout(io.StringIO()):
+            grid = search._compute_combinations(settings, shuffle=False, seeds=3)
+        # Phase-local hypergroup numbers and the fixture's recording directory are
+        # bookkeeping. Compare every training override, including budgets and seeds.
+        expected = Counter(
+            tuple(sorted(arg for arg in combo if not arg.startswith("hypergroup=")))
+            for combo in grid
+        )
+        observed = Counter()
+        for algorithm in limits:
+            for path in (self.root / algorithm).glob("*.json"):
+                args = json.loads(path.read_text(encoding="utf-8"))["arguments"]
+                overrides = [
+                    arg
+                    for arg in args
+                    if arg != "with" and not arg.startswith(("hypergroup=", "output="))
+                ]
+                observed[tuple(sorted(overrides))] += 1
+        self.assertEqual(sum(observed.values()), 12)
+        self.assertEqual(observed, expected)
+
+    def test_duplicate_seed_cannot_replace_a_missing_repetition(self) -> None:
+        """Reject a complete-looking set of runs that repeated one of its seeds.
+
+        Returns:
+            None: Three directories with two distinct seeds fail before rendering.
+        """
+        write_fixture(self.root)
+        task = self.root / "qplex" / "pistonball_v6"
+        (task / "3" / "config.json").write_bytes((task / "1" / "config.json").read_bytes())
+        with self.assertRaisesRegex(AssertionError, "Unexpected seeds"):
+            integration.validate_training_results(self.root)
 
     def test_missing_new_plots_cannot_pass_on_stale_outputs(self) -> None:
         """Ensure each integration test fails if its plotting function creates nothing.

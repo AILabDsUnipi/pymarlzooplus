@@ -233,6 +233,10 @@ def format_params(params_dict: Dict[str, Any]) -> Tuple[List[str], Optional[Dict
 def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
     """Run one configured experiment using UTF-8 YAML presets through the API or CLI.
 
+    Leave output capture to Sacred. Its platform default uses Python streams on
+    Windows, where the file-descriptor tee can lose training logs, and file
+    descriptors on POSIX. Explicit Sacred capture options still take precedence.
+
     Args:
         params (Union[Dict[str, Any], List[str]]): API parameters or PyMARL/Sacred arguments.
             List selectors are consumed while presets are loaded. Default settings are
@@ -252,10 +256,9 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         # Sacred probes optional packages during import; prepare its compatibility
         # bridge first, and keep experiment dependencies local to API invocation.
         prepare_sacred_import()
-        from sacred import SETTINGS, Experiment
+        from sacred import Experiment
         from sacred.observers import FileStorageObserver
 
-        SETTINGS["CAPTURE_MODE"] = "fd"
         algo_params = None
         if isinstance(params, dict):
             params, algo_params = format_params(params)

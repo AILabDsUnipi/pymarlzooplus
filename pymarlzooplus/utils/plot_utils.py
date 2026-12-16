@@ -1178,41 +1178,25 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     path_to_save: str,
     plot_legend_bool: bool,
 ) -> None:
-    """paths_to_pickle_results: are pickle files, each of which has 3 elements:
-        - all_results_list
-        - algo_names
-        - env_name
-    The 'all_results_list' element contains the results of each algo
-    in the same order as in their names in 'algo_names'.
-    For each algo, the following elements are stored in a list:
-        0) mean_data
-        1) std_data
-        2) norm_mean_data
-        3) norm_std_data
-        4) common_timeline
-        5) test_mean_data
-        6) test_std_data
-        7) norm_test_mean_data
-        8) norm_test_std_data
-        9) test_common_timeline
-        10) n_samples
-        11) return_mean_data_list
-        12) normalized_return_mean_data_list
-        13) test_return_mean_data_list
-        14) test_normalized_return_mean_data_list
+    """Plot each algorithm's mean normalized evaluation return across benchmark tasks.
+
+    Scale each task using the full range of evaluation means across its algorithms.
+    A constant task contributes zero for every algorithm. Each curve uses the
+    shortest evaluation timeline available for that algorithm across its tasks.
 
     Args:
-        paths_to_pickle_results (Sequence[str]): Result-file paths grouped by algorithm for
-            the benchmark summary plot.
-        plot_title (str): Text displayed on the corresponding plot axis, figure title, or
-            image-slider control.
-        path_to_save (str): Filesystem path used to load or save the requested
-            configuration, model, image, or result data.
-        plot_legend_bool (bool): Whether to enable the named diagnostic, rendering,
-            recomputation, or plotting behavior.
+        paths_to_pickle_results: One aggregate pickle per task, produced by
+            ``plot_multiple_experiment_results``. Entries in ``all_results_list``
+            follow ``algo_names``, with evaluation means at index 5 and steps at 9.
+        plot_title: Benchmark title displayed in the figure and used in its filename.
+        path_to_save: Directory for the benchmark figure, created when missing.
+        plot_legend_bool: Whether to include the algorithm legend.
 
     Returns:
-        None: No value is returned.
+        None: Saves the plot and closes its figure.
+
+    Raises:
+        AssertionError: A task has no usable score bounds.
     """
 
     all_results_dict = {}
@@ -1246,14 +1230,13 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             if algo_name not in list(all_common_timelines_dict.keys()):
                 all_common_timelines_dict[algo_name] = []
             algo_mean_results = all_algo_results[algo_name_idx][5]  # test mean data
-            # Normalize
-            norm_algo_mean_results = (algo_mean_results - temp_min) / (temp_max - temp_min)
-            # Store to dict
-            all_results_dict[algo_name].append(norm_algo_mean_results.copy())
-            # Store common_timeline to dict
-            all_common_timelines_dict[algo_name].append(
-                all_algo_results[0][9]
-            )  # test common timeline
+            # With no performance spread, the centered scores are already all zero.
+            norm_algo_mean_results = algo_mean_results - temp_min
+            if temp_max != temp_min:
+                norm_algo_mean_results = norm_algo_mean_results / (temp_max - temp_min)
+            all_results_dict[algo_name].append(norm_algo_mean_results)
+            # Episode and parallel runners can evaluate at different step counts.
+            all_common_timelines_dict[algo_name].append(all_algo_results[algo_name_idx][9])
 
     # Calculate the minimum common timeline for each algo
     for alg_name, alg_common_timelines in all_common_timelines_dict.items():

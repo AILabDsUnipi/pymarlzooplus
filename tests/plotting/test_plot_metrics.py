@@ -387,6 +387,73 @@ class TestPlotRendering(unittest.TestCase):
             self.assertEqual(data.loc["training_time_num_runs", "QPLEX"], 0)
             np.testing.assert_array_equal(data.loc["test_overall_mean_max_reward"], 12.0)
 
+    def test_benchmark_constant_task_and_distinct_evaluation_steps(self) -> None:
+        """Average constant and varying tasks on each algorithm's own evaluation axis.
+
+        The plot integration search evaluates QPLEX at steps 25 and 125 and MAA2C
+        at step 250. All Cooperative Pong evaluations can score exactly 200.
+
+        Returns:
+            None: Real aggregate files must produce finite plotted means and bands.
+                The constant task contributes zero to each two-task average.
+        """
+        evaluations = {
+            "QPLEX": ([25, 125], [30.0, 10.0]),
+            "MAA2C": ([250], [20.0]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pickle_paths = []
+            for task in ("pistonball", "pong"):
+                for algorithm, (steps, scores) in evaluations.items():
+                    results = make_results()
+                    results["test_return_mean_T"] = steps
+                    results["test_return_mean"] = (
+                        scores if task == "pistonball" else [200.0] * len(steps)
+                    )
+                    results["test_return_std"] = [0.0] * len(steps)
+                    results["test_return_std_T"] = steps
+                    results["test_ep_length_mean"] = [25.0] * len(steps)
+                    results["test_ep_length_mean_T"] = steps
+                    results["training_time_seconds"] = [10.0]
+                    write_results(root / task / algorithm / "1", results)
+                output = root / task / "plots"
+                with patch.object(plot_utils, "create_multiple_exps_plot"):
+                    plot_utils.plot_multiple_experiment_results(
+                        [str(root / task / name) for name in evaluations],
+                        list(evaluations),
+                        task,
+                        str(output),
+                        plot_train=False,
+                        plot_legend_bool=False,
+                    )
+                pickle_paths.append(str(output / f"all_results_env={task}.pkl"))
+
+            draw_lines = patch.object(plot_utils.plt, "plot", wraps=plot_utils.plt.plot)
+            draw_bands = patch.object(
+                plot_utils.plt,
+                "fill_between",
+                wraps=plot_utils.plt.fill_between,
+            )
+            with draw_lines as lines, draw_bands as bands:
+                plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark(
+                    pickle_paths,
+                    "PettingZoo",
+                    str(root),
+                    plot_legend_bool=False,
+                )
+            curves = {call.kwargs["label"]: call.args for call in lines.call_args_list}
+            x_qplex, y_qplex = curves["QPLEX"]
+            x_maa2c, y_maa2c = curves["MAA2C"]
+            np.testing.assert_allclose(x_qplex[[0, -1]], [1, 125])
+            np.testing.assert_allclose(x_maa2c[[0, -1]], [1, 250])
+            np.testing.assert_allclose(y_qplex, np.interp(x_qplex, [25, 125], [0.5, 0.0]))
+            np.testing.assert_allclose(y_maa2c, 0.25)
+            self.assertEqual(bands.call_count, 2)
+            for band in bands.call_args_list:
+                self.assertTrue(np.isfinite(band.args[1]).all())
+                self.assertTrue(np.isfinite(band.args[2]).all())
+
     def test_multiple_algorithms_and_benchmark_plots(self) -> None:
         """Verify multiple algorithms and benchmark plots.
 

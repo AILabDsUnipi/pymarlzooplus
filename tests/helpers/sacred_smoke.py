@@ -14,11 +14,11 @@ import torch
 if TYPE_CHECKING:
     from sacred.run import Run
 
-    from tests.runners.test_runners import ContractEnvironment
+    from tests.helpers.contract_environment import ContractEnvironment
 
 
 def experiment_body(rate: float, steps: int, _run: Run) -> float:
-    """Log deterministic values through real Sacred configuration injection.
+    """Log deterministic values and exercise Sacred capture of both Python streams.
 
     Args:
         rate (float): Numeric command-line-style configuration override.
@@ -31,6 +31,7 @@ def experiment_body(rate: float, steps: int, _run: Run) -> float:
     for step in range(steps):
         _run.log_scalar("probe", rate * (step + 1), step)
     _run.info["configured_steps"] = steps
+    print("Sacred compatibility metrics recorded", file=sys.stderr)
     print("Sacred compatibility experiment completed")
     return rate * steps
 
@@ -44,14 +45,15 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
 
     Returns:
         bool: True after the runner has closed its deterministic environment, persisted
-        finite training metrics, and used the selected thread count before runner creation.
+        finite training metrics, captured the training log using Sacred's platform default,
+        and used the selected thread count before runner creation.
 
     Raises:
         AssertionError: Training, configuration, metrics, or saved weights are invalid.
     """
     from pymarlzooplus import pymarlzooplus
     from pymarlzooplus.envs import REGISTRY
-    from tests.runners.test_runners import ContractEnvironment
+    from tests.helpers.contract_environment import ContractEnvironment
 
     main = importlib.import_module("pymarlzooplus.main")
     environments: List[ContractEnvironment] = []
@@ -136,7 +138,7 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
         assert len(values) == len(metrics[key]["steps"])
         assert len(info[key]) == len(info[key + "_T"])
     assert metrics["training_time_seconds"]["values"][0] > 0
-    assert "Finished Training" in (saved / "cout.txt").read_text()
+    assert "Finished Training" in (saved / "cout.txt").read_text(encoding="utf-8")
     checkpoints = sorted((saved / "models").iterdir(), key=lambda path: int(path.name))
     assert len(checkpoints) >= 2
     first = torch.load(checkpoints[0] / "agent.th", map_location="cpu", weights_only=True)
@@ -147,7 +149,10 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
 
 
 def verify_experiment(directory: Path) -> float:
-    """Check named configuration, overrides, captured output, and serialized results.
+    """Check named configuration, overrides and both streams in a second Sacred run.
+
+    Use the default capture mode again so a global override left behind by training
+    can also be detected by the independent experiment on Windows.
 
     Args:
         directory (Path): Owned output directory containing the observer's files.
@@ -168,7 +173,6 @@ def verify_experiment(directory: Path) -> float:
     result = experiment.run(
         named_configs=["short"],
         config_updates={"rate": 0.25},
-        options={"--capture": "fd"},
     )
     saved = directory / "experiment" / str(result._id)
     record = json.loads((saved / "run.json").read_text())
@@ -179,7 +183,9 @@ def verify_experiment(directory: Path) -> float:
     assert config["rate"] == 0.25 and config["steps"] == 2
     assert metrics["probe"]["values"] == [0.25, 0.5]
     assert metrics["probe"]["steps"] == [0, 1]
-    assert "experiment completed" in (saved / "cout.txt").read_text()
+    captured = (saved / "cout.txt").read_text(encoding="utf-8")
+    assert "experiment completed" in captured
+    assert "metrics recorded" in captured
     return result.result
 
 

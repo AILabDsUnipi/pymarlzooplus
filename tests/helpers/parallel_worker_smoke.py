@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import struct
 import sys
 import threading
@@ -11,7 +12,7 @@ from multiprocessing import active_children, get_context
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
 import numpy as np
@@ -22,173 +23,61 @@ from pymarlzooplus.runners import parallel_runner as runner_module
 from pymarlzooplus.runners.parallel_runner import CloudpickleWrapper, ParallelRunner
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.worker_utils import WorkerError
-from tests.helpers.component_helpers import (
-    Logger,
-    make_case,
-    policy_parameters,
-    seed_everything,
-    train_case,
-)
-from tests.components.test_prioritized_replay import OneHot
-from tests.runners.test_runners import ContractEnvironment
+from tests.helpers.contract_environment import FaultEnvironment
+
+if TYPE_CHECKING:
+    from tests.helpers.component_helpers import AlgorithmCase
 
 
-class FaultEnvironment(ContractEnvironment):
-    """Use deterministic transitions and actual process-local failures for lifecycle tests.
+def restore_worker_socket(data: bytes) -> Connection:
+    """Rebuild the Windows worker's stream from its private socket share.
 
     Args:
-        seed: Worker index and deterministic observation identity.
-        mode: Operation/failure scenario, or healthy for normal rollouts.
-        output: Directory for per-worker initialization and close evidence.
-        time_limit: Preserve the existing fixture's terminal/truncation selection.
+        data: Winsock socket information scoped to the process being spawned.
+
+    Returns:
+        Connection: Child endpoint that owns the reconstructed socket handle.
+    """
+    return Connection(socket.fromshare(data).detach())
+
+
+class WorkerSocket(Connection):
+    """Transfer a test stream directly to the spawned Windows child.
+
+    The default socket reducer starts a separate resource-sharing service on a
+    named pipe, which restricted Windows workers cannot necessarily access.
+    Only the worker being launched needs this socket.
     """
 
-    def __init__(
-        self,
-        seed: int,
-        mode: str,
-        output: str,
-        time_limit: bool = False,
-    ) -> None:
-        """Record process identity and CPU thread count before backend initialization.
-
-        Args:
-            seed: Stable worker index, propagated into policy observations.
-            mode: Fault to inject at a documented worker operation.
-            output: Existing evidence directory shared with the parent test.
-            time_limit: Whether normal episode endings remain bootstrappable.
+    def __reduce__(self) -> Tuple[Callable[[bytes], Connection], Tuple[bytes]]:
+        """Duplicate the socket into the exact process consuming this startup pickle.
 
         Returns:
-            None: Creates the same state/action contract as ContractEnvironment.
+            Tuple: Reconstruction function and socket share for the new worker PID.
         """
-        self.seed = seed
-        self.mode: str = mode
-        self.output: Path = Path(output)
-        (self.output / "started-{}.txt".format(seed)).write_text(str(os.getpid()))
-        (self.output / "threads-{}.json".format(seed)).write_text(
-            json.dumps({"initialization": torch.get_num_threads()}),
-            encoding="utf-8",
-        )
-        if mode == "startup_hang" and seed == 1:
-            time.sleep(120)
-        self._fault("initialize")
-        super().__init__(seed, time_limit)
+        from multiprocessing.context import get_spawning_popen
 
-    def _fault(self, command: str) -> None:
-        """Inject errors only in the selected process while preserving other workers.
+        stream = socket.socket(fileno=self.fileno())
+        try:
+            return restore_worker_socket, (stream.share(get_spawning_popen().pid),)
+        finally:
+            stream.detach()
 
-        Args:
-            command: Backend operation currently being executed.
 
-        Returns:
-            None: Normal commands proceed; injected hangs/exits intentionally never return.
+def stream_pipe() -> Tuple[Connection, Connection]:
+    """Provide a framed byte stream for the Windows incomplete-reply scenario.
 
-        Raises:
-            ValueError: The selected operation is configured to report a remote traceback.
-        """
-        target = 0 if self.mode in ("render", "save_replay", "close") else 1
-        if self.mode == command and self.seed == target:
-            raise ValueError("injected {} failure".format(command))
-        if command == "step":
-            if self.mode == "exit" and self.seed == 1:
-                os._exit(23)
-            if self.mode in ("hang", "ignore_term") and self.seed == 1:
-                if self.mode == "ignore_term" and os.name == "posix":
-                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                (self.output / "entered-hang.txt").write_text("step")
-                time.sleep(120)
-            if self.mode == "mixed":
-                if self.seed == 0:
-                    time.sleep(120)
-                raise ValueError("injected step failure")
-            if self.mode == "healthy" and self.seed == 0:
-                # The later batch slot finishes first. Collection must retain slot
-                # ordering even though I/O completion order differs.
-                time.sleep(0.03)
+    Windows multiprocessing.Pipe returns message-mode handles. Each write is a
+    complete message, so a partial length-prefixed reply cannot be injected into
+    that transport. The socket-backed Connection uses the same stream framing as
+    a POSIX duplex pipe. Other Windows scenarios keep the native named pipes.
 
-    def reset(self) -> None:
-        """Reset the real fixture state or inject a worker-local reset exception.
-
-        Returns:
-            None: Resets timestep on successful commands.
-        """
-        self._fault("reset")
-        super().reset()
-
-    def step(self, actions: Sequence[int]) -> Tuple[float, bool, Dict[str, bool]]:
-        """Run the deterministic action/transition contract after any injected fault.
-
-        Args:
-            actions: Two CPU action indices; unavailable actions still fail the test.
-
-        Returns:
-            Tuple: Unit reward, per-worker episode ending, and time-limit metadata.
-        """
-        self._fault("step")
-        return super().step(actions)
-
-    def get_env_info(self) -> Dict[str, int]:
-        """Exercise metadata errors during the explicit startup handshake.
-
-        Returns:
-            Dict[str, int]: Original fixture dimensions and episode limit.
-        """
-        self._fault("get_env_info")
-        return super().get_env_info()
-
-    def get_print_info(self) -> None:
-        """Exercise diagnostics errors during startup and rollout requests.
-
-        Returns:
-            None: Healthy fixtures have no optional diagnostic text.
-        """
-        self._fault("get_print_info")
-        return None
-
-    def get_stats(self) -> Dict[str, Any]:
-        """Exercise the post-rollout statistics request/reply path.
-
-        Returns:
-            Dict[str, Any]: Diagnostic RGB array exercising complete large pipe replies,
-            plus the actual worker-local PyTorch CPU thread count during operation.
-        """
-        self._fault("get_stats")
-        # This payload exceeds typical pipe buffers. It exercises normal complete
-        # transfers as well as the partial-message failure test below.
-        frame = np.arange(512 * 512 * 3, dtype=np.uint32).astype(np.uint8).reshape(512, 512, 3)
-        return {"frame": frame, "torch_num_threads": torch.get_num_threads()}
-
-    def render(self) -> None:
-        """Exercise acknowledgement of rendering and its remote exceptions.
-
-        Returns:
-            None: No graphical surface is needed for protocol fault injection.
-        """
-        self._fault("render")
-
-    def save_replay(self) -> None:
-        """Persist a marker before returning a replay acknowledgement.
-
-        Returns:
-            None: A successful parent call must observe the marker immediately.
-        """
-        self._fault("save_replay")
-        (self.output / "replay.txt").write_text("saved")
-
-    def close(self) -> None:
-        """Record backend cleanup once, including exceptions in the close operation.
-
-        Returns:
-            None: Releases the controlled backend's logical resources.
-        """
-        marker = self.output / "closed-{}.txt".format(self.seed)
-        assert not marker.exists(), "backend close called more than once"
-        marker.write_text("closing")
-        if self.mode == "close_hang" and self.seed == 1:
-            time.sleep(120)
-        self._fault("close")
-        super().close()
-        marker.write_text("closed")
+    Returns:
+        Tuple[Connection, Connection]: Parent and worker endpoints whose socket
+        ownership transfers to the connections and then to the runner.
+    """
+    parent, worker = socket.socketpair()
+    return Connection(parent.detach()), WorkerSocket(worker.detach())
 
 
 def transport_worker(
@@ -207,8 +96,8 @@ def transport_worker(
 
     Returns:
         None: Echo mode acknowledges complete arrays; the other modes deliberately
-        require the parent's timeout and process cleanup. Partial-frame injection
-        uses the POSIX Connection framing used by the Ubuntu compatibility matrix.
+        require the parent's timeout and process cleanup. Partial replies use a
+        stream connection so a length prefix can arrive before the full payload.
     """
     torch.set_num_threads(worker_torch_num_threads)
     env = env_fn.x()
@@ -222,7 +111,14 @@ def transport_worker(
             if env.mode == "partial_reply" and command == "step" and env.seed == 1:
                 # Announce a large payload but supply only its beginning. poll/wait
                 # reports readability here, although a direct recv would stay blocked.
-                os.write(remote.fileno(), struct.pack("!i", 1024 * 1024) + b"partial")
+                prefix = struct.pack("!i", 1024 * 1024) + b"partial"
+                # Borrow the stream socket without taking ownership from remote.
+                stream = socket.socket(fileno=remote.fileno())
+                try:
+                    stream.sendall(prefix)
+                finally:
+                    stream.detach()
+                (env.output / "partial-reply.txt").write_text(str(os.getpid()))
                 time.sleep(120)
             remote.send({"command": command, "data": data, "error": None})
             if command == "close":
@@ -236,7 +132,7 @@ def configured_runner(
     mode: str,
     output: Path,
     algorithm: str = "qmix",
-) -> Tuple[Any, ParallelRunner]:
+) -> Tuple[AlgorithmCase, ParallelRunner]:
     """Prepare real controller/learner components and an inspectable uninitialized runner.
 
     Args:
@@ -248,6 +144,10 @@ def configured_runner(
         Tuple: Component fixture and runner allocated before __init__, allowing tests
         to inspect owned resources even when construction fails part way through.
     """
+    # Spawned workers import this module too. Load the training fixtures (including
+    # scikit-learn and Pyro) only in the parent that constructs the learner.
+    from tests.helpers.component_helpers import make_case
+
     output.mkdir(parents=True, exist_ok=True)
     case = make_case(algorithm, batch_size_run=2, batch_size=2, render=True)
     case.args.env = "worker_fault_fixture"
@@ -266,7 +166,7 @@ def configured_runner(
     return case, ParallelRunner.__new__(ParallelRunner)
 
 
-def setup_runner(case: Any, runner: ParallelRunner) -> None:
+def setup_runner(case: AlgorithmCase, runner: ParallelRunner) -> None:
     """Bind the real schema/controller/explorer after the startup handshake.
 
     Args:
@@ -276,6 +176,8 @@ def setup_runner(case: Any, runner: ParallelRunner) -> None:
     Returns:
         None: Installs the original EpisodeBatch schema and real algorithm components.
     """
+    from tests.components.test_prioritized_replay import OneHot
+
     scheme = {
         key: value
         for key, value in case.batch.scheme.items()
@@ -321,6 +223,8 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
     Returns:
         Dict: Failure context, elapsed operation time, and verified cleanup status.
     """
+    from tests.helpers.component_helpers import Logger
+
     output = root / mode
     case, runner = configured_runner(mode, output)
     context = get_context("spawn")
@@ -348,7 +252,8 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
             process.start = failing_start
         return process
 
-    factory_context = SimpleNamespace(Process=process_factory, Pipe=context.Pipe)
+    pipe = stream_pipe if mode == "partial_reply" and os.name == "nt" else context.Pipe
+    factory_context = SimpleNamespace(Process=process_factory, Pipe=pipe)
     entry = (transport_worker if mode in ("partial_reply", "blocked_send")
              else runner_module.env_worker)
     if mode == "startup_hang":
@@ -421,6 +326,9 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
             else "worker 1" in error_text, error_text
     if mode in ("hang", "ignore_term", "partial_reply", "blocked_send", "startup_hang"):
         assert "timed out" in error_text, error_text
+    if mode == "partial_reply":
+        # A timeout caused by a blocked request must not count as a partial read.
+        assert (output / "partial-reply.txt").read_text() == str(runner.ps[1].pid)
     if mode == "ignore_term" and os.name == "posix":
         assert runner.ps[1].exitcode == -signal.SIGKILL, runner.ps[1].exitcode
     if mode == "exit":
@@ -449,6 +357,13 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
         Dict: Verified collection, evaluation accounting, weight updates, and independent
         parent/worker thread counts during initialization and subsequent operations.
     """
+    from tests.helpers.component_helpers import (
+        Logger,
+        policy_parameters,
+        seed_everything,
+        train_case,
+    )
+
     seed_everything()
     output = root / algorithm
     case, runner = configured_runner("healthy", output, algorithm)
@@ -539,6 +454,8 @@ def invalid_worker_settings(root: Path) -> List[Dict[str, object]]:
         AssertionError: Validation occurs too late, leaks resources, changes the parent's
             thread count, or omits the offending configuration key from its error.
     """
+    from tests.helpers.component_helpers import Logger
+
     case, _ = configured_runner("healthy", root)
     parent_threads = torch.get_num_threads()
     report: List[Dict[str, object]] = []
@@ -627,9 +544,8 @@ def main(group: str, output: Path) -> None:
             "startup_hang",
             "close_hang",
             "blocked_send",
+            "partial_reply",
         ]
-        if os.name == "posix":
-            modes.append("partial_reply")
         report = []
         for mode in modes:
             print("FAULT " + mode, flush=True)
