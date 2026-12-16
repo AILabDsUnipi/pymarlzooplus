@@ -96,8 +96,9 @@ class BoxPushing(gym.Env):
         self.n_agent = n_agent
 
         # "move forward, turn left, turn right, stay"
-        self.action_space = spaces.Discrete(4)
-        self.observation_space = spaces.MultiBinary(5)
+        # Gymnasium samples joint actions. The PyMARL wrapper reads per-agent widths.
+        self.action_space = spaces.Tuple(tuple(spaces.Discrete(4) for _ in range(n_agent)))
+        self.observation_space = spaces.Box(0.0, 1.0, shape=(n_agent, 5), dtype=np.float64)
 
         self.xlen, self.ylen = grid_dim
 
@@ -142,7 +143,7 @@ class BoxPushing(gym.Env):
         Returns:
             List[Any]: the local observation width for the two agents.
         """
-        return [self.observation_space.n] * 2
+        return [self.observation_space.shape[1]] * self.n_agent
 
     @property
     def n_action(self) -> List[Any]:
@@ -167,12 +168,12 @@ class BoxPushing(gym.Env):
 
     @property
     def action_spaces(self) -> List[Any]:
-        """Return the shared action space once for each of the two agents.
+        """Return the discrete action space for each agent.
 
         Returns:
-            List[Any]: the shared action space once for each of the two agents.
+            List[Any]: the discrete action space for each agent.
         """
-        return [self.action_space] * 2
+        return list(self.action_space.spaces)
 
     def create_agents(self) -> None:
         """Create agents at random cell centers or the existing fixed-layout coordinates.
@@ -386,7 +387,7 @@ class BoxPushing(gym.Env):
         """
 
         if self.t == 0:
-            obs = np.zeros(self.observation_space.n)
+            obs = np.zeros(self.obs_size[0])
             obs[2] = 1.0
             self.t = 1
             observations = np.array([obs, obs])
@@ -400,7 +401,7 @@ class BoxPushing(gym.Env):
 
         observations = []
         for idx, agent in enumerate(self.agents):
-            obs = np.zeros(self.observation_space.n)
+            obs = np.zeros(self.obs_size[0])
 
             # assume empty front
             obs[2] = 1.0

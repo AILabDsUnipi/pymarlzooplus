@@ -92,6 +92,17 @@ class TestBoxPushingSeeding(unittest.TestCase):
                 self.assertLessEqual(agent.ycoord, environment.ylen - 0.5)
                 self.assertIn(agent.ori, range(4))
 
+    def test_joint_spaces_cover_reset_and_step(self) -> None:
+        """Check that sampled joint actions and emitted observations match Gymnasium."""
+        environment = self.make_environment()
+        observation, _ = environment.reset(seed=19)
+        self.assertTrue(environment.observation_space.contains(observation))
+        actions = environment.action_space.sample()
+        self.assertEqual(len(actions), environment.n_agent)
+        observation, *_ = environment.step(actions)
+        self.assertTrue(environment.observation_space.contains(observation))
+        self.assertEqual(observation.shape[1], environment.obs_size[0])
+
     def test_constructor_respects_configured_grid_width(self) -> None:
         """Check the default seed before reset on narrow, original, and wider boards.
 

@@ -94,6 +94,18 @@ class TestCaptureTargetSeeding(unittest.TestCase):
         np.testing.assert_array_equal(first.agent_positions, second.agent_positions)
         np.testing.assert_array_equal(first.target_positions, second.target_positions)
 
+    def test_joint_spaces_cover_reset_and_step(self) -> None:
+        """Check that sampled joint actions and emitted observations match Gymnasium."""
+        for one_hot in (False, True):
+            environment = self.make_environment(one_hot=one_hot)
+            observation, _ = environment.reset(seed=19)
+            self.assertTrue(environment.observation_space.contains(observation))
+            actions = environment.action_space.sample()
+            self.assertEqual(len(actions), environment.n_agent)
+            observation, *_ = environment.step(actions)
+            self.assertTrue(environment.observation_space.contains(observation))
+            self.assertEqual(observation.shape[1], environment.obs_size[0])
+
     def test_native_rollouts_ignore_global_randomness_for_both_noise_sources(self) -> None:
         """Reproduce whole episodes with each noise source, target policy, and encoding.
 

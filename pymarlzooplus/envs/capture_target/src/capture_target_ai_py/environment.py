@@ -137,22 +137,13 @@ class CaptureTarget(gym.Env):
         # Check that all agents have the same action space
         for i in range(self.n_agent):
             assert self.n_action[i] == self.n_action[0]
-        self.action_space = spaces.Discrete(self.n_action[0])
+        self.action_space = spaces.MultiDiscrete(self.n_action)
 
-        ## Define the observation space
-        if obs_one_hot:
-            self.obs_size = [
-                self.x_len * self.y_len * self.n_agent
-            ] * self.n_agent  # agent position and target position
-        else:
-            self.obs_size = [
-                len(grid_dim) * self.n_agent
-            ] * self.n_agent  # agent position and target position
-        # Check that all agents have the same observation space
-        for i in range(self.n_agent):
-            assert self.obs_size[i] == self.obs_size[0]
+        # Each row contains exactly two positions, the observer and the target.
+        width = self.x_len * self.y_len if obs_one_hot else len(grid_dim)
+        self.obs_size = [2 * width] * self.n_agent
         self.observation_space = spaces.Box(
-            low=-np.inf, high=np.inf, shape=(self.obs_size[0],), dtype=np.float32
+            low=-np.inf, high=np.inf, shape=(self.n_agent, self.obs_size[0]), dtype=np.float64
         )
 
         assert self.n_target == 1 and self.n_agent > 1

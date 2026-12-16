@@ -148,10 +148,10 @@ class _BoxPushingWrapper(MultiAgentEnv):
         assert self.n_agents == 2
 
         # Define the observation space
-        self._obs_size = self._env.observation_space.n
+        self._obs_size = self.original_env.unwrapped.obs_size[0]
 
         # Define the action space
-        self.action_space = self._env.action_space.n
+        self.action_space = self.original_env.unwrapped.n_action[0]
 
         # Placeholders
         self._obs = None
