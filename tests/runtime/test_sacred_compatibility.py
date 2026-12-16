@@ -162,6 +162,7 @@ assert module_exists('_pymarl_sacred_cached_')
 
         Returns:
             None: Both saved seeds reach the training boundary with a common hypergroup.
+            The observer must also persist effective CPU flags and honor custom roots.
             When running in a checkout, the saved revision must match Git HEAD.
         """
         child = """
@@ -172,15 +173,19 @@ from pymarlzooplus import main, search
 
 settings = {
     "seeds": [42, 123],
-    "grid-search": {"--config": "qmix", "--env-config": "gymma", "env_args.key": "fixture"},
+    "grid-search": {
+        "--config": "qmix", "--env-config": "gymma", "env_args.key": "fixture",
+        "use_cuda": True, "use_cuda_cnn_modules": True, "local_results_path": "my results",
+    },
     "grid-search-groups": {},
 }
 with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.object(
     main, "run"
-) as train:
+) as train, patch("torch.cuda.is_available", return_value=False):
     for combo in search._compute_combinations(settings, shuffle=False):
         main.pymarlzooplus(search._build_command(combo)[1:])
     assert [call.args[1]["seed"] for call in train.call_args_list] == [42, 123]
+    assert all(not call.args[1]["use_cuda"] for call in train.call_args_list)
 """
         with tempfile.TemporaryDirectory() as directory:
             child_result = subprocess.run(
@@ -200,6 +205,11 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
                 config = json.loads((path.parent / "config.json").read_bytes())
                 self.assertEqual(record["status"], "COMPLETED")
                 self.assertEqual(config["hypergroup"], "hp_grp_0")
+                self.assertFalse(config["use_cuda"])
+                self.assertFalse(config["use_cuda_cnn_modules"])
+                root = Path(directory) / "my results"
+                self.assertEqual(Path(config["local_results_path"]), root)
+                self.assertEqual(path.parent.parent, root / "sacred" / "qmix" / "fixture")
                 self.assertEqual(config["seed"], seed)
                 self.assertEqual(config["env_args"]["seed"], seed)
                 if (REPO_ROOT / ".git").exists():

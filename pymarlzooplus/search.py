@@ -646,7 +646,8 @@ def locally(obj: SearchContext, cpus: int) -> None:
         obj (SearchContext): Prepared combinations, YAML settings and CLI preferences.
         cpus (int): Maximum number of concurrent training subprocesses. After the subprocesses
             return, optional aggregate plots are generated from the configured Sacred
-            directories. Plotting failures are reported separately.
+            directories. Each distinct results root gets its own plots. Plotting failures
+            are reported separately.
 
     Returns:
         None: Prints exit statuses and optionally plots results after all runs succeed.
@@ -660,7 +661,25 @@ def locally(obj: SearchContext, cpus: int) -> None:
     # Persist its identity in Sacred so concurrent and historical runs stay separate.
     search_id = "search_" + uuid.uuid4().hex
     click.echo(f"Search ID: {search_id}")
-    commands = [_build_command([*combo, f"search_id={search_id}"]) for combo in obj.combinations]
+    plot_config = config.get("plotting") if obj.plot else None
+    plot_inputs: Dict[str, List[str]] = {}
+    commands = []
+    for combo in obj.combinations:
+        overrides = [*combo, f"search_id={search_id}"]
+        if plot_config is not None:
+            options = dict(argument.split("=", 1) for argument in combo)
+            # A grid override controls where that experiment writes. Otherwise the
+            # plotting preset supplies the shared directory, even outside the checkout.
+            if "local_results_path" in options:
+                target = os.path.join(options["local_results_path"], "sacred")
+            else:
+                target = plot_config.get("base_sacred_path", os.path.join("results", "sacred"))
+            sacred_root = os.path.abspath(os.path.expanduser(target))
+            overrides.append(f"search_sacred_path={sacred_root}")
+            algorithms = plot_inputs.setdefault(sacred_root, [])
+            if "--config" in options and options["--config"] not in algorithms:
+                algorithms.append(options["--config"])
+        commands.append(_build_command(overrides))
     if not obj.yes:
         click.confirm(
             f"There are {click.style(str(len(commands)), fg='red')} combinations of configurations "
@@ -675,58 +694,44 @@ def locally(obj: SearchContext, cpus: int) -> None:
     if failures:
         raise click.ClickException("Failed combinations: " + ", ".join(failures))
 
-    if obj.plot and "plotting" in config:
+    if plot_config is not None:
         print("\nHyperparameter search finished. Triggering plots...")
         try:
             # Plotting dependencies are unnecessary for command generation or --no-plot.
             from pymarlzooplus.utils.path_utils import safe_path_component
             from pymarlzooplus.utils.plot_utils import plot_multiple_experiment_results
 
-            plot_config = config["plotting"]
-
-            base_sacred_path = os.path.expanduser(plot_config["base_sacred_path"])
             base_save_path = os.path.expanduser(plot_config["base_save_path"])
             env_name = plot_config["env_name"]
             environment_dir = safe_path_component(str(env_name))
-
-            if "--config" not in config.get("grid-search", {}):
-                raise click.ClickException("Auto-plotting requires --config in grid-search")
-
-            algo_configs = config["grid-search"]["--config"]
-            if not isinstance(algo_configs, list):
-                algo_configs = [algo_configs]
-
             legend_map = plot_config.get("algorithm_legend_map", {})
-
-            algo_names = []
-            paths_to_results = []
-            for algo_config in algo_configs:
-                legend_name = legend_map.get(algo_config, algo_config.upper())
-                algo_names.append(legend_name)
-                path = os.path.join(
-                    base_sacred_path,
-                    safe_path_component(str(algo_config)),
-                    environment_dir,
+            # Keep the YAML algorithm order stable when launch order is shuffled.
+            configured = config["grid-search"].get("--config", [])
+            order = configured if isinstance(configured, list) else [configured]
+            for index, base_sacred_path in enumerate(sorted(plot_inputs), 1):
+                algorithms = plot_inputs[base_sacred_path]
+                if not algorithms:
+                    raise click.ClickException("Auto-plotting requires --config in the grid")
+                algorithms.sort(key=lambda name: order.index(name) if name in order else len(order))
+                paths_to_results = [
+                    os.path.join(base_sacred_path, safe_path_component(name), environment_dir)
+                    for name in algorithms
+                ]
+                path_to_save = os.path.join(base_save_path, environment_dir)
+                if len(plot_inputs) > 1:
+                    # Distinct output roots must not overwrite each other's plots.
+                    path_to_save = os.path.join(path_to_save, f"root_{index}")
+                os.makedirs(path_to_save, exist_ok=True)
+                plot_multiple_experiment_results(
+                    paths_to_results=paths_to_results,
+                    algo_names=[legend_map.get(name, name.upper()) for name in algorithms],
+                    env_name=env_name,
+                    path_to_save=path_to_save,
+                    plot_train=plot_config.get("plot_train", False),
+                    plot_legend_bool=plot_config.get("plot_legend_bool", False),
+                    search_id=search_id,
                 )
-                paths_to_results.append(path)
-
-            path_to_save = os.path.join(base_save_path, environment_dir)
-
-            plot_train = plot_config.get("plot_train", False)
-            plot_legend_bool = plot_config.get("plot_legend_bool", False)
-
-            os.makedirs(path_to_save, exist_ok=True)
-
-            plot_multiple_experiment_results(
-                paths_to_results=paths_to_results,
-                algo_names=algo_names,
-                env_name=env_name,
-                path_to_save=path_to_save,
-                plot_train=plot_train,
-                plot_legend_bool=plot_legend_bool,
-                search_id=search_id,
-            )
-            print(f"\nSuccessfully generated plots and saved to: {path_to_save}")
+                print(f"\nSuccessfully generated plots and saved to: {path_to_save}")
 
         except click.ClickException:
             raise

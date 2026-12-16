@@ -41,7 +41,9 @@ load_step: 0 # Checkpoint training step to restore. Options: 0 (latest checkpoin
 save_replay: False # replays/*.npz with state, obs, avail_actions, actions, reward and end flags
 save_video: False # videos/*.mp4 requires RGB rendering and FFmpeg with libx264 on PATH
 video_fps: 30 # Positive integer playback rate. One frame at reset and one per environment step.
-local_results_path: "results" # Path for local results
+# Relative paths start at the calling script for individual runs and the launch
+# directory for local searches. Absolute paths and ~ are also supported.
+local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoard logs
 
 # --- RL hyperparameters ---
 gamma: 0.99
@@ -50,8 +52,8 @@ buffer_size: 32 # Size of the replay buffer
 replay_burn_in_episodes: 0 # Minimum stored episodes before sampling; 0 adds no warm-up beyond batch_size
 lr: 0.0005 # Learning rate for agents
 grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
-# IPPO and MAPPO require one call per collection. Use ppo_epochs for extra passes
-# so every pass compares against the policy that generated the rollout.
+# On-policy learners wait for a fresh batch after each update. Keep this at 1 for them.
+# PPO-based learners use ppo_epochs for repeated optimization within a single update.
 training_updates_per_collection: 1 # Learner calls to attempt after each collection
 prioritized_buffer: False  # Use prioritized replay; true requires a learner with PER support. Options: true, false
 
@@ -68,6 +70,7 @@ repeat_id: 1
 label: "default_label"
 hypergroup: null
 search_id: null  # Set by the local search launcher to isolate repeated grids.
+search_sacred_path: "" # Automatic plotting passes the same absolute directory to every child.
 
 # --- Weights & Biases (wandb) logging ---
 wandb:

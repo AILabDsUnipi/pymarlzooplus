@@ -462,10 +462,47 @@ class TestSearchLauncher(unittest.TestCase):
         self.assertEqual(kwargs["algo_names"], ["QMIX"])
         for record in self.records():
             self.assertIn("search_id=" + kwargs["search_id"], record["arguments"])
+            self.assertIn("search_sacred_path=" + str(self.root / "sacred"), record["arguments"])
         self.assertEqual(
             kwargs["paths_to_results"],
             [str(self.root / "sacred" / "qmix" / "lbforaging%3Afixture")],
         )
+
+    def test_plotting_uses_each_explicit_training_root(self) -> None:
+        """Share grid output overrides with the children and the aggregate plotter.
+
+        Returns:
+            None. Absolute paths containing spaces or equals signs survive as one
+            argument, and distinct roots never overwrite the same plot directory.
+        """
+        roots = [str(self.root / "trial one"), str(self.root / "trial=two")]
+        settings = self.write_config(local_results_path=roots)
+        settings["plotting"] = {
+            "env_name": "fixture",
+            "base_sacred_path": "./results/sacred",
+            "base_save_path": str(self.root / "plots"),
+        }
+        self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+        plots = ModuleType("pymarlzooplus.utils.plot_utils")
+        plots.plot_multiple_experiment_results = mock.Mock()
+        with mock.patch.dict(sys.modules, {plots.__name__: plots}):
+            result = self.invoke(["locally", "--cpus", "2"], seeds=1, plot=True)
+        self.assertEqual(result.exit_code, 0, result.output)
+        calls = plots.plot_multiple_experiment_results.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len({call.kwargs["path_to_save"] for call in calls}), 2)
+        for root, call in zip(roots, calls):
+            self.assertEqual(
+                call.kwargs["paths_to_results"],
+                [str(Path(root) / "sacred" / name / "fixture") for name in ("qmix", "vdn")],
+            )
+        records = self.records()
+        self.assertEqual(len(records), 4)
+        for record in records:
+            options = dict(a.split("=", 1) for a in record["arguments"] if "=" in a)
+            self.assertEqual(
+                Path(options["search_sacred_path"]), Path(options["local_results_path"]) / "sacred"
+            )
 
     def test_plot_errors_propagate_after_successful_training(self) -> None:
         """A successful child cannot mask a failure to read the requested results."""

@@ -10,7 +10,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from tests.helpers.component_helpers import seed_everything
 from tests.components.test_prioritized_replay import (
     MEMORY_UPDATE,
     EpisodicMemoryBuffer,
@@ -19,6 +18,7 @@ from tests.components.test_prioritized_replay import (
     make_data,
     make_learner,
 )
+from tests.helpers.component_helpers import seed_everything
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
@@ -95,6 +95,43 @@ class TestEMCMemory(unittest.TestCase):
                 reward_std=std,
             )
             self.assertAlmostEqual(actual, ((3 - mean) + 0.5 * (5 - mean)) / std)
+
+    def test_successor_lookup_batches_transfers_and_skips_padding(self) -> None:
+        """Look up valid next states in one batch, preserving memory semantics.
+
+        Returns:
+            None. A truncated final observation misses, a terminal successor hits
+            with zero return, and neither padding nor GPU scalar checks reach memory.
+        """
+        _, batch, memory = collection([[1, 3, 5], [2, 4]], [True, False], state_shape=(1, 2, 2))
+        memory.update_ec(batch)
+        memory.update_kdtree()
+        mask = batch["filled"][:, 1:]
+        states = batch["state"][:, 1:].requires_grad_()
+        original_cpu = torch.Tensor.cpu
+        transfers = []
+
+        def record_cpu(tensor: torch.Tensor) -> torch.Tensor:
+            """Count host transfers during the lookup.
+
+            Args:
+                tensor: The full batch or a slice about to move to CPU.
+
+            Returns:
+                CPU tensor with the original dtype and dimensions.
+            """
+            transfers.append(tensor.shape[:2])
+            return original_cpu(tensor)
+
+        with mock.patch.object(torch.Tensor, "cpu", record_cpu), mock.patch.object(
+            torch.Tensor, "__bool__", side_effect=AssertionError("scalar device read")
+        ):
+            values, hits = memory.lookup_successors(states, mask, reward_mean=2.0, reward_std=2.0)
+        self.assertEqual(transfers, [mask.shape[:2], mask.shape[:2]])
+        self.assertEqual(memory.lookup_count, 5)
+        self.assertEqual(memory.qec_found, 4)
+        np.testing.assert_array_equal(hits[..., 0], [[True, True, True], [True, False, False]])
+        np.testing.assert_allclose(values[..., 0], [[1.25, 1.5, 0], [1, 0, 0]])
 
     def test_neighbors_follow_insertions_and_eviction(self) -> None:
         """Check live keys after both growth and replacement of a previously indexed slot."""

@@ -5,6 +5,7 @@ import copy
 import os
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Tuple
@@ -105,6 +106,7 @@ class TestTrainingTime(unittest.TestCase):
         self.clock.time.return_value = 1000000.0
         self.clock.perf_counter.side_effect = lambda: self.elapsed
         self.evaluate = mock.Mock()
+        from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS
         from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
         from pymarlzooplus.utils.torch_utils import to_cuda
         from pymarlzooplus.utils.training_utils import build_episode_scheme
@@ -114,6 +116,7 @@ class TestTrainingTime(unittest.TestCase):
             "build_episode_scheme": build_episode_scheme,
             "make_explorer_hooks": make_explorer_hooks,
             "validate_algorithm_config": mock.Mock(),
+            "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
             "validate_replay_config": mock.Mock(),
             "r_REGISTRY": {self.args.runner: mock.Mock(return_value=self.runner)},
             "mac_REGISTRY": {self.args.mac: mock.Mock(return_value=mock.Mock())},
@@ -589,6 +592,30 @@ class TestTrainingRegressions(unittest.TestCase):
         before = torch.random.get_rng_state().clone()
         mac.select_actions(batch, 0, 10, test_mode=True)
         self.assertTrue(torch.equal(before, torch.random.get_rng_state()))
+
+    def test_happo_ratios_do_not_retain_earlier_agent_graphs(self) -> None:
+        """Keep the sequential correction independent of other agents' gradient graphs.
+
+        Returns:
+            None. All agents receive finite detached factors and update their actors.
+        """
+        _, _, learner, batch = rollout("happo", data_chunk_length=2)
+        before = [
+            [p.detach().clone() for p in unit.agent_params] for unit in learner.learners
+        ]
+        with ExitStack() as stack:
+            updates = [
+                stack.enter_context(mock.patch.object(unit, "train", wraps=unit.train))
+                for unit in learner.learners
+            ]
+            learner.train(batch, 10, 0)
+        for previous, unit, update in zip(before, learner.learners, updates):
+            update.assert_called_once()
+            factor = update.call_args.args[2]
+            self.assertIsNone(factor.grad_fn)
+            self.assertFalse(factor.requires_grad)
+            self.assertTrue(torch.isfinite(factor).all())
+            self.assertTrue(any(not torch.equal(p, q) for p, q in zip(previous, unit.agent_params)))
 
     def test_happo_chunks_keep_episode_time_and_hidden_state_aligned(self) -> None:
         """Each recurrent chunk follows one episode and starts with its matching stored state.

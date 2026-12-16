@@ -13,6 +13,7 @@ import torch as th
 
 from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer, SumTree
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
+from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -129,6 +130,7 @@ def save_replay_buffer(
         "schema": _schema(buffer, args, fields),
         "size": size,
         "cursor": buffer.buffer_index,
+        "on_policy": args.learner in ON_POLICY_LEARNERS,
         "memory_size": memory_size,
     }
     if memory is not None:
@@ -180,7 +182,8 @@ def load_replay_buffer(
         memory: Optional empty EMC memory. Rebuild its index from the saved points.
 
     Returns:
-        False for legacy model-only checkpoints. A successful restore returns True
+        False for legacy model-only checkpoints or unverified on-policy episodes
+        left by older versions. A successful restore returns True
         and restores the global RNG used by the sampler (Python for prioritized
         replay and NumPy for uniform replay). This is not a simulator snapshot.
 
@@ -203,6 +206,15 @@ def load_replay_buffer(
             raise ValueError("Invalid replay size or insertion cursor")
         if size < capacity and cursor != size:
             raise ValueError("Invalid cursor for partially filled replay")
+        # Before the rollout fix only PPO invalidated replay after each update.
+        # Old files for the other on-policy learners can contain several policies.
+        if (
+            size
+            and args.learner in ON_POLICY_LEARNERS
+            and args.learner != "ppo_learner"
+            and not metadata.get("on_policy", False)
+        ):
+            return False
         memory_size = metadata["memory_size"]
         if not 0 <= memory_size <= (memory.ec_buffer.capacity if memory is not None else 0):
             raise ValueError("Invalid EMC memory size")

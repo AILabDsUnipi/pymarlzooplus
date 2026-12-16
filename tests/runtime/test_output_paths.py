@@ -204,6 +204,7 @@ class TestOutputPaths(unittest.TestCase):
                         use_cuda=False,
                         use_cuda_cnn_modules=False,
                         use_tensorboard=enabled,
+                        local_results_path=str(checkout / "results"),
                     )
                     original = copy.deepcopy(config)
                     namespace["args_sanity_check"].return_value = config
@@ -263,7 +264,15 @@ class TestOutputPaths(unittest.TestCase):
                 for label in ("fixture", "lbforaging:task", "a/b", "CON", "Δοκιμή", "name. "):
                     with self.subTest(api=api, field=field, label=label):
                         name = "trial:Δ"
-                        settings = {"name": name}
+                        settings = {
+                            "name": name,
+                            "local_results_path": "results",
+                            "search_id": None,
+                            "search_sacred_path": "",
+                            "seed": 7,
+                            "use_cuda": False,
+                            "use_cuda_cnn_modules": False,
+                        }
                         environment = {"env_args": {field: label}}
                         for path, content in (
                             ("default.yaml", settings),
@@ -288,6 +297,7 @@ class TestOutputPaths(unittest.TestCase):
                             "logger": mock.Mock(),
                             "captured_filter": mock.Mock(),
                             "my_main": mock.Mock(),
+                            "resolve_devices": mock.Mock(),
                             "safe_path_component": safe_path_component,
                         }
                         load_functions(
@@ -311,6 +321,10 @@ class TestOutputPaths(unittest.TestCase):
                             namespace["pymarlzooplus"](params)
                         experiment.add_config.assert_called_once_with(dict(settings, **environment))
                         experiment.run_commandline.assert_called_once()
+                        # Sacred calls the registered hook after merging overrides and
+                        # before taking the observer list for this run.
+                        configure = experiment.config_hook.call_args.args[0]
+                        configure(dict(settings, **environment), "my_main", mock.Mock())
                         saved = Path(experiment.observers[0].dir)
                         self.assertTrue(saved.is_dir())
                         self.assertEqual(

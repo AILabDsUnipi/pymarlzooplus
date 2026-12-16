@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
-import numpy as np
 import torch as th
 from torch.optim import RMSprop
 
@@ -153,8 +152,8 @@ class emcLearner:
                 inspected or updated.
             intrinsic_rewards (Tensor): Rewards aligned with the sampled transitions; singleton
                 trailing axes support broadcasting across agents.
-            ec_buffer (EpisodicMemoryBuffer): EMC episodic return memory queried or refreshed
-                alongside the ordinary replay buffer.
+            ec_buffer (EpisodicMemoryBuffer): CPU episodic memory queried in a batch
+                using the sampled transitions' successor states.
             per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
                 importance-sampling weight per sampled episode. Weights scale losses, while
                 returned priorities remain unweighted. Defaults to ``None``.
@@ -301,35 +300,16 @@ class emcLearner:
         if self.args.standardise_rewards:
             reward_mean = self.rew_ms.mean.item()
             reward_std = self.rew_ms.var.sqrt().item()
-        qec_input = chosen_action_qvals.clone().detach()
-        qec_input_new = []
-        for i in range(batch.batch_size):
-            qec_tmp = qec_input[i, :]
-            for j in range(1, batch.max_seq_length):
-                if not mask[i, j - 1]:
-                    continue
-                # Project the flattened next state (S,) with a (D, S) NumPy matrix
-                # into the (D,) memory key; its stored return supervises transition j-1.
-                z = np.dot(
-                    ec_buffer.random_projection, batch["state"][i][j].detach().flatten().cpu()
-                )
-                ec_buffer.lookup_count += 1
-                q = ec_buffer.ec_buffer.peek(
-                    z,
-                    None,
-                    modify=False,
-                    reward_mean=reward_mean,
-                    reward_std=reward_std,
-                )
-                if q is not None:
-                    # A terminal successor may share its key with a nonterminal state
-                    # that has a positive stored return. Its future is still zero here.
-                    qec_tmp[j - 1] = (
-                        self.args.gamma * (1 - terminated[i, j - 1]) * q + rewards[i, j - 1]
-                    )
-                    ec_buffer.qec_found += 1
-            qec_input_new.append(qec_tmp)
-        qec_input_new = th.stack(qec_input_new, dim=0)
+        values, hits = ec_buffer.lookup_successors(
+            batch["state"][:, 1:], mask, reward_mean, reward_std
+        )
+        # Scalar memory targets broadcast over agents for unmixed Q values. A miss
+        # contributes zero auxiliary error and a terminal hit has no future return.
+        with th.no_grad():
+            future = th.as_tensor(values, device=rewards.device, dtype=rewards.dtype)
+            hit_mask = th.as_tensor(hits, device=rewards.device)
+            episodic_targets = rewards + self.args.gamma * (1 - terminated) * future
+            qec_input_new = th.where(hit_mask, episodic_targets, chosen_action_qvals)
         episodic_q_hit_pro = ec_buffer.hit_probability()
         # Calculate 1-step Q-learning targets.
         targets = (

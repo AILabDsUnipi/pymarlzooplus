@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import random
 import tempfile
 import unittest
@@ -35,6 +36,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.addCleanup(random.setstate, random.getstate())
         self.args = SimpleNamespace(
             name="qmix",
+            learner="q_learner",
             env="gymma",
             env_args={"key": "example"},
             gamma=0.99,
@@ -80,6 +82,34 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertFalse(empty.can_sample(1))
         self.assertEqual(empty.buffer_index, 0)
         self.assertFalse(empty["filled"].any())
+
+    def test_on_policy_resume_excludes_unverified_legacy_rollouts(self) -> None:
+        """Keep same-policy partial collections and reject stale historical episodes.
+
+        Returns:
+            None. Before the fix a HAPPO checkpoint could include prior policy versions.
+            The same unmarked format remains valid for learners that already cleared replay.
+        """
+        cases = (("happo_learner", False), ("ppo_learner", True), ("q_learner", True))
+        for learner, expected in cases:
+            with self.subTest(learner=learner):
+                self.args.learner = learner
+                first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                first.insert_episode_batch(self.batch[:1])
+                save_replay_buffer(self.directory, first, self.args)
+                restored = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                self.assertTrue(load_replay_buffer(self.directory, restored, self.args))
+                self.assertEqual(restored.episodes_in_buffer, 1)
+                path = Path(self.directory) / "replay_buffer.npz"
+                with np.load(path, allow_pickle=False) as archive:
+                    contents = dict(archive)
+                metadata = json.loads(contents["metadata"].item())
+                del metadata["on_policy"]
+                contents["metadata"] = np.asarray(json.dumps(metadata))
+                np.savez(path, **contents)
+                legacy = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                self.assertEqual(load_replay_buffer(self.directory, legacy, self.args), expected)
+                self.assertEqual(legacy.episodes_in_buffer, int(expected))
 
     def test_prioritized_wraparound_and_sampling(self) -> None:
         """Check non-power-of-two rings with nonuniform and uniform PER sampling.

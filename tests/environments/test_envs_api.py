@@ -35,6 +35,39 @@ class TestEnvironmentsAPI(unittest.TestCase):
     environments.
     """
 
+    def test_standalone_particle_factory(self) -> None:
+        """Build a bundled scenario without an external top-level mpe package.
+
+        Returns:
+            None. Seeded resets agree and benchmark information appears only on request.
+        """
+        import gymnasium as gym
+
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        initial = []
+        for benchmark in (False, True):
+            with self.subTest(benchmark=benchmark):
+                env = make_env("simple_spread", benchmark=benchmark)
+                self.addCleanup(env.close)
+                observations, _ = env.reset(seed=17)
+                initial.append(observations)
+                following, rewards, _, _, info = env.step([0] * env.n)
+                self.assertEqual(len(following), env.n)
+                self.assertTrue(np.isfinite(rewards).all())
+                self.assertEqual(len(info["n"]), env.n)
+                for details in info["n"]:
+                    if benchmark:
+                        self.assertEqual(len(details), 4)
+                    else:
+                        self.assertEqual(details, {})
+        np.testing.assert_array_equal(initial[0], initial[1])
+        registered = gym.make("SimpleSpread-v0", shared_viewer=False)
+        self.addCleanup(registered.close)
+        observations, _ = registered.reset(seed=17)
+        np.testing.assert_array_equal(observations, initial[0])
+        self.assertFalse(registered.unwrapped.shared_viewer)
+
     def assert_agent_observations(
         self,
         environment: MultiAgentEnv,

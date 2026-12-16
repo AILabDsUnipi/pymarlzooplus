@@ -12,7 +12,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-
 # The package initializer imports optional simulators; these tests only need PyTorch.
 spec = importlib.util.spec_from_file_location(
     "torch_utils_under_test",
@@ -177,6 +176,29 @@ class TestTorchUtils(unittest.TestCase):
         self.assertEqual(empty_grad.dtype, torch.float64)
         self.assertEqual(empty_grad.device, parameters[1].device)
         self.assertEqual(torch_utils.get_grad_norm(iter(())).item(), 0)
+
+    def test_gradient_norm_groups_devices_before_reduction(self) -> None:
+        """Combine encoder and policy gradients without stacking across devices.
+
+        Returns:
+            None. Exercise a second device on CPU-only builds using shape-only meta
+            tensors. On CUDA hosts also verify the numeric norm in both device orders.
+        """
+        device = torch.device("cuda" if torch.cuda.is_available() else "meta")
+        encoder = nn.Parameter(torch.zeros(2, device=device))
+        policy = nn.Parameter(torch.zeros(2))
+        encoder.grad = torch.tensor([3.0, 0.0], device=device)
+        policy.grad = torch.tensor([0.0, 4.0])
+        norm = torch_utils.get_grad_norm([encoder, policy])
+        self.assertEqual(norm.device, encoder.device)
+        self.assertFalse(norm.requires_grad)
+        self.assertEqual(policy.grad.device.type, "cpu")
+        self.assertEqual(encoder.grad.device, encoder.device)
+        if device.type == "cuda":
+            self.assertEqual(norm.item(), 5.0)
+            reverse = torch_utils.get_grad_norm([policy, encoder])
+            self.assertEqual(reverse.device, policy.device)
+            self.assertEqual(reverse.item(), 5.0)
 
     def test_huber_penalizes_both_error_signs(self) -> None:
         """Check values and gradients against PyTorch, including both threshold boundaries."""

@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import pkgutil
-from typing import TYPE_CHECKING, Dict, Iterable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from importlib.abc import Loader
@@ -59,6 +59,37 @@ def prepare_sacred_import() -> None:
     """
     if not hasattr(pkgutil, "find_loader"):
         pkgutil.find_loader = _find_loader
+
+
+def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
+    """Make device and path overrides adjustable by the Sacred configuration hook.
+
+    Args:
+        config: Presets and API settings already merged before experiment creation.
+        params: Remaining Sacred arguments, including any CLI updates after "with".
+
+    Returns:
+        None. Move only known runtime options into the preset. Keep unknown keys,
+        ordinary training settings and named configurations for Sacred to validate.
+    """
+    if "with" not in params:
+        return
+    start = params.index("with") + 1
+    options = {"use_cuda", "use_cuda_cnn_modules", "local_results_path"}
+    if "image_encoder_use_cuda" in config["env_args"]:
+        options.add("env_args.image_encoder_use_cuda")
+    selected = [arg for arg in params[start:] if arg.partition("=")[0] in options and "=" in arg]
+    if not selected:
+        return
+
+    from sacred.arg_parser import get_config_updates
+
+    updates, _ = get_config_updates(selected)
+    config["env_args"].update(updates.pop("env_args", {}))
+    config.update(updates)
+    params[start:] = [arg for arg in params[start:] if arg not in selected]
+    if len(params) == start:
+        params.pop()
 
 
 def record_windows_git_metadata(sources: Iterable[Source]) -> None:

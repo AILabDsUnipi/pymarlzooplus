@@ -2,6 +2,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+# These learners consume data from one behavior policy per update. MADDPG also
+# outputs policy logits, but its critic and actors explicitly train off-policy.
+PPO_LEARNERS = frozenset({"ppo_learner", "happo_learner", "mat_learner", "commformer_learner"})
+ON_POLICY_LEARNERS = PPO_LEARNERS | {"actor_critic_learner", "coma_learner", "magic_learner"}
+
 
 def _require(condition: bool, message: str) -> None:
     """Enforce component contracts even in optimized Python interpreters.
@@ -65,8 +70,11 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         "training_updates_per_collection must be positive",
     )
 
-    if args.learner == "ppo_learner" and args.training_updates_per_collection != 1:
-        raise ValueError("PPO requires training_updates_per_collection=1. Use ppo_epochs instead.")
+    if args.learner in ON_POLICY_LEARNERS and args.training_updates_per_collection != 1:
+        message = f"{args.learner} requires training_updates_per_collection=1."
+        if args.learner in PPO_LEARNERS:
+            message += " Use ppo_epochs to optimize the same rollout more than once."
+        raise ValueError(message)
     if args.name == "updet":
         _require(not args.obs_individual_obs, "UPDeT requires obs_individual_obs=False")
         _require(not args.obs_agent_id, "UPDeT requires obs_agent_id=False")
@@ -83,16 +91,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         "maven_learner",
         "ices_learner",
     }
-    policy_learners = {
-        "actor_critic_learner",
-        "coma_learner",
-        "ppo_learner",
-        "happo_learner",
-        "mat_learner",
-        "commformer_learner",
-        "magic_learner",
-        "maddpg_learner",
-    }
     if args.learner in q_learners:
         _require(
             args.agent_output_type == "q",
@@ -102,7 +100,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.action_selector == "epsilon_greedy",
             f"{args.learner} requires action_selector='epsilon_greedy'",
         )
-    elif args.learner in policy_learners:
+    elif args.learner in ON_POLICY_LEARNERS or args.learner == "maddpg_learner":
         _require(
             args.agent_output_type == "pi_logits",
             f"{args.learner} requires agent_output_type='pi_logits'",
@@ -115,11 +113,10 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             )
 
     # Only these controllers provide behavior log probabilities and values.
-    rollout_learners = {"happo_learner", "mat_learner", "commformer_learner"}
-    if args.learner == "ppo_learner" or args.learner in rollout_learners:
+    if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
     expected_fields = set()
-    if args.learner in rollout_learners:
+    if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
         _require(
             args.action_selector == "soft_policies",

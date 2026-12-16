@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import copy
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -14,13 +15,13 @@ from unittest import mock
 import numpy as np
 import torch
 
-from pymarlzooplus.utils.config_utils import validate_algorithm_config
+from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
 from pymarlzooplus.utils.training_utils import build_episode_scheme
 from tests.components.test_prioritized_replay import buffers, per_buffers
-from tests.helpers.component_helpers import ROOT, seed_everything, train_case
+from tests.helpers.component_helpers import ROOT, policy_parameters, seed_everything, train_case
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
@@ -42,19 +43,21 @@ class TestCheckpointEvaluation(unittest.TestCase):
         seed_everything()
         path = ROOT / "pymarlzooplus/run.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        names = {"args_sanity_check", "evaluate_sequential", "run_sequential"}
+        names = {"args_sanity_check", "evaluate_sequential", "resolve_devices", "run_sequential"}
         functions = [
             node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
         ]
         self.assertEqual({node.name for node in functions}, names)
         self.namespace: Dict[str, Any] = {
             "os": os,
+            "sys": sys,
             "time": time,
             "th": torch,
             "EpisodeBatch": buffers.EpisodeBatch,
             "ReplayBuffer": mock.Mock(side_effect=AssertionError("Evaluation allocated replay")),
             "validate_replay_config": per_buffers.validate_replay_config,
             "validate_algorithm_config": validate_algorithm_config,
+            "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
             "build_episode_scheme": build_episode_scheme,
             "make_explorer_hooks": make_explorer_hooks,
             "to_cuda": to_cuda,
@@ -256,6 +259,80 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 else:
                     self.assertTrue(runner.env.closed)
                 # -------------- End Evaluation execution and checks -------------- #
+
+    def test_device_resolution_matches_learner_and_encoder_placement(self) -> None:
+        """Exercise device resolution without allocating any CUDA tensors.
+
+        Returns:
+            None. CUDA learners enable CNN acceleration, a CPU learner may still use
+            a GPU CNN, and shared Windows encoders use CPU before spawning.
+        """
+        for available, platform, learner, cnn, expected in (
+            (False, "linux", True, True, (False, False, False)),
+            (True, "linux", False, True, (False, True, True)),
+            (True, "linux", True, False, (True, True, True)),
+            (True, "win32", True, True, (True, True, False)),
+        ):
+            with self.subTest(available=available, platform=platform, learner=learner):
+                config = {
+                    "use_cuda": learner,
+                    "use_cuda_cnn_modules": cnn,
+                    "runner": "parallel",
+                    "batch_size_run": 2,
+                    "env_args": {
+                        "image_encoder_use_cuda": True,
+                        "centralized_image_encoding": True,
+                    },
+                }
+                logger = mock.Mock()
+                with mock.patch.object(torch.cuda, "is_available", return_value=available):
+                    with mock.patch.object(sys, "platform", platform):
+                        self.namespace["resolve_devices"](config, logger)
+                        logger.reset_mock()
+                        self.namespace["resolve_devices"](config, logger)
+                logger.warning.assert_not_called()
+                self.assertEqual(
+                    (
+                        config["use_cuda"],
+                        config["use_cuda_cnn_modules"],
+                        config["env_args"]["image_encoder_use_cuda"],
+                    ),
+                    expected,
+                )
+
+    def test_on_policy_updates_wait_for_fresh_episodes(self) -> None:
+        """Check the update cadence with smaller collections than the learning batch.
+
+        Returns:
+            None. Four two-step episodes must yield exactly two updates. Inspect the
+            actual policy parameters after training with a spare replay slot.
+        """
+        for name in (
+            "happo", "mat_dec", "commformer", "ia2c", "maa2c", "coma", "magic",
+            "eoi", "ippo", "mappo", "ia2c_ns", "maa2c_ns", "coma_ns",
+        ):
+            with self.subTest(algorithm=name), runner_case(
+                name, parallel=True, batch_size_run=1
+            ) as (case, runner):
+                args = case.args
+                args.runner = "parallel"
+                args.t_max = 8
+                args.batch_size = 2
+                args.buffer_size = 3
+                params = policy_parameters(case)
+                before = [parameter.detach().clone() for parameter in params]
+                self.namespace.update(
+                    r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                    mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                    le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                    explorer_REGISTRY={args.explorer: mock.Mock(return_value=case.explorer)},
+                    ReplayBuffer=buffers.ReplayBuffer,
+                )
+                with mock.patch.object(case.learner, "train", wraps=case.learner.train) as train:
+                    self.namespace["run_sequential"](args, mock.Mock())
+                self.assertEqual([call.args[1] for call in train.call_args_list], [4, 8])
+                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, params)))
+                self.assertTrue(all(torch.isfinite(p).all() for p in params))
 
     def test_checkpoint_resumes_training_with_saved_episodes(self) -> None:
         """Train a real QMIX learner on the first new episode after a checkpoint.

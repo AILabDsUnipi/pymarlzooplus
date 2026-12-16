@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import (
@@ -8,47 +8,34 @@ if TYPE_CHECKING:
     )
 
 
-def make_env(scenario_name: str, benchmark: bool = False) -> ParticleEnv:
-    """Creates a MultiAgentEnv object as env. This can be used similar to a gym
-    environment by calling env.reset() and env.step().
-    Use env.render() to view the environment on the screen.
-
-    Input:
-        scenario_name   :   name of the scenario from ./scenarios/ to be Returns
-                            (without the .py extension)
-        benchmark       :   whether you want to produce benchmarking data
-                            (usually only done during evaluation)
-
-    Some useful env properties (see environment.py):
-        .observation_space  :   Returns the observation space for each agent
-        .action_space       :   Returns the action space for each agent
-        .n                  :   Returns the number of Agents
+def make_env(
+    scenario_name: str, benchmark: bool = False, **environment_options: Any
+) -> ParticleEnv:
+    """Construct a standalone environment from a bundled particle scenario.
 
     Args:
-        scenario_name (str): Bundled environment scenario or benchmark identifier.
-        benchmark (bool): Whether to attach the scenario benchmark-data callback to the
-            particle environment. Defaults to ``False``.
+        scenario_name: Scenario module name without the .py suffix.
+        benchmark: Include per-agent scenario metrics in step information.
+        **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
+            including viewer settings or explicit callback overrides.
 
     Returns:
-        ParticleEnv: Particle environment initialized from the selected scenario and
-            optional benchmark callback.
+        An environment with its own world, using the same scenario callbacks as
+        the registered Gymnasium environment. The caller owns cleanup.
     """
-    import mpe.scenarios as scenarios
-    from mpe.environment import MultiAgentEnv
+    from pymarlzooplus.envs.multiagent_particle_envs.mpe import scenarios
+    from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
 
-    # load scenario from script
     scenario = scenarios.load(scenario_name + ".py").Scenario()
-    # create world
-    world = scenario.make_world()
-    # create multiagent environment
-    if benchmark:
-        env = MultiAgentEnv(
-            world,
-            scenario.reset_world,
-            scenario.reward,
-            scenario.observation,
-            scenario.benchmark_data,
-        )
-    else:
-        env = MultiAgentEnv(world, scenario.reset_world, scenario.reward, scenario.observation)
-    return env
+    # Preserve native constructor overrides accepted by the registered Gym IDs.
+    post_step = scenario.post_step if scenario_name == "multi_speaker_listener" else None
+    defaults = {
+        "world": scenario.make_world(),
+        "reset_callback": scenario.reset_world,
+        "reward_callback": scenario.reward,
+        "observation_callback": scenario.observation,
+        "info_callback": scenario.benchmark_data if benchmark else None,
+        "post_step_callback": post_step,
+    }
+    defaults.update(environment_options)
+    return MultiAgentEnv(**defaults)

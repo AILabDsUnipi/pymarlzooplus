@@ -348,6 +348,43 @@ class EpisodicMemoryBuffer:
         """
         return self.ec_buffer.peek(key, value_decay, modify)
 
+    def lookup_successors(
+        self,
+        states: Tensor,
+        mask: Tensor,
+        reward_mean: float,
+        reward_std: float,
+    ) -> Tuple[ndarray, ndarray]:
+        """Look up a batch of successor states in the CPU episodic memory.
+
+        Args:
+            states: Next states with shape (batch, time, *state_shape) on any device.
+            mask: Valid transitions with shape (batch, time, 1), including terminal steps.
+            reward_mean: Center used by the learner's current reward normalization.
+            reward_std: Scale used by the same normalization.
+
+        Returns:
+            CPU arrays of returns and boolean hits, each shaped (batch, time, 1).
+            Padding never touches the index. Hits update recency in episode/time order.
+        """
+        # Cross the device boundary once per input, before iterating over CPU keys.
+        valid = mask[..., 0].detach().cpu().numpy()
+        successors = states.detach().cpu().numpy()
+        values = np.zeros(mask.shape, dtype=np.float64)
+        hits = np.zeros(mask.shape, dtype=bool)
+        for row, step in zip(*np.nonzero(valid)):
+            # Use the same projection and precision as insertion, including for images.
+            key = np.dot(self.random_projection, successors[row, step].reshape(-1))
+            value = self.ec_buffer.peek(
+                key, None, modify=False, reward_mean=reward_mean, reward_std=reward_std
+            )
+            self.lookup_count += 1
+            if value is not None:
+                values[row, step, 0] = value
+                hits[row, step, 0] = True
+                self.qec_found += 1
+        return values, hits
+
     def update_ec(self, episode_batch: EpisodeBatch) -> None:
         r"""Accumulate observed discounted returns independently for every collected episode.
 

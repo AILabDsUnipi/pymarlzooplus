@@ -226,8 +226,9 @@ class happoLearner:
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Update agents in randomized order and accumulate their policy-ratio correction factor.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
-        episode_num drives episode-based target synchronization where used.
+        The batch includes a final state for bootstrapping.
+        Only the per-agent training calls track gradients. The before/after policy
+        evaluations provide fixed importance ratios for the remaining agents.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -249,13 +250,15 @@ class happoLearner:
         factor = th.ones((bs, max_t - 1, 1), device=self.device)
 
         for agent_id in th.randperm(self.n_agents):
-            old_log_pi_taken, _, _ = self.learners[agent_id].evaluate_actions(batch)
-            self.learners[agent_id].train(batch, t_env, factor)
-            log_pi_taken, _, _ = self.learners[agent_id].evaluate_actions(batch)
-
-            # Later agents account for policies already changed in this pass. Updating
-            # the factor after each agent preserves the sequential HAPPO correction.
-            factor = factor * th.prod(th.exp(log_pi_taken - old_log_pi_taken), dim=-1, keepdim=True)
+            learner = self.learners[agent_id]
+            with th.no_grad():
+                old_log_pi_taken = learner.evaluate_actions(batch)[0]
+            learner.train(batch, t_env, factor)
+            # Later agents need the updated ratio without retaining either forward graph.
+            with th.no_grad():
+                log_pi_taken = learner.evaluate_actions(batch)[0]
+                ratio = th.exp(log_pi_taken - old_log_pi_taken)
+                factor = factor * th.prod(ratio, dim=-1, keepdim=True)
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.

@@ -1,7 +1,19 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, Callable, Iterable, Iterator, List, Optional, Protocol, TypeVar, Union, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Protocol,
+    TypeVar,
+    Union,
+    cast,
+)
 
 import torch as th
 from torch import Tensor, nn
@@ -191,20 +203,26 @@ def get_grad_norm(parameters: Iterable[Tensor]) -> Tensor:
     """Compute the total L2 gradient norm without modifying gradients.
 
     Args:
-        parameters (Iterable[Tensor]): Parameters on one device; missing gradients
-            are ignored. Generators and lists are both accepted.
+        parameters: Parameters on one or more devices. Ignore missing gradients.
 
     Returns:
-        Tensor: Detached scalar norm. With no gradients, returns zero on the first
-            parameter's device and dtype; an empty iterable returns a CPU scalar zero.
+        Detached scalar on the first contributing gradient's device. Without gradients
+        return zero on the first parameter's device, or a CPU zero for an empty iterable.
     """
     parameters = list(parameters)
-    norms = [
-        parameter.grad.detach().norm() for parameter in parameters if parameter.grad is not None
-    ]
-    if norms:
-        return th.stack(norms).norm()
-    return parameters[0].new_zeros(()) if parameters else th.tensor(0.0)
+    by_device: Dict[th.device, List[Tensor]] = {}
+    for parameter in parameters:
+        if parameter.grad is not None:
+            grad = parameter.grad.detach()
+            by_device.setdefault(grad.device, []).append(grad.norm())
+    if not by_device:
+        return parameters[0].new_zeros(()) if parameters else th.tensor(0.0)
+
+    # A CUDA CNN can feed a CPU learner. Transfer just one vector of scalar norms
+    # per additional device, leaving all gradients with their original parameters.
+    destination = next(iter(by_device))
+    groups = [th.stack(norms).to(destination) for norms in by_device.values()]
+    return groups[0].norm() if len(groups) == 1 else th.cat(groups).norm()
 
 
 def huber_loss(error: Tensor, delta: float) -> Tensor:

@@ -12,8 +12,6 @@ import pyro
 import torch
 import yaml
 
-from tests.helpers.import_helpers import isolated_project_imports
-from tests.helpers.environment_configs import algorithms
 from tests.components.test_ices_explorer import EXPLORERS
 from tests.components.test_prioritized_replay import (
     REGISTRIES,
@@ -23,6 +21,8 @@ from tests.components.test_prioritized_replay import (
     make_data,
     make_learner,
 )
+from tests.helpers.environment_configs import algorithms
+from tests.helpers.import_helpers import isolated_project_imports
 
 
 def load_config_units() -> Tuple[Any, Any, Any, Any]:
@@ -213,6 +213,22 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ppo_epochs"):
                 validate_algorithm_config(args)
 
+
+    def test_on_policy_learners_reject_multiple_calls_per_collection(self) -> None:
+        """Prevent reusing old rollout data via a second learner invocation.
+
+        Returns:
+            None. Off-policy algorithms still allow multiple updates.
+        """
+        for name in ("happo", "mat_dec", "commformer", "ia2c", "maa2c", "coma", "magic", "eoi"):
+            with self.subTest(algorithm=name):
+                with self.assertRaisesRegex(ValueError, "training_updates_per_collection"):
+                    args = configured_args(name, training_updates_per_collection=2)
+                    validate_algorithm_config(args)
+        for name in ("qmix", "emc", "maddpg"):
+            validate_algorithm_config(
+                configured_args(name, batch_size_run=1, training_updates_per_collection=2)
+            )
 
     def test_ppo_epochs_must_be_positive_integers(self) -> None:
         """Reject empty or ill-typed optimization loops for every PPO-based preset."""

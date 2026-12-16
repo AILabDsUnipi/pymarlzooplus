@@ -59,6 +59,8 @@ grid-search-groups:
     - env_args.time_limit: 25
 
 plotting:
+  # With --plot, children write here and the plotter reads the same directory.
+  # A grid override of local_results_path uses <local_results_path>/sacred instead.
   base_sacred_path: "./results/sacred"
   base_save_path: "./results/multiple-exps-plots"
   env_name: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"

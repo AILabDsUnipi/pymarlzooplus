@@ -4,8 +4,8 @@ import datetime
 import logging
 import os
 import pprint
+import sys
 import time
-from os.path import abspath, dirname
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
 from typing import TYPE_CHECKING, Any, Dict, Union
@@ -27,7 +27,7 @@ from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
 from pymarlzooplus.runners import REGISTRY as r_REGISTRY
-from pymarlzooplus.utils.config_utils import validate_algorithm_config
+from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.path_utils import safe_path_component
@@ -105,7 +105,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     unique_token = f"{experiment_label}_seed{_config['seed']}_{environment_label}_{timestamp}"
     args.unique_token = unique_token
     if args.use_tensorboard:
-        tb_logs_direc = os.path.join(dirname(dirname(abspath(__file__))), "results", "tb_logs")
+        tb_logs_direc = os.path.join(args.local_results_path, "tb_logs")
         tb_exp_direc = os.path.join(tb_logs_direc, unique_token)
         logger.setup_tb(tb_exp_direc)
 
@@ -351,7 +351,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
                 if not replay_checkpoint.load_replay_buffer(model_path, buffer, args, ec_buffer):
                     logger.console_logger.warning(
-                        "No replay_buffer.npz in %s. Resuming with empty replay.", model_path
+                        "No usable replay_buffer.npz in %s. Resuming with empty replay.", model_path
                     )
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
@@ -422,9 +422,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
                     # In the case of ICES, train the world model.
                     explorer_hooks.after_learning(buffer, runner.t_env)
-                    if args.learner == "ppo_learner":
-                        # old_mac was refreshed by train(). All retained episodes
-                        # predate that policy, even those outside this minibatch.
+                    if args.learner in ON_POLICY_LEARNERS:
+                        # Accumulate as many collections as needed for one update, then
+                        # discard every episode from the old policy, including unsampled rows.
                         buffer.clear()
 
             # ----------------- End Replay sampling and learner/explorer updates ----------------- #
@@ -492,6 +492,41 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         runner.close_env()
 
 
+def resolve_devices(config: Dict[str, Any], logger: logging.Logger) -> None:
+    """Resolve effective device flags before Sacred records a run.
+
+    Args:
+        config: Merged settings with learner, CNN and optional image encoder flags.
+        logger: Receives a warning for each requested device that must change.
+
+    Returns:
+        None. Mutates only the device settings. Repeating the check at the training
+        boundary leaves already resolved settings unchanged.
+    """
+    env_args = config["env_args"]
+    available = th.cuda.is_available()
+    for flag in ("use_cuda", "use_cuda_cnn_modules"):
+        if config[flag] and not available:
+            config[flag] = False
+            logger.warning("Setting %s=False because CUDA is unavailable.", flag)
+    if config["use_cuda"] and not config["use_cuda_cnn_modules"]:
+        config["use_cuda_cnn_modules"] = True
+        logger.warning("Setting use_cuda_cnn_modules=True for a CUDA learner.")
+
+    # A shared Windows encoder cannot hand CUDA storage to spawned workers.
+    if env_args.get("image_encoder_use_cuda"):
+        shared_windows = (
+            sys.platform == "win32"
+            and config["runner"] == "parallel"
+            and config["batch_size_run"] > 1
+            and env_args["centralized_image_encoding"]
+        )
+        if not available or shared_windows:
+            env_args["image_encoder_use_cuda"] = False
+            reason = "CUDA is unavailable" if not available else "the Windows encoder is shared"
+            logger.warning("Setting image_encoder_use_cuda=False because %s.", reason)
+
+
 def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str, Any]:
     """Adjust unavailable devices and collection-dependent settings in place.
 
@@ -516,20 +551,7 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
     if config["batch_size_run"] <= 0:
         raise ValueError("batch_size_run must be positive")
 
-    # Set CUDA flags
-    if config["use_cuda"] and not th.cuda.is_available():
-        config["use_cuda"] = False
-        _log.warning(
-            "CUDA flag use_cuda was switched OFF automatically because no CUDA devices are available!"
-        )
-    if config["use_cuda_cnn_modules"] and not th.cuda.is_available():
-        config["use_cuda_cnn_modules"] = False
-        _log.warning(
-            "CUDA flag use_cuda_cnn_modules was switched OFF automatically because no CUDA devices are available!"
-        )
-    if config["use_cuda_cnn_modules"] is False and config["use_cuda"] is True:
-        config["use_cuda_cnn_modules"] = True
-        _log.warning("'use_cuda_cnn_modules' was turned to True since 'use_cuda' is also True!")
+    resolve_devices(config, _log)
 
     # Set 'centralized_image_encoding' arg
     if "centralized_image_encoding" in list(config["env_args"].keys()):

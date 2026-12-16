@@ -18,23 +18,13 @@ _particles = {
     "climbing_spread": "ClimbingSpread-v0",
 }
 
+# Register factories, not live worlds. Importing one scenario must not initialize
+# every other scenario or require their optional dependencies (such as Seaborn).
 for scenario_name, gymkey in _particles.items():
-    scenario = scenarios.load(scenario_name + ".py").Scenario()
-    world = scenario.make_world()
-
-    # Registers multi-agent particle environments:
     register(
         gymkey,
-        entry_point="pymarlzooplus.envs.multiagent_particle_envs.mpe.environment:MultiAgentEnv",
-        kwargs={
-            "world": world,
-            "reset_callback": scenario.reset_world,
-            "reward_callback": scenario.reward,
-            "observation_callback": scenario.observation,
-            "post_step_callback": (
-                scenario.post_step if scenario_name == "multi_speaker_listener" else None
-            ),
-        },
+        entry_point="pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env",
+        kwargs={"scenario_name": scenario_name},
     )
 
 # Registers the custom double spread environment:

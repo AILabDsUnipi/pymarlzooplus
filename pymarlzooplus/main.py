@@ -14,7 +14,7 @@ import numpy as np
 import torch as th
 import yaml
 
-from pymarlzooplus.run import run
+from pymarlzooplus.run import resolve_devices, run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
 from pymarlzooplus.utils.path_utils import safe_path_component
 from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
@@ -241,7 +241,7 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             List selectors are consumed while presets are loaded. Default settings are
             overlaid by environment and algorithm presets, then by API algorithm overrides.
             Sacred applies remaining command-line overrides and calls ``my_main``. Result
-            directories are created relative to the caller. Only directory components are
+            directories use local_results_path. Only directory components are
             encoded for cross-platform filenames; configuration labels remain unchanged.
             When the source and results are on different Windows drives, Sacred
             stores a local snapshot of the experiment sources beside the run.
@@ -304,16 +304,12 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             for index, (key, _) in seed_flags.items():
                 params[index] = f"{key}={seed}"
 
-        # Define the map name for logging
-        try:
-            map_name = config_dict["env_args"]["map_name"]
-        except:
-            map_name = config_dict["env_args"]["key"]
-        for param in params:
-            if param.startswith("env_args.map_name"):
-                map_name = param.split("=")[1]
-            elif param.startswith("env_args.key"):
-                map_name = param.split("=")[1]
+        # Sacred reapplies CLI overrides after config hooks. Merge device and output
+        # options into the preset first so the hook can record their effective values.
+        from pymarlzooplus.utils.sacred_utils import merge_runtime_options
+
+        merge_runtime_options(config_dict, params)
+        caller = get_caller_path()
 
         # Create a fresh Sacred experiment
         ex = Experiment("pymarlzooplus", save_git_info=os.name != "nt")
@@ -328,40 +324,54 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         ex.add_config(config_dict)
 
         @ex.config_hook
-        def resolve_seed(
+        def resolve_run(
             config: Dict[str, Any], command_name: str, logger: logging.Logger
         ) -> Dict[str, Any]:
-            """Resolve CLI and preset seeds before Sacred creates the observer record.
+            """Resolve seeds, devices and the observer directory from final settings.
 
             Args:
-                config: Merged settings, including any explicit environment override.
-                command_name: Sacred command being configured.
-                logger: Experiment logger provided by Sacred.
+                config: Sacred's merged copy of the experiment configuration.
+                command_name: Command selected by Sacred.
+                logger: Experiment logger used to report device fallbacks.
 
             Returns:
-                Both seed fields set to the same integer. An explicit environment
-                seed takes precedence, including None requesting fresh entropy.
+                Effective settings for both the stored configuration and training.
+                An explicit environment seed takes precedence over the experiment seed.
             """
-            seed = config["env_args"].get("seed", config.get("seed"))
+            env_args = config["env_args"]
+            seed = env_args.get("seed", config.get("seed"))
             if seed is None:
                 seed = generate_seed()
-            return {"seed": seed, "env_args": {"seed": seed}}
+            resolve_devices(config, logger)
 
-        # Create the observer
-        results_path = os.path.join(get_caller_path(), "results")
-        file_obs_path = os.path.join(
-            results_path,
-            "sacred",
-            safe_path_component(str(config_dict["name"])),
-            safe_path_component(str(map_name)),
-        )
-        # Sacred records source paths relative to its results directory. A relative
-        # path cannot span Windows drives or UNC shares. Only in that case, let
-        # Sacred reference its own local source snapshots under _sources.
-        source_drive = os.path.splitdrive(os.path.abspath(__file__))[0]
-        results_drive = os.path.splitdrive(file_obs_path)[0]
-        copy_sources = os.path.normcase(source_drive) != os.path.normcase(results_drive)
-        ex.observers = [FileStorageObserver(file_obs_path, copy_sources=copy_sources)]
+            # Local search children can run a main.py outside the launch directory.
+            # Attach the observer after overrides so logging and plotting agree.
+            base = os.getcwd() if config["search_id"] else caller
+            requested = os.path.expanduser(config["local_results_path"])
+            root = os.path.abspath(os.path.join(base, requested))
+            sacred_root = config["search_sacred_path"] or os.path.join(root, "sacred")
+            map_name = env_args["map_name"] if "map_name" in env_args else env_args["key"]
+            file_obs_path = os.path.join(
+                sacred_root,
+                safe_path_component(str(config["name"])),
+                safe_path_component(str(map_name)),
+            )
+            # A relative source path cannot span Windows drives or UNC shares.
+            source_drive = os.path.splitdrive(os.path.abspath(__file__))[0]
+            results_drive = os.path.splitdrive(file_obs_path)[0]
+            copy_sources = os.path.normcase(source_drive) != os.path.normcase(results_drive)
+            ex.observers = [FileStorageObserver(file_obs_path, copy_sources=copy_sources)]
+
+            env_updates = {"seed": seed}
+            if "image_encoder_use_cuda" in env_args:
+                env_updates["image_encoder_use_cuda"] = env_args["image_encoder_use_cuda"]
+            return {
+                "seed": seed,
+                "env_args": env_updates,
+                "local_results_path": root,
+                "use_cuda": config["use_cuda"],
+                "use_cuda_cnn_modules": config["use_cuda_cnn_modules"],
+            }
 
         # Define the main function to run
         # Sacred injects the finalized configuration and logger into my_main;
