@@ -26,7 +26,9 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 use_tensorboard: False # Log results to tensorboard. Options: true, false
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
-checkpoint_path: "" # Load a checkpoint from this path
+# Start a fresh run if a revision changes observation order, action meanings,
+# optimizer formats or reward units. Keep incompatible results in separate directories.
+checkpoint_path: "" # Directory containing numeric timestep folders
 evaluate: False # Evaluate checkpoint_path for test_nepisode episodes and quit. Options: true, false
 render: False # Render the environment when evaluating (only when evaluate == True). Options: true, false
 load_step: 0 # Checkpoint training step to restore. Options: 0 (latest checkpoint), positive step (nearest available checkpoint)
@@ -40,7 +42,9 @@ buffer_size: 32 # Size of the replay buffer
 replay_burn_in_episodes: 0 # Minimum stored episodes before sampling; 0 adds no warm-up beyond batch_size
 lr: 0.0005 # Learning rate for agents
 grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
-training_updates_per_collection: 1 # Learner update attempts after collecting episodes
+# IPPO and MAPPO require one call per collection. Use ppo_epochs for extra passes
+# so every pass compares against the policy that generated the rollout.
+training_updates_per_collection: 1 # Learner calls to attempt after each collection
 prioritized_buffer: False  # Use prioritized replay; true requires a learner with PER support. Options: true, false
 
 # --- Agent parameters ---

@@ -4,6 +4,15 @@ Read this file before changing the repository. It applies to every directory unl
 a more specific `AGENTS.md` adds local guidance. Follow the user's task and preserve
 unrelated work already present in the checkout.
 
+## README approval
+
+- Edit the root `README.md` only when the user explicitly requests the change.
+  Limit edits to the requested sections and any directly affected links.
+- If a critical correction is needed outside that scope, explain the risk and
+  ask the user first. Wait for explicit approval before editing the README.
+- Keep routine implementation notes beside the relevant code or configuration.
+  This rule also applies during refactors, file moves and documentation updates.
+
 ## Preserve the PyMARL structure
 
 - Keep the existing flow: configuration and registries select environments, runners,

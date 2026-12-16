@@ -69,6 +69,8 @@ soft_update_tau: 0.005           # Online-network weight in the curiosity predic
 use_individual_q_outputs: False  # Keep false: the bundled EMC agent does not return separate individual-Q outputs. Options: false
 
 # --- EMC episodic memory ---
+# Store each best raw return with its discounted reward count. With standardise_rewards,
+# use that count to apply the current reward mean to every step in the stored return.
 emdqn_loss_weight: 0.1      # Weight of the episodic-memory value-regression loss
 emdqn_buffer_size: 1000000  # Maximum number of states retained in episodic memory
 emdqn_latent_dim: 4         # Random-projection width used for episodic-memory lookup
