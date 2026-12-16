@@ -1,0 +1,3 @@
+# Match the Pyro compatibility bound in requirements.txt before choosing CPU wheels.
+# Resolve torchvision alongside torch in jobs that need image support.
+torch<2.16

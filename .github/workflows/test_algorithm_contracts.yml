@@ -55,10 +55,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: tests/requirements-core.txt
+          cache-dependency-path: |
+            tests/requirements-core.txt
+            tests/requirements-torch.txt
       - name: Install CPU test dependencies
         run: |
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r tests/requirements-torch.txt --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-core.txt
       - name: Test actions, optimization, and checkpoint restoration
         env:

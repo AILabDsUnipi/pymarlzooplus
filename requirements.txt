@@ -15,7 +15,9 @@ setuptools<81
 six
 tensorboard-logger
 pandas
-torch
+# Pyro 1.9.2 imports torch.jit.script, which is absent from PyTorch 2.16.
+# Recheck this bound and tests/requirements-torch.txt when upgrading Pyro.
+torch<2.16
 scikit-learn
 pyglet==1.5.27
 tqdm

@@ -49,6 +49,8 @@ def verify_installation(
         Assertions fail on duplicate OpenCV distributions or missing runtime constraints.
     """
     import cv2
+    import pyro
+    import torch
 
     import pymarlzooplus
 
@@ -59,6 +61,13 @@ def verify_installation(
     installed = sorted(str(Requirement(item))
                        for item in importlib.metadata.requires("pymarlzooplus") or [])
     assert installed == expected, (installed, expected)
+    # A compatible preinstalled CPU wheel can hide an unbounded package requirement.
+    # Check the distribution metadata as well as importing Pyro in this environment.
+    (torch_requirement,) = (
+        Requirement(item) for item in installed if Requirement(item).name == "torch"
+    )
+    assert torch_requirement.specifier.contains(torch.__version__), torch_requirement
+    assert not torch_requirement.specifier.contains("2.16.0"), torch_requirement
     setuptools_requirements = [
         Requirement(item) for item in installed if Requirement(item).name == "setuptools"
     ]
@@ -84,6 +93,8 @@ def verify_installation(
         "setuptools": importlib.metadata.version("setuptools"),
         "opencv": cv2.__version__,
         "numpy": importlib.metadata.version("numpy"),
+        "torch": torch.__version__,
+        "pyro-ppl": pyro.__version__,
         "sacred": importlib.metadata.version("sacred"),
     }
 
