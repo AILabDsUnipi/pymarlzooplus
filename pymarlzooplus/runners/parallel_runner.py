@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import math
+import sys
 import traceback
 import warnings
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -133,6 +134,14 @@ class ParallelRunner:
             self.args.env == "pettingzoo"
             and self.args.env_args["centralized_image_encoding"] is True
         ):
+            # Windows spawn cannot share CUDA tensors between processes. Only
+            # the shared frozen encoder falls back, leaving the learner on CUDA.
+            if sys.platform == "win32" and self.args.env_args["image_encoder_use_cuda"]:
+                self.args.env_args["image_encoder_use_cuda"] = False
+                self.logger.console_logger.warning(
+                    "Using CPU for the shared image encoder on Windows. "
+                    "Disable centralized_image_encoding for per-worker CUDA encoders."
+                )
             image_encoder_args = [
                 "parallel_runner",
                 self.args.env_args["centralized_image_encoding"],

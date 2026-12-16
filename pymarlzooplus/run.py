@@ -18,7 +18,11 @@ from pymarlzooplus.components.buffers.per_buffer import (
     replay_beta,
     validate_replay_config,
 )
-from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    ReplayBuffer,
+    image_replay_scheme,
+)
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
@@ -175,8 +179,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         None: The runner is closed on every exit path.
 
     Raises:
-        ValueError: Evaluation or replay has no checkpoint directory, or the requested
-            directory contains no numeric training steps.
+        ValueError: A requested checkpoint is missing or has no numeric training
+            steps, or raw image replay exceeds the configured pixel budget.
     """
 
     validate_algorithm_config(args)
@@ -184,7 +188,31 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     if (args.evaluate or args.save_replay) and not args.checkpoint_path:
         raise ValueError("Evaluation and replay require a nonempty checkpoint_path")
 
-    # Init runner so we can get env info
+    # ---------------- Checkpoint selection ---------------- #
+    # Resolve the original directory name, including any leading zeroes, before
+    # starting workers or allocating replay. Invalid resumes must fail in Sacred.
+    episode = 0
+    if args.checkpoint_path:
+        if not os.path.isdir(args.checkpoint_path):
+            raise ValueError(f"Invalid checkpoint_path directory: {args.checkpoint_path}")
+        steps = sorted(
+            (int(name), name)
+            for name in os.listdir(args.checkpoint_path)
+            if name.isdecimal() and os.path.isdir(os.path.join(args.checkpoint_path, name))
+        )
+        if not steps:
+            raise ValueError("checkpoint_path contains no numeric timestep directories")
+        if args.load_step == 0:
+            timestep_to_load, directory = steps[-1]
+        else:
+            timestep_to_load, directory = min(steps, key=lambda x: abs(x[0] - args.load_step))
+        model_path = os.path.join(args.checkpoint_path, directory)
+        counter = os.path.join(model_path, "episodes.txt")
+        if os.path.isfile(counter) and not (args.evaluate or args.save_replay):
+            with open(counter, encoding="ascii") as saved:
+                episode = int(saved.read())
+    # -------------- End Checkpoint selection -------------- #
+
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
 
     try:
@@ -204,30 +232,45 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         # the configured preprocessing derives actions_onehot from actions.
         scheme, groups, preprocess = build_episode_scheme(args, env_info)
 
-        if args.prioritized_buffer is True:
-            buffer = PrioritizedReplayBuffer(
-                scheme,
-                groups,
-                args.buffer_size,
-                env_info["episode_limit"] + 1,
-                args.prioritized_buffer_alpha,
-                preprocess=preprocess,
-                device="cpu" if args.buffer_cpu_only else args.device,
-                burn_in_period=args.replay_burn_in_episodes,
+        if args.evaluate or args.save_replay:
+            # Build the derived schema without allocating any training episodes,
+            # priority trees, or episodic memory. The runner owns its live batch.
+            buffer = EpisodeBatch(
+                scheme, groups, 0, args.episode_limit + 1, preprocess=preprocess
             )
         else:
-            buffer = ReplayBuffer(
-                scheme,
-                groups,
-                args,
-                args.buffer_size,
-                env_info["episode_limit"] + 1,
-                preprocess=preprocess,
-                device="cpu" if args.buffer_cpu_only else args.device,
-            )
-        # In the case of EMC, episodic memory stores returns for the auxiliary value loss.
-        if args.name == "emc":
-            ec_buffer = EpisodicMemoryBuffer(args, scheme)
+            replay_scheme = scheme
+            if (
+                isinstance(args.unit_dim, tuple)
+                and len(args.unit_dim) == 3
+                and args.env == "pettingzoo"
+                and args.env_args["trainable_cnn"]
+            ):
+                replay_scheme = image_replay_scheme(args, scheme)
+            if args.prioritized_buffer is True:
+                buffer = PrioritizedReplayBuffer(
+                    replay_scheme,
+                    groups,
+                    args.buffer_size,
+                    env_info["episode_limit"] + 1,
+                    args.prioritized_buffer_alpha,
+                    preprocess=preprocess,
+                    device="cpu" if args.buffer_cpu_only else args.device,
+                    burn_in_period=args.replay_burn_in_episodes,
+                )
+            else:
+                buffer = ReplayBuffer(
+                    replay_scheme,
+                    groups,
+                    args,
+                    args.buffer_size,
+                    env_info["episode_limit"] + 1,
+                    preprocess=preprocess,
+                    device="cpu" if args.buffer_cpu_only else args.device,
+                )
+            # In the case of EMC, episodic memory stores returns for the auxiliary value loss.
+            if args.name == "emc":
+                ec_buffer = EpisodicMemoryBuffer(args, scheme)
 
         # Build the controller first; the runner and learner share this instance.
         mac = mac_REGISTRY[args.mac](buffer.scheme, groups, args)
@@ -260,35 +303,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
         # ------------------- Checkpoint loading and evaluation-only execution ------------------- #
         # This entire block is optional; ordinary training starts after its end marker.
-        if args.checkpoint_path != "":
-            timesteps = []
-
-            if not os.path.isdir(args.checkpoint_path):
-                if args.evaluate or args.save_replay:
-                    raise ValueError(f"Invalid checkpoint_path directory: {args.checkpoint_path}")
-                logger.console_logger.info(
-                    "Checkpoint directory {} doesn't exist".format(args.checkpoint_path)
-                )
-                return
-
-            # Go through all files in args.checkpoint_path
-            for name in os.listdir(args.checkpoint_path):
-                full_name = os.path.join(args.checkpoint_path, name)
-                # Check if they are dirs the names of which are numbers
-                if os.path.isdir(full_name) and name.isdigit():
-                    timesteps.append(int(name))
-
-            if not timesteps:
-                raise ValueError("checkpoint_path contains no numeric timestep directories")
-
-            if args.load_step == 0:
-                # choose the max timestep
-                timestep_to_load = max(timesteps)
-            else:
-                # choose the timestep closest to load_step
-                timestep_to_load = min(timesteps, key=lambda x: abs(x - args.load_step))
-
-            model_path = os.path.join(args.checkpoint_path, str(timestep_to_load))
+        if args.checkpoint_path:
             logger.console_logger.info("Loading model from {}".format(model_path))
             learner.load_models(model_path)
             if has_explorer is True:
@@ -306,7 +321,6 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
         # Training-loop counters and clocks exclude setup and checkpoint restoration.
-        episode = 0
         last_test_T = -args.test_interval - 1
         last_log_T = 0
         model_save_time = 0
@@ -372,6 +386,10 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
                     # In the case of ICES, train the world model.
                     explorer_hooks.after_learning(buffer, runner.t_env)
+                    if args.learner == "ppo_learner":
+                        # old_mac was refreshed by train(). All retained episodes
+                        # predate that policy, even those outside this minibatch.
+                        buffer.clear()
 
             # ----------------- End Replay sampling and learner/explorer updates ----------------- #
 
@@ -406,6 +424,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
                 # learner should handle saving/loading of all the models
                 learner.save_models(save_path)
+                # Resume at the next collection, preserving episode-based target intervals.
+                with open(os.path.join(save_path, "episodes.txt"), "w", encoding="ascii") as saved:
+                    saved.write(str(episode + args.batch_size_run))
                 if has_explorer is True:  # In this case, the explorer should be saved separately
                     explorer.save_models(save_path)
 
@@ -447,7 +468,13 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
     Returns:
         Dict[str, Any]: Named configuration values passed to the selected component;
             supported keys depend on that component.
+
+    Raises:
+        ValueError: The collection size is not positive.
     """
+
+    if config["batch_size_run"] <= 0:
+        raise ValueError("batch_size_run must be positive")
 
     # Set CUDA flags
     if config["use_cuda"] and not th.cuda.is_available():

@@ -12,6 +12,10 @@ env_args:
   centralized_image_encoding: True  # Share one pretrained image encoder across parallel workers; must be false with runner=episode. Options: true, false
   kwargs: "" # Use in terminal: env_args.kwargs="('arg1',arg1_value), ('arg2',arg2_value)"
 
+# Training guard for raw replay, one rollout and a sampled batch, across CPU and GPU.
+# Allow additional memory for models, optimizer states and temporary tensors.
+image_memory_limit_mib: 8192
+
 test_nepisode: 100
 test_interval: 50000
 log_interval: 50000

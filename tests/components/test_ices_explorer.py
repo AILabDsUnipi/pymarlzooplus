@@ -614,7 +614,12 @@ class TestICESExplorer(unittest.TestCase):
             ("ices", "eoi", 0),
         ]:
             with self.subTest(name=name, explorer=explorer_name):
-                args = SimpleNamespace(name=name, explorer=explorer_name, prioritized_buffer=False)
+                args = SimpleNamespace(
+                    name=name,
+                    learner="ices_learner",
+                    explorer=explorer_name,
+                    prioritized_buffer=False,
+                )
                 learner, explorer, buffer = mock.Mock(), mock.Mock(), object()
                 TRAINING(
                     args,

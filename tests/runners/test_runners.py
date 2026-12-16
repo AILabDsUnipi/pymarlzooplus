@@ -233,6 +233,58 @@ class TestRunners(unittest.TestCase):
                 torch.nn.functional.one_hot(actions.squeeze(-1), 3).float(),
             )
 
+    def test_windows_shared_encoder_uses_cpu_without_disabling_learner_cuda(self) -> None:
+        """Exercise worker initialization, resets, steps and cleanup with CPU features."""
+        (module,) = load_modules("runners.parallel_runner")
+        case = make_case("qmix", batch_size_run=2, render=False)
+        case.args.env = "pettingzoo"
+        case.args.use_cuda = True
+        case.args.env_args = dict(
+            seed=0,
+            centralized_image_encoding=True,
+            trainable_cnn=False,
+            image_encoder="fixture",
+            image_encoder_batch_size=1,
+            image_encoder_use_cuda=True,
+        )
+        context = SimpleNamespace(Process=ThreadWorker, Pipe=bounded_pipe)
+        logger = mock.Mock()
+        factory = mock.Mock(side_effect=lambda **kw: ContractEnvironment(seed=kw["seed"]))
+        encoder = mock.Mock(observation_space=(3,))
+        encoder.observation.side_effect = lambda frames: list(frames.values())
+        frames = {name: torch.zeros(3).numpy() for name in ("left", "right")}
+        with mock.patch.object(module, "sys", SimpleNamespace(platform="win32")), mock.patch.object(
+            module, "env_REGISTRY", {"pettingzoo": factory}
+        ), mock.patch.object(module, "get_context", return_value=context), mock.patch.object(
+            module, "ImageEncoder", return_value=encoder
+        ) as create, mock.patch.object(
+            ContractEnvironment, "get_obs", return_value=frames
+        ), mock.patch.object(ContractEnvironment, "get_state", return_value=torch.zeros(6).numpy()):
+            runner = module.ParallelRunner(case.args, logger)
+            try:
+                self.assertIs(create.call_args.args[-1], False)
+                self.assertTrue(case.args.use_cuda)
+                encoder.share_memory.assert_called_once_with()
+                for call in factory.call_args_list:
+                    self.assertFalse(call.kwargs["image_encoder_use_cuda"])
+                scheme = {
+                    key: value for key, value in case.batch.scheme.items()
+                    if key not in ("filled", "actions_onehot")
+                }
+                runner.setup(
+                    scheme,
+                    {"agents": case.args.n_agents},
+                    {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])},
+                    case.mac,
+                    case.explorer,
+                )
+                batch, _ = runner.run(test_mode=True)
+                self.assertGreater(batch["filled"].sum().item(), 2)
+                self.assertGreater(encoder.observation.call_count, 2)
+            finally:
+                runner.close_env()
+            self.assertTrue(all(not worker.is_alive() for worker in runner.ps))
+
     def test_metadata_failure_closes_newly_opened_environment(self) -> None:
         """A constructor failure occurs before the training loop can own the runner."""
         with mock.patch.object(

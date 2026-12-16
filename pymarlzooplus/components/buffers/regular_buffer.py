@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import prod
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
@@ -17,13 +18,48 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.data_processing.transforms import Transform
 
 
+def image_replay_scheme(
+    args: SimpleNamespace, scheme: Dict[str, Dict[str, Any]]
+) -> Dict[str, Dict[str, Any]]:
+    """Plan lossless storage for PettingZoo's raw, stacked pixel observations.
+
+    Args:
+        args: Training capacity, horizon, agent count and raw pixel budget in MiB.
+        scheme: Rollout schema with CHW observations and identical stacked state.
+
+    Returns:
+        A replay-only schema. Rollouts and learner-facing samples retain float32.
+
+    Raises:
+        ValueError: State layout differs or the estimated pixel allocation exceeds
+            the configured budget. Model and optimizer allocations are additional.
+    """
+    shape = scheme["obs"]["vshape"]
+    if tuple(scheme["state"]["vshape"]) != (args.n_agents, *shape):
+        raise ValueError("Raw image replay requires state to stack agent observations")
+    # Keep one byte per pixel in replay. During learning the live collection
+    # contains two float32 fields and a sample needs one decoded stack.
+    pixels = (args.episode_limit + 1) * args.n_agents * prod(shape)
+    required = pixels * (args.buffer_size + 8 * args.batch_size_run + 4 * args.batch_size)
+    limit = args.image_memory_limit_mib
+    if type(limit) is not int or limit <= 0 or required > limit * 1024**2:
+        raise ValueError(
+            f"Raw pixels need at least {required / 1024**2:.1f} MiB across replay, "
+            f"collection and sampling (image_memory_limit_mib={limit}). Reduce buffer_size, "
+            "batch_size_run or batch_size, use a frozen encoder, or explicitly raise the limit."
+        )
+    return {**scheme, "obs": {**scheme["obs"], "compact_pixels": True}}
+
+
 class EpisodeBatch:
     """Store typed episode data according to a PyMARL scheme.
 
     Each field specifies a value shape and optionally a group size or an
     episode-constant flag. ``filled`` marks written transition positions. The
     training setup allocates episode_limit + 1 positions so the last observation
-    is available for bootstrapped targets.
+    is available for bootstrapped targets. Raw PettingZoo replay alone uses
+    compact_pixels to store the shared state and observation stack once as uint8.
+    A sampled batch recovers the original float32 pixel scale before learning.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -75,6 +111,11 @@ class EpisodeBatch:
         """
 
         self.scheme = scheme.copy()
+        self._compact_pixels = data is None and scheme.get("obs", {}).get("compact_pixels", False)
+        if self._compact_pixels:
+            # Drop the replay-only marker before handing the schema to the MAC.
+            self.scheme["obs"] = self.scheme["obs"].copy()
+            del self.scheme["obs"]["compact_pixels"]
         self.groups = groups
         self.batch_size = batch_size
         self.max_seq_length = max_seq_length
@@ -144,6 +185,11 @@ class EpisodeBatch:
             episode_const = field_info.get("episode_const", False)
             group = field_info.get("group", None)
             dtype = field_info.get("dtype", th.float32)
+            if self._compact_pixels:
+                if field_key == "state":
+                    continue
+                if field_key == "obs":
+                    dtype = th.uint8
 
             if isinstance(vshape, int):
                 vshape = (vshape,)
@@ -166,6 +212,9 @@ class EpisodeBatch:
                 self.data.transition_data[field_key] = th.zeros(
                     (batch_size, max_seq_length, *shape), dtype=dtype, device=self.device
                 )
+
+        if self._compact_pixels and "obs" in scheme:
+            self.data.transition_data["state"] = self.data.transition_data["obs"]
 
     def extend(
         self, scheme: Dict[str, Dict[str, Any]], groups: Optional[Dict[str, int]] = None
@@ -213,8 +262,13 @@ class EpisodeBatch:
         Returns:
             None: No value is returned.
         """
-        for k, v in self.data.transition_data.items():
-            self.data.transition_data[k] = to_cuda(v, device)
+        transitions = self.data.transition_data
+        shared = "obs" in transitions and transitions["obs"] is transitions.get("state")
+        for k, v in transitions.items():
+            if k != "state" or not shared:
+                transitions[k] = to_cuda(v, device)
+        if shared:
+            transitions["state"] = transitions["obs"]
         for k, v in self.data.episode_data.items():
             self.data.episode_data[k] = to_cuda(v, device)
         self.device = device
@@ -266,6 +320,9 @@ class EpisodeBatch:
             else:
                 raise KeyError("{} not found in transition or episode data".format(k))
 
+            if self._compact_pixels and k == "state":
+                # In this wrapper state is precisely the ordered observation stack.
+                continue
             dtype = self.scheme[k].get("dtype", th.float32)
             if isinstance(v, list):
                 v = th.tensor(np.array(v), dtype=dtype, device=self.device)
@@ -369,8 +426,18 @@ class EpisodeBatch:
         else:
             item = self._parse_slices(item)
             new_data = self._new_data_sn()
-            for k, v in self.data.transition_data.items():
+            transitions = self.data.transition_data
+            shared = "obs" in transitions and transitions["obs"] is transitions.get("state")
+            for k, v in transitions.items():
+                if k == "state" and shared:
+                    continue
                 new_data.transition_data[k] = v[item]
+            if shared:
+                # Decode only selected episodes. Keep the 0..255 scale and the shared
+                # stack when a learner trims its float32 sample to the filled horizon.
+                if self._compact_pixels:
+                    new_data.transition_data["obs"] = new_data.transition_data["obs"].float()
+                new_data.transition_data["state"] = new_data.transition_data["obs"]
             for k, v in self.data.episode_data.items():
                 new_data.episode_data[k] = v[item[0]]
 
@@ -520,6 +587,16 @@ class ReplayBuffer(EpisodeBatch):
         )
         self.burn_in_period = args.replay_burn_in_episodes
         self.buffer_size = buffer_size  # same as self.batch_size but more explicit
+        self.buffer_index = 0
+        self.episodes_in_buffer = 0
+
+    def clear(self) -> None:
+        """Invalidate all episodes without reallocating the backing tensors.
+
+        Returns:
+            None: Sampling resumes only after fresh insertions meet the batch
+            and burn-in thresholds. Each insertion overwrites a complete slot.
+        """
         self.buffer_index = 0
         self.episodes_in_buffer = 0
 

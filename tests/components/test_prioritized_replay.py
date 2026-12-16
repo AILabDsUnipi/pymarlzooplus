@@ -295,10 +295,13 @@ def episodic_memory_blocks() -> Tuple[Any, Any]:
         for node in ast.walk(run)
         if isinstance(node, ast.If)
         and any(
-            isinstance(child, ast.Call)
-            and isinstance(child.func, ast.Name)
-            and child.func.id == "EpisodicMemoryBuffer"
-            for child in ast.walk(node)
+            # Select the assignment's own guard, excluding the enclosing
+            # training/evaluation choice that also contains replay setup.
+            isinstance(child, ast.Assign)
+            and isinstance(child.value, ast.Call)
+            and isinstance(child.value.func, ast.Name)
+            and child.value.func.id == "EpisodicMemoryBuffer"
+            for child in node.body
         )
     )
     update = next(
@@ -335,7 +338,9 @@ class TestReplayUtilities(unittest.TestCase):
         """
         for name in ["emc", "qmix", "ices"]:
             with self.subTest(algorithm=name):
-                args = SimpleNamespace(name=name, explorer=None, prioritized_buffer=False)
+                args = SimpleNamespace(
+                    name=name, learner=f"{name}_learner", explorer=None, prioritized_buffer=False
+                )
                 scheme, episode_batch, sample = {}, object(), object()
                 memory_factory, learner = mock.Mock(), mock.Mock()
                 memory = MEMORY_SETUP(args, scheme, memory_factory)

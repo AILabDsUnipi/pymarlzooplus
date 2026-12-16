@@ -23,6 +23,7 @@ from tests.components.test_prioritized_replay import (
     Logger,
     OneHot,
     buffers,
+    per_buffers,
     make_learner,
 )
 from tests.algorithms.test_training_regressions import rollout
@@ -179,6 +180,52 @@ class TestImageObservations(unittest.TestCase):
         """
         torch.manual_seed(17)
         pyro.clear_param_store()
+
+    def test_raw_image_replay_owns_one_byte_per_pixel(self) -> None:
+        """Round-trip actual pixels without narrowing the learner-facing batch."""
+        args, _, learner, batch, _ = image_rollout("qmix")
+        args.buffer_size = batch.batch_size
+        args.image_memory_limit_mib = 64
+        args.replay_burn_in_episodes = 0
+        scheme = {key: value for key, value in batch.scheme.items() if key != "filled"}
+        replay = buffers.ReplayBuffer(
+            buffers.image_replay_scheme(args, scheme),
+            batch.groups,
+            args,
+            args.buffer_size,
+            batch.max_seq_length,
+        )
+        self.assertNotIn("compact_pixels", scheme["obs"])
+        replay.insert_episode_batch(batch)
+        self.assertIs(replay["obs"], replay["state"])
+        self.assertEqual(replay["obs"].dtype, torch.uint8)
+        sample = replay.sample(args.batch_size)
+        self.assertEqual(sample["obs"].dtype, torch.float32)
+        torch.testing.assert_close(sample["obs"], batch["obs"])
+        torch.testing.assert_close(sample["state"], batch["state"])
+        trimmed = sample[:, :2]
+        self.assertIs(trimmed["obs"], trimmed["state"])
+        before = [param.detach().clone() for param in learner.mac.parameters()]
+        learner.train(sample, 10, 0)
+        self.assertTrue(
+            any(not torch.equal(p, q) for p, q in zip(learner.mac.parameters(), before))
+        )
+        prioritized = per_buffers.PrioritizedReplayBuffer(
+            buffers.image_replay_scheme(args, scheme),
+            batch.groups,
+            args.buffer_size,
+            batch.max_seq_length,
+            alpha=0.6,
+        )
+        prioritized.insert_episode_batch(batch)
+        indices, sample = prioritized.sample(args.batch_size, newest=True)
+        self.assertIs(prioritized["state"], prioritized["obs"])
+        torch.testing.assert_close(sample["state"], batch["state"][indices])
+        torch.testing.assert_close(sample["obs"], batch["obs"][indices])
+        args.buffer_size = 50000
+        with self.assertRaisesRegex(ValueError, "image_memory_limit_mib"):
+            buffers.image_replay_scheme(args, scheme)
+        self.assertEqual(args.buffer_size, 50000)
 
     def test_pixel_rollout_and_learning(self) -> None:
         """A collected pixel episode must update the policy's CNN with finite parameters.

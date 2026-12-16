@@ -118,6 +118,7 @@ class TestTrainingTime(unittest.TestCase):
             "r_REGISTRY": {self.args.runner: mock.Mock(return_value=self.runner)},
             "mac_REGISTRY": {self.args.mac: mock.Mock(return_value=mock.Mock())},
             "le_REGISTRY": {self.args.learner: mock.Mock(return_value=self.learner)},
+            "EpisodeBatch": buffers.EpisodeBatch,
             "ReplayBuffer": mock.Mock(return_value=buffer),
             "OneHot": mock.Mock(),
             "th": torch,
@@ -136,6 +137,9 @@ class TestTrainingTime(unittest.TestCase):
         )
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
         self.run_sequential = namespace["run_sequential"]
+        self.runner_factory = namespace["r_REGISTRY"][self.args.runner]
+        self.buffer_factory = namespace["ReplayBuffer"]
+        namespace["le_REGISTRY"]["ppo_learner"] = mock.Mock(return_value=self.learner)
 
     def advance_clock(self, seconds: float) -> None:
         """Advance simulated elapsed time without slowing down the regression suite.
@@ -174,21 +178,19 @@ class TestTrainingTime(unittest.TestCase):
         self.learner.save_models.assert_not_called()
 
     def test_bad_evaluation_checkpoint_paths_fail_before_rollout(self) -> None:
-        """Reject missing and empty directories and release the owned runner each time."""
+        """Reject invalid requests before starting any environment or allocating replay."""
         directory = Path(self.args.results_path) / "checkpoints"
         self.args.checkpoint_path = str(directory)
         self.args.evaluate = True
         with self.assertRaisesRegex(ValueError, "checkpoint_path"):
             self.run_sequential(self.args, self.logger)
-        self.runner.close_env.assert_called_once_with()
-        self.runner.close_env.reset_mock()
-
         directory.mkdir()
         self.args.evaluate = False
         self.args.save_replay = True
         with self.assertRaisesRegex(ValueError, "numeric timestep"):
             self.run_sequential(self.args, self.logger)
-        self.runner.close_env.assert_called_once_with()
+        self.runner_factory.assert_not_called()
+        self.buffer_factory.assert_not_called()
         self.runner.run.assert_not_called()
         self.learner.train.assert_not_called()
         self.learner.save_models.assert_not_called()
@@ -237,11 +239,15 @@ class TestTrainingTime(unittest.TestCase):
         """
         self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
         (Path(self.args.checkpoint_path) / "100").mkdir(parents=True)
+        (Path(self.args.checkpoint_path) / "100" / "episodes.txt").write_text("17")
         self.args.t_max = 102
         self.learner.load_models.side_effect = lambda path: self.advance_clock(100.0)
         self.run_sequential(self.args, self.logger)
         self.logger.log_stat.assert_any_call("training_time_seconds", 34.0, 102)
         self.assertEqual(self.elapsed, 11134.0)
+        self.assertEqual(self.learner.train.call_args_list[0].args[2], 17)
+        saved = Path(self.args.results_path) / "models" / "102" / "episodes.txt"
+        self.assertEqual(saved.read_text(), "19")
 
     def test_evaluation_only_does_not_log_training_time(self) -> None:
         """Keep checkpoint-only evaluation out of completed-training timing summaries.
@@ -299,18 +305,28 @@ class TestTrainingTime(unittest.TestCase):
                 self.assertIs(raised.exception, error)
                 self.runner.close_env.assert_called_once_with()
 
-    def test_missing_checkpoint_closes_environment_before_returning(self) -> None:
-        """Keep the missing-checkpoint early return from leaking environment resources.
-
-        Returns:
-            None: Requires cleanup without policy training or starting its duration
-            clock, preserving the existing early-return behavior.
-        """
+    def test_missing_training_checkpoint_fails_before_setup(self) -> None:
+        """An invalid resume cannot be reported as a successful empty run."""
         self.args.checkpoint_path = str(Path(self.args.results_path) / "missing-checkpoint")
-        self.run_sequential(self.args, self.logger)
-        self.runner.close_env.assert_called_once_with()
+        with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+            self.run_sequential(self.args, self.logger)
+        self.runner_factory.assert_not_called()
         self.learner.train.assert_not_called()
         self.clock.perf_counter.assert_not_called()
+
+    def test_ppo_waits_for_a_fresh_batch_after_each_update(self) -> None:
+        """Collect two episodes per policy even when replay has extra capacity."""
+        self.args.learner = "ppo_learner"
+        self.args.buffer_size = 3
+        self.args.batch_size = 2
+        self.args.t_max = 5
+        self.buffer_factory.side_effect = buffers.ReplayBuffer
+        self.batch = buffers.EpisodeBatch(
+            {"reward": {"vshape": (1,)}}, {}, 1, 2
+        )
+        self.batch.update({"reward": torch.ones(1, 2, 1)})
+        self.run_sequential(self.args, self.logger)
+        self.assertEqual([call.args[1] for call in self.learner.train.call_args_list], [2, 4])
 
 
 class TestTrainingRegressions(unittest.TestCase):
