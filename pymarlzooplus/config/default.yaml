@@ -59,6 +59,7 @@ explorer: null  # Auxiliary explorer; must match has_explorer and the selected a
 repeat_id: 1
 label: "default_label"
 hypergroup: null
+search_id: null  # Set by the local search launcher to isolate repeated grids.
 
 # --- Weights & Biases (wandb) logging ---
 wandb:

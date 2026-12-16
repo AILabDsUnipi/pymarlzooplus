@@ -336,6 +336,18 @@ class TestSearchLauncher(unittest.TestCase):
             self.assertNotEqual(result.exit_code, 0)
             launch.assert_not_called()
 
+    def test_grid_only_repeats_each_setting_for_every_seed(self) -> None:
+        """Omitting grouped alternatives leaves the independent grid intact."""
+        settings = {"grid-search": {"lr": [0.1, 0.2]}, "grid-search-groups": {}}
+        combinations = search._compute_combinations(settings, False, 2)
+        self.assertEqual(len(combinations), 4)
+        for index, value in enumerate((0.1, 0.2)):
+            for seed in range(2):
+                self.assertEqual(
+                    combinations[index * 2 + seed],
+                    [f"hypergroup=hp_grp_{index}", f"lr={value}", f"seed={seed}"],
+                )
+
     def test_invalid_yaml_and_empty_grid_never_launch_children(self) -> None:
         """Report unreadable configuration and empty products before launching experiments.
 
@@ -378,6 +390,8 @@ class TestSearchLauncher(unittest.TestCase):
         plots.plot_multiple_experiment_results.assert_called_once()
         kwargs = plots.plot_multiple_experiment_results.call_args.kwargs
         self.assertEqual(kwargs["algo_names"], ["QMIX"])
+        for record in self.records():
+            self.assertIn("search_id=" + kwargs["search_id"], record["arguments"])
         self.assertEqual(
             kwargs["paths_to_results"],
             [str(self.root / "sacred" / "qmix" / "lbforaging%3Afixture")],

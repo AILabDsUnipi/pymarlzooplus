@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import product
@@ -114,14 +115,15 @@ def _compute_combinations(
             d.update(d_i)
 
         group_comb.append(tuple([f"{k}={v_i}" for k, v_i in d.items()]))
-    combinations.append(group_comb)
+    if group_comb:
+        combinations.append(group_comb)
 
     click.echo("Found following combinations: ")
     click.echo(click.style(" X ", fg="red", bold=True).join([str(s) for s in combinations]))
 
     # Form the parameter grid before adding seeds, so repetitions of the same
     # setting share a hypergroup label in downstream result aggregation.
-    configs = list(product(*combinations))
+    configs = list(product(*combinations)) if combinations else []
     configs = [list(_flatten_lists(c)) for c in configs]
 
     configs = [[f"hypergroup=hp_grp_{i}"] + c for i, c in enumerate(configs)]
@@ -594,7 +596,11 @@ def locally(obj: SearchContext, cpus: int) -> None:
         click.Abort: The user declines confirmation or interrupts the search.
     """
     config = obj.config
-    commands = [_build_command(combo) for combo in obj.combinations]
+    # A new local invocation can reuse hypergroup numbers from previous grids.
+    # Persist its identity in Sacred so concurrent and historical runs stay separate.
+    search_id = "search_" + uuid.uuid4().hex
+    click.echo(f"Search ID: {search_id}")
+    commands = [_build_command([*combo, f"search_id={search_id}"]) for combo in obj.combinations]
     if not obj.yes:
         click.confirm(
             f"There are {click.style(str(len(commands)), fg='red')} combinations of configurations "
@@ -658,6 +664,7 @@ def locally(obj: SearchContext, cpus: int) -> None:
                 path_to_save=path_to_save,
                 plot_train=plot_train,
                 plot_legend_bool=plot_legend_bool,
+                search_id=search_id,
             )
             print(f"\nSuccessfully generated plots and saved to: {path_to_save}")
 

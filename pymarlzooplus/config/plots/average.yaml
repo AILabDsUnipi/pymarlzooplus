@@ -1,3 +1,5 @@
+# Use portable .json aggregates when sharing across Python or NumPy versions.
+# Existing .pkl paths also prefer the matching .json when available.
 paths_to_pickle_results:
   - "results/multiple-exps-plots/pistonball_v6/all_results_env=Pistonball.pkl"
   - "results/multiple-exps-plots/cooperative_pong_v5/all_results_env=cooperative_pong_v5.pkl"

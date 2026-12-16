@@ -119,6 +119,8 @@ def write_results(path: str, results: Dict[str, Any], metrics_format: bool = Fal
         None: No value is returned.
     """
     path.mkdir(parents=True, exist_ok=True)
+    (path / "run.json").write_text(json.dumps({"status": "COMPLETED"}), encoding="utf-8")
+    (path / "config.json").write_text("{}", encoding="utf-8")
     if metrics_format:
         results = {
             key: {"values": value, "steps": results[key + "_T"]}
@@ -387,6 +389,60 @@ class TestPlotRendering(unittest.TestCase):
             self.assertTrue(pd.isna(data.loc["training_time_std_seconds", "QPLEX"]))
             self.assertEqual(data.loc["training_time_num_runs", "QPLEX"], 0)
             np.testing.assert_array_equal(data.loc["test_overall_mean_max_reward"], 12.0)
+
+    def test_only_completed_matching_settings_contribute_to_aggregates(self) -> None:
+        """Filter before reading metrics and isolate unrelated groups and searches."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for run, group, search in [(1, "a", "new"), (2, "b", "new"), (3, "a", "old")]:
+                path = root / str(run)
+                write_results(path, make_results(offset=run))
+                config = {"hypergroup": group, "search_id": search, "seed": run}
+                (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            failed = root / "4"
+            failed.mkdir()
+            (failed / "run.json").write_text('{"status":"FAILED"}', encoding="utf-8")
+            write_results(root / "5", make_results())
+            (root / "5" / "run.json").unlink()
+            with self.assertWarnsRegex(UserWarning, "FAILED"):
+                groups = plot_utils._group_completed_runs(root, "A", "new", None, False)
+            self.assertEqual(groups, {"A [a]": [root / "1"], "A [b]": [root / "2"]})
+            with self.assertWarnsRegex(UserWarning, "different hypergroup"):
+                chosen = plot_utils._group_completed_runs(root, "A", "new", "a", False)
+            self.assertEqual(chosen, {"A": [root / "1"]})
+            with self.assertWarnsRegex(UserWarning, "FAILED"):
+                legacy = plot_utils._group_completed_runs(root, "A", None, None, True)
+            self.assertEqual(legacy["A [legacy]"], [root / "5"])
+
+    def test_csv_and_portable_export_keep_last_shared_step(self) -> None:
+        """A longer second history contributes its endpoint to both the CSV and plot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "plots"
+            histories = [([100, 200, 300], [0, 0, 0]), ([50, 100, 200, 300], [0, 0, 0, 100])]
+            for index, (steps, values) in enumerate(histories, 1):
+                results = make_results()
+                for key in results:
+                    if key.endswith("_T"):
+                        results[key] = steps
+                    else:
+                        results[key] = values if "return_mean" in key else [1.0] * len(steps)
+                write_results(root / str(index), results)
+            with patch.object(plot_utils, "create_multiple_exps_plot"):
+                plot_utils.plot_multiple_experiment_results(
+                    [root], ["IPPO"], "fixture", str(output), False, False
+                )
+            csv = pd.read_csv(output / "best_rewards_env=fixture.csv", index_col=0)
+            self.assertEqual(csv.loc["test_overall_mean_max_reward", "IPPO"], 50)
+            portable = output / "all_results_env=fixture.json"
+            payload = json.loads(portable.read_text(encoding="utf-8"))
+            self.assertEqual(payload["version"], 1)
+            self.assertEqual(payload["run_ids"], {"IPPO": ["1", "2"]})
+            self.assertEqual(payload["all_results_list"][0][5], [0, 0, 50])
+            with patch.object(pickle, "load", side_effect=AssertionError("Loaded pickle")):
+                plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark(
+                    [str(portable)], "portable", str(output), False
+                )
 
     def test_alignment_retains_brackets_and_handles_disjoint_ranges(self) -> None:
         """Cover both seed orders, a shared endpoint, and an empty intersection."""

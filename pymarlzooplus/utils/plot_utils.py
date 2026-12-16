@@ -6,8 +6,9 @@ import os
 import pickle
 import random
 import sys
+import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import matplotlib as mpl
 import numpy as np
@@ -41,24 +42,25 @@ PREDEFINED_MAP_ALGO_COLORS = {
 
 
 def _plot_custom_legend() -> None:
-    """Helper function to create and plot the predefined horizontal MARL legend
-    below the current figure.
+    """Show labels and colors for the actual series below the current figure.
 
     Returns:
         None: No value is returned.
     """
+    # Use the actual curves so distinct hypergroups have visible legend entries.
+    handles, labels = plt.gca().get_legend_handles_labels()
     patches = [
         plt.Line2D(
             [0],
             [0],
-            color=color,
+            color=line.get_color(),
             marker="o",
             markersize=10,
             label=algo,
             linestyle="None",
             markeredgewidth=1.5,
         )
-        for algo, color in PREDEFINED_MAP_ALGO_COLORS.items()
+        for algo, line in zip(labels, handles)
     ]
     plt.legend(
         handles=patches,
@@ -480,6 +482,27 @@ def calculate_mean_and_std_of_multiple_exps(
     Raises:
         ValueError: A curve is empty, misaligned or has decreasing step coordinates.
     """
+    timeline, aligned = _align_runs(x_data_list, mean_data_list)
+    return aligned.mean(axis=0), aligned.std(axis=0), timeline, len(aligned)
+
+
+def _align_runs(
+    x_data_list: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    mean_data_list: Union[ndarray, Sequence[float], Sequence[ndarray]],
+) -> Tuple[ndarray, ndarray]:
+    """Align the plots and per-run CSV statistics on the same step coordinates.
+
+    Args:
+        x_data_list: Ordered training steps per run, including duplicate records.
+        mean_data_list: One scalar metric per recorded step.
+
+    Returns:
+        The union of steps in the shared interval and interpolated [run, step]
+        values. Keep the final record for a duplicate and never extrapolate.
+
+    Raises:
+        ValueError: A timeline is empty, unordered or inconsistent with its values.
+    """
     if not len(x_data_list) or len(x_data_list) != len(mean_data_list):
         raise ValueError("Expected one timeline per nonempty result series")
     curves = []
@@ -496,7 +519,7 @@ def calculate_mean_and_std_of_multiple_exps(
     timeline = np.unique(np.concatenate([x for x, _ in curves]))
     timeline = timeline[(timeline >= start) & (timeline <= end)]
     aligned = np.stack([np.interp(timeline, x, y) for x, y in curves])
-    return aligned.mean(axis=0), aligned.std(axis=0), timeline, len(curves)
+    return timeline, aligned
 
 
 def create_multiple_exps_plot(
@@ -760,23 +783,6 @@ def calculate_mean_best_reward_over_multiple_experiments(
         None: Writes ``best_rewards_env=<env_name>.csv`` with metrics as rows.
     """
 
-    def truncate_data(
-        y: Union[ndarray, Sequence[float], Sequence[ndarray]], max_time: int
-    ) -> ndarray:
-        """Truncate data to minimum max_time
-
-        Args:
-            y (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
-                aligned with the corresponding environment-step coordinates.
-            max_time (int): Largest environment-step coordinate retained when aligning
-                experiment curves.
-
-        Returns:
-            ndarray: Truncate data to minimum max_time
-        """
-        y = np.array([y_element[:max_time] for y_element in y])
-        return y
-
     def get_max_indices(
         _data: Union[ndarray, Sequence[float], Sequence[ndarray]],
     ) -> Tuple[ndarray, ndarray]:
@@ -924,30 +930,18 @@ def calculate_mean_best_reward_over_multiple_experiments(
     df = pd.DataFrame(index=metrics, columns=algo_names)
 
     for alg_idx in range(len(all_results)):
-        mean_data = all_results[alg_idx][11]
-        norm_mean_data = all_results[alg_idx][12]
-        test_mean_data = all_results[alg_idx][13]
-        norm_test_mean_data = all_results[alg_idx][14]
-
-        # Step 1: Find the maximum common ending timestep
-        max_common_time = min([len(x) for x in mean_data])
-        test_max_common_time = min([len(x) for x in test_mean_data])
-
-        # Step 2: Truncate all datasets
+        # Rows 11..14 are already aligned on the same train/test steps as the
+        # curves. Never truncate unequal logging intervals by record count.
         data_for_reward_calculation = [
-            truncate_data(test_mean_data, test_max_common_time),
-            truncate_data(mean_data, max_common_time),
-            truncate_data(norm_test_mean_data, test_max_common_time),
-            truncate_data(norm_mean_data, max_common_time),
+            np.stack(all_results[alg_idx][index]) for index in (13, 11, 14, 12)
         ]
-
         data_columns = ["test", "train", "norm test", "norm train"]
 
         test_all_values_best_idx = None
         test_last_values_best_idx = None
         train_all_values_best_idx = None
         train_last_values_best_idx = None
-        algo_data_for_csv = np.zeros((len(metrics),), dtype=np.float32)
+        algo_data_for_csv = np.zeros((len(metrics),), dtype=np.float64)
         for data_idx, (data, data_column) in enumerate(
             zip(data_for_reward_calculation, data_columns)
         ):
@@ -979,10 +973,17 @@ def calculate_mean_best_reward_over_multiple_experiments(
         df[algo_names[alg_idx]] = algo_data_for_csv.copy()
 
     if training_times is not None:
-        assert len(training_times) == len(algo_names), (
-            "Training-time groups must match the algorithm columns."
+        if len(training_times) != len(algo_names):
+            raise ValueError("Training-time groups must match the algorithm columns")
+        # Allocate the rows before assignment. Some logs have no timing metric,
+        # and pandas versions differ in type inference when appending all-NaN rows.
+        df = df.reindex(
+            metrics + [
+                "training_time_mean_seconds",
+                "training_time_std_seconds",
+                "training_time_num_runs",
+            ]
         )
-        # Missing timings stay blank, rather than counting old or unfinished runs as zero.
         df.loc["training_time_mean_seconds"] = [
             np.mean(durations) if len(durations) else np.nan for durations in training_times
         ]
@@ -996,6 +997,82 @@ def calculate_mean_best_reward_over_multiple_experiments(
     df.to_csv(file_path)
 
 
+def _group_completed_runs(
+    root: Path,
+    name: str,
+    search_id: Optional[str],
+    hypergroup: Optional[str],
+    include_legacy: bool,
+) -> Dict[str, List[Path]]:
+    """Select completed training repetitions and partition distinct experiments.
+
+    Args:
+        root: Sacred directory for one algorithm and environment.
+        name: Base plot label.
+        search_id: Restrict results to this search when supplied.
+        hypergroup: Optional setting to select within a search.
+        include_legacy: Permit logs without Sacred metadata in a separate group.
+
+    Returns:
+        Labels and their ordered run directories. Configurations differing only
+        in the run and environment seeds share a curve.
+
+    Raises:
+        ValueError: No eligible training logs remain for this algorithm.
+    """
+    groups: Dict[Tuple[str, str], List[Path]] = {}
+    paths = [path for path in root.iterdir() if path.is_dir() and path.name.isdecimal()]
+    for path in sorted(paths, key=lambda item: int(item.name)):
+        record = path / "run.json"
+        config_path = path / "config.json"
+        reason = ""
+        config = {}
+        legacy = not record.exists()
+        try:
+            if legacy:
+                if not include_legacy:
+                    reason = "missing run.json (set include_legacy=True for legacy data)"
+            else:
+                status = json.loads(record.read_text(encoding="utf-8")).get("status")
+                if status != "COMPLETED":
+                    reason = f"status={status}"
+            if not reason and (not legacy or config_path.exists()):
+                config = json.loads(config_path.read_text(encoding="utf-8"))
+                if not isinstance(config, dict):
+                    reason = "invalid config.json"
+        except (OSError, ValueError, AttributeError) as error:
+            reason = str(error)
+        if not reason:
+            if config.get("evaluate") or config.get("save_replay"):
+                reason = "evaluation or replay"
+            elif search_id is not None and config.get("search_id") != search_id:
+                reason = "different search"
+            elif hypergroup is not None and config.get("hypergroup") != hypergroup:
+                reason = "different hypergroup"
+        if reason:
+            warnings.warn(f"Excluded {path}: {reason}", stacklevel=2)
+            continue
+
+        # A manual launch can have no group label. Compare the effective
+        # settings too, so different learning rates cannot share a curve.
+        config.pop("seed", None)
+        if isinstance(config.get("env_args"), dict):
+            config["env_args"].pop("seed", None)
+        group = "legacy" if legacy else str(config.get("hypergroup") or "manual")
+        key = (group, json.dumps(config, sort_keys=True))
+        groups.setdefault(key, []).append(path)
+
+    if not groups:
+        raise ValueError(f"No matching completed training runs for {name} in {root}")
+    selected = {}
+    for (group, _), runs in groups.items():
+        label = name if len(groups) == 1 else f"{name} [{group}]"
+        if label in selected:
+            label = f"{label} (run {runs[0].name})"
+        selected[label] = runs
+    return selected
+
+
 def plot_multiple_experiment_results(
     paths_to_results: Sequence[Union[str, Path]],
     algo_names: Sequence[str],
@@ -1003,14 +1080,18 @@ def plot_multiple_experiment_results(
     path_to_save: str,
     plot_train: bool,
     plot_legend_bool: bool,
+    *,
+    search_id: Optional[str] = None,
+    hypergroup: Optional[str] = None,
+    include_legacy: bool = False,
 ) -> None:
     """Compare repeated runs and save return plots, a statistics CSV, and a benchmark pickle.
 
     Each algorithm directory contains numbered run directories with ``info.json`` or
     ``metrics.json``. The CSV includes the mean and population standard deviation of
     ``training_time_seconds`` across runs, plus the number of available durations. Only
-    each run's final duration contributes, provided it is finite and nonnegative. Older or
-    unfinished runs without this metric still contribute return data, but not timing statistics.
+    each run's final duration contributes, provided it is finite and nonnegative. Completed runs
+    without this metric still contribute return data. Failed runs are always excluded.
 
     Args:
         paths_to_results (Sequence[Union[str, Path]]): Algorithm result directories, each
@@ -1021,29 +1102,28 @@ def plot_multiple_experiment_results(
         plot_train (bool): Whether to include training returns alongside evaluation returns
             in the plots. The CSV always contains both return summaries.
         plot_legend_bool (bool): Whether to display the plot legend.
+        search_id: Optional search identifier recorded by the local launcher.
+        hypergroup: Limit each algorithm to this setting when supplied.
+        include_legacy: Explicitly import separate logs that have no run.json.
 
     Returns:
         None: Writes plots, ``best_rewards_env=<env_name>.csv``, and
-            ``all_results_env=<env_name>.pkl`` to ``path_to_save``.
+            a legacy pickle and a versioned JSON aggregate including run IDs.
     """
 
-    assert len(paths_to_results) == len(algo_names), (
-        f"'len(paths_to_results)': {len(paths_to_results)}, \n'len(algo_names)': {len(algo_names)}"
-    )
+    if not paths_to_results or len(paths_to_results) != len(algo_names):
+        raise ValueError("Provide one label per nonempty algorithm directory")
+    selected = {}
+    for path, name in zip(paths_to_results, algo_names):
+        groups = _group_completed_runs(Path(path), name, search_id, hypergroup, include_legacy)
+        if selected.keys() & groups.keys():
+            raise ValueError("Algorithm and group labels must be unique")
+        selected.update(groups)
 
+    algo_names = list(selected)
     all_results = []
     all_training_times = []
-    for path_to_results in paths_to_results:
-        # Check if the provided path is valid
-        assert os.path.exists(path_to_results), (
-            f"The provided 'path_to_results' does not exist! 'path_to_results': {path_to_results}"
-        )
-
-        path_to_exps = [
-            os.path.join(path_to_results, elem)
-            for elem in os.listdir(path_to_results)
-            if elem.isdigit()
-        ]
+    for label, path_to_exps in selected.items():
         x_return_data_list = []
         return_mean_data_list = []
         x_test_return_data_list = []
@@ -1087,43 +1167,35 @@ def plot_multiple_experiment_results(
             test_normalized_return_mean_data_list.append(test_normalized_return_mean_data)
 
         all_training_times.append(training_times)
-        (mean_data, std_data, common_timeline, n_samples) = calculate_mean_and_std_of_multiple_exps(
-            x_return_data_list, return_mean_data_list
+        common_timeline, train = _align_runs(x_return_data_list, return_mean_data_list)
+        _, norm_train = _align_runs(x_return_data_list, normalized_return_mean_data_list)
+        test_common_timeline, test = _align_runs(
+            x_test_return_data_list, test_return_mean_data_list
         )
-        (norm_mean_data, norm_std_data, _, _) = calculate_mean_and_std_of_multiple_exps(
-            x_return_data_list, normalized_return_mean_data_list
-        )
-        (test_mean_data, test_std_data, test_common_timeline, _) = (
-            calculate_mean_and_std_of_multiple_exps(
-                x_test_return_data_list, test_return_mean_data_list
-            )
-        )
-        (norm_test_mean_data, norm_test_std_data, _, _) = calculate_mean_and_std_of_multiple_exps(
-            x_test_return_data_list, test_normalized_return_mean_data_list
-        )
+        _, norm_test = _align_runs(x_test_return_data_list, test_normalized_return_mean_data_list)
         if not common_timeline.size or not test_common_timeline.size:
-            raise ValueError(f"No overlapping seed steps for {algo_names[len(all_results)]}")
+            raise ValueError(f"No overlapping seed steps for {label}")
         all_results.append(
             [
-                mean_data,
-                std_data,
-                norm_mean_data,
-                norm_std_data,
+                train.mean(axis=0),
+                train.std(axis=0),
+                norm_train.mean(axis=0),
+                norm_train.std(axis=0),
                 common_timeline,
-                test_mean_data,
-                test_std_data,
-                norm_test_mean_data,
-                norm_test_std_data,
+                test.mean(axis=0),
+                test.std(axis=0),
+                norm_test.mean(axis=0),
+                norm_test.std(axis=0),
                 test_common_timeline,
-                n_samples,
-                return_mean_data_list,
-                normalized_return_mean_data_list,
-                test_return_mean_data_list,
-                test_normalized_return_mean_data_list,
+                len(train),
+                train,
+                norm_train,
+                test,
+                norm_test,
             ]
         )
 
-    # Create plots
+    # ---------------- Aggregate plots and benchmark exports ---------------- #
     plot_title = env_name
     if os.path.exists(path_to_save) is False:
         os.makedirs(path_to_save)
@@ -1146,11 +1218,21 @@ def plot_multiple_experiment_results(
     label = safe_path_component(env_name)
     pickle_file_path = os.path.join(path_to_save, f"all_results_env={label}.pkl")
     # Open a pickle file for writing
+    payload = {
+        "all_results_list": all_results,
+        "algo_names": algo_names,
+        "env_name": env_name,
+        "run_ids": {key: [path.name for path in runs] for key, runs in selected.items()},
+        "search_id": search_id,
+    }
     with open(pickle_file_path, "wb") as file:
-        # Serialize the dictionary and write it to the file
-        pickle.dump(
-            {"all_results_list": all_results, "algo_names": algo_names, "env_name": env_name}, file
-        )
+        pickle.dump(payload, file, protocol=4)
+    # Python/NumPy versions need not share pickle module paths. Preserve the
+    # established file and also export a portable, versioned numeric payload.
+    portable = Path(pickle_file_path).with_suffix(".json")
+    with portable.open("w", encoding="utf-8") as file:
+        json.dump({"version": 1, **payload}, file, default=np.ndarray.tolist, allow_nan=False)
+    # -------------- End Aggregate plots and benchmark exports -------------- #
 
     print(f"\nMultiple-experiment plots created successfully! \nSaved at: {path_to_save}")
 
@@ -1168,7 +1250,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     evaluation steps in the interval shared by that algorithm's tasks.
 
     Args:
-        paths_to_pickle_results: One aggregate pickle per task, produced by
+        paths_to_pickle_results: One versioned JSON or trusted pickle per task, produced by
             ``plot_multiple_experiment_results``. Entries in ``all_results_list``
             follow ``algo_names``, with evaluation means at index 5 and steps at 9.
         plot_title: Benchmark title displayed in the figure and used in its filename.
@@ -1180,22 +1262,30 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
 
     Raises:
         AssertionError: A task has no usable score bounds.
-        ValueError: Tasks have no common evaluation steps.
+        ValueError: The JSON version is unknown or tasks have no common evaluation steps.
     """
 
     all_results_dict = {}
     all_common_timelines_dict = {}
     for path_to_pickle_task_results in paths_to_pickle_results:
-        # Read the pickle file
-        with open(path_to_pickle_task_results, "rb") as file:
-            pickle_data = pickle.load(file)
-            all_algo_results = pickle_data["all_results_list"]
-            algo_names = pickle_data["algo_names"]
+        # Prefer portable numeric data, including for existing pickle-based configs.
+        source = Path(path_to_pickle_task_results)
+        portable = source.with_suffix(".json")
+        if portable.is_file():
+            pickle_data = json.loads(portable.read_text(encoding="utf-8"))
+            if pickle_data.get("version") != 1:
+                raise ValueError(f"Unknown plot format in {portable}")
+        else:
+            # Backward compatibility for trusted local archives created before JSON export.
+            with source.open("rb") as file:
+                pickle_data = pickle.load(file)
+        all_algo_results = pickle_data["all_results_list"]
+        algo_names = pickle_data["algo_names"]
 
         temp_max = -np.inf
         temp_min = np.inf
         for algo_name_idx, algo_name in enumerate(algo_names):
-            algo_mean_results = all_algo_results[algo_name_idx][5]  # test mean data
+            algo_mean_results = np.asarray(all_algo_results[algo_name_idx][5])  # test mean data
             # Keep min and max to normalize the values across different tasks
             algo_max = np.max(algo_mean_results)
             algo_min = np.min(algo_mean_results)
@@ -1213,7 +1303,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
                 all_results_dict[algo_name] = []
             if algo_name not in list(all_common_timelines_dict.keys()):
                 all_common_timelines_dict[algo_name] = []
-            algo_mean_results = all_algo_results[algo_name_idx][5]  # test mean data
+            algo_mean_results = np.asarray(all_algo_results[algo_name_idx][5])  # test mean data
             # With no performance spread, the centered scores are already all zero.
             norm_algo_mean_results = algo_mean_results - temp_min
             if temp_max != temp_min:

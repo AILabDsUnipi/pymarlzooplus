@@ -213,22 +213,31 @@ class TestPlotIntegrationIsolation(unittest.TestCase):
         settings = yaml.safe_load((FIXTURE_ROOT / "search.config.yaml").read_text(encoding="utf-8"))
         with redirect_stdout(io.StringIO()):
             grid = search._compute_combinations(settings, shuffle=False, seeds=3)
-        # Phase-local hypergroup numbers and the fixture's recording directory are
-        # bookkeeping. Compare every training override, including budgets and seeds.
+        # Check phase identifiers separately, then compare every training override,
+        # including budgets and seeds, against the original unsplit grid.
         expected = Counter(
             tuple(sorted(arg for arg in combo if not arg.startswith("hypergroup=")))
             for combo in grid
         )
         observed = Counter()
+        searches = set()
         for algorithm in limits:
+            phase_ids = set()
             for path in (self.root / algorithm).glob("*.json"):
                 args = json.loads(path.read_text(encoding="utf-8"))["arguments"]
+                ids = [arg for arg in args if arg.startswith("search_id=")]
+                self.assertEqual(len(ids), 1)
+                phase_ids.update(ids)
                 overrides = [
                     arg
                     for arg in args
-                    if arg != "with" and not arg.startswith(("hypergroup=", "output="))
+                    if arg != "with"
+                    and not arg.startswith(("hypergroup=", "output=", "search_id="))
                 ]
                 observed[tuple(sorted(overrides))] += 1
+            self.assertEqual(len(phase_ids), 1)
+            searches.update(phase_ids)
+        self.assertEqual(len(searches), len(limits))
         self.assertEqual(sum(observed.values()), 12)
         self.assertEqual(observed, expected)
 
