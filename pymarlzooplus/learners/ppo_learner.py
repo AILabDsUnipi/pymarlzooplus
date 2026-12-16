@@ -20,6 +20,7 @@ from pymarlzooplus.utils.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.learner_utils import train_value_critic
 from pymarlzooplus.utils.rl_utils import nstep_returns
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
@@ -76,7 +77,11 @@ class ppoLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The number of PPO optimization epochs is not a positive integer.
         """
+        validate_ppo_epochs(args.ppo_epochs)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions

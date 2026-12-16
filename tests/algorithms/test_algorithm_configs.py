@@ -214,6 +214,20 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 validate_algorithm_config(args)
 
 
+    def test_ppo_epochs_must_be_positive_integers(self) -> None:
+        """Reject empty or ill-typed optimization loops for every PPO-based preset."""
+        for name in ("ippo", "ippo_ns", "mappo", "mappo_ns", "happo", "mat_dec", "commformer"):
+            for epochs in (0, -1, 1.5, True, "4", None):
+                with self.subTest(algorithm=name, epochs=epochs):
+                    with self.assertRaisesRegex(ValueError, "ppo_epochs"):
+                        validate_algorithm_config(configured_args(name, ppo_epochs=epochs))
+            validate_algorithm_config(configured_args(name, ppo_epochs=1))
+            # The registry is also used directly, outside the training launcher.
+            args = configured_args(name, ppo_epochs=0)
+            scheme, groups, _, _ = make_data(args)
+            with self.assertRaisesRegex(ValueError, "ppo_epochs"):
+                make_learner(args, scheme, groups)
+
     def test_supported_nondefault_combinations_pass_validation(self) -> None:
         """Keep supported feed-forward, mixer, and runner alternatives available.
 

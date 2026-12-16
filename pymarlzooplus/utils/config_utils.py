@@ -17,6 +17,20 @@ def _require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def validate_ppo_epochs(epochs: int) -> None:
+    """Check that the policy update loop will execute at least once.
+
+    Args:
+        epochs: Configured optimization passes per batch of collected episodes.
+
+    Raises:
+        ValueError: The count is nonpositive or not an integer. In particular,
+            a YAML boolean must not silently change the number of updates.
+    """
+    if type(epochs) is not int or epochs < 1:
+        raise ValueError("ppo_epochs must be a positive integer")
+
+
 def validate_algorithm_config(args: SimpleNamespace) -> None:
     """Check component contracts before constructing environments or networks.
 
@@ -35,7 +49,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     Raises:
         AssertionError: A setting violates a supported component contract.
         AttributeError: A required configuration field is missing.
-        ValueError: Repeated PPO calls would replace the behavior policy.
+        ValueError: PPO epochs are invalid or repeated calls replace the behavior policy.
     """
     _require(args.runner in ("episode", "parallel"), "runner must be episode or parallel")
     _require(args.batch_size_run > 0, "batch_size_run must be positive")
@@ -102,6 +116,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     # Only these controllers provide behavior log probabilities and values.
     rollout_learners = {"happo_learner", "mat_learner", "commformer_learner"}
+    if args.learner == "ppo_learner" or args.learner in rollout_learners:
+        validate_ppo_epochs(args.ppo_epochs)
     expected_fields = set()
     if args.learner in rollout_learners:
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
