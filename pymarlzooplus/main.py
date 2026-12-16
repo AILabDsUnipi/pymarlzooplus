@@ -316,7 +316,11 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
                 map_name = param.split("=")[1]
 
         # Create a fresh Sacred experiment
-        ex = Experiment("pymarlzooplus")
+        ex = Experiment("pymarlzooplus", save_git_info=os.name != "nt")
+        if os.name == "nt" and ex.sources:
+            from pymarlzooplus.utils.sacred_utils import record_windows_git_metadata
+
+            record_windows_git_metadata(ex.sources)
         ex.logger = logger
         ex.captured_out_filter = captured_filter
 

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import pkgutil
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Dict, Iterable, Optional, Tuple
 
 if TYPE_CHECKING:
     from importlib.abc import Loader
+
+    from sacred.dependencies import Source
 
 
 def _find_loader(fullname: str) -> Optional[Loader]:
@@ -56,3 +59,40 @@ def prepare_sacred_import() -> None:
     """
     if not hasattr(pkgutil, "find_loader"):
         pkgutil.find_loader = _find_loader
+
+
+def record_windows_git_metadata(sources: Iterable[Source]) -> None:
+    """Attach repository details without leaving persistent Git pipes open on Windows.
+
+    Sacred's default revision lookup reads a commit object through GitPython's
+    long-lived cat-file process. After multiple experiments its finalizer can poll
+    a closed Windows handle during interpreter shutdown. Ask Git for the revision
+    directly and close each repository before control returns to Sacred.
+
+    Args:
+        sources: Source records discovered by the current Sacred experiment.
+
+    Returns:
+        None: Populates the usual repository URL, commit and dirty flag in place.
+        Files outside a Git working tree retain their source hashes alone.
+    """
+    from git import InvalidGitRepositoryError, Repo
+
+    # Cache only within this experiment. A later launch can see a new checkout.
+    revisions: Dict[str, Optional[Tuple[str, str, bool]]] = {}
+    for source in sources:
+        directory = os.path.dirname(source.filename)
+        if directory not in revisions:
+            try:
+                with Repo(directory, search_parent_directories=True) as repo:
+                    try:
+                        url = repo.remote().url
+                    except ValueError:
+                        url = "git:/" + repo.working_dir
+                    commit = repo.git.rev_parse("--verify", "HEAD")
+                    revisions[directory] = (url, commit, repo.is_dirty())
+            except InvalidGitRepositoryError:
+                revisions[directory] = None
+        revision = revisions[directory]
+        if revision is not None:
+            source.repo, source.commit, source.is_dirty = revision

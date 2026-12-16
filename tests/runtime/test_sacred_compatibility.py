@@ -14,6 +14,7 @@ from types import ModuleType
 from unittest import mock
 
 from pymarlzooplus.utils.sacred_utils import _find_loader, prepare_sacred_import
+from tests.helpers.paths import REPO_ROOT
 
 
 class TestSacredLookup(unittest.TestCase):
@@ -155,6 +156,58 @@ assert module_exists('_pymarl_sacred_cached_')
             timeout=90,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_repeated_search_seeds_exit_cleanly_with_git_metadata(self) -> None:
+        """Run two Sacred launches in one interpreter and check the shutdown exit code.
+
+        Returns:
+            None: Both saved seeds reach the training boundary with a common hypergroup.
+            When running in a checkout, the saved revision must match Git HEAD.
+        """
+        child = """
+import sys
+from unittest.mock import patch
+
+from pymarlzooplus import main, search
+
+settings = {
+    "seeds": [42, 123],
+    "grid-search": {"--config": "qmix", "--env-config": "gymma", "env_args.key": "fixture"},
+    "grid-search-groups": {},
+}
+with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.object(
+    main, "run"
+) as train:
+    for combo in search._compute_combinations(settings, shuffle=False):
+        main.pymarlzooplus(search._build_command(combo)[1:])
+    assert [call.args[1]["seed"] for call in train.call_args_list] == [42, 123]
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            child_result = subprocess.run(
+                [sys.executable, "-X", "faulthandler", "-c", child, directory],
+                capture_output=True,
+                encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                timeout=120,
+            )
+            self.assertEqual(
+                child_result.returncode, 0, child_result.stdout + child_result.stderr
+            )
+            records = sorted(Path(directory).rglob("run.json"))
+            self.assertEqual(len(records), 2)
+            for path, seed in zip(records, (42, 123)):
+                record = json.loads(path.read_bytes())
+                config = json.loads((path.parent / "config.json").read_bytes())
+                self.assertEqual(record["status"], "COMPLETED")
+                self.assertEqual(config["hypergroup"], "hp_grp_0")
+                self.assertEqual(config["seed"], seed)
+                self.assertEqual(config["env_args"]["seed"], seed)
+                if (REPO_ROOT / ".git").exists():
+                    revision = subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+                    ).strip()
+                    repositories = record["experiment"]["repositories"]
+                    self.assertIn(revision, [repo["commit"] for repo in repositories])
 
     def test_invalid_environment_fails_the_experiment_process(self) -> None:
         """Check that Sacred records the invalid backend even across Windows drives.

@@ -273,7 +273,7 @@ class TestOutputPaths(unittest.TestCase):
                             (presets / "config" / path).write_text(
                                 json.dumps(content), encoding="utf-8"
                             )
-                        experiment = mock.Mock()
+                        experiment = mock.Mock(sources=())
                         sacred.Experiment = mock.Mock(return_value=experiment)
                         caller = self.root / "caller{literal}"
                         namespace: Dict[str, Any] = {

@@ -216,7 +216,7 @@ class TestConfigEncoding(unittest.TestCase):
         for encoding in (None, "cp1252"):
             for api in (False, True):
                 with self.subTest(encoding=encoding, api=api), file_encoding(encoding):
-                    experiment = mock.Mock()
+                    experiment = mock.Mock(sources=())
                     sacred.Experiment = mock.Mock(return_value=experiment)
                     if api:
                         params = {
