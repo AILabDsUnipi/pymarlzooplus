@@ -348,6 +348,69 @@ class TestPlotRendering(unittest.TestCase):
                     self.assertEqual(fill.call_count, 1)
                 self.assert_nonempty_files(Path(tmp), ["partial.png"])
 
+    def test_normalized_maximum_and_value_at_raw_maximum_are_separate(self) -> None:
+        """Check distinct raw and normalized peaks through the whole CSV pipeline.
+
+        Returns:
+            None: Both train and evaluation rows identify the right points even when
+            a higher return takes many more steps to earn.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = make_results()
+            results["return_mean"] = [5.0, 12.0, 4.0]
+            results["ep_length_mean"] = [1.0, 6.0, 2.0]
+            results["test_return_mean"] = [10.0, 9.0, 3.0]
+            results["test_ep_length_mean"] = [10.0, 1.0, 1.0]
+            write_results(root / "1", results)
+            output = root / "plots"
+            with patch.object(plot_utils, "create_multiple_exps_plot"):
+                plot_utils.plot_multiple_experiment_results(
+                    [root], ["QMIX"], "peaks", str(output), False, False
+                )
+            csv = pd.read_csv(output / "best_rewards_env=peaks.csv", index_col=0)["QMIX"]
+            for window in ("overall", "last_values"):
+                self.assertEqual(csv[f"test_{window}_mean_max_reward"], 10)
+                self.assertEqual(csv[f"train_{window}_mean_max_reward"], 12)
+                self.assertEqual(csv[f"test_norm_{window}_mean_max_reward"], 9)
+                self.assertEqual(csv[f"train_norm_{window}_mean_max_reward"], 5)
+                self.assertEqual(csv[f"test_norm_{window}_mean_reward_at_raw_max"], 1)
+                self.assertEqual(csv[f"train_norm_{window}_mean_reward_at_raw_max"], 2)
+
+    def test_last_window_selects_each_runs_raw_peak_before_aggregation(self) -> None:
+        """Check per-run selection, tie breaking and statistics on a shorter tail.
+
+        Returns:
+            None: Ties use the first raw maximum within each window. Normalized
+            maxima and paired values are summarized independently across seeds.
+        """
+        raw = np.array([[30, 8, 8], [5, 6, 12]], dtype=float)
+        normalized = np.array([[15, 2, 8], [5, 3, 1]], dtype=float)
+        histories = [None] * 11 + [raw, normalized, raw, normalized]
+        with tempfile.TemporaryDirectory() as tmp:
+            plot_utils.calculate_mean_best_reward_over_multiple_experiments(
+                [histories], tmp, ["QMIX"], "tail", n_last_values=2
+            )
+            csv = pd.read_csv(Path(tmp) / "best_rewards_env=tail.csv", index_col=0)["QMIX"]
+            self.assertTrue(csv.index.is_unique)
+            for split in ("test", "train"):
+                self.assertEqual(csv[f"{split}_norm_overall_mean_max_reward"], 10)
+                self.assertEqual(csv[f"{split}_norm_overall_mean_reward_at_raw_max"], 8)
+                self.assertEqual(csv[f"{split}_last_values_mean_max_reward"], 10)
+                prefix = f"{split}_norm_last_values_"
+                self.assertEqual(csv[prefix + "mean_max_reward"], 5.5)
+                self.assertEqual(csv[prefix + "std_max_reward"], 2.5)
+                for stat, expected in (
+                    ("mean", 1.5),
+                    ("std", 0.5),
+                    ("median", 1.5),
+                    ("25_percentile", 1.25),
+                    ("75_percentile", 1.75),
+                    ("min", 1.0),
+                    ("max", 2.0),
+                ):
+                    self.assertEqual(csv[f"{prefix}{stat}_reward_at_raw_max"], expected)
+
     def test_training_time_csv_summarizes_runs_with_available_timings(self) -> None:
         """Aggregate one final duration per run and keep missing durations out of statistics.
 

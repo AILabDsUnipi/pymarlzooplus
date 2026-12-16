@@ -5,10 +5,46 @@ import os
 import signal
 import time
 from pathlib import Path
-from typing import Any, Dict, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Sequence, Tuple, TypeVar, Union
 
 import numpy as np
 import torch
+
+
+_Environment = TypeVar("_Environment")
+
+
+def indexed_worker_factory(
+    factory: Callable[..., _Environment], count: int
+) -> Callable[..., _Environment]:
+    """Use small worker IDs in fixtures that inject faults or stagger episode lengths.
+
+    Args:
+        factory: Test environment whose seed argument denotes a worker slot.
+        count: Number of workers in a parallel fixture rooted at experiment seed zero.
+
+    Returns:
+        Callable: Factory mapping each expected child seed to its slot. The mapping
+        is independent of process startup order and rejects unexpected seeds.
+    """
+    slots = {
+        int(np.random.SeedSequence(0, spawn_key=(slot,)).generate_state(1)[0]): slot
+        for slot in range(count)
+    }
+
+    def create(seed: int, **kwargs: Any) -> _Environment:
+        """Build the fixture for a seeded worker.
+
+        Args:
+            seed: Environment seed received through the production worker protocol.
+            **kwargs: Remaining fixture settings.
+
+        Returns:
+            _Environment: Backend with the slot as its deterministic observation ID.
+        """
+        return factory(seed=slots[seed], **kwargs)
+
+    return create
 
 
 class ContractEnvironment:

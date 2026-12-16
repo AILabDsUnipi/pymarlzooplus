@@ -757,8 +757,13 @@ def calculate_mean_best_reward_over_multiple_experiments(
 ) -> None:
     r"""Save return statistics and optional training-time summaries for each algorithm.
 
-    Compare full-history maxima and the final ``n_last_values`` window using the aligned
-    run summaries. When durations are supplied, append their mean, population standard
+    Select each run's best values separately for training and evaluation, over the
+    full aligned history and its final ``n_last_values`` points. Normalized ``max_reward``
+    rows maximize return per step. Normalized ``reward_at_raw_max`` rows use the first
+    point with the highest raw return in that window. This distinction matters when
+    episode lengths vary. Aggregate the selected values across runs only afterwards.
+
+    When durations are supplied, append their mean, population standard
     deviation (``ddof=0``), and count to the same CSV. For durations :math:`t_1,\ldots,t_N`,
     the mean is :math:`\bar{t}=N^{-1}\sum_i t_i` and the standard deviation is
     :math:`\sqrt{N^{-1}\sum_i(t_i-\bar{t})^2}`. An empty set produces blank time cells
@@ -772,7 +777,7 @@ def calculate_mean_best_reward_over_multiple_experiments(
         path_to_save (str): Existing directory in which to write the CSV.
         algo_names (Sequence[str]): Algorithm names used as CSV columns.
         env_name (str): Environment identifier included in the CSV filename.
-        n_last_values (int): Number of final evaluation points included in the reported
+        n_last_values (int): Number of final points in each split included in the reported
             terminal-performance statistics. Defaults to ``50``.
         training_times (Optional[Sequence[Sequence[float]]]): Finite, nonnegative training
             durations in seconds, grouped in ``algo_names`` order. Each completed run
@@ -781,196 +786,57 @@ def calculate_mean_best_reward_over_multiple_experiments(
 
     Returns:
         None: Writes ``best_rewards_env=<env_name>.csv`` with metrics as rows.
+
+    Raises:
+        ValueError: Reward or training-time groups do not match the algorithm columns.
     """
 
-    def get_max_indices(
-        _data: Union[ndarray, Sequence[float], Sequence[ndarray]],
-    ) -> Tuple[ndarray, ndarray]:
-        """Locate best mean-return indices over the full series and the configured final window.
+    def summarize(values: ndarray) -> Dict[str, float]:
+        """Aggregate one selected value per run.
 
         Args:
-            _data (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
-                aligned with the corresponding environment-step coordinates.
+            values: One-dimensional array of returns for a single split and window.
 
         Returns:
-            Tuple[ndarray, ndarray]: Tuple containing ``all_values_best_idx``,
-                ``last_values_best_idx`` in that order.
+            Dict[str, float]: Unrounded statistics across runs, using population deviation.
         """
-        all_values_best_idx = np.argmax(_data, axis=1)
-        last_values_best_idx = np.argmax(np.array(_data)[:, -n_last_values:], axis=1)
-        return all_values_best_idx, last_values_best_idx
+        lower, upper = np.percentile(values, [25, 75])
+        return {
+            "mean": np.mean(values),
+            "std": np.std(values),
+            "median": np.median(values),
+            "25_percentile": lower,
+            "75_percentile": upper,
+            "min": np.min(values),
+            "max": np.max(values),
+        }
 
-    def get_best_rewards(
-        _data: Union[ndarray, Sequence[float], Sequence[ndarray]],
-        all_values_best_idx: Dict[str, Any],
-        last_values_best_idx: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """Collect mean and spread statistics at the selected full-history and final-window
-        indices.
+    if len(all_results) != len(algo_names):
+        raise ValueError("Expected one reward history group per algorithm column")
+    windows = (("overall", slice(None)), ("last_values", slice(-n_last_values, None)))
+    columns: Dict[str, Dict[str, float]] = {}
+    for name, results in zip(algo_names, all_results):
+        # Each pair shares one aligned timeline. Train and test can have different lengths.
+        train, train_norm, test, test_norm = (np.asarray(results[i]) for i in range(11, 15))
+        metrics: Dict[str, float] = {}
 
-        Args:
-            _data (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
-                aligned with the corresponding environment-step coordinates.
-            all_values_best_idx (Dict[str, Any]): Metric series or per-experiment summaries
-                keyed by the names used in the results files.
-            last_values_best_idx (Dict[str, Any]): Metric series or per-experiment summaries
-                keyed by the names used in the results files.
-
-        Returns:
-            Dict[str, Any]: Collect mean and spread statistics at the selected full-history and
-                final-window indices.
-        """
-
-        _best_rewards = {}
-
-        row_indices = np.arange(_data.shape[0])
-        _best_rewards["overall_mean_max_reward"] = np.mean(_data[row_indices, all_values_best_idx])
-        _best_rewards["overall_std_max_reward"] = np.std(_data[row_indices, all_values_best_idx])
-        _best_rewards["overall_median_max_reward"] = np.median(
-            _data[row_indices, all_values_best_idx]
-        )
-        _best_rewards["overall_25_percentile_max_reward"] = np.percentile(
-            _data[row_indices, all_values_best_idx], 25
-        )
-        _best_rewards["overall_75_percentile_max_reward"] = np.percentile(
-            _data[row_indices, all_values_best_idx], 75
-        )
-        _best_rewards["overall_min_max_reward"] = np.min(_data[row_indices, all_values_best_idx])
-        _best_rewards["overall_max_max_reward"] = np.max(_data[row_indices, all_values_best_idx])
-
-        last_values_data = _data[:, -n_last_values:]
-        _best_rewards["last_values_mean_max_reward"] = np.mean(
-            last_values_data[row_indices, last_values_best_idx]
-        )
-        _best_rewards["last_values_std_max_reward"] = np.std(
-            last_values_data[row_indices, last_values_best_idx]
-        )
-        _best_rewards["last_values_median_max_reward"] = np.median(
-            last_values_data[row_indices, last_values_best_idx]
-        )
-        _best_rewards["last_values_25_percentile_max_reward"] = np.percentile(
-            last_values_data[row_indices, last_values_best_idx], 25
-        )
-        _best_rewards["last_values_75_percentile_max_reward"] = np.percentile(
-            last_values_data[row_indices, last_values_best_idx], 75
-        )
-        _best_rewards["last_values_min_max_reward"] = np.min(
-            last_values_data[row_indices, last_values_best_idx]
-        )
-        _best_rewards["last_values_max_max_reward"] = np.max(
-            last_values_data[row_indices, last_values_best_idx]
-        )
-
-        # Round the results
-        for key, value in _best_rewards.items():
-            _best_rewards[key] = round(value, 2)
-
-        return _best_rewards
-
-    # Prepare the csv columns and data. These metrics have the same order as the 'best_rewards'
-    metrics = [
-        "test_overall_mean_max_reward",
-        "test_overall_std_max_reward",
-        "test_overall_median_max_reward",
-        "test_overall_25_percentile_max_reward",
-        "test_overall_75_percentile_max_reward",
-        "test_overall_min_max_reward",
-        "test_overall_max_max_reward",
-        "test_last_values_mean_max_reward",
-        "test_last_values_std_max_reward",
-        "test_last_values_median_max_reward",
-        "test_last_values_25_percentile_max_reward",
-        "test_last_values_75_percentile_max_reward",
-        "test_last_values_min_max_reward",
-        "test_last_values_max_max_reward",
-        "train_overall_mean_max_reward",
-        "train_overall_std_max_reward",
-        "train_overall_median_max_reward",
-        "train_overall_25_percentile_max_reward",
-        "train_overall_75_percentile_max_reward",
-        "train_overall_min_max_reward",
-        "train_overall_max_max_reward",
-        "train_last_values_mean_max_reward",
-        "train_last_values_std_max_reward",
-        "train_last_values_median_max_reward",
-        "train_last_values_25_percentile_max_reward",
-        "train_last_values_75_percentile_max_reward",
-        "train_last_values_min_max_reward",
-        "train_last_values_max_max_reward",
-        "test_norm_overall_mean_max_reward",
-        "test_norm_overall_std_max_reward",
-        "test_norm_overall_median_max_reward",
-        "test_norm_overall_25_percentile_max_reward",
-        "test_norm_overall_75_percentile_max_reward",
-        "test_norm_overall_min_max_reward",
-        "test_norm_overall_max_max_reward",
-        "test_norm_last_values_mean_max_reward",
-        "test_norm_last_values_std_max_reward",
-        "test_norm_last_values_median_max_reward",
-        "test_norm_last_values_25_percentile_max_reward",
-        "test_norm_last_values_75_percentile_max_reward",
-        "test_norm_last_values_min_max_reward",
-        "test_norm_last_values_max_max_reward",
-        "train_norm_overall_mean_max_reward",
-        "train_norm_overall_std_max_reward",
-        "train_norm_overall_median_max_reward",
-        "train_norm_overall_25_percentile_max_reward",
-        "train_norm_overall_75_percentile_max_reward",
-        "train_norm_overall_min_max_reward",
-        "train_norm_overall_max_max_reward",
-        "train_norm_last_values_mean_max_reward",
-        "train_norm_last_values_std_max_reward",
-        "train_norm_last_values_median_max_reward",
-        "train_norm_last_values_25_percentile_max_reward",
-        "train_norm_last_values_75_percentile_max_reward",
-        "train_norm_last_values_min_max_reward",
-        "train_norm_last_values_max_max_reward",
-    ]
-    # Create an empty DataFrame with metrics as the index
-    df = pd.DataFrame(index=metrics, columns=algo_names)
-
-    for alg_idx in range(len(all_results)):
-        # Rows 11..14 are already aligned on the same train/test steps as the
-        # curves. Never truncate unequal logging intervals by record count.
-        data_for_reward_calculation = [
-            np.stack(all_results[alg_idx][index]) for index in (13, 11, 14, 12)
-        ]
-        data_columns = ["test", "train", "norm test", "norm train"]
-
-        test_all_values_best_idx = None
-        test_last_values_best_idx = None
-        train_all_values_best_idx = None
-        train_last_values_best_idx = None
-        algo_data_for_csv = np.zeros((len(metrics),), dtype=np.float64)
-        for data_idx, (data, data_column) in enumerate(
-            zip(data_for_reward_calculation, data_columns)
+        # Preserve the order of the four original groups, then append the paired scores.
+        for prefix, values, ranking, suffix in (
+            ("test", test, test, "max_reward"),
+            ("train", train, train, "max_reward"),
+            ("test_norm", test_norm, test_norm, "max_reward"),
+            ("train_norm", train_norm, train_norm, "max_reward"),
+            ("test_norm", test_norm, test, "reward_at_raw_max"),
+            ("train_norm", train_norm, train, "reward_at_raw_max"),
         ):
-            # Get indices from all experiments of the best reward over the last "n_last_values" and over all values
-            if data_column == "test":
-                test_all_values_best_idx, test_last_values_best_idx = get_max_indices(data)
-            elif data_column == "train":
-                train_all_values_best_idx, train_last_values_best_idx = get_max_indices(data)
-
-            # Get the best reward statistics
-            best_rewards = None
-            if "test" in data_column:
-                best_rewards = get_best_rewards(
-                    data, test_all_values_best_idx, test_last_values_best_idx
-                )
-            elif "train" in data_column:
-                best_rewards = get_best_rewards(
-                    data, train_all_values_best_idx, train_last_values_best_idx
-                )
-            else:
-                raise ValueError(f"data_column: {data_column}")
-
-            # Assign the statistics to the csv data
-            algo_data_for_csv[
-                (data_idx * len(best_rewards)) : ((data_idx + 1) * len(best_rewards))
-            ] = list(best_rewards.values())
-
-        # Assign the algo values to the dataframe
-        df[algo_names[alg_idx]] = algo_data_for_csv.copy()
+            for window, span in windows:
+                # Apply the same slice before indexing so tail indices stay relative to the tail.
+                best = np.argmax(ranking[:, span], axis=1)
+                selected = values[:, span][np.arange(len(best)), best]
+                for stat, value in summarize(selected).items():
+                    metrics[f"{prefix}_{window}_{stat}_{suffix}"] = round(value, 2)
+        columns[name] = metrics
+    df = pd.DataFrame(columns)
 
     if training_times is not None:
         if len(training_times) != len(algo_names):
@@ -978,7 +844,7 @@ def calculate_mean_best_reward_over_multiple_experiments(
         # Allocate the rows before assignment. Some logs have no timing metric,
         # and pandas versions differ in type inference when appending all-NaN rows.
         df = df.reindex(
-            metrics + [
+            list(df.index) + [
                 "training_time_mean_seconds",
                 "training_time_std_seconds",
                 "training_time_num_runs",

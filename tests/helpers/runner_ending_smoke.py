@@ -11,6 +11,7 @@ from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.runners.episode_runner import EpisodeRunner
 from pymarlzooplus.runners.parallel_runner import ParallelRunner
 from tests.helpers.component_helpers import Logger, make_case, seed_everything, train_case
+from tests.helpers.contract_environment import indexed_worker_factory
 from tests.helpers.episode_ending_fixtures import make_wrapped_ending
 from tests.components.test_prioritized_replay import OneHot
 
@@ -69,7 +70,10 @@ def run_scenario(parallel: bool, mode: str) -> Dict[str, object]:
     groups = {"agents": case.args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(case.args.n_actions)])}
     runner_class = ParallelRunner if parallel else EpisodeRunner
-    with mock.patch.dict(REGISTRY, {"ending_fixture": make_wrapped_ending}):
+    factory = (
+        indexed_worker_factory(make_wrapped_ending, count) if parallel else make_wrapped_ending
+    )
+    with mock.patch.dict(REGISTRY, {"ending_fixture": factory}):
         runner = runner_class(case.args, Logger())
         try:
             runner.setup(scheme, groups, preprocess, case.mac, case.explorer)

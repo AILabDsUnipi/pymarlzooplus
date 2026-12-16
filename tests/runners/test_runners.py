@@ -5,9 +5,10 @@ import unittest
 from contextlib import contextmanager
 from multiprocessing import Pipe
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Iterator, List, Optional, Sequence, Tuple, Union
 from unittest import mock
 
+import numpy as np
 import torch
 
 from tests.components.test_prioritized_replay import OneHot
@@ -18,7 +19,7 @@ from tests.helpers.component_helpers import (
     seed_everything,
     train_case,
 )
-from tests.helpers.contract_environment import ContractEnvironment
+from tests.helpers.contract_environment import ContractEnvironment, indexed_worker_factory
 
 if TYPE_CHECKING:
     from multiprocessing.connection import Connection
@@ -169,7 +170,12 @@ def runner_case(
     # A previous simulator test may already have imported the real registry.
     # Patch the binding read by this runner and restore it on every exit.
     module = parallel_module if parallel else episode_module
-    registry = {"contract_env": ContractEnvironment}
+    factory = (
+        indexed_worker_factory(ContractEnvironment, batch_size_run)
+        if parallel
+        else ContractEnvironment
+    )
+    registry = {"contract_env": factory}
     with mock.patch.object(module, "env_REGISTRY", registry), mock.patch.object(
         parallel_module, "get_context", return_value=context
     ):
@@ -232,6 +238,56 @@ class TestRunners(unittest.TestCase):
                 batch["actions_onehot"][episode, : length + 1],
                 torch.nn.functional.one_hot(actions.squeeze(-1), 3).float(),
             )
+
+    def test_worker_seeds_are_reproducible_and_independent_across_runs(self) -> None:
+        """Check the integer seeds received by the actual worker loop, in slot order.
+
+        Returns:
+            None: Consecutive and maximum experiment seeds produce distinct, reproducible
+            streams accepted by the legacy MPE generator. Growing a batch preserves its
+            original slots and the experiment seed in the configuration.
+        """
+        (module,) = load_modules("runners.parallel_runner")
+        context = SimpleNamespace(Process=ThreadWorker, Pipe=bounded_pipe)
+        case = make_case("qmix", render=False)
+        case.args.env = "seed_probe"
+
+        def collect(root: int, count: int) -> List[int]:
+            """Read the seeds assigned to a single parallel collection.
+
+            Args:
+                root: Experiment seed passed to the runner.
+                count: Number of environments.
+
+            Returns:
+                List[int]: Seeds reported by the environments in worker order.
+            """
+            case.args.env_args = {"seed": root}
+            case.args.batch_size_run = count
+            runner = module.ParallelRunner(case.args, Logger())
+            try:
+                self.assertEqual(case.args.env_args, {"seed": root})
+                for index in range(count):
+                    runner._send(index, "get_stats")
+                seeds = [runner._receive(index)["seed"] for index in range(count)]
+                for seed in seeds:
+                    self.assertIs(type(seed), int)
+                    np.random.RandomState(seed)
+                return seeds
+            finally:
+                runner.close_env()
+
+        with mock.patch.object(module, "env_REGISTRY", {"seed_probe": ContractEnvironment}), \
+                mock.patch.object(module, "get_context", return_value=context), \
+                mock.patch.object(ContractEnvironment, "get_stats", lambda env: {"seed": env.seed}):
+            first = collect(0, 10)
+            second = collect(1, 10)
+            self.assertEqual(len(set(first + second)), 20)
+            self.assertEqual(first, collect(0, 10))
+            self.assertEqual(first[:3], collect(0, 3))
+            maximum = collect(2**32 - 1, 10)
+            self.assertEqual(len(set(maximum)), 10)
+            self.assertEqual(maximum, collect(2**32 - 1, 10))
 
     def test_windows_shared_encoder_uses_cpu_without_disabling_learner_cuda(self) -> None:
         """Exercise worker initialization, resets, steps and cleanup with CPU features."""

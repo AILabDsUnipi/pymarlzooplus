@@ -51,6 +51,32 @@ if TYPE_CHECKING:
     from pymarlzooplus.utils.logger_utils import Logger
 
 
+def _worker_seeds(experiment_seed: int, count: int) -> List[int]:
+    """Derive reproducible environment seeds without drawing from the learner's RNG.
+
+    Args:
+        experiment_seed: Resolved experiment seed, shared across algorithm comparisons.
+        count: Number of parallel environment slots.
+
+    Returns:
+        List[int]: Distinct unsigned 32-bit values as Python integers, in slot order.
+        Increasing the worker count preserves the existing prefix.
+
+    Raises:
+        ValueError: More unique worker seeds are requested than fit in uint32.
+    """
+    if count > 2**32:
+        raise ValueError("Cannot assign more than 2**32 distinct environment seeds")
+    root = np.random.SeedSequence(experiment_seed)
+    # Legacy environments such as MPE accept only a single uint32. If two children
+    # reduce to the same integer, keep the first and draw another in spawn order.
+    seeds: Dict[int, None] = {}
+    while len(seeds) < count:
+        for child in root.spawn(count - len(seeds)):
+            seeds[int(child.generate_state(1, dtype=np.uint32)[0])] = None
+    return list(seeds)
+
+
 # Based (very) heavily on SubprocVecEnv from OpenAI Baselines
 # https://github.com/openai/baselines/blob/master/baselines/common/vec_env/subproc_vec_env.py
 class ParallelRunner:
@@ -158,12 +184,15 @@ class ParallelRunner:
         # ---------------- Worker creation and readiness ---------------- #
         try:
             env_fn = env_REGISTRY[self.args.env]
-            for index in range(self.batch_size):
+            # Adding the slot to the seed overlaps streams for consecutive experiments
+            # and overflows the maximum MPE seed. Spawn from the unmodified root instead.
+            seeds = _worker_seeds(self.args.env_args["seed"], self.batch_size)
+            for index, seed in enumerate(seeds):
                 parent_conn, worker_conn = context.Pipe()
                 self.parent_conns.append(parent_conn)
                 self.worker_conns.append(worker_conn)
                 env_arg = self.args.env_args.copy()
-                env_arg["seed"] += index
+                env_arg["seed"] = seed
                 process = context.Process(
                     target=env_worker,
                     args=(

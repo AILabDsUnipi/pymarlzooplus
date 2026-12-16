@@ -23,7 +23,7 @@ from pymarlzooplus.runners import parallel_runner as runner_module
 from pymarlzooplus.runners.parallel_runner import CloudpickleWrapper, ParallelRunner
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.worker_utils import WorkerError
-from tests.helpers.contract_environment import FaultEnvironment
+from tests.helpers.contract_environment import FaultEnvironment, indexed_worker_factory
 
 if TYPE_CHECKING:
     from tests.helpers.component_helpers import AlgorithmCase
@@ -260,7 +260,8 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
         case.args.worker_startup_timeout = 10.0
     error_text = ""
     started = time.monotonic()
-    with mock.patch.dict(REGISTRY, {case.args.env: FaultEnvironment}), \
+    factory = indexed_worker_factory(FaultEnvironment, case.args.batch_size_run)
+    with mock.patch.dict(REGISTRY, {case.args.env: factory}), \
             mock.patch.object(runner_module, "get_context", return_value=factory_context), \
             mock.patch.object(runner_module, "env_worker", entry):
         try:
@@ -374,7 +375,8 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
     assert case.args.worker_torch_num_threads == worker_threads
     previous_threads = torch.get_num_threads()
     torch.set_num_threads(3)
-    with mock.patch.dict(REGISTRY, {case.args.env: FaultEnvironment}):
+    factory = indexed_worker_factory(FaultEnvironment, case.args.batch_size_run)
+    with mock.patch.dict(REGISTRY, {case.args.env: factory}):
         try:
             runner.__init__(case.args, Logger())
             assert torch.get_num_threads() == 3
