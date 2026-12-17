@@ -78,7 +78,7 @@ series = {AAMAS '25}
 - [Environment API](#-environment-api)
 - [Run a hyperparameter search](#-run-a-hyperparameter-search)
 - [Generating Plots](#-generating-plots)
-- [Saving and loading learnt models](#-saving-and-loading-learnt-models)
+- [Saving and loading models](#-saving-and-loading-models)
 - [Weights and biases](#-weights-and-biases)
 - [Issues](#-issues)
 - [Development guidelines](#-development-guidelines)
@@ -188,18 +188,18 @@ You can specify the algorithm arguments:
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/lbf.gif" alt="lbf gif" align="center" width="40%"/>
 
-- **As a package**, run this short QMIX example on a cooperative LBF scenario.
+- **As a package**, replace `"algo"` and `"scenario"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
 
   params_dict = {
-      "config": "qmix",
-      "algo_args": {"t_max": 1000, "test_nepisode": 2, "buffer_size": 64},
+      "config": "algo",
+      "algo_args": {},
       "env-config": "gymma",
       "env_args": {
-          "key": "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2",
-          "time_limit": 25,
+          "key": "scenario",
+          "time_limit": 50,
           "seed": 2024
       }
   }
@@ -756,7 +756,7 @@ Run plots from the `pymarlzooplus` root directory.
 
 <br><br>
 
-# 💾 Saving and loading learnt models
+# 💾 Saving and loading models
 
 When running **from source**, add these [options](pymarlzooplus/config/default.yaml) after `with` in your
 [training command](#-run-training). When using PyMARLzoo+ **as a package**, set them in `algo_args`.
