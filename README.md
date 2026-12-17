@@ -340,11 +340,12 @@ All the above scenarios are compatible both with our **training framework** and 
           "key": "task",
           "time_limit": 125,
           "render_mode": "rgb_array",  # Or "human" for a display
-          "image_encoder": "ResNet18",  # Other options include SlimSAM and CLIP
+          "trainable_cnn": False,  # Set to True for raw RGB images
+          "centralized_image_encoding": False,
+          "image_encoder": "ResNet18",
           "image_encoder_use_cuda": True,
           "image_encoder_batch_size": 10,
-          "partial_observation": False,  # Entombed Cooperative and Space Invaders only
-          "trainable_cnn": False,  # True returns images for the trainable CNN
+          "partial_observation": False,
           "seed": 2024
       }
   }
@@ -352,13 +353,14 @@ All the above scenarios are compatible both with our **training framework** and 
   if __name__ == "__main__":
       pymarlzooplus(params_dict)
   ```
-  Find all the PettingZoo arguments in the configuration file [pymarlzooplus/config/envs/pettingzoo.yaml](pymarlzooplus/config/envs/pettingzoo.yaml). Also, there you can find useful comments for each task's arguments.
+  See [Image observations](#-image-observations) for the two input modes.
 
 - **From source**, replace `<algo>`, `<time-limit>`, and `<task>`.
   ```sh
-  python pymarlzooplus/main.py --config=<algo> --env-config=pettingzoo with env_args.time_limit=<time-limit> env_args.key=<task>
+  python pymarlzooplus/main.py --config=<algo> --env-config=pettingzoo \
+      with env_args.time_limit=<time-limit> env_args.key=<task>
   ```
-  Before running an experiment, edit the configuration file in [pymarlzooplus/config/envs/pettingzoo.yaml](pymarlzooplus/config/envs/pettingzoo.yaml).
+  See [pettingzoo.yaml](pymarlzooplus/config/envs/pettingzoo.yaml) for task-specific arguments.
 
 
 Available tasks we run experiments:
@@ -421,6 +423,49 @@ Below, we list more tasks which are compatible only with the **environment API**
   - "multiwalker_v9"
   - "pursuit_v4"
   - "waterworld_v4"
+
+### 📷 Image observations
+
+Use [`env_args`](pymarlzooplus/config/envs/pettingzoo.yaml) for environment options and
+[`algo_args`](pymarlzooplus/config/default.yaml) for training. Only environment options
+need a CLI prefix, as in `with env_args.image_encoder=CLIP batch_size=8`.
+
+**Feature vectors** (`trainable_cnn=False`)
+
+- Choose a frozen `image_encoder` in `env_args` (`ResNet18` by default, `SlimSAM` or `CLIP`).
+- `image_encoder_batch_size` limits images per pass. `image_encoder_use_cuda=True` requests a GPU.
+- `centralized_image_encoding=True` shares one encoder across multiple workers with
+  `runner=parallel` (CPU on Windows). Use `False` for `runner=episode` or the environment API.
+
+**Raw RGB images** (`trainable_cnn=True`)
+
+Set `centralized_image_encoding=False` in `env_args`. Each agent receives a resized,
+padded `uint8` image of shape `(3, 224, 224)`. Set the CNN options in `algo_args`.
+
+- `cnn_features_dim` sets the number of features learned per image.
+- `cnn_microbatch_size` limits frames per CNN pass (`0` keeps the full batch).
+- `use_cuda_cnn_modules=True` requests a GPU for the CNN. `use_cuda=True` enables it automatically.
+
+In either mode, `partial_observation=True` gives agents distinct views in
+`entombed_cooperative_v3` and `space_invaders_v2` only. `render_mode` (`rgb_array` or `human`)
+controls display.
+
+<details>
+<summary>Memory and replay settings (algo_args)</summary>
+
+`image_memory_limit_mib` (default `8192`) covers pixels or features in RAM and VRAM
+for rollouts, replay, sampling and the disk replay cache. Leave room for the model.
+
+- Reduce `buffer_size` (stored episodes), `batch_size` (sampled episodes) or
+  `batch_size_run` (parallel environments) to save memory.
+- `replay_storage` defaults to `ram`. Use `buffer_cpu_only=True` to keep replay off the GPU.
+- `replay_compression=auto` compresses only off-policy pixels. Or choose `none`, `zstd` or `zlib`.
+- Off-policy learners can use `replay_storage=disk`. Set `replay_storage_path` for temporary
+  files and `image_disk_limit_mib` for the per-run disk budget.
+- `replay_cache_size_mib` sets the RAM cache for disk replay (`0` disables it).
+  `replay_prefetch=True` reads the next record while decoding the current one.
+
+</details>
 
 <br>
 
@@ -649,32 +694,56 @@ finally:
 
 ### 📤 Returned values
 
-For fully cooperative tasks, `env.step(actions)` returns `(reward, done, extra_info)`.
+#### Fully cooperative tasks
 
-- **`n_agns`** is the number of agents. **`n_acts`** is the shared action vector width.
-  Check `env.get_avail_actions()` for each agent’s valid actions.
-- **`reward`** is the team reward for this step, returned as a float.
-- **`done`** ends the episode on termination or truncation. Cooperative PettingZoo tasks
-  stop when any agent finishes. Gym adapters with per-agent flags wait for all agents.
-- **`extra_info["episode_limit"]`** is true for a truncation without team termination.
-  In that case, learners can bootstrap from the final observation.
-- **`env.get_info()`** includes `"TimeLimit.truncated"` and may include backend diagnostics.
+- **`n_agns`** (`int`) — Number of agents.
+- **`n_acts`** (`int`) — Action slots per agent.<br>
+  Check each agent's action mask with `env.get_avail_actions()` (`list[list[int]]`).
+- **`actions`** (`list[int]`) — One sampled action per agent.
 
-**`obs`** is a tuple of NumPy arrays, one per agent. **`state`** combines them into a single array.
+**`env.reset()`** returns `(obs, state)`.<br>
+After a step, read them with `env.get_obs()` and `env.get_state()`.
 
-| Observation mode | Per agent | State |
-| --- | --- | --- |
-| Vector or frozen image encoder | `(D,)` | `(n_agns * D,)` |
-| Images for a trainable CNN | `(3, H, W)` | `(n_agns, 3, H, W)` |
+- **`obs`** (`tuple` of `np.ndarray`) — One array per agent.<br>
+  Each `obs[i]` is a vector `(D,)` or a [raw RGB image](#-image-observations) `(3, H, W)`.
+- **`state`** (`np.ndarray`, `float32`) — All observations in agent order.<br>
+  The wrapper concatenates vectors into `(n_agns * D,)` or stacks images into `(n_agns, 3, H, W)`.
 
-The environment or frozen encoder determines `D`. Here ResNet18 gives 512 features per
-agent and a state of length 5,120. For raw images, set `trainable_cnn=True` and
-`centralized_image_encoding=False`. The trainable CNN’s `cnn_features_dim` applies inside the model.
+In Pistonball, `n_pistons=10` means ten agents. ResNet18 gives each agent `D=512` features,
+so the concatenated state has **10 × 512 = 5,120** values.
 
-Other parallel PettingZoo tasks return per-agent reward and termination dictionaries.
-The third dictionary contains `truncations`, `infos` and `TimeLimit.truncated`.
-For classic turn-based games, use `env.original_env.agent_iter()`.
-See [api_script.py](pymarlzooplus/scripts/api_script.py) and the [environment configs](pymarlzooplus/config/envs).
+**`env.step(actions)`** returns `(reward, done, extra_info)`.
+
+- **`reward`** (`float`) — Team reward for this step.
+- **`done`** (`bool`) — Whether the episode ended.<br>
+  PettingZoo stops when **any** agent terminates or is truncated.
+  Gym adapters with per-agent flags wait for **all** agents.
+- **`extra_info`** (`dict`) — Contains `"episode_limit"` (`bool`).<br>
+  Only truncation without team termination sets this flag to `True`, allowing the learner
+  to bootstrap from the final observation.
+
+**`info`** (`dict`) comes from `env.get_info()`.<br>
+In PettingZoo, `info["TimeLimit.truncated"]` (`bool`) records any truncation,
+even alongside a termination.
+
+#### Other parallel PettingZoo tasks
+
+For tasks such as `simple_tag_v3`, **`env.step(actions)`** returns
+`(rewards, terminations, extra_info)`.
+
+- **`rewards`** (`dict`) — Step reward by agent ID.
+- **`terminations`** (`dict`) — Whether each agent reached a terminal state.
+- **`extra_info`** (`dict`) — The third value returned by `env.step(actions)`.
+  - `"truncations"` (`dict`) — Whether each agent was cut off, e.g. by a time limit.
+  - `"infos"` (`dict`) — Environment diagnostics by agent ID.
+  - `"TimeLimit.truncated"` (`bool`) — `True` if any agent was truncated.
+
+For agent ID `a`, read `rewards[a]`. To check whether that agent finished, use<br>
+`terminations[a] or extra_info["truncations"][a]`.
+
+For **classic turn-based games**, use `env.original_env.agent_iter()`.<br>
+See [api_script.py](pymarlzooplus/scripts/api_script.py) and the
+[environment configs](pymarlzooplus/config/envs).
 
 <br><br>
 
