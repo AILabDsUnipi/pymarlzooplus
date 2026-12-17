@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Tuple, Union
+from unittest import mock
 
 import numpy as np
 import torch
@@ -37,6 +38,9 @@ class TestReplayStorage(unittest.TestCase):
             env="pettingzoo",
             env_args={"key": "fixture"},
             gamma=0.99,
+            device="cpu",
+            device_cnn_modules="cpu",
+            buffer_cpu_only=True,
             episode_limit=3,
             n_agents=2,
             n_actions=3,
@@ -203,6 +207,141 @@ class TestReplayStorage(unittest.TestCase):
                 self.assertTrue(load_replay_buffer(str(self.root), target, self.args))
                 for field in ("state", "obs", "filled"):
                     torch.testing.assert_close(target[:][field], batch[field])
+
+    def test_actual_ram_and_configured_limit(self) -> None:
+        """Recheck the suggested maximum against both bounds without allocating the ring."""
+        args = self.args
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        args.n_agents = 4
+        args.episode_limit = 125
+        args.buffer_size = 5000
+        args.batch_size = 32
+        args.image_memory_limit_mib = 8192
+        info = {
+            "image_layout": "pixels",
+            "image_content_shape": (224, 59),
+            "obs_shape": (3, 224, 224),
+            "state_shape": (4, 3, 224, 224),
+            "n_actions": 3,
+        }
+        scheme, _, _ = build_episode_scheme(args, info)
+        for available, maximum in ((16384, 396), (4096, 181)):
+            with self.subTest(available=available), mock.patch(
+                "psutil.virtual_memory", return_value=SimpleNamespace(available=available * 1024**2)
+            ):
+                with self.assertRaisesRegex(ValueError, f"buffer_size={maximum}\\b") as caught:
+                    replay_scheme(args, scheme, False, False)
+                self.assertIn("image_memory_limit_mib=8192", str(caught.exception))
+                self.assertIn("Host RAM", str(caught.exception))
+                self.assertNotIn("image_memory_limit_mib=95914", str(caught.exception))
+                self.assertEqual(args.buffer_size, 5000)
+                args.buffer_size = maximum
+                replay_scheme(args, scheme, False, False)
+                args.buffer_size += 1
+                with self.assertRaises(ValueError):
+                    replay_scheme(args, scheme, False, False)
+                args.buffer_size = 5000
+
+    def test_feature_budget_and_direct_batches(self) -> None:
+        """Charge frozen features once and preserve aligned on-policy collection widths."""
+        args = self.args
+        args.replay_storage = "ram"
+        args.replay_compression = "auto"
+        args.image_memory_limit_mib = 1
+        args.batch_size_run = args.batch_size = args.buffer_size = 4
+        scheme, _ = self._batch("features")
+        # Each episode has 0.5 MiB of features. Its state is a view.
+        scheme["obs"]["vshape"] = 16384
+        scheme["state"]["vshape"] = 32768
+        with self.assertRaisesRegex(ValueError, "batch_size=2 and batch_size_run=2") as caught:
+            replay_scheme(args, scheme, True, True)
+        self.assertNotIn("replay_storage=disk", str(caught.exception))
+        args.batch_size_run = args.batch_size = 2
+        replay_scheme(args, scheme, True, True)
+        with self.assertRaisesRegex(ValueError, "image_memory_limit_mib=1"):
+            replay_scheme(args, scheme, False, False)
+        # Ordinary vector environments do not inherit an image-only budget.
+        scheme, _ = self._batch("vector")
+        scheme["obs"]["vshape"] = 16384
+        replay_scheme(args, scheme, False, False)
+
+    def test_cuda_transfer_and_batch_recommendation(self) -> None:
+        """Budget the learner's CUDA sample separately from CPU replay, using its device."""
+        args = self.args
+        args.device = args.device_cnn_modules = "cuda:1"
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        args.batch_size = args.buffer_size = 4
+        scheme, _ = self._batch("features")
+        scheme["obs"]["vshape"] = 16384
+        scheme["state"]["vshape"] = 32768
+        with mock.patch.object(torch.cuda, "mem_get_info", return_value=(1572864, 8388608)) as free:
+            with self.assertRaisesRegex(ValueError, "batch_size=2") as caught:
+                replay_scheme(args, scheme, False, False)
+            self.assertIn("cuda:1", str(caught.exception))
+            self.assertNotIn("- buffer_size=", str(caught.exception))
+            free.assert_called_once_with(torch.device("cuda:1"))
+            args.batch_size = 2
+            replay_scheme(args, scheme, False, False)
+
+    def test_disk_changes_and_compression_estimate(self) -> None:
+        """Check the selected volume before overwriting, including a changing space budget."""
+        scheme, batch = self._batch()
+        with mock.patch("shutil.disk_usage", return_value=SimpleNamespace(free=0)) as usage:
+            with self.assertRaisesRegex(ValueError, "replay_storage_path"):
+                self._buffer(scheme)
+            self.assertEqual(usage.call_args.args[0], self.root.resolve())
+        replay = self._buffer(scheme)
+        batch["obs"].zero_()
+        replay.insert_episode_batch(batch[:2])
+        before = replay.store.used
+        with mock.patch("shutil.disk_usage", return_value=SimpleNamespace(free=0)):
+            with self.assertRaisesRegex(ValueError, "Observed compression") as caught:
+                replay.insert_episode_batch(batch[2:])
+            self.assertIn("Estimated", str(caught.exception))
+            self.assertIn("replay_storage_path", str(caught.exception))
+            self.assertEqual(replay.buffer_index, 2)
+            self.assertEqual(replay.store.used, before)
+            # Replacing an equally sized record requires no net growth.
+            replay.store.write("obs", 0, batch["obs"][0])
+
+    def test_live_ram_and_disk_cache_recommendations(self) -> None:
+        """A reduced cache must fit, and decreased free RAM must constrain later writes."""
+        scheme, batch = self._batch()
+        self.args.image_memory_limit_mib = 1
+        with self.assertRaisesRegex(ValueError, "replay_cache_size_mib=0"):
+            self._buffer(scheme)
+        self.args.replay_cache_size_mib = 0
+        self._buffer(scheme)
+        self.args.replay_storage = "ram"
+        replay = self._buffer(scheme)
+        replay.insert_episode_batch(batch[:1])
+        before = replay.store.used
+        with mock.patch("psutil.virtual_memory", return_value=SimpleNamespace(available=0)):
+            with self.assertRaisesRegex(ValueError, "Free host RAM") as caught:
+                replay.insert_episode_batch(batch[1:2])
+        self.assertNotIn("For this write alone", str(caught.exception))
+        self.assertEqual(replay.store.used, before)
+        torch.testing.assert_close(replay[:1]["obs"], batch["obs"][:1])
+
+    def test_disk_capacity_respects_warmup_and_batch(self) -> None:
+        """Recommend valid settings when only one complete record fits on disk."""
+        scheme, batch = self._batch()
+        self.args.replay_compression = "none"
+        for warm_up in (0, 2):
+            self.args.replay_burn_in_episodes = warm_up
+            replay = self._buffer(scheme)
+            replay.insert_episode_batch(batch[:1])
+            with mock.patch("shutil.disk_usage", return_value=SimpleNamespace(free=0)):
+                with self.assertRaises(ValueError) as caught:
+                    replay.insert_episode_batch(batch[2:])
+            message = str(caught.exception)
+            if warm_up:
+                self.assertNotIn("buffer_size=1", message)
+                self.assertIn("warm-up require at least 2", message)
+            else:
+                self.assertIn("buffer_size=1 and batch_size=1", message)
 
     def test_resource_limits_and_short_records(self) -> None:
         """Reject invalid budgets and overflows without silently evicting valid slots."""

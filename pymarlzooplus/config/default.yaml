@@ -3,8 +3,11 @@
 # --- pymarlzooplus options ---
 runner: "episode" # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
 mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/agent combination. Options: basic_mac, non_shared_mac, maddpg_mac, mat_mac, happo_mac, emc_mac, cds_mac, maven_mac, commformer_mac, magic_mac, updet_mac, ices_mac
-env: "sc2" # Environment wrapper; override with --env-config because the legacy sc2 placeholder is not registered. Options: gymma, pettingzoo, overcooked, pressureplate, capturetarget, boxpushing
-env_args: {} # Arguments for the environment
+env: "gymma" # Use --env-config to select a different environment preset.
+env_args:
+  key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Cooperative LBF with three agents.
+  time_limit: 50 # Maximum environment steps per episode.
+  render: False # Render the environment during interaction.
 batch_size_run: 1 # Number of environments to run in parallel
 torch_num_threads: 1 # Positive PyTorch CPU thread count in the main training process.
 worker_torch_num_threads: 1 # Positive PyTorch CPU thread count per parallel environment worker.
@@ -26,10 +29,9 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 use_tensorboard: False # Log results to tensorboard. Options: true, false
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
-# Include replay_buffer.npz with save_model checkpoints and restore it on training resume.
 # Legacy checkpoints without replay start empty with a warning. Evaluation never loads replay.
 # Resume restores the sampler's process-wide RNG (NumPy for uniform, Python for prioritized).
-save_replay_buffer: False
+save_replay_buffer: False # Save replay_buffer.npz with the model and restore it on resume.
 # Start a fresh run if a revision changes observation order, action meanings,
 # optimizer formats or reward units. Keep incompatible results in separate directories.
 checkpoint_path: "" # Directory containing numeric timestep folders
@@ -46,17 +48,16 @@ video_fps: 30 # Positive integer playback rate. One frame at reset and one per e
 local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoard logs
 
 # --- Replay storage ---
-# Disk mode keeps observations and states in a private temporary directory.
-# Actions, rewards, masks and priorities stay in memory. Checkpoints are separate.
-replay_storage: "ram"          # ram or disk. Disk is for off-policy training only.
-replay_storage_path: null      # Parent directory on a local disk. null uses system temp.
-image_disk_limit_mib: 32768    # Per-run payload cap. Includes vector data in disk mode.
-replay_cache_size_mib: 256     # Maximum disk cache payload in RAM. 0 disables caching.
+# Disk replay uses temporary files for observations and states. Checkpoints are separate.
+# The image budget covers rollout, replay, sampling and cache. Allow extra room for the model.
+replay_storage: "ram"          # ram or disk. Only off-policy learners support disk.
+replay_storage_path: null      # Parent directory for disk replay. null uses system temp.
+image_memory_limit_mib: 8192   # Budget for raw pixels or frozen features in RAM and VRAM.
+image_disk_limit_mib: 32768    # Per-run disk payload limit, including vector observations.
+replay_cache_size_mib: 256     # Disk replay cache in RAM. 0 disables caching.
 replay_prefetch: True          # Read the next selected record during decoding.
-# auto compresses off-policy raw pixels using Zstandard. Options: auto, none, zstd, zlib.
-replay_compression: "auto"
-# Limit CNN calls to this many frames. 0 retains the algorithm's original batches.
-cnn_microbatch_size: 0
+replay_compression: "auto"     # auto compresses off-policy pixels. Options: auto, none, zstd, zlib.
+cnn_microbatch_size: 0         # Frames per CNN call. 0 keeps the algorithm's original batches.
 
 # --- RL hyperparameters ---
 gamma: 0.99

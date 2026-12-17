@@ -172,6 +172,45 @@ class TestConfigEncoding(unittest.TestCase):
                     )
                     self.assertEqual(result, expected)
 
+    def test_default_lbf_and_environment_override(self) -> None:
+        """Use the bundled LBF task unless a separate environment preset is selected."""
+        self.namespace.update(
+            prepare_sacred_import=mock.Mock(),
+            get_caller_path=mock.Mock(return_value=str(self.root)),
+            logger=mock.Mock(),
+            captured_filter=mock.Mock(),
+            my_main=mock.Mock(),
+        )
+        sacred = ModuleType("sacred")
+        sacred.SETTINGS = {}
+        observers = ModuleType("sacred.observers")
+        observers.FileStorageObserver = mock.Mock()
+        with mock.patch.dict(sys.modules, {"sacred": sacred, "sacred.observers": observers}):
+            for args in (
+                {"config": "qmix", "env_args": {"seed": 0}},
+                ["main.py", "--config=qmix", "with", "env_args.seed=0"],
+                ["main.py", "--config=qmix", "--env-config=gymma", "with", "env_args.seed=0"],
+            ):
+                exp = mock.Mock(sources=())
+                sacred.Experiment = mock.Mock(return_value=exp)
+                self.namespace["pymarlzooplus"](args)
+                cfg = exp.add_config.call_args.args[0]
+                self.assertEqual(cfg["env"], "gymma")
+                self.assertEqual(
+                    cfg["env_args"]["key"], "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"
+                )
+                self.assertEqual(cfg["env_args"]["seed"], 0)
+                self.assertEqual(cfg["image_memory_limit_mib"], 8192)
+
+            exp = mock.Mock(sources=())
+            sacred.Experiment = mock.Mock(return_value=exp)
+            self.namespace["pymarlzooplus"]({"config": "qmix", "env-config": "pettingzoo"})
+            cfg = exp.add_config.call_args.args[0]
+            self.assertEqual(cfg["env"], "pettingzoo")
+            self.assertNotIn("render", cfg["env_args"])
+            self.assertIsNone(cfg["env_args"]["key"])
+            self.assertEqual(cfg["image_memory_limit_mib"], 8192)
+
     def test_default_configuration_and_merge_order(self) -> None:
         """Read Unicode defaults through the API and CLI, retaining layer precedence.
 

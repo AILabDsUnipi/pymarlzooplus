@@ -4,6 +4,7 @@
 numpy>=1.24,<2.4
 cloudpickle
 PyYAML
+psutil>=5.9
 # Python 3.14 supplies compression.zstd in the standard library.
 zstandard>=0.21; python_version < "3.14"
 click

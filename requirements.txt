@@ -8,6 +8,7 @@ matplotlib
 numpy<2; python_version < "3.13"
 numpy>=2.3.3,<2.4; python_version >= "3.13"
 PyYAML
+psutil>=5.9
 # Python 3.14 supplies compression.zstd in the standard library.
 zstandard>=0.21; python_version < "3.14"
 sacred

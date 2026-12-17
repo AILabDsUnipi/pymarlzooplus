@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from math import prod
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
@@ -9,6 +8,7 @@ import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.episode_storage import insert_episodes
+from pymarlzooplus.components.buffers.replay_budget import plan_memory
 from pymarlzooplus.components.buffers.replay_storage import EpisodeStore
 from pymarlzooplus.utils.torch_utils import to_cuda
 
@@ -38,17 +38,16 @@ def image_replay_scheme(
     shape = scheme["obs"]["vshape"]
     if tuple(scheme["state"]["vshape"]) != (args.n_agents, *shape):
         raise ValueError("Raw image replay requires state to stack agent observations")
-    # Keep one byte per pixel in replay. During learning the live collection
-    # contains two float32 fields and a sample needs one decoded stack.
-    pixels = (args.episode_limit + 1) * args.n_agents * prod(shape)
-    required = pixels * (args.buffer_size + 8 * args.batch_size_run + 4 * args.batch_size)
-    limit = args.image_memory_limit_mib
-    if type(limit) is not int or limit <= 0 or required > limit * 1024**2:
-        raise ValueError(
-            f"Raw pixels need at least {required / 1024**2:.1f} MiB across replay, "
-            f"collection and sampling (image_memory_limit_mib={limit}). Reduce buffer_size, "
-            "batch_size_run or batch_size, use a frozen encoder, or explicitly raise the limit."
-        )
+    plan_memory(
+        args,
+        scheme,
+        on_policy=False,
+        direct=False,
+        external=False,
+        disk=False,
+        cache=0,
+        legacy=True,
+    )
     return {**scheme, "obs": {**scheme["obs"], "compact_pixels": True}}
 
 

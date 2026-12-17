@@ -279,12 +279,16 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         # Load algorithm and env base configs
         env_config = _get_config(params, "--env-config", "envs")
         alg_config = _get_config(params, "--config", "algs")
-        # Merge order is part of the public integration contract: later layers
-        # replace overlapping values while retaining unrelated default settings.
-        config_dict = recursive_dict_update(config_dict, env_config)
+        # Omitted environment selectors use the bundled LBF defaults. Explicit
+        # presets own their argument schema, including any intentionally absent keys.
+        if env_config is not None:
+            config_dict.pop("env_args", None)
+            config_dict = recursive_dict_update(config_dict, env_config)
+        if alg_config is None:
+            raise ValueError("Select an algorithm with --config, for example --config=qmix")
         config_dict = recursive_dict_update(config_dict, alg_config)
         if algo_params is not None:
-            # Parameters from the command line override the default ones and the ones from the config file
+            # Apply explicit API algorithm settings after the two presets.
             config_dict = recursive_dict_update(config_dict, algo_params)
 
         # Sacred reapplies explicit command-line values after config hooks. Resolve
@@ -301,6 +305,8 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             )
             if seed is None:
                 seed = generate_seed()
+            if "env_args.seed" in overrides:
+                config_dict["env_args"]["seed"] = seed
             for index, (key, _) in seed_flags.items():
                 params[index] = f"{key}={seed}"
 

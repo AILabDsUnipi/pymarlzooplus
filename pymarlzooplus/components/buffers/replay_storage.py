@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import math
+import errno
 import zlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -9,14 +9,16 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Dict, Iterator, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
+import psutil
 import torch as th
+
+from pymarlzooplus.components.buffers.replay_budget import MIB, disk_space, plan_memory
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
 
     from torch import Tensor
 
-_MIB = 1024**2
 _Key = Tuple[str, int]
 _Scheme = Dict[str, Dict[str, Any]]
 
@@ -31,6 +33,12 @@ class StorageOptions(NamedTuple):
         limit: Maximum total stored payload bytes, or None for unbounded vector RAM.
         cache: Maximum bytes of encoded records retained in the disk read cache.
         prefetch: Overlap reading the next sampled record with decoding this one.
+        episode: Upper bound on one complete record set, including codec tags.
+        capacity: Requested replay capacity in episodes.
+        batch: Current learning batch size.
+        burn_in: Minimum replay capacity required by the configured warm-up.
+        reserve: CPU bytes reserved for sampling and working storage.
+        configured: Total configured limit in MiB, before deducting live tensors.
     """
 
     disk: bool
@@ -39,6 +47,12 @@ class StorageOptions(NamedTuple):
     limit: Optional[int]
     cache: int
     prefetch: bool
+    episode: int
+    capacity: int
+    batch: int
+    burn_in: int
+    reserve: int
+    configured: Optional[int]
 
 
 def replay_scheme(args: SimpleNamespace, scheme: _Scheme, on_policy: bool, direct: bool) -> _Scheme:
@@ -52,7 +66,7 @@ def replay_scheme(args: SimpleNamespace, scheme: _Scheme, on_policy: bool, direc
 
     Returns:
         A shallow copy with private storage options only for the replay constructor.
-        Dense RAM and on-policy rollouts need no codec or disk resources.
+        Uncompressed RAM and direct rollouts need no codec or disk resources.
 
     Raises:
         ValueError: Invalid configuration or known allocations exceed a byte budget.
@@ -74,34 +88,38 @@ def replay_scheme(args: SimpleNamespace, scheme: _Scheme, on_policy: bool, direc
     pixels = obs.get("image_layout") == "pixels"
     if codec == "auto" and (not pixels or on_policy):
         codec = "none"
-    cache = args.replay_cache_size_mib * _MIB if disk else 0
-    limit = args.image_disk_limit_mib * _MIB if disk else None
-    if pixels:
-        episode = (args.episode_limit + 1) * args.n_agents * math.prod(obs["storage_shape"])
-        dense = not disk and codec == "none"
-        # Include the terminal observation. Variable-size stores charge actual
-        # records at insertion and reserve space for encoding and read-ahead.
-        live = args.batch_size_run
-        if not direct:
-            live += args.batch_size
-            live += args.buffer_size if dense else 3 + int(disk and args.replay_prefetch)
-        budget = args.image_memory_limit_mib
-        if type(budget) is not int or budget <= 0:
-            raise ValueError("image_memory_limit_mib must be a positive integer")
-        available = budget * _MIB - live * episode - cache
-        if available < 0 or (not dense and not disk and available == 0):
-            raise ValueError(
-                f"Raw pixels need at least {(live * episode + cache) / _MIB:.1f} MiB "
-                f"before model allocations (image_memory_limit_mib={budget}). "
-                "Reduce the batch, replay capacity or disk cache."
-            )
-        if not disk:
-            limit = available
-    if not disk and codec == "none":
-        return scheme
-    options = StorageOptions(
-        disk, args.replay_storage_path, codec, limit, cache, args.replay_prefetch
+    cache = args.replay_cache_size_mib * MIB if disk else 0
+    external = disk or codec != "none"
+    episode, remaining, reserve = plan_memory(
+        args, scheme, on_policy, direct, external, disk, cache
     )
+    if not external:
+        return scheme
+
+    limit = args.image_disk_limit_mib * MIB if disk else remaining
+    configured = args.image_disk_limit_mib if disk else None
+    if not disk and remaining is not None:
+        configured = args.image_memory_limit_mib
+    # A shared image state has one field. Ordinary vector states and observations
+    # are encoded independently, with a one-byte tag per record.
+    options = StorageOptions(
+        disk,
+        args.replay_storage_path,
+        codec,
+        limit,
+        cache,
+        args.replay_prefetch,
+        episode + (1 if "image_layout" in obs else 2),
+        args.buffer_size,
+        args.batch_size,
+        args.replay_burn_in_episodes,
+        reserve,
+        configured,
+    )
+    if disk:
+        path, free = disk_space(options.directory)
+        if free == 0:
+            raise ValueError(f"No free disk space at {path}. Change replay_storage_path.")
     return {**scheme, "obs": {**obs, "replay_store": options}}
 
 
@@ -126,6 +144,7 @@ class EpisodeStore:
         self.used = 0
         self.cached = 0
         self._sizes: Dict[_Key, int] = {}
+        self._raw_sizes: Dict[_Key, int] = {}
         self._records: Dict[_Key, bytes] = {}
         self._cache: OrderedDict[_Key, bytes] = OrderedDict()
         self._directory: Optional[TemporaryDirectory] = None
@@ -142,7 +161,7 @@ class EpisodeStore:
                     import zstandard as zstd
                 except ImportError as exc:
                     if self.codec == "zstd":
-                        raise ImportError("Install zstandard to use replay_compression=zstd") from exc
+                        raise ImportError("replay_compression=zstd needs zstandard") from exc
                     self.codec = "zlib"
             if self.codec != "zlib":
                 self._compress = zstd.compress
@@ -163,6 +182,70 @@ class EpisodeStore:
             raise RuntimeError("Disk replay is not open")
         return Path(self._directory.name) / f"{key[0]}-{key[1]}.bin"
 
+    def _overflow(
+        self, key: _Key, total: int, size: int, free: int, ceiling: int
+    ) -> ValueError:
+        """Explain the rejected replacement without committing it to the ring.
+
+        Args:
+            key: Physical field and slot being written.
+            total: Encoded bytes the ring would occupy after this write.
+            size: Raw byte count of the incoming record.
+            free: Currently available host memory or filesystem bytes.
+            ceiling: Physical payload room, including existing slots and working reserves.
+
+        Returns:
+            Exception with a conservative full-length capacity and a separate estimate
+            based on the observed encoded sizes, including the rejected record.
+        """
+        options = self.options
+        resource = f"disk at {self._path(key).parent}" if options.disk else "host RAM"
+        setting = "image_disk_limit_mib" if options.disk else "image_memory_limit_mib"
+        lines = [
+            f"Replay slot {key[1]} would require {total:,} bytes ({total / MIB:,.2f} MiB).",
+            f"Free {resource}: {free / MIB:,.2f} MiB. Current replay: {self.used / MIB:,.2f} MiB.",
+        ]
+        allowed = ceiling
+        if options.limit is not None:
+            allowed = min(allowed, options.limit)
+            lines.append(
+                f"{setting}={options.configured} leaves a replay payload budget of "
+                f"{options.limit / MIB:,.2f} MiB."
+            )
+            if options.limit < total <= ceiling:
+                increase = (total - options.limit + MIB - 1) // MIB
+                lines.append(
+                    f"For this write alone, {setting}={options.configured + increase} "
+                    "would cover the current data."
+                )
+
+        # Only the compression ratio is inferred. Project it onto full-length
+        # episodes, so a partially written slot cannot inflate the slot count.
+        raw = sum(self._raw_sizes.values()) - self._raw_sizes.get(key, 0) + size
+        if self.codec != "none" and total:
+            estimated = (allowed * raw) // (options.episode * total)
+            lines.append(
+                f"Observed compression {raw / total:.2f}x. Estimated capacity {estimated:,} "
+                "full-length episodes if the ratio holds."
+            )
+
+        maximum = allowed // options.episode
+        if max(1, options.burn_in) <= maximum < options.capacity:
+            setting = f"buffer_size={maximum}"
+            if maximum < options.batch:
+                setting += f" and batch_size={maximum}"
+            lines.append(f"Use {setting} to fit full episodes even without compression savings.")
+        elif maximum < max(1, options.burn_in):
+            lines.append(
+                f"Only {maximum} full-length episodes fit without compression savings. "
+                f"Sampling and warm-up require at least {max(options.batch, options.burn_in)}."
+            )
+        if options.disk:
+            lines.append("Free space or set replay_storage_path to a larger volume.")
+        else:
+            lines.append("Free host memory or reduce the replay or batch sizes.")
+        return ValueError("\n".join(lines))
+
     def write(self, name: str, slot: int, value: Tensor) -> None:
         """Replace one field of a slot, releasing its previous byte charge.
 
@@ -179,24 +262,38 @@ class EpisodeStore:
         if self._closed:
             raise RuntimeError("Replay store is closed")
         key = (name, slot)
+        # Measure before allocating the encoding temporaries. Existing records
+        # already count against system memory, so add them back exactly once.
+        if self.options.disk:
+            _, free = disk_space(str(self._path(key).parent))
+            ceiling = self.used + free
+        else:
+            free = psutil.virtual_memory().available
+            ceiling = max(0, self.used + free - self.options.reserve)
         raw = value.detach().cpu().contiguous().numpy().tobytes()
         data = self._compress(raw, 1) if self.codec != "none" and raw else raw
         record = b"C" + data if len(data) < len(raw) else b"R" + raw
         total = self.used - self._sizes.get(key, 0) + len(record)
-        if self.options.limit is not None and total > self.options.limit:
-            setting = "image_disk_limit_mib" if self.options.disk else "image_memory_limit_mib"
-            raise ValueError(
-                f"Replay payload would exceed {setting} at slot {slot} "
-                f"({total} bytes required, {self.options.limit} available). "
-                "Reduce buffer_size or raise the limit."
-            )
+        if total > ceiling or (self.options.limit is not None and total > self.options.limit):
+            raise self._overflow(key, total, len(raw), free, ceiling)
         if self.options.disk:
             self.cached -= len(self._cache.pop(key, b""))
-            if self._path(key).write_bytes(record) != len(record):
-                raise OSError("Incomplete disk replay write")
+            try:
+                if self._path(key).write_bytes(record) != len(record):
+                    raise OSError("Incomplete disk replay write")
+            except OSError as exc:
+                # Quotas and concurrent writers can exhaust a volume between the
+                # free-space probe and the write. Do not mask unrelated I/O errors.
+                if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+                    raise
+                raise OSError(
+                    f"Disk replay ran out of space at {self._path(key).parent}. "
+                    "Free space or change replay_storage_path."
+                ) from exc
         else:
             self._records[key] = record
         self._sizes[key] = len(record)
+        self._raw_sizes[key] = len(raw)
         self.used = total
 
     def _read(self, key: _Key) -> bytes:
@@ -285,6 +382,7 @@ class EpisodeStore:
         self._records.clear()
         self._cache.clear()
         self._sizes.clear()
+        self._raw_sizes.clear()
         self.used = self.cached = 0
 
     def close(self) -> None:
