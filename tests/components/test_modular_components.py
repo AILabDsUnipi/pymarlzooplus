@@ -346,7 +346,7 @@ assert 'pymarlzooplus.main' not in sys.modules
                 explorer.train.side_effect = lambda *a: events.append("aux")
                 namespace = fixture.run_sequential.__globals__
                 namespace["explorer_REGISTRY"] = {name: lambda *a: explorer}
-                buffer = namespace["ReplayBuffer"].return_value
+                buffer = fixture.buffer_factory.return_value
                 buffer.insert_episode_batch.side_effect = lambda *a: events.append("insert")
                 buffer.sample.side_effect = lambda *a: (events.append("sample"), fixture.batch)[1]
                 fixture.runner.run.side_effect = lambda test_mode: (

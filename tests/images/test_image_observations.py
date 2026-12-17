@@ -201,9 +201,9 @@ class TestImageObservations(unittest.TestCase):
         replay = buffers.ReplayBuffer(
             planned,
             batch.groups,
-            args,
             args.buffer_size,
             batch.max_seq_length,
+            burn_in_period=args.replay_burn_in_episodes,
         )
         replay.insert_episode_batch(batch)
         self.assertIs(replay["obs"], replay["state"])

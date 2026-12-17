@@ -198,12 +198,32 @@ class TestEpisodeStorage(unittest.TestCase):
             with self.assertRaises(IndexError):
                 batch[:, times]
 
+    def test_uniform_burn_in_and_batch_size_are_independent(self) -> None:
+        """Require enough stored episodes for the batch and the optional warm-up.
+
+        Returns:
+            None: An omitted or zero threshold permits sampling any available batch.
+        """
+        for options, ready in (
+            ({}, True),
+            ({"burn_in_period": 0}, True),
+            ({"burn_in_period": 3}, False),
+        ):
+            with self.subTest(options=options):
+                replay = buffers.ReplayBuffer(
+                    self.scheme, self.groups, 3, 4, preprocess=self.preprocess, **options
+                )
+                replay.insert_episode_batch(self.batch(2))
+                self.assertEqual(replay.can_sample(1), ready)
+                self.assertFalse(replay.can_sample(3))
+                replay.insert_episode_batch(self.batch(1))
+                self.assertTrue(replay.can_sample(3))
+
     def test_short_overwrites_clear_uniform_and_prioritized_replay(self) -> None:
         """Replace a full ring slot with one transition and its final observation."""
         per, = load_modules("components.buffers.per_buffer")
-        args = small_args("qmix", replay_burn_in_episodes=1)
         for replay in (
-            buffers.ReplayBuffer(self.scheme, self.groups, args, 1, 4, preprocess=self.preprocess),
+            buffers.ReplayBuffer(self.scheme, self.groups, 1, 4, preprocess=self.preprocess),
             per.PrioritizedReplayBuffer(self.scheme, self.groups, 1, 4, 0.6, self.preprocess),
         ):
             batch = self.batch(1)
@@ -215,11 +235,14 @@ class TestEpisodeStorage(unittest.TestCase):
             self.assertEqual(replay["obs"][:, 2:].count_nonzero().item(), 0)
             self.assertEqual(replay["obs"][:, 1].mean().item(), 10)
 
+    def test_regular_replay_wraparound_retains_complete_episodes(self) -> None:
+        """Keep complete episodes when an insertion wraps around the ring.
 
-    def test_regular_replay_wraparound_retains_complete_episodes(self):
-        args = small_args("qmix", replay_burn_in_episodes=2)
+        Returns:
+            None: A full ring contains all three most recent episodes in usable form.
+        """
         replay = buffers.ReplayBuffer(
-            self.scheme, self.groups, args, 3, 4, preprocess=self.preprocess
+            self.scheme, self.groups, 3, 4, preprocess=self.preprocess, burn_in_period=2
         )
         first, second = self.batch(), self.batch()
         first.update({"tag": [[0], [1]], "obs": torch.zeros(2, 4, 2, 2)})

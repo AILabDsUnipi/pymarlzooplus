@@ -12,16 +12,10 @@ from typing import TYPE_CHECKING, Any, Dict, Union
 
 import torch as th
 
+from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
 from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
-from pymarlzooplus.components.buffers.per_buffer import (
-    PrioritizedReplayBuffer,
-    replay_beta,
-    validate_replay_config,
-)
-from pymarlzooplus.components.buffers.regular_buffer import (
-    EpisodeBatch,
-    ReplayBuffer,
-)
+from pymarlzooplus.components.buffers.per_buffer import replay_beta, validate_replay_config
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
@@ -286,27 +280,21 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 scheme, groups, 0, args.episode_limit + 1, preprocess=preprocess
             )
         else:
-            if args.prioritized_buffer is True:
-                buffer = PrioritizedReplayBuffer(
-                    storage_scheme,
-                    groups,
-                    args.buffer_size,
-                    env_info["episode_limit"] + 1,
-                    args.prioritized_buffer_alpha,
-                    preprocess=preprocess,
-                    device="cpu" if args.buffer_cpu_only else args.device,
-                    burn_in_period=args.replay_burn_in_episodes,
-                )
-            else:
-                buffer = ReplayBuffer(
-                    storage_scheme,
-                    groups,
-                    args,
-                    args.buffer_size,
-                    env_info["episode_limit"] + 1,
-                    preprocess=preprocess,
-                    device="cpu" if args.buffer_cpu_only else args.device,
-                )
+            # Only prioritized replay needs an exponent for the sampling probabilities.
+            buffer_options = {}
+            if args.prioritized_buffer:
+                buffer_options["alpha"] = args.prioritized_buffer_alpha
+            buffer = buffer_REGISTRY[args.prioritized_buffer](
+                storage_scheme,
+                groups,
+                args.buffer_size,
+                args.episode_limit + 1,
+                preprocess=preprocess,
+                device="cpu" if args.buffer_cpu_only else args.device,
+                burn_in_period=args.replay_burn_in_episodes,
+                **buffer_options,
+            )
+
             # In the case of EMC, episodic memory stores returns for the auxiliary value loss.
             if args.name == "emc":
                 ec_buffer = EpisodicMemoryBuffer(args, scheme)

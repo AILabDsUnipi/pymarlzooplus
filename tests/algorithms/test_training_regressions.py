@@ -87,6 +87,7 @@ class TestTrainingTime(unittest.TestCase):
         buffer = mock.Mock(scheme={})
         buffer.can_sample.return_value = True
         buffer.sample.return_value = self.batch
+        self.buffer_factory = mock.Mock(return_value=buffer)
         self.runner = mock.Mock(t_env=0, batch_size=1)
         self.runner.get_env_info.return_value = {
             "n_agents": 2,
@@ -122,7 +123,7 @@ class TestTrainingTime(unittest.TestCase):
             "mac_REGISTRY": {self.args.mac: mock.Mock(return_value=mock.Mock())},
             "le_REGISTRY": {self.args.learner: mock.Mock(return_value=self.learner)},
             "EpisodeBatch": buffers.EpisodeBatch,
-            "ReplayBuffer": mock.Mock(return_value=buffer),
+            "buffer_REGISTRY": {False: self.buffer_factory},
             "OneHot": mock.Mock(),
             "th": torch,
             "time": self.clock,
@@ -141,7 +142,6 @@ class TestTrainingTime(unittest.TestCase):
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
         self.run_sequential = namespace["run_sequential"]
         self.runner_factory = namespace["r_REGISTRY"][self.args.runner]
-        self.buffer_factory = namespace["ReplayBuffer"]
         namespace["le_REGISTRY"]["ppo_learner"] = mock.Mock(return_value=self.learner)
 
     def advance_clock(self, seconds: float) -> None:

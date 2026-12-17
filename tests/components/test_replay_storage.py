@@ -107,7 +107,7 @@ class TestReplayStorage(unittest.TestCase):
         if prioritized:
             buffer = PrioritizedReplayBuffer(planned, self.groups, 3, 4, alpha=0.6)
         else:
-            buffer = ReplayBuffer(planned, self.groups, self.args, 3, 4)
+            buffer = ReplayBuffer(planned, self.groups, 3, 4)
         self.addCleanup(buffer.close)
         return buffer
 
@@ -203,7 +203,7 @@ class TestReplayStorage(unittest.TestCase):
                 else:
                     # Frozen feature checkpoints used to save a second state tensor.
                     del old["obs"]["image_layout"]
-                source = ReplayBuffer(old, self.groups, self.args, 3, 4)
+                source = ReplayBuffer(old, self.groups, 3, 4)
                 source.episodes_in_buffer = 3
                 save_replay_buffer(str(self.root), source, self.args)
                 target = self._buffer(scheme)

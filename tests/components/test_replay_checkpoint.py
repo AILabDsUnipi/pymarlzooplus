@@ -55,13 +55,27 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.batch["state"].copy_(self.batch["obs"] + 20)
         self.batch["filled"].fill_(1)
 
+    def _uniform_buffer(self, capacity: int = 7, length: int = 3) -> ReplayBuffer:
+        """Allocate uniform replay with the fixture's configured burn-in.
+
+        Args:
+            capacity: Number of episodes the ring can hold.
+            length: Time positions per episode including the final observation.
+
+        Returns:
+            An empty CPU buffer for checkpoint comparisons.
+        """
+        return ReplayBuffer(
+            self.scheme, {}, capacity, length, burn_in_period=self.args.replay_burn_in_episodes
+        )
+
     def test_partial_uniform_storage_and_empty_checkpoint(self) -> None:
         """Only occupied rows should reach disk, including after PPO clears replay.
 
         Returns:
             None. Verify identical samples, restored burn-in and the next insertion.
         """
-        first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        first = self._uniform_buffer()
         with self.assertRaisesRegex(FileNotFoundError, "replay_buffer.npz"):
             load_replay_buffer(self.directory, first, self.args)
         first.insert_episode_batch(self.batch)
@@ -69,7 +83,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         with np.load(Path(self.directory) / "replay_buffer.npz", allow_pickle=False) as archive:
             self.assertEqual(archive["transition.obs.0"].size, self.batch["obs"].numel())
         sample = first.sample(3)
-        restored = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        restored = self._uniform_buffer()
         self.assertTrue(load_replay_buffer(self.directory, restored, self.args))
         self.assertEqual((restored.buffer_index, restored.episodes_in_buffer), (5, 5))
         self.assertTrue(torch.equal(restored.sample(3)["id"], sample["id"]))
@@ -78,7 +92,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertEqual(restored["id"][5].item(), 0)
         restored.clear()
         save_replay_buffer(self.directory, restored, self.args)
-        empty = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        empty = self._uniform_buffer()
         self.assertTrue(load_replay_buffer(self.directory, empty, self.args))
         self.assertFalse(empty.can_sample(1))
         self.assertEqual(empty.buffer_index, 0)
@@ -93,10 +107,10 @@ class TestReplayCheckpoint(unittest.TestCase):
         for learner in ("happo_learner", "ppo_learner", "q_learner"):
             with self.subTest(learner=learner):
                 self.args.learner = learner
-                first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                first = self._uniform_buffer()
                 first.insert_episode_batch(self.batch[:1])
                 save_replay_buffer(self.directory, first, self.args)
-                restored = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                restored = self._uniform_buffer()
                 self.assertTrue(load_replay_buffer(self.directory, restored, self.args))
                 self.assertEqual(restored.episodes_in_buffer, 1)
                 path = Path(self.directory) / "replay_buffer.npz"
@@ -109,7 +123,7 @@ class TestReplayCheckpoint(unittest.TestCase):
                         del incomplete[key]
                         contents["metadata"] = np.asarray(json.dumps(incomplete))
                         np.savez(path, **contents)
-                        target = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                        target = self._uniform_buffer()
                         with self.assertRaisesRegex(ValueError, key):
                             load_replay_buffer(self.directory, target, self.args)
                         self.assertEqual(target.episodes_in_buffer, 0)
@@ -157,13 +171,13 @@ class TestReplayCheckpoint(unittest.TestCase):
             state={"vshape": 2, "dtype": torch.uint8},
         )
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
-        first = ReplayBuffer(scheme, {}, self.args, 5, 3, device=device)
+        first = ReplayBuffer(scheme, {}, 5, 3, device=device)
         first.insert_episode_batch(self.batch)
         save_replay_buffer(self.directory, first, self.args)
         with np.load(Path(self.directory) / "replay_buffer.npz", allow_pickle=False) as archive:
             self.assertNotIn("transition.state.0", archive)
             self.assertEqual(archive["transition.obs.0"].dtype, np.uint8)
-        restored = ReplayBuffer(scheme, {}, self.args, 5, 3)
+        restored = ReplayBuffer(scheme, {}, 5, 3)
         load_replay_buffer(self.directory, restored, self.args)
         self.assertIs(restored["state"], restored["obs"])
         self.assertEqual(restored["obs"].dtype, torch.uint8)
@@ -176,7 +190,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             None. A stored key is searchable on the first resumed update.
         """
         self.args.name = "emc"
-        first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        first = self._uniform_buffer()
         memory = EpisodicMemoryBuffer(self.args, self.scheme)
         key = np.array([3.0, 4.0], dtype=np.float32)
         memory.ec_buffer.add(key, 11.0, 2.0)
@@ -185,7 +199,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         recovered = EpisodicMemoryBuffer(self.args, self.scheme)
         pending = np.array([1.0, 2.0], dtype=np.float32)
         recovered.ec_buffer.add(pending, 100.0)
-        restored = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        restored = self._uniform_buffer()
         load_replay_buffer(self.directory, restored, self.args, recovered)
         self.assertEqual(recovered.lookup_count, 9)
         self.assertEqual(recovered.ec_buffer.tm, memory.ec_buffer.tm)
@@ -200,17 +214,18 @@ class TestReplayCheckpoint(unittest.TestCase):
         Returns:
             None. A failed write leaves no partial archive or staging directory.
         """
-        first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        first = self._uniform_buffer()
         first.insert_episode_batch(self.batch)
         save_replay_buffer(self.directory, first, self.args)
         for incompatible in (
-            ReplayBuffer(self.scheme, {}, self.args, 6, 3),
-            ReplayBuffer(self.scheme, {}, self.args, 7, 4),
+            self._uniform_buffer(capacity=6),
+            self._uniform_buffer(length=4),
+            ReplayBuffer(self.scheme, {}, 7, 3, burn_in_period=1),
             PrioritizedReplayBuffer(self.scheme, {}, 7, 3, 0.6),
         ):
             with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                 load_replay_buffer(self.directory, incompatible, self.args)
-        restored = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+        restored = self._uniform_buffer()
         with mock.patch.dict(self.args.env_args, key="other"):
             with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                 load_replay_buffer(self.directory, restored, self.args)

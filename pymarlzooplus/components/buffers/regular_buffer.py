@@ -537,65 +537,47 @@ class EpisodeBatch:
 
 
 class ReplayBuffer(EpisodeBatch):
-    """Maintain a circular store of complete EpisodeBatch entries for uniform sampling.
+    """Store complete episodes in a ring and sample uniformly without replacement.
 
     Args:
-        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-            shape, dtype, optional agent group, and whether it is constant within an
-            episode.
-        groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
-            number of cooperating agents.
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
-        buffer_size (int): Maximum number of entries retained before circular or
-            least-recently-used replacement.
-        max_seq_length (int): Number of stored time positions. Complete episode batches
-            include one additional bootstrap observation.
-        preprocess (Optional[Dict[str, Tuple[str, Sequence[Transform]]]]): Mapping from
-            source fields to a derived field name and the transforms applied when the source
-            is written. Defaults to ``None``.
-        device (Union[str, device]): Device on which tensors or model parameters are stored,
-            for example cpu or cuda:0. Defaults to ``'cpu'``.
+        scheme: Field shapes, dtypes, groups and storage options for an episode.
+        groups: Sizes of named groups such as agents.
+        buffer_size: Maximum number of episodes held in the ring.
+        max_seq_length: Time positions per episode, including the final observation.
+        preprocess: Derived fields and the transforms used to populate them.
+        device: Device for replay tensors.
+        burn_in_period: Minimum stored episodes before sampling. None or zero
+            requires only enough episodes for the requested batch.
     """
 
     def __init__(
         self,
         scheme: Dict[str, Dict[str, Any]],
         groups: Dict[str, int],
-        args: SimpleNamespace,
         buffer_size: int,
         max_seq_length: int,
         preprocess: Optional[Dict[str, Tuple[str, Sequence[Transform]]]] = None,
         device: Union[str, device] = "cpu",
+        burn_in_period: Optional[int] = None,
     ) -> None:
-        """Allocate episode-capacity storage and initialize the write cursor and optional burn-in
-        threshold.
+        """Allocate episode storage and start with an empty ring.
 
         Args:
-            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-                shape, dtype, optional agent group, and whether it is constant within an
-                episode.
-            groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
-                number of cooperating agents.
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
-            buffer_size (int): Maximum number of entries retained before circular or
-                least-recently-used replacement.
-            max_seq_length (int): Number of stored time positions. Complete episode batches
-                include one additional bootstrap observation.
-            preprocess (Optional[Dict[str, Tuple[str, Sequence[Transform]]]]): Mapping from
-                source fields to a derived field name and the transforms applied when the source
-                is written. Defaults to ``None``.
-            device (Union[str, device]): Device on which tensors or model parameters are stored,
-                for example cpu or cuda:0. Defaults to ``'cpu'``.
+            scheme: Episode fields and their storage layout.
+            groups: Number of entries along each named group axis.
+            buffer_size: Episode capacity before new writes replace older entries.
+            max_seq_length: Episode horizon plus the bootstrap observation.
+            preprocess: Optional field transforms applied during insertion.
+            device: Device for replay tensors, defaulting to CPU.
+            burn_in_period: Optional minimum number of episodes required to sample.
 
         Returns:
-            None: Initializes the instance in place.
+            None: Initializes the write cursor, occupancy and sampling threshold.
         """
-        super(ReplayBuffer, self).__init__(
+        super().__init__(
             scheme, groups, buffer_size, max_seq_length, preprocess=preprocess, device=device
         )
-        self.burn_in_period = args.replay_burn_in_episodes
+        self.burn_in_period = burn_in_period
         self.buffer_size = buffer_size  # same as self.batch_size but more explicit
         self.buffer_index = 0
         self.episodes_in_buffer = 0
@@ -639,10 +621,7 @@ class ReplayBuffer(EpisodeBatch):
             bool: whether occupied episodes meet both the requested batch size and the burn-in
                 threshold.
         """
-        if self.burn_in_period is None:
-            return self.episodes_in_buffer >= batch_size
-        else:
-            return self.episodes_in_buffer >= max(self.burn_in_period, batch_size)
+        return self.episodes_in_buffer >= max(batch_size, self.burn_in_period or 0)
 
     def sample(self, batch_size: int) -> EpisodeBatch:
         """Return batch_size uniformly chosen episodes without replacement, requiring sufficient

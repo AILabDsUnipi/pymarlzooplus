@@ -243,7 +243,12 @@ def make_data(args: SimpleNamespace, count: int = 6) -> Tuple[Any, Dict[str, Any
         )
     else:
         buffer = buffers.ReplayBuffer(
-            scheme, groups, args, args.buffer_size, length, preprocess=preprocess
+            scheme,
+            groups,
+            args.buffer_size,
+            length,
+            preprocess=preprocess,
+            burn_in_period=args.replay_burn_in_episodes,
         )
     buffer.insert_episode_batch(batch)
     return buffer.scheme, groups, batch, buffer

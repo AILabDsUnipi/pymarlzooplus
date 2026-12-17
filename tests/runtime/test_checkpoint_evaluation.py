@@ -15,6 +15,7 @@ from unittest import mock
 import numpy as np
 import torch
 
+from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
 from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
 from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.time_utils import time_left, time_str
@@ -48,13 +49,15 @@ class TestCheckpointEvaluation(unittest.TestCase):
             node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
         ]
         self.assertEqual({node.name for node in functions}, names)
+        self.buffer_factory = mock.Mock(side_effect=AssertionError("Unexpected replay allocation"))
         self.namespace: Dict[str, Any] = {
             "os": os,
             "sys": sys,
             "time": time,
             "th": torch,
             "EpisodeBatch": buffers.EpisodeBatch,
-            "ReplayBuffer": mock.Mock(side_effect=AssertionError("Evaluation allocated replay")),
+            "buffer_REGISTRY": dict.fromkeys(buffer_REGISTRY, self.buffer_factory),
+            "replay_beta": per_buffers.replay_beta,
             "validate_replay_config": per_buffers.validate_replay_config,
             "validate_algorithm_config": validate_algorithm_config,
             "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
@@ -314,9 +317,38 @@ class TestCheckpointEvaluation(unittest.TestCase):
             )
             with mock.patch.object(case.learner, "train", wraps=case.learner.train) as train:
                 self.namespace["run_sequential"](args, mock.Mock())
-            self.namespace["ReplayBuffer"].assert_not_called()
+            self.buffer_factory.assert_not_called()
             self.assertEqual(train.call_count, 1)
             self.assertEqual(train.call_args.args[0].batch_size, args.batch_size_run)
+
+    def test_replay_registry_applies_burn_in_before_the_first_update(self) -> None:
+        """Train QMIX with each sampler after two complete two-step episodes.
+
+        Returns:
+            None: Both samplers wait for burn-in even with a one-episode batch.
+            Only prioritized replay passes importance weights to the learner.
+        """
+        for prioritized in (False, True):
+            with self.subTest(prioritized=prioritized), runner_case("qmix") as (case, runner):
+                args = case.args
+                args.prioritized_buffer = prioritized
+                args.batch_size = 1
+                args.buffer_size = args.replay_burn_in_episodes = 2
+                args.t_max = 4
+                if not prioritized:
+                    # Uniform-only presets do not define a priority exponent.
+                    del args.prioritized_buffer_alpha
+                self.namespace.update(
+                    r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                    mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                    le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                    buffer_REGISTRY=buffer_REGISTRY,
+                )
+                with mock.patch.object(case.learner, "train", wraps=case.learner.train) as train:
+                    self.namespace["run_sequential"](args, mock.Mock())
+                train.assert_called_once()
+                self.assertEqual(train.call_args.args[1], 4)
+                self.assertEqual("per_weights" in train.call_args.kwargs, prioritized)
 
     def test_on_policy_updates_wait_for_fresh_episodes(self) -> None:
         """Check the update cadence with smaller collections than the learning batch.
@@ -344,7 +376,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
                     le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
                     explorer_REGISTRY={args.explorer: mock.Mock(return_value=case.explorer)},
-                    ReplayBuffer=buffers.ReplayBuffer,
+                    buffer_REGISTRY=buffer_REGISTRY,
                 )
                 with mock.patch.object(case.learner, "train", wraps=case.learner.train) as train:
                     self.namespace["run_sequential"](args, mock.Mock())
@@ -365,7 +397,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
                 mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
                 le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
-                ReplayBuffer=buffers.ReplayBuffer,
+                buffer_REGISTRY=buffer_REGISTRY,
             )
             with mock.patch.object(case.learner, "train", side_effect=RuntimeError("test update")):
                 with self.assertRaisesRegex(RuntimeError, "test update"):
@@ -395,7 +427,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
                         mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
                         le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
-                        ReplayBuffer=buffers.ReplayBuffer,
+                        buffer_REGISTRY=buffer_REGISTRY,
                     )
                     with mock.patch.object(
                         case.learner, "train", wraps=case.learner.train

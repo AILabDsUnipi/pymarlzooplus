@@ -196,11 +196,16 @@ def sample_data(args: SimpleNamespace) -> Tuple[Any, Dict[str, Any], Any, Any]:
             length,
             args.prioritized_buffer_alpha,
             preprocess=preprocess,
-            device="cpu",
+            burn_in_period=args.replay_burn_in_episodes,
         )
     else:
         buffer = buffers.ReplayBuffer(
-            scheme, groups, args, args.buffer_size, length, preprocess=preprocess, device="cpu"
+            scheme,
+            groups,
+            args.buffer_size,
+            length,
+            preprocess=preprocess,
+            burn_in_period=args.replay_burn_in_episodes,
         )
     buffer.insert_episode_batch(batch)
     return buffer.scheme, groups, batch, buffer

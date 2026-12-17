@@ -88,7 +88,14 @@ def run_scenario(parallel: bool, mode: str) -> Dict[str, object]:
                 expected = torch.tensor([[2, 0, worker], [2, 1, worker]], dtype=torch.float32)
                 torch.testing.assert_close(batch["obs"][worker, 2], expected)
                 torch.testing.assert_close(batch["state"][worker, 2], expected.reshape(-1))
-            replay = ReplayBuffer(scheme, groups, case.args, 4, 3, preprocess=preprocess)
+            replay = ReplayBuffer(
+                scheme,
+                groups,
+                4,
+                3,
+                preprocess=preprocess,
+                burn_in_period=case.args.replay_burn_in_episodes,
+            )
             replay.insert_episode_batch(batch)
             sampled = replay.sample(count)
             assert (sampled["terminated"][:, 1] == int(terminal)).all()
