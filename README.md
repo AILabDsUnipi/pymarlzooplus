@@ -121,7 +121,7 @@ Note that before running an atari environment (from PettingZoo) for the first ti
 
 ## 🐳 Using Docker
 
-The docker image is available at [Docker Hub](https://hub.docker.com/r/AILabDsUnipi/pymarlzooplus).
+The prebuilt image is available on [Docker Hub](https://hub.docker.com/r/ailabdsunipi/pymarlzooplus).
 
 <br>
 
@@ -140,13 +140,12 @@ docker run -it --rm -v /path/to/your/project:/home  ailabdsunipi/pymarlzooplus:l
 
 ### 🔨 How to build the Docker image
 
-You can also use the provided Docker files in [docker/](/docker/) to build and run a Docker container with the 
-pymarlzooplus installed as a headless machine.
+From the repository root, build the image from your local checkout and open a shell in the
+[Compose service](docker/docker-compose.yml). Rebuild after changing the source.
 
-To build the image, run the container and get into the container, run the following commands after you clone the repository:
 ```sh
-docker compose -f docker/docker-compose.yml up --build
-docker exec -it $(docker ps | awk 'NR > 1 {print $1}') /bin/bash
+docker compose -f docker/docker-compose.yml build pymarlzooplus_app
+docker compose -f docker/docker-compose.yml run --rm pymarlzooplus_app bash
 ```
 
 <br><br>
@@ -155,7 +154,7 @@ docker exec -it $(docker ps | awk 'NR > 1 {print $1}') /bin/bash
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/terminal_example.gif" alt="logo" align="center" width="60%"/>
 
-In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced with one of the following algorithms:
+Use one of these configuration names for `<algo>` on the command line or `"config"` in Python.
 - "coma"
 - "qmix"
 - "maa2c"
@@ -166,7 +165,7 @@ In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced wi
 - "ippo"
 - "ia2c"
 - "happo" 
-- "mat-dec" 
+- "mat_dec"
 - "qplex" 
 - "eoi" 
 - "emc" 
@@ -180,7 +179,8 @@ In the following instructions, ```<algo>``` (or ```"algo"```) can be replaced wi
 
 You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
-- In case of running experiment **as a package**, you can specify the algorithm arguments in the dictionary ```"algo_args"```.
+- In Python, set overrides in `algo_args`. Keep the training call inside
+  `if __name__ == "__main__":` so parallel workers can import the script safely.
 
 <br>
 
@@ -188,26 +188,27 @@ You can specify the algorithm arguments:
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/lbf.gif" alt="lbf gif" align="center" width="40%"/>
 
-- As a package (replace ```"algo"``` and ```"scenario"```):
+- This short Python example trains QMIX on a cooperative LBF scenario.
 
-```python
+  ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "gymma",
-    "env_args": {
-        "key": "scenario",
-        "time_limit": 50,
-        "seed": 2024
-    }
+      "config": "qmix",
+      "algo_args": {"t_max": 1000, "test_nepisode": 2, "buffer_size": 64},
+      "env-config": "gymma",
+      "env_args": {
+          "key": "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2",
+          "time_limit": 25,
+          "seed": 2024
+      }
   }
-  
-  pymarlzooplus(params_dict)
-```
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
+  ```
  
-  Find all the LBF arguments in the configuration file [pymarlzooplus/config/envs/gymma.yaml](pymarlzooplus/config/envs/gymma.yaml).
+  See [gymma.yaml](pymarlzooplus/config/envs/gymma.yaml) for environment settings.
 
 - From source (replace ```<algo>``` and ```<scenario>```):
   ```sh
@@ -233,22 +234,24 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/rware.gif"  align="center" height="40%"/>
 
-- As a package (replace ```"algo"``` and ```"scenario"```):
+- In Python, replace `"algo"` and `"scenario"`.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "gymma",
-    "env_args": {
-        "key": "scenario",
-        "time_limit": 500,
-        "seed": 2024
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "gymma",
+      "env_args": {
+          "key": "scenario",
+          "time_limit": 500,
+          "seed": 2024
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   
   Find all the RWARE arguments in the configuration file [pymarlzooplus/config/envs/gymma.yaml](pymarlzooplus/config/envs/gymma.yaml).
@@ -272,22 +275,24 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/mpe.gif" alt="logo" align="center" width="40%"/>
 
-- As a package (replace ```"algo"``` and ```"scenario"```):
+- In Python, replace `"algo"` and `"scenario"`.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "gymma",
-    "env_args": {
-        "key": "scenario",
-        "time_limit": 25,
-        "seed": 2024
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "gymma",
+      "env_args": {
+          "key": "scenario",
+          "time_limit": 25,
+          "seed": 2024
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   Find all the MPE arguments in the configuration file [pymarlzooplus/config/envs/gymma.yaml](pymarlzooplus/config/envs/gymma.yaml).
 
@@ -322,28 +327,30 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/pistonball.gif" alt="pistonball gif"  align="center" width="40%"/>
 
-- As a package (replace ```"algo"```, ```"task"```, and ```0000```):
+- In Python, replace `"algo"` and `"task"`. Adjust the episode limit for your task.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "pettingzoo",
-    "env_args": {
-        "key": "task",
-        "time_limit": 0000,
-        "render_mode": "rgb_array",  # Options: "human", "rgb_array
-        "image_encoder": "ResNet18",  # Options: "ResNet18", "SlimSAM", "CLIP"
-        "image_encoder_use_cuda": True,  # Whether to load image-encoder in GPU or not.
-        "image_encoder_batch_size": 10,  # How many images to encode in a single pass.
-        "partial_observation": False,  # Only for "Emtombed: Cooperative" and "Space Invaders"
-        "trainable_cnn": False,  # Specifies whether to return image-observation or the encoded vector-observation
-        "seed": 2024
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "pettingzoo",
+      "env_args": {
+          "key": "task",
+          "time_limit": 125,
+          "render_mode": "rgb_array",  # Or "human" for a display
+          "image_encoder": "ResNet18",  # Other options include SlimSAM and CLIP
+          "image_encoder_use_cuda": True,
+          "image_encoder_batch_size": 10,
+          "partial_observation": False,  # Entombed Cooperative and Space Invaders only
+          "trainable_cnn": False,  # True returns images for the trainable CNN
+          "seed": 2024
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   Find all the PettingZoo arguments in the configuration file [pymarlzooplus/config/envs/pettingzoo.yaml](pymarlzooplus/config/envs/pettingzoo.yaml). Also, there you can find useful comments for each task's arguments.
 
@@ -421,22 +428,24 @@ Below, we list more tasks which are compatible only with the **environment API**
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/overcooked.gif" alt="overcooked gif"  align="center" width="40%"/>
 
-- As a package (replace ```"algo"```, ```"scenario"```, and ```"rewardType"```):
+- In Python, replace `"algo"`, `"scenario"`, and `"rewardType"`.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "overcooked",
-    "env_args": {
-        "time_limit": 500,
-        "key": "scenario",
-        "reward_type": "rewardType",
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "overcooked",
+      "env_args": {
+          "time_limit": 500,
+          "key": "scenario",
+          "reward_type": "rewardType",
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   Find all the Overcooked arguments in the configuration file [pymarlzooplus/config/envs/overcooked.yaml](pymarlzooplus/config/envs/overcooked.yaml).
 
@@ -487,22 +496,24 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/pressureplate.gif" alt="pressureplate gif"  align="center" width="40%"/>
 
-- As a package (replace ```"algo"``` and ```"scenario"```):
+- In Python, replace `"algo"` and `"scenario"`.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "pressureplate",
-    "env_args": {
-        "key": "scenario",
-        "time_limit": 500,
-        "seed": 2024
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "pressureplate",
+      "env_args": {
+          "key": "scenario",
+          "time_limit": 500,
+          "seed": 2024
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   Find all the Pressure Plate arguments in the configuration file [pymarlzooplus/config/envs/pressureplate.yaml](pymarlzooplus/config/envs/pressureplate.yaml).
 
@@ -527,21 +538,23 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/capturetarget.gif" alt="capturetarget gif"  align="center" width="40%"/>
 
-- As a package (replace ```"algo"``` and ```"scenario"```):
+- In Python, replace `"algo"` and `"scenario"`.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "capturetarget",
-    "env_args": {
-        "time_limit": 60,
-        "key" : "scenario",
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "capturetarget",
+      "env_args": {
+          "time_limit": 60,
+          "key": "scenario",
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   Find all the Capture Target arguments in the configuration file [pymarlzooplus/config/envs/capturetarget.yaml](pymarlzooplus/config/envs/capturetarget.yaml).
 
@@ -562,22 +575,24 @@ The above scenario is compatible both with our **training framework** and the **
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/boxpushing.gif" alt="boxpushing gif"  align="center" width="40%"/>
 
-- As a package (replace ```"algo"``` and ```"scenario"```):
+- In Python, replace `"algo"` and `"scenario"`.
+
   ```python
   from pymarlzooplus import pymarlzooplus
-  
+
   params_dict = {
-    "config": "algo",
-    "algo_args": {},
-    "env-config": "boxpushing",
-    "env_args": {
-        "key": "scenario",
-        "time_limit": 60,
-        "seed": 2024
-    }
+      "config": "algo",
+      "algo_args": {},
+      "env-config": "boxpushing",
+      "env_args": {
+          "key": "scenario",
+          "time_limit": 60,
+          "seed": 2024
+      }
   }
-  
-  pymarlzooplus(params_dict)
+
+  if __name__ == "__main__":
+      pymarlzooplus(params_dict)
   ```
   Find all the Box Pushing arguments in the configuration file [pymarlzooplus/config/envs/boxpushing.yaml](pymarlzooplus/config/envs/boxpushing.yaml).
 
@@ -596,101 +611,91 @@ The above scenario is compatible both with our **training framework** and the **
 
 # 🔌 Environment API
 
-Except from using our training framework, you can use PyMARLzoo+ in your custom training pipeline as follows:
+For a custom training loop, choose a [fully cooperative task](#-run-training).
+This example uses ten pistons and a frozen ResNet18 encoder.
+
 ```python
-# Import package
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 
-# Example of arguments for PettingZoo
-args = {
-  "env": "pettingzoo",
-  "env_args": {
-      "key": "pistonball_v6",
-      "time_limit": 900,
-      "render_mode": "rgb_array",
-      "image_encoder": "ResNet18",
-      "image_encoder_use_cuda": True,
-      "image_encoder_batch_size": 10,
-      "centralized_image_encoding": False,
-      "partial_observation": False,
-      "trainable_cnn": False,
-      "kwargs": "('n_pistons',10),",
-      "seed": 2024
-  }
-}
-
-# Initialize environment
-env = env_REGISTRY[args["env"]](**args["env_args"])
-n_agns = env.get_n_agents()
-n_acts = env.get_total_actions()
-# Reset the environment
-obs, state = env.reset()
-done = False
-# Run an episode
-while not done:
-    # Render the environment (optional)
-    env.render()
-    # Insert the policy's actions here
-    actions = env.sample_actions()
-    # Apply an environment step
-    reward, done, extra_info = env.step(actions)
-    obs = env.get_obs()
-    state = env.get_state()
-    info = env.get_info()
-# Terminate the environment
-env.close()
+env = env_REGISTRY["pettingzoo"](
+    key="pistonball_v6",
+    time_limit=900,
+    render_mode="rgb_array",
+    image_encoder="ResNet18",
+    image_encoder_use_cuda=True,
+    image_encoder_batch_size=10,
+    centralized_image_encoding=False,
+    trainable_cnn=False,
+    kwargs="('n_pistons',10),",
+    seed=2024,
+)
+try:
+    n_agns = env.get_n_agents()
+    n_acts = env.get_total_actions()
+    obs, state = env.reset()
+    done = False
+    while not done:
+        # env.render()  # Optional, requires a display
+        actions = env.sample_actions()  # Replace with your policy's actions.
+        reward, done, extra_info = env.step(actions)
+        obs = env.get_obs()
+        state = env.get_state()
+        info = env.get_info()
+finally:
+    env.close()
 ```
-The code above can be used as is (changing the arguments accordingly) **with the fully cooperative tasks** (see section [Run training](#-run-training) to find out which tasks are fully cooperative).
 
 <br>
 
 ### 📤 Returned values
 
-- **n_agns** *(int)*  
-  Number of agents in the environment.
+For fully cooperative tasks, `env.step(actions)` returns `(reward, done, extra_info)`.
 
-- **n_acts** *(int)*  
-  Number of available actions per agent (all agents share the same action space).
+- **`n_agns`** is the number of agents. **`n_acts`** is the shared action vector width.
+  Check `env.get_avail_actions()` for each agent’s valid actions.
+- **`reward`** is the team reward for this step, returned as a float.
+- **`done`** ends the episode on termination or truncation. Cooperative PettingZoo tasks
+  stop when any agent finishes. Gym adapters with per-agent flags wait for all agents.
+- **`extra_info["episode_limit"]`** is true for a truncation without team termination.
+  In that case, learners can bootstrap from the final observation.
+- **`env.get_info()`** includes `"TimeLimit.truncated"` and may include backend diagnostics.
 
-- **reward** *(float)*  
-  Sum of all agents’ rewards for the current step.
+**`obs`** is a tuple of NumPy arrays, one per agent. **`state`** combines them into a single array.
 
-- **done** *(bool)*  
-  `False` if **any** agent is still active; `True` only when **all** agents are done.
+| Observation mode | Per agent | State |
+| --- | --- | --- |
+| Vector or frozen image encoder | `(D,)` | `(n_agns * D,)` |
+| Images for a trainable CNN | `(3, H, W)` | `(n_agns, 3, H, W)` |
 
-- **extra_info** *(dict)*  
-  Typically is an empty dictionary.
+The environment or frozen encoder determines `D`. Here ResNet18 gives 512 features per
+agent and a state of length 5,120. For raw images, set `trainable_cnn=True` and
+`centralized_image_encoding=False`. The trainable CNN’s `cnn_features_dim` applies inside the model.
 
-- **info** *(dict)*  
-  Contains a single key, `"TimeLimit.truncated"`, which is `False` if **any** agent’s time limit has **not** been exceeded.
-
-- **obs** *(tuple of numpy arrays)*  
-  One array per agent.  
-  - If using encoding of images, each observation has shape `(cnn_features_dim,)` (default `128`).  
-  - If using raw images, each observation has shape `(3, h, w)`.
-
-- **state** *(numpy array)*  
-  The global state:  
-  - With encoding of images, shape `(cnn_features_dim * n_agns,)`.  
-  - With raw images, shape `(n_agents, 3, h, w)`.  
-
-In the file [pymarlzooplus/scripts/api_script.py](pymarlzooplus/scripts/api_script.py), you can find a complete example for all the supported environments.
-
-For a description of each environment's arguments, please see the corresponding config file in [pymarlzooplus/config/envs](pymarlzooplus/config/envs). 
+Other parallel PettingZoo tasks return per-agent reward and termination dictionaries.
+The third dictionary contains `truncations`, `infos` and `TimeLimit.truncated`.
+For classic turn-based games, use `env.original_env.agent_iter()`.
+See [api_script.py](pymarlzooplus/scripts/api_script.py) and the [environment configs](pymarlzooplus/config/envs).
 
 <br><br>
 
 # 🔍 Run a hyperparameter search
 
-We include a script named [search.py](pymarlzooplus/search.py) which reads a search configuration file (e.g. the included [search.config.example.yaml](pymarlzooplus/config/search.config.example.yaml)) and runs a hyperparameter search in one or more tasks. The script can be run using:
-```shell
+[search.py](pymarlzooplus/search.py) expands the [example grid](pymarlzooplus/config/search.config.example.yaml)
+into 144 settings. With five seeds, this produces **720 runs**, indexed **0–719**.
+
+Run the full search locally or select one run for a cluster job.
+
+```sh
+# All 720 runs
 python pymarlzooplus/search.py run --config=pymarlzooplus/config/search.config.example.yaml --seeds 5 locally
+
+# First run only
+python pymarlzooplus/search.py run --config=pymarlzooplus/config/search.config.example.yaml --seeds 5 single 0
 ```
-In a cluster environment where one run should go to a single process, it can also be called in a batch script like:
-```shell
-python pymarlzooplus/search.py run --config=pymarlzooplus/config/search.config.example.yaml --seeds 5 single 1
-```
-where `1` is an index to the particular hyperparameter configuration and can take values from 1 to the number of different combinations.
+
+Indices refer to individual runs after shuffling. Add `--no-shuffle` before the subcommand
+to preserve grid order. To choose exact seeds, set `seeds: [42, 123, 456]` at the top
+of the YAML file and omit `--seeds`.
 
 <br><br>
 
@@ -763,8 +768,12 @@ Add these [options](pymarlzooplus/config/default.yaml) after `with` in your
 | Evaluate a saved model and exit | `checkpoint_path=/path/to/run/models evaluate=True test_nepisode=10` |
 | Evaluate during training | `evaluate=False test_interval=10000 test_nepisode=10` |
 
-Add `render=True` to watch evaluation episodes. Periodic evaluations work both from scratch
-(leave `checkpoint_path` empty) and when resuming.
+Periodic evaluation works from scratch and when resuming. Add `render=True` to watch
+evaluation on a display. Parallel runs show the first worker.
+
+For an exact episode count, set `test_nepisode` to a positive multiple of `batch_size_run`.
+Evaluation rounds down to whole batches, with a minimum of one batch. A request for
+10 episodes gives 8 with 8 workers or 16 with 16 workers.
 
 Point `checkpoint_path` to the run's `models/` directory, which contains one folder per saved step.
 `load_step=0` (default) selects the latest checkpoint. A positive value selects the nearest saved
@@ -816,19 +825,18 @@ wandb:
   id: null                   # if provided and resume is True, use this run id
 ```
 
-4. If you don't want to sync to the W&B cloud during quick tests, run in offline mode:
+4. Choose how to log runs.
 
-```sh
-WANDB_MODE=offline python pymarlzooplus/main.py --config=<algo> --env-config=<env> with env_args.key=<scenario>
-```
+- **Offline** — Keep `wandb.enable` set to `True` and set `WANDB_MODE=offline` to save
+  runs locally for later sync. For example, in a POSIX shell you can run
 
-or set it in the config:
+  ```sh
+  WANDB_MODE=offline python pymarlzooplus/main.py --config=qmix --env-config=gymma \
+      with wandb.enable=True env_args.key=mpe:SimpleSpread-3-v0 env_args.time_limit=25
+  ```
 
-```yaml
-wandb:
-  enable: False
-  # ...
-```
+- **Disabled** — Set `enable: False` in the `wandb` section to skip W&B entirely.
+  No local W&B run is created.
 
 Notes:
 - The integration is optional and robust: if `wandb` isn't installed, the code will continue without failing.

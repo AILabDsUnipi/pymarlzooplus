@@ -1,0 +1,20 @@
+# Compose builds from the repository root. Only send the package, tests and build inputs.
+*
+!pymarlzooplus/
+!tests/
+!.github/workflows/
+!AGENTS.md
+!LICENSE
+!MANIFEST.in
+!README.md
+!pyproject.toml
+!requirements.txt
+!setup.py
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/.env*
+**/.venv/
+**/.pytest_cache/
+**/results/
+**/wandb/

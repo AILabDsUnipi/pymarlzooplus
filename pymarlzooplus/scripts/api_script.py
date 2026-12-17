@@ -4,35 +4,32 @@ from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 
 ##################################### API for fully cooperative tasks. ###################################
 ## 'n_agns' (int) is the number of agents in the environment.
-## 'n_acts' (int) is the number of actions available to each agent (all the agents have the same actions).
-## 'reward' (float) is the sum of all agents' rewards.
-## 'done' (bool) stops collection: Gym adapters use all-agent endings, PettingZoo any-agent.
-## 'extra_info["episode_limit"]' (bool) is True for truncation without team termination.
-## A learner bootstraps from the final observation when 'episode_limit' is True.
-## 'info["TimeLimit.truncated"]' (bool) records backend/wrapper truncation diagnostics.
-## 'obs' (tuple) contains numpy arrays, each of which corresponds to an agent:
-##               a) In the case of encoding the images, the shape of each observation is (cnn_features_dim,),
-##                  as defined by the argument 'cnn_features_dim' (default is 128).
-##               b) In the case of raw images, the shape of each observation is (3, h, w).
-## 'state' (np.ndarray) is the concatenation of all observations:
-##                      a) In the case of encoding the images, the shape is (cnn_features_dim * n_agns,).
-##                      b) In the case of raw images, the shape is (n_agns, 3, h, w).
+# n_acts is the common action width. Use env.get_avail_actions() for each agent's mask.
+# reward is the team reward. Gym adapters reduce per-agent endings with all(), while
+# cooperative PettingZoo tasks stop when any agent terminates or truncates.
+# extra_info["episode_limit"] is True only for truncation without team termination.
+# In this case the learner can bootstrap from the final observation.
+# env.get_info() includes "TimeLimit.truncated" and may include backend diagnostics.
+# obs is a tuple of arrays. Vector observations and frozen encodings have shape (D,)
+# per agent and concatenate into a state of shape (n_agns * D,). ResNet18 gives D=512.
+# With trainable_cnn=True, images have shape (3, H, W) and stack into (n_agns, 3, H, W).
+# cnn_features_dim sets the downstream trainable CNN's output width.
 
 # # Example of arguments for PettingZoo.
 # # Specifically:
 #   - Butterfly (except from "Knights Archers Zombies"),
-#   - Atari (only "Emtombed: Cooperative" and "Space Invaders")
+#   - Atari (only "Entombed: Cooperative" and "Space Invaders")
 
 args = {
     "env": "pettingzoo",
     "env_args": {
         "key": "pistonball_v6",
         "time_limit": 900,  # Episode horizon.
-        "render_mode": "rgb_array",  # Options: "human", "rgb_array
+        "render_mode": "rgb_array",  # Options: "human", "rgb_array"
         "image_encoder": "ResNet18",  # Options: "ResNet18", "SlimSAM", "CLIP"
         "image_encoder_use_cuda": True,  # Whether to load image-encoder in GPU or not.
         "image_encoder_batch_size": 10,  # How many images to encode in a single pass.
-        "partial_observation": False,  # Only for "Emtombed: Cooperative" and "Space Invaders"
+        "partial_observation": False,  # Only for Entombed Cooperative and Space Invaders
         "trainable_cnn": False,  # Specifies whether to return image-observation or the encoded vector-observation
         "kwargs": "",
         "seed": 2024,
@@ -156,26 +153,17 @@ env.close()
 
 ####################################### API for NON-fully cooperative tasks, two cases: ##############################
 ## 'n_agns' (int) is the number of agents in the environment.
-## 'common_observation_space' (bool) whether the observations is the shame for all agents
-## - 'reward' (dict) is returned as provided by PettingZoo,
-##                   where each element is either np.int64, int, np.float64, or float.
-## - 'done' (dict) contains PettingZoo's native per-agent terminal flags (bool).
-## - 'info["TimeLimit.truncated"]' (bool) is True if any agent has truncated.
-## - 'info' also contains per-agent 'truncations' and backend 'infos' dictionaries.
-## - 'obs' (dict) is returned in the same format as given by PettingZoo (i.e, the same keys), but in case of images:
-##                a) If images are encoded (i.e., 'trainable_cnn' is True), the shape of each
-##                   observation (np.ndarray) is (cnn_features_dim,) as defined by the argument
-##                  'cnn_features_dim' (default is 128).
-##                b) If raw images are used (i.e., 'trainable_cnn' is False), the shape of each
-##                   observation (np.ndarray) is (3, h, w).
-## - 'state' (np.ndarray) is the concatenation of all observations:
-##                        a) In the case of encoding the images, the shape is (cnn_features_dim * n_agns,).
-##                        b) In the case of raw images, the shape is (n_agns, 3, h, w).
-##                        c) In the case of vector observations, the shape is (obs_dim * n_agns,).
+# common_observation_space reports whether agents share the same observation space.
+# The step result contains reward and termination dictionaries keyed by agent.
+# info holds per-agent "truncations" and "infos", plus "TimeLimit.truncated" for any truncation.
+# Image observations are keyed by agent. With trainable_cnn=False, each frozen encoder
+# returns a vector of its own width. With trainable_cnn=True, each image has shape (3, H, W).
+# The state concatenates frozen encodings or stacks raw images. For vector tasks it
+# stacks matching observations and concatenates observations of different widths.
 
 # # Arguments for PettingZoo.
 # # Specifically:
-# # - Atari (except from "Emtombed: Cooperative" and "Space Invaders"),
+# # - Atari (except for "Entombed: Cooperative" and "Space Invaders"),
 # # - Butterfly (only "Knights Archers Zombies"),
 # # - MPE, and SISL
 
