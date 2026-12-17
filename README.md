@@ -154,7 +154,7 @@ docker compose -f docker/docker-compose.yml run --rm pymarlzooplus_app bash
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/terminal_example.gif" alt="logo" align="center" width="60%"/>
 
-Use one of these configuration names for `<algo>` on the command line or `"config"` in Python.
+Use one of these algorithm names for `<algo>` when running **from source** or for `"config"` when using PyMARLzoo+ **as a package**.
 - "coma"
 - "qmix"
 - "maa2c"
@@ -179,7 +179,7 @@ Use one of these configuration names for `<algo>` on the command line or `"confi
 
 You can specify the algorithm arguments:
 - In case of running experiment **from source**, you can edit the corresponding configuration file in [pymarlzooplus/config/algs/](pymarlzooplus/config/algs) and the [pymarlzooplus/config/default.yaml](pymarlzooplus/config/default.yaml).
-- In Python, set overrides in `algo_args`. Keep the training call inside
+- In case of running experiment **as a package**, set overrides in `algo_args`. Keep the training call inside
   `if __name__ == "__main__":` so parallel workers can import the script safely.
 
 <br>
@@ -188,7 +188,7 @@ You can specify the algorithm arguments:
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/lbf.gif" alt="lbf gif" align="center" width="40%"/>
 
-- This short Python example trains QMIX on a cooperative LBF scenario.
+- **As a package**, run this short QMIX example on a cooperative LBF scenario.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -210,7 +210,7 @@ You can specify the algorithm arguments:
  
   See [gymma.yaml](pymarlzooplus/config/envs/gymma.yaml) for environment settings.
 
-- From source (replace ```<algo>``` and ```<scenario>```):
+- **From source**, replace `<algo>` and `<scenario>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=gymma with env_args.time_limit=25 env_args.key=<scenario>
   ```
@@ -234,7 +234,7 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/rware.gif"  align="center" height="40%"/>
 
-- In Python, replace `"algo"` and `"scenario"`.
+- **As a package**, replace `"algo"` and `"scenario"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -256,7 +256,7 @@ All the above scenarios are compatible both with our **training framework** and 
   
   Find all the RWARE arguments in the configuration file [pymarlzooplus/config/envs/gymma.yaml](pymarlzooplus/config/envs/gymma.yaml).
 
-- From source (replace ```<algo>``` and ```<scenario>```):
+- **From source**, replace `<algo>` and `<scenario>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=gymma with env_args.time_limit=500 env_args.key=<scenario>
   ```
@@ -275,7 +275,7 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/mpe.gif" alt="logo" align="center" width="40%"/>
 
-- In Python, replace `"algo"` and `"scenario"`.
+- **As a package**, replace `"algo"` and `"scenario"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -296,7 +296,7 @@ All the above scenarios are compatible both with our **training framework** and 
   ```
   Find all the MPE arguments in the configuration file [pymarlzooplus/config/envs/gymma.yaml](pymarlzooplus/config/envs/gymma.yaml).
 
-- From source (replace ```<algo>``` and ```<scenario>```):
+- **From source**, replace `<algo>` and `<scenario>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=gymma with env_args.time_limit=25 env_args.key=<scenario>
   ```
@@ -327,7 +327,7 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/pistonball.gif" alt="pistonball gif"  align="center" width="40%"/>
 
-- In Python, replace `"algo"` and `"task"`. Adjust the episode limit for your task.
+- **As a package**, replace `"algo"` and `"task"`. Adjust the episode limit for your task.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -354,7 +354,7 @@ All the above scenarios are compatible both with our **training framework** and 
   ```
   Find all the PettingZoo arguments in the configuration file [pymarlzooplus/config/envs/pettingzoo.yaml](pymarlzooplus/config/envs/pettingzoo.yaml). Also, there you can find useful comments for each task's arguments.
 
-- From source (replace ```<algo>```, ```<time-limit>```, and ```<task>```):
+- **From source**, replace `<algo>`, `<time-limit>`, and `<task>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=pettingzoo with env_args.time_limit=<time-limit> env_args.key=<task>
   ```
@@ -428,7 +428,7 @@ Below, we list more tasks which are compatible only with the **environment API**
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/overcooked.gif" alt="overcooked gif"  align="center" width="40%"/>
 
-- In Python, replace `"algo"`, `"scenario"`, and `"rewardType"`.
+- **As a package**, replace `"algo"`, `"scenario"`, and `"rewardType"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -449,7 +449,7 @@ Below, we list more tasks which are compatible only with the **environment API**
   ```
   Find all the Overcooked arguments in the configuration file [pymarlzooplus/config/envs/overcooked.yaml](pymarlzooplus/config/envs/overcooked.yaml).
 
-- From source (replace ```<algo>```, ```<scenario>```, and ```<reward_type>```):
+- **From source**, replace `<algo>`, `<scenario>`, and `<reward_type>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=overcooked with env_args.time_limit=500 env_args.key=<scenario> env_args.reward_type=<reward_type>
   ```
@@ -496,7 +496,7 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/pressureplate.gif" alt="pressureplate gif"  align="center" width="40%"/>
 
-- In Python, replace `"algo"` and `"scenario"`.
+- **As a package**, replace `"algo"` and `"scenario"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -517,7 +517,7 @@ All the above scenarios are compatible both with our **training framework** and 
   ```
   Find all the Pressure Plate arguments in the configuration file [pymarlzooplus/config/envs/pressureplate.yaml](pymarlzooplus/config/envs/pressureplate.yaml).
 
-- From source (replace ```<algo>``` and ```<scenario>```):
+- **From source**, replace `<algo>` and `<scenario>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=pressureplate with env_args.key=<scenario> env_args.time_limit=500
   ```
@@ -538,7 +538,7 @@ All the above scenarios are compatible both with our **training framework** and 
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/capturetarget.gif" alt="capturetarget gif"  align="center" width="40%"/>
 
-- In Python, replace `"algo"` and `"scenario"`.
+- **As a package**, replace `"algo"` and `"scenario"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -558,7 +558,7 @@ All the above scenarios are compatible both with our **training framework** and 
   ```
   Find all the Capture Target arguments in the configuration file [pymarlzooplus/config/envs/capturetarget.yaml](pymarlzooplus/config/envs/capturetarget.yaml).
 
-- From source (replace ```<algo>``` and ```<scenario>```):
+- **From source**, replace `<algo>` and `<scenario>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=capturetarget with env_args.key=<scenario> env_args.time_limit=60
   ```
@@ -575,7 +575,7 @@ The above scenario is compatible both with our **training framework** and the **
 
 <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/boxpushing.gif" alt="boxpushing gif"  align="center" width="40%"/>
 
-- In Python, replace `"algo"` and `"scenario"`.
+- **As a package**, replace `"algo"` and `"scenario"`.
 
   ```python
   from pymarlzooplus import pymarlzooplus
@@ -596,7 +596,7 @@ The above scenario is compatible both with our **training framework** and the **
   ```
   Find all the Box Pushing arguments in the configuration file [pymarlzooplus/config/envs/boxpushing.yaml](pymarlzooplus/config/envs/boxpushing.yaml).
 
-- From source (replace ```<algo>``` and ```<scenario>```):
+- **From source**, replace `<algo>` and `<scenario>`.
   ```sh
   python pymarlzooplus/main.py --config=<algo> --env-config=boxpushing with env_args.key=<scenario> env_args.time_limit=60
   ```
@@ -758,8 +758,9 @@ Run plots from the `pymarlzooplus` root directory.
 
 # 💾 Saving and loading learnt models
 
-Add these [options](pymarlzooplus/config/default.yaml) after `with` in your
-[training command](#-run-training) or set them in `algo_args` in Python. Intervals are in environment steps.
+When running **from source**, add these [options](pymarlzooplus/config/default.yaml) after `with` in your
+[training command](#-run-training). When using PyMARLzoo+ **as a package**, set them in `algo_args`.
+Intervals are in environment steps.
 
 | Goal | Example options |
 | --- | --- |
