@@ -45,6 +45,19 @@ video_fps: 30 # Positive integer playback rate. One frame at reset and one per e
 # directory for local searches. Absolute paths and ~ are also supported.
 local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoard logs
 
+# --- Replay storage ---
+# Disk mode keeps observations and states in a private temporary directory.
+# Actions, rewards, masks and priorities stay in memory. Checkpoints are separate.
+replay_storage: "ram"          # ram or disk. Disk is for off-policy training only.
+replay_storage_path: null      # Parent directory on a local disk. null uses system temp.
+image_disk_limit_mib: 32768    # Per-run payload cap. Includes vector data in disk mode.
+replay_cache_size_mib: 256     # Maximum disk cache payload in RAM. 0 disables caching.
+replay_prefetch: True          # Read the next selected record during decoding.
+# auto compresses off-policy raw pixels using Zstandard. Options: auto, none, zstd, zlib.
+replay_compression: "auto"
+# Limit CNN calls to this many frames. 0 retains the algorithm's original batches.
+cnn_microbatch_size: 0
+
 # --- RL hyperparameters ---
 gamma: 0.99
 batch_size: 32 # Number of episodes to train on

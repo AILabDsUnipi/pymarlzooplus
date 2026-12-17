@@ -793,6 +793,7 @@ class ParallelRunner:
 def _worker_observation(
     env: MultiAgentEnv,
     image_encoder: Optional[ImageEncoder],
+    shared_state: bool = False,
 ) -> Dict[str, Any]:
     """Collect the successor inputs without changing existing image/vector layouts.
 
@@ -800,13 +801,14 @@ def _worker_observation(
         env: Initialized environment owned by this worker.
         image_encoder: Optional shared frozen encoder supplied for PettingZoo teams.
             Named frames can be wrapped in a one-element tuple on reset or step.
+        shared_state: The parent can derive state from obs, so omit the duplicate payload.
 
     Returns:
         Dict: State, availability mask, and per-agent observations in environment
         order. Encoded agent vectors concatenate to one float32 centralized state.
     """
     avail_actions = env.get_avail_actions()
-    state = env.get_state()
+    state = None if shared_state else env.get_state()
     obs = env.get_obs()
     if image_encoder is not None:
         # Only the PettingZoo adapter defers encoding. Encode actual frames only,
@@ -820,7 +822,8 @@ def _worker_observation(
                 for name in env.get_agent_prefix()
             )
         # Flatten the complete team, including any zero-filled departed slots.
-        state = np.concatenate(obs, axis=0).astype(np.float32)
+        if not shared_state:
+            state = np.concatenate(obs, axis=0).astype(np.float32)
     return {"state": state, "avail_actions": avail_actions, "obs": obs}
 
 
@@ -870,16 +873,17 @@ def env_worker(
         )
         env = env_fn.x()
         ready = {"env_info": env.get_env_info(), "print_info": _worker_print_info(env)}
+        shared_state = "image_layout" in ready["env_info"]
         remote.send({"command": command, "data": ready, "error": None})
         while True:
             command, data = remote.recv()
             if command == "step":
                 reward, terminated, env_info = env.step(data)
-                payload = _worker_observation(env, image_encoder)
+                payload = _worker_observation(env, image_encoder, shared_state)
                 payload.update(reward=reward, terminated=terminated, info=env_info)
             elif command == "reset":
                 env.reset()
-                payload = _worker_observation(env, image_encoder)
+                payload = _worker_observation(env, image_encoder, shared_state)
             elif command == "get_env_info":
                 payload = env.get_env_info()
             elif command == "get_stats":

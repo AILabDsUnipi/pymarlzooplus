@@ -97,7 +97,7 @@ class rnnNonSharedAgent(nn.Module):
 
         else:  # Multiple samples
             if self.is_image is True:  # Image observation
-                inputs[0] = inputs[0].view(-1, self.n_agents, *self.input_shape[0])
+                inputs[0] = inputs[0].reshape(-1, self.n_agents, *inputs[0].shape[-3:])
                 if len(inputs[1]) > 0:
                     inputs[1] = inputs[1].view(-1, self.n_agents, self.input_shape[1])
             else:  # Vector observation

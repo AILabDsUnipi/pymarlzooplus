@@ -48,7 +48,14 @@ def save_trajectories(
             data = {}
             for field in ("obs", "state", "avail_actions", "actions", "reward", "terminated"):
                 stop = steps + 1 if field in ("obs", "state", "avail_actions") else steps
-                data[field] = batch[field][index, :stop].detach().cpu().numpy()
+                value = batch[field][index, :stop].detach().cpu()
+                if field in ("state", "obs") and value.ndim == 5:
+                    from pymarlzooplus.utils.image_encoder_utils import restore_image_border
+
+                    # Export model-facing observations, independent of replay layout.
+                    size = batch.scheme["obs"]["vshape"][-2:]
+                    value = restore_image_border(value, size).float()
+                data[field] = value.numpy()
             # Runners store only genuine terminal events in the learner bootstrap mask.
             truncated = np.zeros_like(data["terminated"], dtype=bool)
             truncated[-1] = ~data["terminated"][-1].astype(bool)

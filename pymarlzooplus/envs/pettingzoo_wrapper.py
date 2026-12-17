@@ -1026,6 +1026,24 @@ class _PettingZooWrapper(MultiAgentEnv):
         """
         return self._common_observation_space
 
+    def get_env_info(self) -> Dict[str, Any]:
+        """Identify image states that can be reconstructed from ordered observations.
+
+        Returns:
+            Standard PyMARL dimensions plus the image layout for cooperative tasks.
+            Probe the installed resize transform once so rounding matches the actual
+            preprocessing. Only the known constant border can be dropped.
+        """
+        info = super().get_env_info()
+        if self._is_image and self.key in self.fully_cooperative_task_keys:
+            info["image_layout"] = "pixels" if self.trainable_cnn else "features"
+            if self.trainable_cnn and self._common_observation_space:
+                resize = self._env.image_encoder.transform[0]
+                probe = np.zeros(self.original_observation_space.shape, dtype=np.uint8)
+                height, width = resize(image=probe)["image"].shape[:2]
+                info["image_content_shape"] = (height, width)
+        return info
+
     def is_image(self) -> bool:
         """Return whether this task provides image observations.
 

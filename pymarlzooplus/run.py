@@ -21,7 +21,6 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     ReplayBuffer,
-    image_replay_scheme,
 )
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
@@ -241,6 +240,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     # -------------- End Checkpoint selection -------------- #
 
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
+    buffer = None
 
     try:
         # --------------- Component construction and shared rollout/replay schema ---------------- #
@@ -260,24 +260,31 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         scheme, groups, preprocess = build_episode_scheme(args, env_info)
 
         ec_buffer = None
-        if evaluating:
+        on_policy = args.learner in ON_POLICY_LEARNERS
+        # The sampler would return the complete collection in the same order.
+        # Keep a real ring for warm-up, partial checkpoints and uneven collections.
+        direct = (
+            on_policy
+            and args.batch_size_run == args.batch_size
+            and args.replay_burn_in_episodes <= args.batch_size_run
+            and not args.prioritized_buffer
+            and not args.save_replay_buffer
+            and args.replay_compression in ("auto", "none")
+        )
+        if not evaluating:
+            from pymarlzooplus.components.buffers.replay_storage import replay_scheme
+
+            storage_scheme = replay_scheme(args, scheme, on_policy, direct)
+        if evaluating or direct:
             # Build the derived schema without allocating any training episodes,
             # priority trees, or episodic memory. The runner owns its live batch.
             buffer = EpisodeBatch(
                 scheme, groups, 0, args.episode_limit + 1, preprocess=preprocess
             )
         else:
-            replay_scheme = scheme
-            if (
-                isinstance(args.unit_dim, tuple)
-                and len(args.unit_dim) == 3
-                and args.env == "pettingzoo"
-                and args.env_args["trainable_cnn"]
-            ):
-                replay_scheme = image_replay_scheme(args, scheme)
             if args.prioritized_buffer is True:
                 buffer = PrioritizedReplayBuffer(
-                    replay_scheme,
+                    storage_scheme,
                     groups,
                     args.buffer_size,
                     env_info["episode_limit"] + 1,
@@ -288,7 +295,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 )
             else:
                 buffer = ReplayBuffer(
-                    replay_scheme,
+                    storage_scheme,
                     groups,
                     args,
                     args.buffer_size,
@@ -381,12 +388,15 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 ec_buffer.update_ec(episode_batch)
 
             # Update replay buffer
-            buffer.insert_episode_batch(episode_batch)
+            if not direct:
+                buffer.insert_episode_batch(episode_batch)
 
             # ------------------- Replay sampling and learner/explorer updates ------------------- #
             for _ in range(args.training_updates_per_collection):
-                if buffer.can_sample(args.batch_size):
-                    if args.prioritized_buffer is True:
+                if direct or buffer.can_sample(args.batch_size):
+                    if direct:
+                        episode_sample = episode_batch
+                    elif args.prioritized_buffer is True:
                         sample_indices, episode_sample, importance_weights = buffer.sample(
                             args.batch_size, beta=replay_beta(args, runner.t_env)
                         )
@@ -422,7 +432,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
                     # In the case of ICES, train the world model.
                     explorer_hooks.after_learning(buffer, runner.t_env)
-                    if args.learner in ON_POLICY_LEARNERS:
+                    # Release the previous sample before fetching the next one.
+                    del episode_sample
+                    if args.learner in ON_POLICY_LEARNERS and not direct:
                         # Accumulate as many collections as needed for one update, then
                         # discard every episode from the old policy, including unsampled rows.
                         buffer.clear()
@@ -489,7 +501,11 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     finally:
         # Setup can fail after subprocesses are started. Always release the runner,
         # including checkpoint early returns and exceptions from model updates.
-        runner.close_env()
+        try:
+            if buffer is not None:
+                buffer.close()
+        finally:
+            runner.close_env()
 
 
 def resolve_devices(config: Dict[str, Any], logger: logging.Logger) -> None:

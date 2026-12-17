@@ -414,6 +414,26 @@ class ImageEncoder(nn.Module):
         )
 
 
+def restore_image_border(images: Tensor, size: Tuple[int, int]) -> Tensor:
+    """Recreate the same centered constant border as the observation transform.
+
+    Args:
+        images: Tensor with any leading axes followed by height and width.
+        size: Full model input height and width, including any removed padding.
+
+    Returns:
+        Original tensor for a full image, otherwise a padded tensor on the same device.
+        Odd spare pixels belong on the bottom and right.
+    """
+    dh = size[0] - images.shape[-2]
+    dw = size[1] - images.shape[-1]
+    if dh < 0 or dw < 0:
+        raise ValueError("Stored image exceeds the configured model input shape")
+    if dh or dw:
+        return nn.functional.pad(images, (dw // 2, dw - dw // 2, dh // 2, dh - dh // 2))
+    return images
+
+
 class TrainableImageEncoder(nn.Module):
     """NatureCNN network, or in other words,
     CNN from DQN Nature paper:
@@ -455,6 +475,10 @@ class TrainableImageEncoder(nn.Module):
         self.args = args
 
         self.features_dim = args.cnn_features_dim
+        self.image_size = tuple(input_shape[0][-2:])
+        self.microbatch = vars(args).get("cnn_microbatch_size", 0)
+        if type(self.microbatch) is not int or self.microbatch < 0:
+            raise ValueError("cnn_microbatch_size must be a nonnegative integer")
         # CNN computation may use a different device from the policy. forward moves
         # features back to the learner device while retaining the autograd path.
         self.device_cnn_modules = torch.device(args.device_cnn_modules)
@@ -494,8 +518,8 @@ class TrainableImageEncoder(nn.Module):
         flattened for convolution and restored after the feature projection.
 
         Args:
-            observations (torch.Tensor): Floating-point images of shape ``(..., C, H, W)``
-                in the same pixel scale as observations stored in replay.
+            observations (torch.Tensor): Floating-point or uint8 images with trailing
+                CHW axes. Only known centered zero padding may have been removed.
 
         Returns:
             torch.Tensor: Features of shape ``(..., cnn_features_dim)`` on the learner
@@ -503,8 +527,26 @@ class TrainableImageEncoder(nn.Module):
         """
         leading_shape = observations.shape[:-3]
         images = observations.reshape(-1, *observations.shape[-3:])
-        features = self.linear(self.cnn(to_cuda(images, self.device_cnn_modules)))
+        if self.microbatch and len(images) > self.microbatch:
+            features = torch.cat([self._encode(x) for x in images.split(self.microbatch)])
+        else:
+            features = self._encode(images)
         return to_cuda(features, self.device).reshape(*leading_shape, self.features_dim)
+
+    def _encode(self, images: Tensor) -> Tensor:
+        """Transfer bytes first, then restore model resolution and the original pixel scale.
+
+        Args:
+            images: One microbatch shaped (frames, channels, height, width).
+
+        Returns:
+            Differentiable features. The optimizer still sees the whole logical batch.
+        """
+        images = to_cuda(images, self.device_cnn_modules)
+        images = restore_image_border(images, self.image_size)
+        if images.dtype == torch.uint8:
+            images = images.to(dtype=self.cnn[0].weight.dtype)
+        return self.linear(self.cnn(images))
 
 
 def encode_image_inputs(

@@ -35,6 +35,15 @@ def insert_episodes(
     if buffer.buffer_index + episodes.batch_size <= buffer.buffer_size:
         start = buffer.buffer_index
         stop = start + episodes.batch_size
+        if buffer.store is not None:
+            # One CPU synchronization per collection. A terminal successor is
+            # marked filled too. Retain all slots through the last valid frame.
+            mask = episodes["filled"].squeeze(-1).detach().cpu()
+            for row, valid in enumerate(mask):
+                positions = valid.nonzero()
+                length = int(positions[-1, 0]) + 1 if len(positions) else 0
+                for field in buffer.stored_fields:
+                    buffer.store.write(field, start + row, episodes[field][row, :length])
         buffer.update(
             episodes.data.transition_data,
             slice(start, stop),

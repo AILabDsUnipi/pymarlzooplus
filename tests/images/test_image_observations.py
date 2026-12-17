@@ -227,61 +227,111 @@ class TestImageObservations(unittest.TestCase):
             buffers.image_replay_scheme(args, scheme)
         self.assertEqual(args.buffer_size, 50000)
 
-    def test_pixel_rollout_and_learning(self) -> None:
-        """A collected pixel episode must update the policy's CNN with finite parameters.
+    def _check_update(self, name: str, compact: bool) -> None:
+        """Check finite policy updates and encoder gradients on a complete rollout.
 
-        Returns:
-            None: Assertions fail on unsupported shapes, detached CNNs, or unstable updates.
+        Args:
+            name: Shipped algorithm to exercise, including auxiliary learners.
+            compact: Use unpadded uint8 inputs and split CNN calls into three frames.
         """
-        for config_path in sorted((ROOT / "pymarlzooplus/config/algs").glob("*.yaml")):
-            name = config_path.stem
-            with self.subTest(algorithm=name):
-                args, mac, learner, batch, explorer = image_rollout(name)
-                if name == "ices":
-                    with pyro.get_param_store().scope(explorer._param_store_state):
-                        explorer._train_world(batch, 10)
-                        explorer._train_world(batch, 10)
-                    self.assertTrue(torch.isfinite(explorer.get_intrinsic_rewards(batch)).all())
-                elif name == "eoi":
-                    explorer.train(batch)
-                elif name == "maven":
-                    states = batch["state"][:, 0]
-                    skills = explorer.sample(states)
-                    explorer.train(states, skills, [1.0, 2.0], 10)
-                mac.init_hidden(batch.batch_size)
-                with torch.no_grad():
-                    for t in range(batch.max_seq_length):
-                        actions, extras = mac.select_actions(batch, t, 10)
-                        self.assertEqual(actions.numel(), args.batch_size * args.n_agents)
-                        for key, value in extras.items():
-                            if key in batch.scheme:
-                                batch[key][:, t].copy_(value.reshape_as(batch[key][:, t]))
-                policies = (
-                    [unit.mac.agent for unit in learner.learners]
-                    if name == "happo"
-                    else [mac.agent]
-                )
-                parameters = [p for policy in policies for p in policy.parameters()]
-                before = [p.detach().clone() for p in parameters]
-                if name == "emc":
-                    memory = EpisodicMemoryBuffer(args, batch.scheme)
-                    memory.update_ec(batch)
-                    memory.update_kdtree()
-                    learner.train(batch, 10, 0, ec_buffer=memory)
-                else:
-                    learner.train(batch, 10, 0)
-                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, parameters)))
-                self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
-                cnn_parameters = [
-                    p
-                    for policy in policies
-                    for key, p in policy.named_parameters()
-                    if "cnn" in key and p.requires_grad
-                ]
-                self.assertTrue(cnn_parameters)
-                self.assertTrue(
-                    any(p.grad is not None and p.grad.abs().sum() > 0 for p in cnn_parameters)
-                )
+        from pymarlzooplus.utils.training_utils import build_episode_scheme
+
+        microbatch = 3 if compact else 0
+        args, mac, learner, batch, explorer = image_rollout(name, cnn_microbatch_size=microbatch)
+        if compact:
+            source = batch
+            info = {
+                "obs_shape": args.unit_dim,
+                "state_shape": args.state_shape,
+                "image_layout": "pixels",
+                "image_content_shape": (40, 13),
+                "n_actions": args.n_actions,
+            }
+            scheme, groups, _ = build_episode_scheme(args, info)
+            fields = {k: v for k, v in source.scheme.items() if k != "filled"}
+            fields.update(obs=scheme["obs"], state=scheme["state"])
+            batch = buffers.EpisodeBatch(fields, groups, args.batch_size, source.max_seq_length)
+            source["obs"][..., :15] = 0
+            source["obs"][..., 28:] = 0
+            batch.update(source.data.transition_data, mark_filled=False)
+            self.assertEqual(batch["obs"].shape[-1], 13)
+            self.assertEqual(batch["obs"].dtype, torch.uint8)
+            self.assertIs(batch["state"], batch["obs"])
+
+        if name == "ices":
+            with pyro.get_param_store().scope(explorer._param_store_state):
+                explorer._train_world(batch, 10)
+                explorer._train_world(batch, 10)
+            self.assertTrue(torch.isfinite(explorer.get_intrinsic_rewards(batch)).all())
+        elif name == "eoi":
+            explorer.train(batch)
+        elif name == "maven":
+            states = batch["state"][:, 0]
+            skills = explorer.sample(states)
+            explorer.train(states, skills, [1.0, 2.0], 10)
+        mac.init_hidden(batch.batch_size)
+        with torch.no_grad():
+            for t in range(batch.max_seq_length):
+                actions, extras = mac.select_actions(batch, t, 10)
+                self.assertEqual(actions.numel(), args.batch_size * args.n_agents)
+                for key, value in extras.items():
+                    if key in batch.scheme:
+                        batch[key][:, t].copy_(value.reshape_as(batch[key][:, t]))
+        policies = (
+            [unit.mac.agent for unit in learner.learners]
+            if name == "happo"
+            else [mac.agent]
+        )
+        parameters = [p for policy in policies for p in policy.parameters()]
+        before = [p.detach().clone() for p in parameters]
+        if name == "emc":
+            memory = EpisodicMemoryBuffer(args, batch.scheme)
+            memory.update_ec(batch)
+            memory.update_kdtree()
+            learner.train(batch, 10, 0, ec_buffer=memory)
+        else:
+            learner.train(batch, 10, 0)
+        self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, parameters)))
+        self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
+        cnn_parameters = [
+            p
+            for policy in policies
+            for key, p in policy.named_parameters()
+            if "cnn" in key and p.requires_grad
+        ]
+        self.assertTrue(cnn_parameters)
+        self.assertTrue(
+            any(p.grad is not None and p.grad.abs().sum() > 0 for p in cnn_parameters)
+        )
+
+    def test_pixel_rollout_and_learning(self) -> None:
+        """A floating-point pixel rollout must still update every algorithm's policy."""
+        for path in sorted((ROOT / "pymarlzooplus/config/algs").glob("*.yaml")):
+            with self.subTest(algorithm=path.stem):
+                self._check_update(path.stem, compact=False)
+
+    def test_compact_rollouts_train_every_algorithm(self) -> None:
+        """Train all policies and their auxiliary targets from compact observations."""
+        for path in sorted((ROOT / "pymarlzooplus/config/algs").glob("*.yaml")):
+            with self.subTest(algorithm=path.stem):
+                self._check_update(path.stem, compact=True)
+
+    def test_compact_encoder_matches_full_pixels_and_gradients(self) -> None:
+        """Verify identical inputs, outputs and gradients through odd zero padding."""
+        args, mac, _, _, _ = image_rollout("qmix")
+        encoder = mac.agent.cnn
+        frames = torch.randint(0, 256, (2, 3, 3, 33, 17), dtype=torch.uint8)
+        full = torch.nn.functional.pad(frames, (13, 14, 3, 4)).float()
+        reference = encoder(full)
+        reference.sum().backward()
+        gradients = [p.grad.clone() for p in encoder.parameters()]
+        encoder.zero_grad()
+        encoder.microbatch = 2
+        actual = encoder(frames)
+        actual.sum().backward()
+        torch.testing.assert_close(actual, reference)
+        for parameter, expected in zip(encoder.parameters(), gradients):
+            torch.testing.assert_close(parameter.grad, expected, rtol=1e-4, atol=1e-4)
 
     def test_pixel_prediction_targets_and_gradients(self) -> None:
         """CDS and ICES reconstruct normalized pixels, with gradients through real decoders.

@@ -41,6 +41,27 @@ def build_episode_scheme(
         "reward": {"vshape": (1,)},
         "terminated": {"vshape": (1,), "dtype": th.uint8},
     }
+    # Only the image wrapper guarantees that state is the ordered observation
+    # stack. Matching dimensions in unrelated vector environments are insufficient.
+    layout = env_info.get("image_layout")
+    if layout == "features":
+        if env_info["state_shape"] != args.n_agents * env_info["obs_shape"]:
+            raise ValueError("Frozen feature state must concatenate agent observations")
+        scheme["obs"]["image_layout"] = layout
+    elif layout == "pixels":
+        shape = env_info["obs_shape"]
+        if tuple(env_info["state_shape"]) != (args.n_agents, *shape):
+            raise ValueError("Raw image state must stack agent observations")
+        height, width = env_info.get("image_content_shape", shape[-2:])
+        if not (0 < height <= shape[-2] and 0 < width <= shape[-1]):
+            raise ValueError("Invalid image content dimensions")
+        scheme["obs"].update(
+            image_layout=layout,
+            storage_shape=(shape[0], height, width),
+            dtype=th.uint8,
+        )
+        scheme["state"]["dtype"] = th.uint8
+
     # In the case of MAVEN, we need to add the noise vector dimension to the scheme
     if args.has_explorer is True and args.explorer == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}

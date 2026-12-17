@@ -11,7 +11,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder, restore_image_border
 from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -604,12 +604,15 @@ class eoiBatchTrainer(object):
             times = (rows // self.n_agent) % (observations.shape[1] - 1)
             episodes = rows // (self.n_agent * (observations.shape[1] - 1))
             ids = torch.nn.functional.one_hot(rows % self.n_agent, self.n_agent).float()
-            current = torch.cat(
-                (observations[episodes, times, agents].flatten(start_dim=1), ids), dim=-1
-            )
-            following = torch.cat(
-                (observations[episodes, times + 1, agents].flatten(start_dim=1), ids), dim=-1
-            )
+            current = observations[episodes, times, agents]
+            following = observations[episodes, times + 1, agents]
+            if current.ndim == 4:
+                # The identity predictor appends IDs after a full image.
+                size = episode_sample.scheme["obs"]["vshape"][-2:]
+                current = restore_image_border(current, size)
+                following = restore_image_border(following, size)
+            current = torch.cat((current.flatten(start_dim=1), ids), dim=-1)
+            following = torch.cat((following.flatten(start_dim=1), ids), dim=-1)
             self.eoi_trainer.train(
                 current.detach().cpu().numpy(),
                 following.detach().cpu().numpy(),

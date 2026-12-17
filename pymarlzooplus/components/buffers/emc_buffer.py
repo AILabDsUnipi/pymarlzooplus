@@ -305,7 +305,8 @@ class EpisodicMemoryBuffer:
         self.rng = np.random.RandomState(123456)  # deterministic, erase 123456 for stochastic
         # Keep memory keys fixed throughout training: project the flattened state,
         # including pixels, rather than a CNN representation whose weights can change.
-        state_dim = int(np.prod(scheme["state"]["vshape"]))
+        self.state_shape = scheme["state"]["vshape"]
+        state_dim = int(np.prod(self.state_shape))
         self.random_projection = self.rng.normal(
             loc=0,
             scale=1.0 / np.sqrt(args.emdqn_latent_dim),
@@ -374,7 +375,7 @@ class EpisodicMemoryBuffer:
         hits = np.zeros(mask.shape, dtype=bool)
         for row, step in zip(*np.nonzero(valid)):
             # Use the same projection and precision as insertion, including for images.
-            key = np.dot(self.random_projection, successors[row, step].reshape(-1))
+            key = self._project(successors[row, step])
             value = self.ec_buffer.peek(
                 key, None, modify=False, reward_mean=reward_mean, reward_std=reward_std
             )
@@ -437,6 +438,24 @@ class EpisodicMemoryBuffer:
                 discount_mass = 1.0 + self.args.gamma * discount_mass
                 self._store_return(states[row, step], observed_return, discount_mass)
 
+    def _project(self, state: ndarray) -> ndarray:
+        """Restore one image state before applying the fixed episodic projection.
+
+        Args:
+            state: One CPU observation stack or vector, without batch or time axes.
+
+        Returns:
+            The same projected key as the original full-resolution float32 state.
+        """
+        if state.ndim == 4 and state.shape != self.state_shape:
+            height, width = self.state_shape[-2:]
+            dh, dw = height - state.shape[-2], width - state.shape[-1]
+            state = np.pad(
+                state,
+                ((0, 0), (0, 0), (dh // 2, dh - dh // 2), (dw // 2, dw - dw // 2)),
+            )
+        return np.dot(self.random_projection, state.astype(np.float32, copy=False).reshape(-1))
+
     def _store_return(self, state: ndarray, observed_return: float, discount_mass: float) -> None:
         """Project a detached state and retain the best return observed for its key.
 
@@ -449,7 +468,7 @@ class EpisodicMemoryBuffer:
         Returns:
             None: Improves a matching entry or inserts a new one with LRU eviction.
         """
-        key = np.dot(self.random_projection, state.reshape(-1))
+        key = self._project(state)
         if self.ec_buffer.peek(key, observed_return, True, discount_mass) is None:
             self.ec_buffer.add(key, observed_return, discount_mass)
 

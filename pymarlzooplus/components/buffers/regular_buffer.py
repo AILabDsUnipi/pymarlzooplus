@@ -9,6 +9,7 @@ import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.episode_storage import insert_episodes
+from pymarlzooplus.components.buffers.replay_storage import EpisodeStore
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
 def image_replay_scheme(
     args: SimpleNamespace, scheme: Dict[str, Dict[str, Any]]
 ) -> Dict[str, Dict[str, Any]]:
-    """Plan lossless storage for PettingZoo's raw, stacked pixel observations.
+    """Adapt legacy float32 rollout schemas to compact, learner-compatible replay.
 
     Args:
         args: Training capacity, horizon, agent count and raw pixel budget in MiB.
@@ -57,9 +58,9 @@ class EpisodeBatch:
     Each field specifies a value shape and optionally a group size or an
     episode-constant flag. ``filled`` marks written transition positions. The
     training setup allocates episode_limit + 1 positions so the last observation
-    is available for bootstrapped targets. Raw PettingZoo replay alone uses
-    compact_pixels to store the shared state and observation stack once as uint8.
-    A sampled batch recovers the original float32 pixel scale before learning.
+    is available for bootstrapped targets. Image batches store the ordered agent
+    observations once and expose a stacked or flattened state view. Pixel batches
+    retain uint8 through sampling. Legacy float rollouts still decode on sampling.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -111,6 +112,14 @@ class EpisodeBatch:
         """
 
         self.scheme = scheme.copy()
+        self.image_layout = scheme.get("obs", {}).get("image_layout")
+        self.store: Optional[EpisodeStore] = None
+        options = scheme.get("obs", {}).get("replay_store")
+        self.stored_fields: Tuple[str, ...] = ()
+        if options is not None:
+            self.scheme["obs"] = self.scheme["obs"].copy()
+            del self.scheme["obs"]["replay_store"]
+            self.stored_fields = ("obs",) if self.image_layout else ("obs", "state")
         self._compact_pixels = data is None and scheme.get("obs", {}).get("compact_pixels", False)
         if self._compact_pixels:
             # Drop the replay-only marker before handing the schema to the MAC.
@@ -129,6 +138,24 @@ class EpisodeBatch:
             self.data.transition_data = {}
             self.data.episode_data = {}
             self._setup_data(self.scheme, self.groups, batch_size, max_seq_length, self.preprocess)
+            if options is not None:
+                self.store = EpisodeStore(options)
+
+    def close(self) -> None:
+        """Release any private replay files and background IO worker, idempotently."""
+        if self.store is not None:
+            self.store.close()
+
+    def _state_view(self, obs: Tensor) -> Tensor:
+        """Expose the same bytes as a stacked image or a concatenated team feature vector."""
+        return obs.flatten(start_dim=2) if self.image_layout == "features" else obs
+
+    def _shared(self) -> bool:
+        """Check whether state can be rebuilt after a slice or device transfer."""
+        fields = self.data.transition_data
+        return "obs" in fields and "state" in fields and (
+            self.image_layout is not None or fields["state"] is fields["obs"]
+        )
 
     def _setup_data(
         self,
@@ -185,10 +212,11 @@ class EpisodeBatch:
             episode_const = field_info.get("episode_const", False)
             group = field_info.get("group", None)
             dtype = field_info.get("dtype", th.float32)
-            if self._compact_pixels:
-                if field_key == "state":
-                    continue
-                if field_key == "obs":
+            if (self._compact_pixels or self.image_layout) and field_key == "state":
+                continue
+            if field_key == "obs":
+                vshape = field_info.get("storage_shape", vshape)
+                if self._compact_pixels:
                     dtype = th.uint8
 
             if isinstance(vshape, int):
@@ -209,12 +237,14 @@ class EpisodeBatch:
                     (batch_size, *shape), dtype=dtype, device=self.device
                 )
             else:
+                # External records use a zero-row template, never a dense shadow ring.
+                rows = 0 if field_key in self.stored_fields else batch_size
                 self.data.transition_data[field_key] = th.zeros(
-                    (batch_size, max_seq_length, *shape), dtype=dtype, device=self.device
+                    (rows, max_seq_length, *shape), dtype=dtype, device=self.device
                 )
 
-        if self._compact_pixels and "obs" in scheme:
-            self.data.transition_data["state"] = self.data.transition_data["obs"]
+        if (self._compact_pixels or self.image_layout) and "obs" in scheme:
+            self.data.transition_data["state"] = self._state_view(self.data.transition_data["obs"])
 
     def extend(
         self, scheme: Dict[str, Dict[str, Any]], groups: Optional[Dict[str, int]] = None
@@ -263,12 +293,12 @@ class EpisodeBatch:
             None: No value is returned.
         """
         transitions = self.data.transition_data
-        shared = "obs" in transitions and transitions["obs"] is transitions.get("state")
+        shared = self._shared()
         for k, v in transitions.items():
             if k != "state" or not shared:
                 transitions[k] = to_cuda(v, device)
         if shared:
-            transitions["state"] = transitions["obs"]
+            transitions["state"] = self._state_view(transitions["obs"])
         for k, v in self.data.episode_data.items():
             self.data.episode_data[k] = to_cuda(v, device)
         self.device = device
@@ -320,13 +350,27 @@ class EpisodeBatch:
             else:
                 raise KeyError("{} not found in transition or episode data".format(k))
 
-            if self._compact_pixels and k == "state":
-                # In this wrapper state is precisely the ordered observation stack.
+            if k in self.stored_fields or (k == "state" and self._shared() and "obs" in data):
                 continue
             dtype = self.scheme[k].get("dtype", th.float32)
             if isinstance(v, list):
-                v = th.tensor(np.array(v), dtype=dtype, device=self.device)
+                # Crop on the host before transfer. Sending the padded tensor to
+                # CUDA first would defeat the bandwidth savings during collection.
+                if k == "obs" and self.image_layout == "pixels":
+                    v = th.from_numpy(np.asarray(v))
+                else:
+                    v = th.tensor(np.array(v), dtype=dtype, device=self.device)
 
+            if k == "obs" and self.image_layout == "pixels":
+                height, width = target[k].shape[-2:]
+                if v.shape[-2:] != (height, width):
+                    # Only discard the known constant border produced by PadIfNeeded.
+                    if tuple(v.shape[-3:]) != tuple(self.scheme[k]["vshape"]):
+                        raise ValueError("Unexpected raw observation shape")
+                    y = (v.shape[-2] - height) // 2
+                    x = (v.shape[-1] - width) // 2
+                    v = v[..., y : y + height, x : x + width].contiguous()
+                v = to_cuda(v, self.device)
             self._check_safe_view(v, target[k][_slices], k)
             target[k][_slices] = v.view_as(target[k][_slices])
 
@@ -379,6 +423,10 @@ class EpisodeBatch:
             Union[Tensor, int, str, device, EpisodeBatch]: Read a field, select named fields, or
                 slice episode/time dimensions.
         """
+        if self.store is not None and isinstance(item, (str, tuple)):
+            keys = (item,) if isinstance(item, str) else item
+            if any(isinstance(k, str) and k in ("state", "obs") for k in keys):
+                raise ValueError("Select replay episodes before reading external image fields")
         if isinstance(item, str):
             if item in self.data.episode_data:
                 return self.data.episode_data[item]
@@ -427,17 +475,26 @@ class EpisodeBatch:
             item = self._parse_slices(item)
             new_data = self._new_data_sn()
             transitions = self.data.transition_data
-            shared = "obs" in transitions and transitions["obs"] is transitions.get("state")
+            shared = self._shared()
             for k, v in transitions.items():
                 if k == "state" and shared:
                     continue
-                new_data.transition_data[k] = v[item]
+                if k in self.stored_fields:
+                    rows = item[0]
+                    if isinstance(rows, th.Tensor):
+                        rows = rows.detach().cpu().numpy()
+                    indices = np.arange(self.batch_size)[rows].tolist()
+                    new_data.transition_data[k] = self.store.gather(k, indices, item[1], v)
+                else:
+                    new_data.transition_data[k] = v[item]
             if shared:
                 # Decode only selected episodes. Keep the 0..255 scale and the shared
                 # stack when a learner trims its float32 sample to the filled horizon.
                 if self._compact_pixels:
                     new_data.transition_data["obs"] = new_data.transition_data["obs"].float()
-                new_data.transition_data["state"] = new_data.transition_data["obs"]
+                new_data.transition_data["state"] = self._state_view(
+                    new_data.transition_data["obs"]
+                )
             for k, v in self.data.episode_data.items():
                 new_data.episode_data[k] = v[item[0]]
 
@@ -599,6 +656,8 @@ class ReplayBuffer(EpisodeBatch):
         """
         self.buffer_index = 0
         self.episodes_in_buffer = 0
+        if self.store is not None:
+            self.store.clear()
 
     def insert_episode_batch(self, ep_batch: EpisodeBatch) -> None:
         """Copy complete episodes into the circular store, splitting writes at wraparound.

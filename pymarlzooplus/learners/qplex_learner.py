@@ -28,6 +28,7 @@ from pymarlzooplus.utils.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.image_encoder_utils import restore_image_border
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -332,8 +333,9 @@ class qplexLearner:
                 if mac.is_image:
                     # Preserve the predictor's existing h/observation/action layout;
                     # the convolutional predictor reconstructs pixels, not features.
-                    obs = obs.flatten(start_dim=3)
-                    obs_next = obs_next.flatten(start_dim=3)
+                    frames = restore_image_border(batch["obs"], batch.scheme["obs"]["vshape"][-2:])
+                    obs = frames[:, :-1].flatten(start_dim=3)
+                    obs_next = frames[:, 1:].flatten(start_dim=3)
                 mask_clone = (
                     mask.detach().clone().unsqueeze(-2).expand(obs.shape[:-1] + mask.shape[-1:])
                 )

@@ -216,7 +216,7 @@ class EpisodeRunner:
 
         while not terminated:
             pre_transition_data = {
-                "state": [self.env.get_state()],
+                "state": [None if self.batch.image_layout else self.env.get_state()],
                 "avail_actions": [self.env.get_avail_actions()],
                 "obs": [self.env.get_obs()],
             }
@@ -275,7 +275,7 @@ class EpisodeRunner:
         # The action that ended the episode still needs a successor observation
         # for replay alignment. This extra slot is not another reward transition.
         last_data = {
-            "state": [self.env.get_state()],
+            "state": [None if self.batch.image_layout else self.env.get_state()],
             "avail_actions": [self.env.get_avail_actions()],
             "obs": [self.env.get_obs()],
         }

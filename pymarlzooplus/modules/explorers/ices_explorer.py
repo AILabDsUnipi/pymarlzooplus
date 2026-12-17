@@ -26,6 +26,7 @@ from pymarlzooplus.modules.auxiliary.ices_models import (
 from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
+    restore_image_border,
 )
 from pymarlzooplus.utils.torch_utils import to_cuda
 
@@ -216,6 +217,8 @@ class icesExplorer:
         """
         states = batch["state"].detach()
         if states.ndim == 6:
+            # The auxiliary target predicts the full padded frame.
+            states = restore_image_border(states, self.args.state_shape[-2:])
             states = states.flatten(start_dim=2) / 255.0
         actions = batch["actions"][:, :-1, :, 0].long()
         valid = transition_mask(batch).squeeze(-1).bool()
@@ -315,6 +318,8 @@ class icesExplorer:
         # (bs, seq_len, s_dim) -> (bs * seq_len, s_dim)
         states = batch["state"]
         if states.ndim == 6:
+            # The auxiliary target predicts the full padded frame.
+            states = restore_image_border(states, self.args.state_shape[-2:])
             states = states.flatten(start_dim=2) / 255.0
         s = states[:, :-1, :].reshape(bs * seq_len, -1)
         # (bs, seq_len, n_agents, 1) -> (bs * seq_len, n_agents)

@@ -300,6 +300,24 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     expected,
                 )
 
+    def test_aligned_on_policy_rollout_bypasses_replay(self) -> None:
+        """Use a real MAPPO collection directly, while retaining one update per collection."""
+        with runner_case("mappo", parallel=True, batch_size_run=2) as (case, runner):
+            args = case.args
+            args.runner = "parallel"
+            args.batch_size = args.buffer_size = args.batch_size_run
+            args.t_max = 1
+            self.namespace.update(
+                r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+            )
+            with mock.patch.object(case.learner, "train", wraps=case.learner.train) as train:
+                self.namespace["run_sequential"](args, mock.Mock())
+            self.namespace["ReplayBuffer"].assert_not_called()
+            self.assertEqual(train.call_count, 1)
+            self.assertEqual(train.call_args.args[0].batch_size, args.batch_size_run)
+
     def test_on_policy_updates_wait_for_fresh_episodes(self) -> None:
         """Check the update cadence with smaller collections than the learning batch.
 
@@ -333,6 +351,26 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 self.assertEqual([call.args[1] for call in train.call_args_list], [4, 8])
                 self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, params)))
                 self.assertTrue(all(torch.isfinite(p).all() for p in params))
+
+    def test_disk_replay_cleanup_on_failed_update(self) -> None:
+        """Tear down disk files and stop read-ahead even when the learner raises."""
+        with tempfile.TemporaryDirectory() as parent, runner_case("qmix") as (case, runner):
+            args = case.args
+            args.t_max = 1
+            args.batch_size = args.buffer_size = 1
+            args.replay_storage = "disk"
+            args.replay_storage_path = parent
+            args.replay_compression = "zlib"
+            self.namespace.update(
+                r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                ReplayBuffer=buffers.ReplayBuffer,
+            )
+            with mock.patch.object(case.learner, "train", side_effect=RuntimeError("test update")):
+                with self.assertRaisesRegex(RuntimeError, "test update"):
+                    self.namespace["run_sequential"](args, mock.Mock())
+            self.assertEqual(list(Path(parent).iterdir()), [])
 
     def test_checkpoint_resumes_training_with_saved_episodes(self) -> None:
         """Train a real QMIX learner on the first new episode after a checkpoint.
