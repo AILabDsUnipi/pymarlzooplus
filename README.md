@@ -77,7 +77,7 @@ series = {AAMAS '25}
 - [Run training](#-run-training)
 - [Environment API](#-environment-api)
 - [Run a hyperparameter search](#-run-a-hyperparameter-search)
-- [Generating Plots](#-generating-plots)
+- [Generating Plots and Metrics](#-generating-plots-and-metrics)
 - [Saving and loading models](#-saving-and-loading-models)
 - [Weights and biases](#-weights-and-biases)
 - [Issues](#-issues)
@@ -768,60 +768,144 @@ of the YAML file and omit `--seeds`.
 
 <br><br>
 
-# 📈 Generating Plots
+# 📈 Generating Plots and Metrics
 
-To visualize experiment results, use the `utils/plot_utils.py` . Plots are defined by YAML configs in `pymarlzooplus/config/plots/`.
+Training saves plots for each run automatically. Use `single` to regenerate them,
+`multiple` to compare algorithms and **export a CSV**, or `average` to **combine tasks**.
 
----
+After [installing from source](#-install-locally), run `cd pymarlzooplus` from the repository
+root. [plot_utils.py](pymarlzooplus/utils/plot_utils.py) loads the linked YAML for each mode.
+Edit its paths or append `--config comparison.yaml` to use your own file. Paths are relative
+to the working directory unless you use an absolute path or `~/`.
 
-<br>
+### Inspect one run
 
-### 🧭 Usage
+In [single.yaml](pymarlzooplus/config/plots/single.yaml), set `path_to_results` to one
+**numbered run**.<br>
+`results/sacred/coma/pistonball_v6/1` selects COMA run 1 on Pistonball.
+Use `algo_name` and `env_name` to label the plots.
 
-Run plots from the `pymarlzooplus` root directory.
-
-**Command:**
-```bash
-python utils/plot_utils.py <mode> --config <path_to_config.yaml>
+```sh
+python utils/plot_utils.py single
 ```
 
-**Modes:**
-- `single`: Plot a single experiment.
-- `multiple`: Aggregates multiple seeds/algorithms for one environment.
-- `average`: Averages results across multiple environments (using .pkl files from multiple mode).
+The command reads `info.json` or falls back to `metrics.json`. Open the run's `plots/` folder
+to compare training and evaluation over environment steps.
 
-**Configuration**
+- **`return_mean.png`** shows mean return per episode.
+- **`normalized_return_mean.png`** shows return per step (mean return ÷ mean episode length).
+- Other logged metrics, such as loss and exploration rate (`epsilon`), get separate PNGs.
 
-- Configs are stored in `config/plots/`.
- If `--config` is omitted, a default is used based on the mode:
-  - `single` -> [config/plots/single.yaml](/pymarlzooplus/config/plots/single.yaml)
-  - `multiple` -> [config/plots/multiple.yaml](/pymarlzooplus/config/plots/multiple.yaml)
-  - `average` -> [config/plots/average.yaml](/pymarlzooplus/config/plots/average.yaml)
-- Use `~` for your home directory in paths (e.g., `~/results/sacred/...`).
+<details>
+<summary>Example · QPLEX training and evaluation</summary>
 
-<br>
+<img width="520"
+  src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/single_plot.jpg"
+  alt="QPLEX training and evaluation returns over environment steps"/>
 
-### 💡 Example Usage
+</details>
 
-Run plots from the `pymarlzooplus` root directory.
-1. **Single Experiment Plot:**
-   ```bash
-   python utils/plot_utils.py single --config config/plots/single.yaml
-   ```
-<img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/single_plot.jpg" alt="single plot"  align="center" width="40%"/>
+### Compare algorithms on one task
 
-2. **Multiple Experiments Plot:**
-   ```bash
-    python utils/plot_utils.py multiple --config config/plots/multiple.yaml
-    ```
+In [multiple.yaml](pymarlzooplus/config/plots/multiple.yaml), list the **parent folders**
+in `paths_to_results`.<br>
+`results/sacred/coma/pistonball_v6` contains the numbered COMA runs for Pistonball.
+List `algo_names` in the same order as the folders and set `env_name` to the task ID.
 
-  <img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/multiple_plot.jpg" alt="multiple plot"  align="center" width="40%"/>
+```sh
+python utils/plot_utils.py multiple
+```
 
-3. **Average Across Environments:**
-    ```bash
-    python utils/plot_utils.py average --config config/plots/average.yaml
-    ```
-<img src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/avg_plot.jpg" alt="avg plot"  align="center" width="40%"/>
+Each curve averages completed training runs that differ only by seed. The script interpolates
+over their shared step range and keeps different settings separate. Filter by `search_id` or
+`hypergroup` to select a search or setting.
+
+The output folder `path_to_save` contains five files.
+
+- **Two PNGs** compare episodic return and return per step across algorithms.
+  Set `plot_train: true` to add training curves alongside evaluation curves.
+- **`best_rewards_env=<env_name>.csv`** summarizes peak returns and training time.
+  It includes both training and evaluation scores even when `plot_train: false`.
+- **`all_results_env=<env_name>.json`** stores the curves and run IDs for `average`.
+  A `.pkl` copy supports older workflows.
+
+<details>
+<summary>How to read the CSV and compare runs</summary>
+
+Each column represents one algorithm and setting. The script finds **each run's peak**
+before calculating statistics across runs. For example, `test_overall_mean_max_reward`
+is the mean of the individual runs' best evaluation returns.
+
+- **Window** — `overall` covers the full shared step range. `last_values` covers the
+  final 50 aligned points, or all points if fewer exist.
+- **Statistics** — Mean, population standard deviation, median, 25th and 75th percentiles,
+  minimum and maximum, reported separately for training (`train`) and evaluation (`test`).
+- **Per-step scores** — In `norm` rows, `max_reward` selects the best return per step.
+  `reward_at_raw_max` uses the first point with the highest episodic return.
+
+Suppose a run earns 12 over six steps and 9 over three. Its best episodic return is **12**.
+Its best return per step is **9 ÷ 3 = 3**, but at the episodic peak it is **12 ÷ 6 = 2**.
+
+**Training time** includes evaluation and checkpoint saving during the training loop.
+The CSV uses each run's final `training_time_seconds` and reports the mean, population
+standard deviation and number of valid timings. Runs without timings still contribute scores.
+
+**Run selection** excludes failed, unfinished and evaluation-only runs. Duplicate seeds
+within a setting raise an error. Set `include_legacy: true` to include older logs without
+`run.json` as a separate group.
+
+A [local search](#-run-a-hyperparameter-search) with a `plotting` section generates these
+comparisons automatically after all runs succeed, unless you pass `--no-plot`.
+
+</details>
+
+<details>
+<summary>Example · Several algorithms on one task</summary>
+
+<img width="520"
+  src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/multiple_plot.jpg"
+  alt="Mean episodic return across seeds for several algorithms on one LBF task"/>
+
+</details>
+
+### Average performance across tasks
+
+Run `multiple` once per task, keeping algorithm labels consistent. In
+[average.yaml](pymarlzooplus/config/plots/average.yaml), list one file per task in
+`paths_to_pickle_results`. The loader prefers JSON and also accepts trusted `.pkl` files.
+Use the exact paths generated by `multiple`, for example<br>
+`results/multiple-exps-plots/pistonball_v6/all_results_env=pistonball_v6.json`.
+
+```sh
+python utils/plot_utils.py average
+```
+
+The command saves **`benchmark=<plot_title>.png`** in `path_to_save`.
+In both `multiple` and `average`, `plot_legend_bool` controls the legend.
+
+For each task, `average` uses the lowest and highest mean evaluation returns across all
+algorithms and steps to scale episodic returns **from 0 to 1**. A constant task contributes
+zero. Each algorithm's curve gives equal weight to the tasks where it appears, over their
+shared step range.
+
+<details>
+<summary>What the shaded bands mean</summary>
+
+- `single` uses ±1.15 times the logged standard deviation when available.
+- `multiple` uses ±1.15 times the standard error across seeds for evaluation and
+  ±1 standard deviation across seeds for training.
+- `average` uses ±1.15 times the standard error across tasks.
+
+</details>
+
+<details>
+<summary>Example · Average across LBF tasks</summary>
+
+<img width="520"
+  src="https://raw.githubusercontent.com/AILabDsUnipi/pymarlzooplus/main/images/avg_plot.jpg"
+  alt="Average normalized evaluation returns across LBF tasks"/>
+
+</details>
 
 <br><br>
 
