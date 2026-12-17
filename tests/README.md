@@ -226,6 +226,12 @@ python -m unittest tests.runtime.test_search_launcher -v
 `test_proportional`, `test_algorithm_configs`, `test_ices_explorer`,
 `test_image_observations`, and `test_torch_utils` remain part of the full suite.
 
+`test_checkpoint_regressions` checks that missing targets, counters and auxiliary
+optimizer files stop loading. Resuming training requires `episodes.txt` and, with
+`save_replay_buffer: true`, a matching `replay_buffer.npz`. `test_replay_checkpoint`
+checks the policy flag, storage layout, sampler and EMC memory index. Evaluation
+skips both training-only files.
+
 `test_checkpoint_evaluation` loads trained QMIX checkpoint files through production
 orchestration and collects complete episodes with the episode and parallel runners.
 Four parallel environments with an eight-episode budget must collect two batches,
@@ -260,8 +266,8 @@ no statistics file. Checkpoint filenames and valid statistic keys remain unchang
 The tests belong to every Python 3.8-3.14 core compatibility job.
 
 `test_ppo_checkpoint` checks IPPO/MAPPO with shared and non-shared policies. Production loading
-reconstructs `old_mac` from the saved actor, matching the reference snapshot taken at the end
-of each training call. Tests load into fresh and previously trained learners, require unit
+restores `old_mac` from `targets.th`, including when the reference differs from the
+actor. After a normal update, tests load into fresh and previously trained learners, require unit
 probability ratios before optimization, and verify independent storage and no old-policy
 gradients. First resumed calls with one or four PPO epochs match continuing policy/critic
 losses, weights and optimizer moments, with normalization enabled or disabled. The reference
@@ -345,8 +351,8 @@ core compatibility job.
 `test_emc_memory` sends complete parallel collections through the production memory
 update block. It checks independent returns for every row, unequal episode lengths,
 padding and final observation slots, true termination versus time limits, repeated
-states before and after the scheduled index refresh, LRU eviction, legacy array
-snapshots, and fixed raw-image projections. Real EMC updates verify memory targets,
+states before and after the scheduled index refresh, LRU eviction and fixed
+raw-image projections. Real EMC updates verify memory targets,
 gradients, parameter changes, PER alignment, and padding-independent reward moments.
 The cache retains observed reward-to-cutoff sums at time limits; it does not invent
 a zero future value for the final observation or substitute learned bootstrap returns.
@@ -442,9 +448,11 @@ checks the complete argument grid against the original fixture. Duplicate seeds 
 validation even when all twelve result directories exist.
 
 Each test owns fresh outputs. The benchmark explicitly generates its own per-environment
-pickles, uses each algorithm's evaluation timeline and maps constant task scores to
-zero before averaging. All expected PNGs are decoded and checked, and aggregate
-metadata must include every algorithm and repetition. The default
+JSON aggregates, uses each algorithm's evaluation timeline and maps constant task scores to
+zero before averaging. The plots and CSV always show evaluation scores. Enabling
+`plot_train` adds training scores to both. The CSV keeps timing rows in either mode.
+All expected PNGs are decoded and checked, and aggregate metadata must include
+every algorithm and repetition. The default
 unittest loader is used without a custom order. Training-to-plot integration runs
 before the long algorithm loop and uploads separate `plots-python-*` artifacts.
 Temporary files are cleaned up after archiving when CI is enabled.
@@ -907,21 +915,19 @@ inside the existing package directories:
 - `components/data_processing/agent_inputs.py` builds local policy features and
   their declared widths. MAT and CommFormer share `TransformerController`, while
   their registered classes retain their existing public method signatures.
-- Non-shared critics use registered `ModuleList` children. New `state_dict()`
-  exports use normal PyTorch mappings (`critics.0...`); `load_state_dict()` also
-  accepts the legacy list of agent states. Existing checkpoint files remain readable.
+- Non-shared critics store their registered `ModuleList` children in a single
+  PyTorch mapping with keys such as `critics.0...`. Lists of agent states are rejected.
 - `utils/exploration_utils.py` adapts each external explorer at its original
   training stage. MAVEN runs after collection, EOI before the policy update, and
   ICES afterward. EMC episodic-memory updates stay explicit in `run.py`.
 - `utils/training_utils.py` declares the shared episode fields, agent groups, and
   action preprocessing. Import these helpers from their utility modules; the old
   `components` helper files have been removed.
-- Auxiliary MAVEN and ICES networks live in `modules/auxiliary`; their original
-  import paths remain available. Environment factories load the selected backend
-  when constructed, and importing the public package no longer starts loading
-  experiment or simulator dependencies.
+- Import MAVEN and ICES networks from `modules/auxiliary` and value-critic helpers
+  from `utils/learner_utils.py`. Environment factories load the selected backend
+  when constructed, so public imports avoid optional simulators.
 
-`test_modular_components` covers legacy critic checkpoints, normal PyTorch module
+`test_modular_components` covers critic checkpoint mappings, normal PyTorch module
 traversal, return-estimator boundaries, feature construction, real training-loop
 explorer ordering, and fresh-process imports without optional simulator packages.
 

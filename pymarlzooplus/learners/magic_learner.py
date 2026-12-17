@@ -276,7 +276,6 @@ class magicLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            New checkpoints restore delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,

@@ -692,7 +692,7 @@ class qplexLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            New checkpoints restore delayed networks and their refresh counters.
+            Restores delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -703,13 +703,8 @@ class qplexLearner:
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
-        # Initialize legacy targets before applying any saved delayed state.
-        self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
-                th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
-            )
-            self.target_mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
         load_states(path, {"opt.th": self.optimiser})
@@ -717,7 +712,8 @@ class qplexLearner:
             self.explorer.load_models(path)
         counters = load_delayed_state(
             path,
+            counter_names=("last_target_update_episode",),
             agent=self.target_mac.agent,
             mixer=self.target_mixer if self.mixer is not None else None,
         )
-        self.last_target_update_episode = counters.get("last_target_update_episode", 0)
+        self.last_target_update_episode = counters["last_target_update_episode"]

@@ -484,7 +484,7 @@ class maddpgLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            New checkpoints restore delayed networks and their refresh counters.
+            Restores delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -497,12 +497,14 @@ class maddpgLearner:
         if self.args.standardise_returns:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
-        # Legacy checkpoints start from the corresponding online weights.
-        self.target_mac.load_models(path)
         load_states(path, {"critic.th": self.critic})
-        self.target_critic.load_state_dict(self.critic.state_dict())
         load_states(
             path, {"critic_opt.th": self.critic_optimiser, "agent_opt.th": self.agent_optimiser}
         )
-        counters = load_delayed_state(path, agent=self.target_mac.agent, critic=self.target_critic)
-        self.last_target_update_episode = counters.get("last_target_update_episode", 0)
+        counters = load_delayed_state(
+            path,
+            counter_names=("last_target_update_episode",),
+            agent=self.target_mac.agent,
+            critic=self.target_critic,
+        )
+        self.last_target_update_episode = counters["last_target_update_episode"]

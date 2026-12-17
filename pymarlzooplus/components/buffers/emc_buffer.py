@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import gc
-import os
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
@@ -26,11 +25,9 @@ class NearestNeighborMemory:
         capacity (int): Maximum number of entries retained before circular or
             least-recently-used replacement.
         z_dim (int): Width of the latent representation or projected memory key.
-        env_name (str): Identifier selecting the environment, algorithm, component, or named
-            resource used by this operation.
     """
 
-    def __init__(self, capacity: int, z_dim: int, env_name: str) -> None:
+    def __init__(self, capacity: int, z_dim: int) -> None:
         """Allocate projected-state, return, and recency arrays without constructing a search tree
         yet.
 
@@ -38,13 +35,10 @@ class NearestNeighborMemory:
             capacity (int): Maximum number of entries retained before circular or
                 least-recently-used replacement.
             z_dim (int): Width of the latent representation or projected memory key.
-            env_name (str): Identifier selecting the environment, algorithm, component, or named
-                resource used by this operation.
 
         Returns:
             None: Initializes the instance in place.
         """
-        self.env_name: str = env_name
         self.capacity: int = capacity
         self.states: ndarray = np.empty((capacity, z_dim), dtype=np.float32)
         self.q_values_decay: ndarray = np.zeros(capacity)
@@ -57,65 +51,9 @@ class NearestNeighborMemory:
         self.addnum: int = 0
         self.buildnum: int = 256
         self.buildnum_max: int = 256
-        self.bufpath: str = "./buffer/%s" % self.env_name
         self.build_tree_times: int = 0
         self.build_tree: bool = False
         self._pending_indices: Dict[bytes, int] = {}
-
-    def load(self, action: Union[int, str]) -> None:
-        """Restore array-only NumPy snapshots and replace both lookup indices.
-
-        The derived pending-write index is not part of the checkpoint format.
-        The discounted reward counts must belong to this same snapshot.
-
-        Args:
-            action (Union[int, str]): Action identifier incorporated into the per-action memory
-                checkpoint filename.
-
-        Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
-        """
-        lru = np.load(os.path.join(self.bufpath, "lru_%d.npy" % action))
-        cap = len(lru)
-        self.states[:cap] = np.load(os.path.join(self.bufpath, "states_%d.npy" % action))
-        self.q_values_decay[:cap] = np.load(
-            os.path.join(self.bufpath, "q_values_decay_%d.npy" % action)
-        )
-        self.discount_mass[:cap] = np.load(
-            os.path.join(self.bufpath, "discount_mass_%d.npy" % action)
-        )
-        self.lru[:cap] = lru
-        self.curr_capacity = cap
-        self.tm = float(np.max(lru)) + 0.01 if cap else 0.0
-        self._pending_indices.clear()
-        self.build_tree = False
-        self.tree = None
-        self.update_kdtree()
-
-    def save(self, action: Union[int, str]) -> None:
-        """Write occupied states, returns, and recency values to action-indexed NumPy snapshots.
-
-        Args:
-            action (Union[int, str]): Action identifier incorporated into the per-action memory
-                checkpoint filename.
-
-        Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
-        """
-        if not os.path.exists("buffer"):
-            os.makedirs("buffer")
-        if not os.path.exists(self.bufpath):
-            os.makedirs(self.bufpath)
-        np.save(os.path.join(self.bufpath, "states_%d" % action), self.states[: self.curr_capacity])
-        np.save(
-            os.path.join(self.bufpath, "q_values_decay_%d" % action),
-            self.q_values_decay[: self.curr_capacity],
-        )
-        np.save(
-            os.path.join(self.bufpath, "discount_mass_%d" % action),
-            self.discount_mass[: self.curr_capacity],
-        )
-        np.save(os.path.join(self.bufpath, "lru_%d" % action), self.lru[: self.curr_capacity])
 
     def peek(
         self,
@@ -299,9 +237,7 @@ class EpisodicMemoryBuffer:
             None: Initializes the instance in place.
         """
 
-        self.ec_buffer = NearestNeighborMemory(
-            args.emdqn_buffer_size, args.emdqn_latent_dim, "game"
-        )
+        self.ec_buffer = NearestNeighborMemory(args.emdqn_buffer_size, args.emdqn_latent_dim)
         self.rng = np.random.RandomState(123456)  # deterministic, erase 123456 for stochastic
         # Keep memory keys fixed throughout training: project the flattened state,
         # including pixels, rather than a CNN representation whose weights can change.

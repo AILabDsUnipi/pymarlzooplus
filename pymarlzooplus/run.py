@@ -195,9 +195,10 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         None: The runner is closed on every exit path.
 
     Raises:
-        ValueError: A requested checkpoint is missing or has no numeric training
-            steps, recording settings are invalid, replay is incompatible or raw
-            image replay exceeds the configured pixel budget.
+        FileNotFoundError: A model component or a required training file is missing.
+            Training resumes need episodes.txt and, when enabled, replay_buffer.npz.
+        ValueError: The checkpoint directory, episode count, recording options or
+            replay configuration is invalid, or images exceed the pixel budget.
     """
 
     validate_algorithm_config(args)
@@ -233,10 +234,13 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         else:
             timestep_to_load, directory = min(steps, key=lambda x: abs(x[0] - args.load_step))
         model_path = os.path.join(args.checkpoint_path, directory)
-        counter = os.path.join(model_path, "episodes.txt")
-        if os.path.isfile(counter) and not evaluating:
+        if not evaluating:
+            counter = os.path.join(model_path, "episodes.txt")
             with open(counter, encoding="ascii") as saved:
-                episode = int(saved.read())
+                count = saved.read().strip()
+            if not count.isdecimal():
+                raise ValueError(f"Expected a nonnegative episode count in {counter}")
+            episode = int(count)
     # -------------- End Checkpoint selection -------------- #
 
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
@@ -356,10 +360,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             if args.save_replay_buffer:
                 from pymarlzooplus.components.buffers import replay_checkpoint
 
-                if not replay_checkpoint.load_replay_buffer(model_path, buffer, args, ec_buffer):
-                    logger.console_logger.warning(
-                        "No usable replay_buffer.npz in %s. Resuming with empty replay.", model_path
-                    )
+                replay_checkpoint.load_replay_buffer(model_path, buffer, args, ec_buffer)
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 

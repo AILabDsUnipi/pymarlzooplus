@@ -19,13 +19,8 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
-from pymarlzooplus.modules.auxiliary.maven_models import (
-    Discrim as Discrim,
-)
-from pymarlzooplus.modules.auxiliary.maven_models import (
-    RNNAggregator as RNNAggregator,
-)
-from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
+from pymarlzooplus.modules.auxiliary import maven_models
+from pymarlzooplus.modules.mixers import maven_mixer
 from pymarlzooplus.utils.checkpoint_utils import (
     hard_update,
     load_delayed_state,
@@ -99,7 +94,7 @@ class mavenLearner:
         self.mixer = None
         if args.mixer is not None:
             assert args.mixer == "maven", "Wrong mixer selected for MAVEN: {}".format(args.mixer)
-            self.mixer = mavenMixer(args)
+            self.mixer = maven_mixer.mavenMixer(args)
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
@@ -109,8 +104,8 @@ class mavenLearner:
             else int(np.prod(args.state_shape))
         )
         discrim_input = state_dim + self.args.n_agents * self.args.n_actions
-        self.rnn_agg = RNNAggregator(discrim_input, args)
-        self.discrim = Discrim(
+        self.rnn_agg = maven_models.RNNAggregator(discrim_input, args)
+        self.discrim = maven_models.Discrim(
             args.trajectory_encoder_hidden_dim, self.args.num_latent_skills, args
         )
         self.params += list(self.discrim.parameters())
@@ -373,8 +368,11 @@ class mavenLearner:
                 image, or result data.
 
         Returns:
-            None: Restores delayed targets when present. Older files use the
-                original target initialization for this component.
+            None: Restores the saved networks, optimizers and delayed state.
+
+        Raises:
+            FileNotFoundError: A required checkpoint component is missing.
+            ValueError: The checkpoint layout or update counters are incompatible.
         """
         self.mac.load_models(path)
         load_states(path, {"target_agent.th": self.target_mac.agent})
@@ -390,5 +388,8 @@ class mavenLearner:
         load_states(
             path, {"discrim.th": self.discrim, "rnn_agg.th": self.rnn_agg, "opt.th": self.optimiser}
         )
-        counters = load_delayed_state(path)
-        self.last_target_update_episode = counters.get("last_target_update_episode", 0)
+        counters = load_delayed_state(
+            path,
+            counter_names=("last_target_update_episode",),
+        )
+        self.last_target_update_episode = counters["last_target_update_episode"]

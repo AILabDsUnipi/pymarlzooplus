@@ -258,7 +258,7 @@ class TestPlotIntegrationIsolation(unittest.TestCase):
 
         Returns:
             None: Deliberate no-op calls must fail despite pre-existing input plots
-                and, for the benchmark, valid new aggregate directories and pickles.
+                and, for the benchmark, valid new aggregate directories and JSON files.
         """
         write_fixture(self.root)
         cases = (

@@ -87,31 +87,45 @@ def save_delayed_state(
 
 
 def load_delayed_state(
-    path: Union[str, os.PathLike], *, filename: str = "targets.th", **modules: Optional[Module]
+    path: Union[str, os.PathLike],
+    *,
+    counter_names: Tuple[str, ...],
+    filename: str = "targets.th",
+    **modules: Optional[Module],
 ) -> Dict[str, int]:
-    """Restore delayed networks after the learner's legacy initialization.
+    """Restore the saved target networks and their refresh schedule together.
 
     Args:
-        path: Checkpoint directory. Older runs have no targets.th file.
+        path: Checkpoint directory.
+        counter_names: Update counters required by this learner.
         filename: Independent file for nested explorers sharing the checkpoint directory.
-        modules: Same named target modules used when saving, on the learner device.
+        modules: Named delayed modules. Disabled modules have a value of None.
 
     Returns:
-        Restored counters, or an empty mapping for legacy checkpoints. In that case
-        the original per-learner target restoration remains in effect.
+        Saved counters for scheduling the next update.
 
     Raises:
-        KeyError: An enabled network is missing from a new checkpoint.
-        RuntimeError: Saved and active network layouts differ.
+        FileNotFoundError: The target checkpoint is absent.
+        ValueError: The checkpoint has incompatible networks or update counters.
+        RuntimeError: Saved and active network parameters differ in shape or keys.
     """
-    filename = os.path.join(path, filename)
-    if not os.path.isfile(filename):
-        return {}
-    state = th.load(filename, map_location="cpu")
-    for key, module in modules.items():
-        if module is not None:
-            module.load_state_dict(state["targets"][key])
-    return state["counters"]
+    source = os.path.join(path, filename)
+    state = th.load(source, map_location="cpu")
+    active = {key: module for key, module in modules.items() if module is not None}
+    if not isinstance(state, dict) or set(state) != {"targets", "counters"}:
+        raise ValueError(f"Invalid target checkpoint in {source}")
+    targets, counters = state["targets"], state["counters"]
+    if not isinstance(targets, dict) or targets.keys() != active.keys():
+        raise ValueError(f"Expected target networks {sorted(active)} in {source}")
+    if (
+        not isinstance(counters, dict)
+        or set(counters) != set(counter_names)
+        or any(type(value) is not int or value < 0 for value in counters.values())
+    ):
+        raise ValueError(f"Expected nonnegative integer counters {counter_names} in {source}")
+    for key, module in active.items():
+        module.load_state_dict(targets[key])
+    return counters
 
 
 def hard_update(

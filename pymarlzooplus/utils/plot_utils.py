@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pickle
 import random
 import sys
 import warnings
@@ -75,60 +74,47 @@ def _plot_custom_legend() -> None:
 
 
 def base_read_json(json_path: str) -> Any:
-    """json_path: The path to a .json file
+    """Decode a UTF-8 JSON file.
 
     Args:
-        json_path (str): Filesystem path used to load or save the requested configuration,
-            model, image, or result data.
+        json_path: Path to the requested file.
 
     Returns:
-        Any: Decoded JSON payload; callers validate the expected metric schema.
+        Decoded JSON payload. Callers validate the expected metric schema.
+
+    Raises:
+        OSError: The file is missing or unreadable.
+        ValueError: The file contains invalid JSON.
     """
-
-    assert os.path.exists(json_path), (
-        f"The provided path to json file does not exist! \n'json_path': {json_path}"
-    )
-
-    # Open the file for reading
-    with open(json_path, "r", encoding="utf-8") as file:
-        # Load data from the file into a Python dictionary
-        data = json.load(file)
-
-    return data
+    with open(json_path, encoding="utf-8") as file:
+        return json.load(file)
 
 
 def read_json(json_path: str) -> Dict[str, Any]:
-    """json_path: The path to info.json file
+    """Read Sacred return histories from a run directory.
 
     Args:
-        json_path (str): Filesystem path used to load or save the requested configuration,
-            model, image, or result data.
+        json_path: Path to the run's info.json file.
 
     Returns:
-        Dict[str, Any]: Structured value whose concrete fields or element types are
-            determined by the calling code.
+        Metrics and their step histories, including those from Sacred's metrics.json
+        when the run has no info.json.
+
+    Raises:
+        ValueError: The path is invalid or the selected JSON file is malformed.
+        OSError: The selected file cannot be read.
     """
+    source = Path(json_path)
+    if source.name != "info.json":
+        raise ValueError(f"Expected a path to info.json, got {source}")
+    if source.exists():
+        return base_read_json(json_path)
 
-    assert os.path.basename(json_path) == "info.json", (
-        f"The provided path {json_path} is not a path of a info.json file!"
-    )
-
-    try:
-        data = base_read_json(json_path)
-    except:
-        # In case that it fails to load info.json, try metrics.json
-        json_base_path = os.path.dirname(json_path)
-        json_metrics_path = os.path.join(json_base_path, "metrics.json")
-        data = base_read_json(json_metrics_path)
-        # Transform data in the form of info.json
-        new_data = {}
-        for data_key in data.keys():
-            data_values = data[data_key]["values"]
-            data_t = data[data_key]["steps"]
-            new_data[data_key] = data_values
-            new_data[data_key + "_T"] = data_t
-        data = new_data
-
+    metrics = base_read_json(str(source.with_name("metrics.json")))
+    data = {}
+    for key, series in metrics.items():
+        data[key] = series["values"]
+        data[key + "_T"] = series["steps"]
     return data
 
 
@@ -754,10 +740,12 @@ def calculate_mean_best_reward_over_multiple_experiments(
     env_name: str,
     n_last_values: int = 50,
     training_times: Optional[Sequence[Sequence[float]]] = None,
+    *,
+    plot_train: bool,
 ) -> None:
     r"""Save return statistics and optional training-time summaries for each algorithm.
 
-    Select each run's best values separately for training and evaluation, over the
+    Select each run's best values separately for each requested split, over the
     full aligned history and its final ``n_last_values`` points. Normalized ``max_reward``
     rows maximize return per step. Normalized ``reward_at_raw_max`` rows use the first
     point with the highest raw return in that window. This distinction matters when
@@ -783,6 +771,8 @@ def calculate_mean_best_reward_over_multiple_experiments(
             durations in seconds, grouped in ``algo_names`` order. Each completed run
             contributes one duration. Missing durations are omitted from these groups.
             Defaults to ``None``, which omits the timing rows for direct callers.
+        plot_train: Include training scores alongside evaluation scores. Durations
+            are independent of this setting.
 
     Returns:
         None: Writes ``best_rewards_env=<env_name>.csv`` with metrics as rows.
@@ -820,7 +810,7 @@ def calculate_mean_best_reward_over_multiple_experiments(
         train, train_norm, test, test_norm = (np.asarray(results[i]) for i in range(11, 15))
         metrics: Dict[str, float] = {}
 
-        # Preserve the order of the four original groups, then append the paired scores.
+        # Keep raw and normalized scores separate from the independent timing rows.
         for prefix, values, ranking, suffix in (
             ("test", test, test, "max_reward"),
             ("train", train, train, "max_reward"),
@@ -829,6 +819,8 @@ def calculate_mean_best_reward_over_multiple_experiments(
             ("test_norm", test_norm, test, "reward_at_raw_max"),
             ("train_norm", train_norm, train, "reward_at_raw_max"),
         ):
+            if not plot_train and prefix in ("train", "train_norm"):
+                continue
             for window, span in windows:
                 # Apply the same slice before indexing so tail indices stay relative to the tail.
                 best = np.argmax(ranking[:, span], axis=1)
@@ -868,7 +860,6 @@ def _group_completed_runs(
     name: str,
     search_id: Optional[str],
     hypergroup: Optional[str],
-    include_legacy: bool,
 ) -> Dict[str, List[Path]]:
     """Select completed training repetitions and partition distinct experiments.
 
@@ -877,7 +868,6 @@ def _group_completed_runs(
         name: Base plot label.
         search_id: Restrict results to this search when supplied.
         hypergroup: Optional setting to select within a search.
-        include_legacy: Permit logs without Sacred metadata in a separate group.
 
     Returns:
         Labels and their ordered run directories. Configurations differing only
@@ -894,16 +884,11 @@ def _group_completed_runs(
         config_path = path / "config.json"
         reason = ""
         config = {}
-        legacy = not record.exists()
         try:
-            if legacy:
-                if not include_legacy:
-                    reason = "missing run.json (set include_legacy=True for legacy data)"
+            status = json.loads(record.read_text(encoding="utf-8")).get("status")
+            if status != "COMPLETED":
+                reason = f"status={status}"
             else:
-                status = json.loads(record.read_text(encoding="utf-8")).get("status")
-                if status != "COMPLETED":
-                    reason = f"status={status}"
-            if not reason and (not legacy or config_path.exists()):
                 config = json.loads(config_path.read_text(encoding="utf-8"))
                 if not isinstance(config, dict):
                     reason = "invalid config.json"
@@ -925,10 +910,9 @@ def _group_completed_runs(
         seed = config.pop("seed", None)
         if isinstance(config.get("env_args"), dict):
             seed = config["env_args"].pop("seed", seed)
-        group = "legacy" if legacy else str(config.get("hypergroup") or "manual")
+        group = str(config.get("hypergroup") or "manual")
         key = (group, json.dumps(config, sort_keys=True))
-        # A retry must not give one seed extra weight. Legacy logs can lack
-        # seed metadata, so check only runs with a known effective seed.
+        # A retry must not give one seed extra weight.
         if type(seed) is int:
             repetition = (*key, seed)
             if repetition in seen_seeds:
@@ -960,12 +944,12 @@ def plot_multiple_experiment_results(
     *,
     search_id: Optional[str] = None,
     hypergroup: Optional[str] = None,
-    include_legacy: bool = False,
 ) -> None:
-    """Compare repeated runs and save return plots, a statistics CSV, and a benchmark pickle.
+    """Compare repeated runs and save return plots, a statistics CSV, and a JSON aggregate.
 
-    Each algorithm directory contains numbered run directories with ``info.json`` or
-    ``metrics.json``. The CSV includes the mean and population standard deviation of
+    Each numbered run needs ``config.json``, a ``COMPLETED`` status in ``run.json``,
+    and metric histories in ``info.json`` or ``metrics.json``.
+    The CSV includes the mean and population standard deviation of
     ``training_time_seconds`` across runs, plus the number of available durations. Only
     each run's final duration contributes, provided it is finite and nonnegative. Completed runs
     without this metric still contribute return data. Failed runs are always excluded.
@@ -977,22 +961,25 @@ def plot_multiple_experiment_results(
         env_name (str): Environment identifier used in plot titles and output filenames.
         path_to_save (str): Output directory, created if it does not exist.
         plot_train (bool): Whether to include training returns alongside evaluation returns
-            in the plots. The CSV always contains both return summaries.
+            in the plots and CSV. Timing rows are always included.
         plot_legend_bool (bool): Whether to display the plot legend.
         search_id: Optional search identifier recorded by the local launcher.
         hypergroup: Limit each algorithm to this setting when supplied.
-        include_legacy: Explicitly import separate logs that have no run.json.
 
     Returns:
         None: Writes plots, ``best_rewards_env=<env_name>.csv``, and
-            a legacy pickle and a versioned JSON aggregate including run IDs.
-    """
+            a versioned JSON aggregate including run IDs and both aligned histories.
 
+    Raises:
+        ValueError: Invalid plot settings, no eligible runs or incompatible histories.
+    """
+    if type(plot_train) is not bool:
+        raise ValueError("plot_train must be true or false")
     if not paths_to_results or len(paths_to_results) != len(algo_names):
         raise ValueError("Provide one label per nonempty algorithm directory")
     selected = {}
     for path, name in zip(paths_to_results, algo_names):
-        groups = _group_completed_runs(Path(path), name, search_id, hypergroup, include_legacy)
+        groups = _group_completed_runs(Path(path), name, search_id, hypergroup)
         if selected.keys() & groups.keys():
             raise ValueError("Algorithm and group labels must be unique")
         selected.update(groups)
@@ -1088,34 +1075,34 @@ def plot_multiple_experiment_results(
 
     # Save return statistics and training-time mean, standard deviation, and run count.
     calculate_mean_best_reward_over_multiple_experiments(
-        all_results, path_to_save, algo_names, env_name, training_times=all_training_times
+        all_results,
+        path_to_save,
+        algo_names,
+        env_name,
+        training_times=all_training_times,
+        plot_train=plot_train,
     )
 
-    ## Save 'all_results' to use them for extracting average plots per algorithm aver all tasks of each benchmark
+    # Preserve the aligned histories and exact run selection for benchmark comparisons.
     label = safe_path_component(env_name)
-    pickle_file_path = os.path.join(path_to_save, f"all_results_env={label}.pkl")
-    # Open a pickle file for writing
+    aggregate = Path(path_to_save) / f"all_results_env={label}.json"
     payload = {
+        "version": 1,
         "all_results_list": all_results,
         "algo_names": algo_names,
         "env_name": env_name,
         "run_ids": {key: [path.name for path in runs] for key, runs in selected.items()},
         "search_id": search_id,
     }
-    with open(pickle_file_path, "wb") as file:
-        pickle.dump(payload, file, protocol=4)
-    # Python/NumPy versions need not share pickle module paths. Preserve the
-    # established file and also export a portable, versioned numeric payload.
-    portable = Path(pickle_file_path).with_suffix(".json")
-    with portable.open("w", encoding="utf-8") as file:
-        json.dump({"version": 1, **payload}, file, default=np.ndarray.tolist, allow_nan=False)
+    with aggregate.open("w", encoding="utf-8") as file:
+        json.dump(payload, file, default=np.ndarray.tolist, allow_nan=False)
     # -------------- End Aggregate plots and benchmark exports -------------- #
 
     print(f"\nMultiple-experiment plots created successfully! \nSaved at: {path_to_save}")
 
 
 def plot_average_per_algo_for_all_tasks_of_a_benchmark(
-    paths_to_pickle_results: Sequence[str],
+    paths_to_json_results: Sequence[str],
     plot_title: str,
     path_to_save: str,
     plot_legend_bool: bool,
@@ -1127,7 +1114,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     evaluation steps in the interval shared by that algorithm's tasks.
 
     Args:
-        paths_to_pickle_results: One versioned JSON or trusted pickle per task, produced by
+        paths_to_json_results: One versioned JSON aggregate per task, produced by
             ``plot_multiple_experiment_results``. Entries in ``all_results_list``
             follow ``algo_names``, with evaluation means at index 5 and steps at 9.
         plot_title: Benchmark title displayed in the figure and used in its filename.
@@ -1139,25 +1126,30 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
 
     Raises:
         AssertionError: A task has no usable score bounds.
-        ValueError: The JSON version is unknown or tasks have no common evaluation steps.
+        ValueError: Invalid aggregate format or no common evaluation steps.
     """
 
+    if not paths_to_json_results:
+        raise ValueError("Provide at least one JSON aggregate in paths_to_json_results")
     all_results_dict = {}
     all_common_timelines_dict = {}
-    for path_to_pickle_task_results in paths_to_pickle_results:
-        # Prefer portable numeric data, including for existing pickle-based configs.
-        source = Path(path_to_pickle_task_results)
-        portable = source.with_suffix(".json")
-        if portable.is_file():
-            pickle_data = json.loads(portable.read_text(encoding="utf-8"))
-            if pickle_data.get("version") != 1:
-                raise ValueError(f"Unknown plot format in {portable}")
-        else:
-            # Backward compatibility for trusted local archives created before JSON export.
-            with source.open("rb") as file:
-                pickle_data = pickle.load(file)
-        all_algo_results = pickle_data["all_results_list"]
-        algo_names = pickle_data["algo_names"]
+    for path in paths_to_json_results:
+        source = Path(path)
+        if source.suffix != ".json":
+            raise ValueError(f"Expected a .json aggregate from multiple, got {source}")
+        data = json.loads(source.read_text(encoding="utf-8"))
+        version = data.get("version") if isinstance(data, dict) else None
+        if type(version) is not int or version != 1:
+            raise ValueError(f"Unknown plot format in {source}")
+        all_algo_results = data.get("all_results_list")
+        algo_names = data.get("algo_names")
+        if (
+            not isinstance(algo_names, list)
+            or not algo_names
+            or not isinstance(all_algo_results, list)
+            or len(all_algo_results) != len(algo_names)
+        ):
+            raise ValueError(f"Expected one result per algorithm in {source}")
 
         temp_max = -np.inf
         temp_min = np.inf

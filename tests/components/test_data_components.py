@@ -233,8 +233,9 @@ class TestEpisodeStorage(unittest.TestCase):
         self.assertEqual(set(sample["tag"].flatten().tolist()), {1, 2, 3})
         self.assertTrue(sample["filled"].all())
 
-    def test_memory_lookup_keeps_best_return_and_evicts_least_recently_used(self):
-        store = memory.NearestNeighborMemory(2, 2, "test")
+    def test_memory_lookup_keeps_best_return_and_evicts_least_recently_used(self) -> None:
+        """Check maximum-return updates and eviction after each index rebuild."""
+        store = memory.NearestNeighborMemory(2, 2)
         first, second, third = (np.array(x, dtype=np.float32) for x in ([0, 0], [2, 2], [4, 4]))
         self.assertIsNone(store.peek(first, 0, False))
         store.add(first, 2)

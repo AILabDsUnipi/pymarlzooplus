@@ -29,7 +29,8 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 use_tensorboard: False # Log results to tensorboard. Options: true, false
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
-# Legacy checkpoints without replay start empty with a warning. Evaluation never loads replay.
+# Training resumes require episodes.txt and, when enabled, replay_buffer.npz.
+# Evaluation skips both files.
 # Resume restores the sampler's process-wide RNG (NumPy for uniform, Python for prioritized).
 save_replay_buffer: False # Save replay_buffer.npz with the model and restore it on resume.
 # Start a fresh run if a revision changes observation order, action meanings,

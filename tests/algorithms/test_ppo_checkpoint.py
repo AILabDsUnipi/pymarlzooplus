@@ -138,12 +138,29 @@ class TestPPOCheckpoint(unittest.TestCase):
         self.assertTrue(all(np.isfinite(value) for value in losses.values()))
         return losses
 
-    def test_load_reconstructs_reference_in_fresh_and_used_learners(self) -> None:
+    def test_reference_policy_is_loaded_independently_of_the_actor(self) -> None:
+        """Restore the saved PPO reference even when its weights differ from the actor.
+
+        Returns:
+            None: Both policies match their own checkpoint tensors exactly.
+        """
+        source = self._case("mappo", 19, False, 1).learner
+        restored = self._case("mappo", 2027, False, 1).learner
+        with torch.no_grad():
+            for parameter in source.old_mac.parameters():
+                parameter.add_(0.25)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            restored.load_models(directory)
+        for expected, actual in ((source.mac, restored.mac), (source.old_mac, restored.old_mac)):
+            assert_nested_equal(self, actual.agent.state_dict(), expected.agent.state_dict())
+
+    def test_load_restores_reference_in_fresh_and_used_learners(self) -> None:
         """Load into independently initialized and already trained learners for all PPO presets.
 
         Returns:
             None: Model/optimizer state and enabled moments survive loading. The reference
-            policy is reconstructed by production loading alone, retaining separate storage.
+            policy is restored from its own saved state and retains separate storage.
         """
         for name in PRESETS:
             for normalized in (False, True):

@@ -203,21 +203,28 @@ class TestTrainingTime(unittest.TestCase):
         self.runner_factory.assert_not_called()
         self.buffer_factory.assert_not_called()
 
-    def test_model_only_checkpoint_warns_when_replay_is_requested(self) -> None:
-        """Keep legacy model checkpoints usable when replay restoration is enabled.
+    def test_resume_requires_episode_count_and_requested_replay(self) -> None:
+        """Reject an incomplete checkpoint before resuming training.
 
         Returns:
-            None. The run reports empty replay and proceeds with a training update.
+            None: No new rollout or training step occurs without the requested state.
         """
         self.args.checkpoint_path = str(Path(self.args.results_path) / "checkpoints")
-        (Path(self.args.checkpoint_path) / "1").mkdir(parents=True)
-        self.args.save_replay_buffer = True
+        step = Path(self.args.checkpoint_path) / "1"
+        step.mkdir(parents=True)
         self.args.save_model = False
-        self.run_sequential(self.args, self.logger)
-        self.logger.console_logger.warning.assert_called_once()
-        warning = self.logger.console_logger.warning.call_args.args[0]
-        self.assertIn("empty replay", warning)
-        self.learner.train.assert_called_once()
+        with self.assertRaisesRegex(FileNotFoundError, "episodes.txt"):
+            self.run_sequential(self.args, self.logger)
+        (step / "episodes.txt").write_text("-1", encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "episodes.txt"):
+            self.run_sequential(self.args, self.logger)
+        self.runner_factory.assert_not_called()
+        (step / "episodes.txt").write_text("1", encoding="ascii")
+        self.args.save_replay_buffer = True
+        with self.assertRaisesRegex(FileNotFoundError, "replay_buffer.npz"):
+            self.run_sequential(self.args, self.logger)
+        self.runner.run.assert_not_called()
+        self.learner.train.assert_not_called()
 
     def test_bad_evaluation_checkpoint_paths_fail_before_rollout(self) -> None:
         """Reject invalid requests before starting any environment or allocating replay."""

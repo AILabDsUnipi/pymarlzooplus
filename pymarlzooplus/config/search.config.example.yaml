@@ -64,7 +64,7 @@ plotting:
   base_sacred_path: "./results/sacred"
   base_save_path: "./results/multiple-exps-plots"
   env_name: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"
-  plot_train: false  # Plot training statistics when true, evaluation statistics when false. Options: true, false
+  plot_train: false  # Include training scores alongside evaluation scores in plots and CSV.
   plot_legend_bool: true  # Display the plot legend. Options: true, false
   algorithm_legend_map:
     "qmix": "QMIX"

@@ -8,7 +8,6 @@ import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.episode_storage import insert_episodes
-from pymarlzooplus.components.buffers.replay_budget import plan_memory
 from pymarlzooplus.components.buffers.replay_storage import EpisodeStore
 from pymarlzooplus.utils.torch_utils import to_cuda
 
@@ -19,38 +18,6 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.data_processing.transforms import Transform
 
 
-def image_replay_scheme(
-    args: SimpleNamespace, scheme: Dict[str, Dict[str, Any]]
-) -> Dict[str, Dict[str, Any]]:
-    """Adapt legacy float32 rollout schemas to compact, learner-compatible replay.
-
-    Args:
-        args: Training capacity, horizon, agent count and raw pixel budget in MiB.
-        scheme: Rollout schema with CHW observations and identical stacked state.
-
-    Returns:
-        A replay-only schema. Rollouts and learner-facing samples retain float32.
-
-    Raises:
-        ValueError: State layout differs or the estimated pixel allocation exceeds
-            the configured budget. Model and optimizer allocations are additional.
-    """
-    shape = scheme["obs"]["vshape"]
-    if tuple(scheme["state"]["vshape"]) != (args.n_agents, *shape):
-        raise ValueError("Raw image replay requires state to stack agent observations")
-    plan_memory(
-        args,
-        scheme,
-        on_policy=False,
-        direct=False,
-        external=False,
-        disk=False,
-        cache=0,
-        legacy=True,
-    )
-    return {**scheme, "obs": {**scheme["obs"], "compact_pixels": True}}
-
-
 class EpisodeBatch:
     """Store typed episode data according to a PyMARL scheme.
 
@@ -59,7 +26,7 @@ class EpisodeBatch:
     training setup allocates episode_limit + 1 positions so the last observation
     is available for bootstrapped targets. Image batches store the ordered agent
     observations once and expose a stacked or flattened state view. Pixel batches
-    retain uint8 through sampling. Legacy float rollouts still decode on sampling.
+    retain uint8 through sampling.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -119,11 +86,6 @@ class EpisodeBatch:
             self.scheme["obs"] = self.scheme["obs"].copy()
             del self.scheme["obs"]["replay_store"]
             self.stored_fields = ("obs",) if self.image_layout else ("obs", "state")
-        self._compact_pixels = data is None and scheme.get("obs", {}).get("compact_pixels", False)
-        if self._compact_pixels:
-            # Drop the replay-only marker before handing the schema to the MAC.
-            self.scheme["obs"] = self.scheme["obs"].copy()
-            del self.scheme["obs"]["compact_pixels"]
         self.groups = groups
         self.batch_size = batch_size
         self.max_seq_length = max_seq_length
@@ -152,9 +114,7 @@ class EpisodeBatch:
     def _shared(self) -> bool:
         """Check whether state can be rebuilt after a slice or device transfer."""
         fields = self.data.transition_data
-        return "obs" in fields and "state" in fields and (
-            self.image_layout is not None or fields["state"] is fields["obs"]
-        )
+        return self.image_layout is not None and "obs" in fields and "state" in fields
 
     def _setup_data(
         self,
@@ -211,12 +171,10 @@ class EpisodeBatch:
             episode_const = field_info.get("episode_const", False)
             group = field_info.get("group", None)
             dtype = field_info.get("dtype", th.float32)
-            if (self._compact_pixels or self.image_layout) and field_key == "state":
+            if self.image_layout and field_key == "state":
                 continue
             if field_key == "obs":
                 vshape = field_info.get("storage_shape", vshape)
-                if self._compact_pixels:
-                    dtype = th.uint8
 
             if isinstance(vshape, int):
                 vshape = (vshape,)
@@ -242,7 +200,7 @@ class EpisodeBatch:
                     (rows, max_seq_length, *shape), dtype=dtype, device=self.device
                 )
 
-        if (self._compact_pixels or self.image_layout) and "obs" in scheme:
+        if self.image_layout and "obs" in scheme:
             self.data.transition_data["state"] = self._state_view(self.data.transition_data["obs"])
 
     def extend(
@@ -487,10 +445,6 @@ class EpisodeBatch:
                 else:
                     new_data.transition_data[k] = v[item]
             if shared:
-                # Decode only selected episodes. Keep the 0..255 scale and the shared
-                # stack when a learner trims its float32 sample to the filled horizon.
-                if self._compact_pixels:
-                    new_data.transition_data["obs"] = new_data.transition_data["obs"].float()
                 new_data.transition_data["state"] = self._state_view(
                     new_data.transition_data["obs"]
                 )

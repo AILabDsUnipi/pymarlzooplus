@@ -61,24 +61,4 @@ def _create_env(name: str, **kwargs: Any) -> MultiAgentEnv:
     return env_fn(_load_wrapper(name), **kwargs)
 
 
-def __getattr__(name: str) -> Type[MultiAgentEnv]:
-    """Resolve historical direct wrapper imports only when callers request them.
-
-    Args:
-        name (str): Module attribute requested by Python's attribute/import machinery.
-
-    Returns:
-        Type[MultiAgentEnv]: Matching legacy wrapper class after its backend imports.
-
-    Raises:
-        AttributeError: The name is not one of the preserved wrapper attributes.
-        ImportError: The requested wrapper's optional dependency is unavailable.
-    """
-    # Keep historical direct wrapper imports available without eagerly importing them.
-    for key, (_, symbol) in _WRAPPERS.items():
-        if name == symbol:
-            return _load_wrapper(key)
-    raise AttributeError("module {!r} has no attribute {!r}".format(__name__, name))
-
-
 REGISTRY = {name: partial(_create_env, name) for name in REGISTRY_availability}

@@ -11,18 +11,7 @@ import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
-from pymarlzooplus.modules.auxiliary.ices_models import (
-    icesBaselineStatePredictor as icesBaselineStatePredictor,
-)
-from pymarlzooplus.modules.auxiliary.ices_models import (
-    icesCvaeDecoder as icesCvaeDecoder,
-)
-from pymarlzooplus.modules.auxiliary.ices_models import (
-    icesCvaeEncoder as icesCvaeEncoder,
-)
-from pymarlzooplus.modules.auxiliary.ices_models import (
-    icesCvaeStatePredictor as icesCvaeStatePredictor,
-)
+from pymarlzooplus.modules.auxiliary import ices_models
 from pymarlzooplus.utils.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
@@ -93,10 +82,10 @@ class icesExplorer:
         self.pred_s_len = args.world_prediction_horizon
         self._param_store_state = {"params": {}, "constraints": {}}
 
-        self.world_bl_global = icesBaselineStatePredictor(args)
-        self.world_bl_local = icesBaselineStatePredictor(args)
+        self.world_bl_global = ices_models.icesBaselineStatePredictor(args)
+        self.world_bl_local = ices_models.icesBaselineStatePredictor(args)
         self.world_model = to_cuda(
-            icesCvaeStatePredictor(
+            ices_models.icesCvaeStatePredictor(
                 args,
                 baseline_net_global=self.world_bl_global,
                 baseline_net_local=self.world_bl_local,

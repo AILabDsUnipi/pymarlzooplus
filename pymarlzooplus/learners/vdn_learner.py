@@ -474,7 +474,7 @@ class vdnLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            New checkpoints restore delayed networks and their refresh counters.
+            Restores delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -485,9 +485,6 @@ class vdnLearner:
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
-        # Legacy checkpoints start from the corresponding online weights.
-        self.target_mac.load_models(path)
-        self.soft_target_mac.load_models(path)
         self.predict_mac.load_models("{}/predict_mac".format(path))
 
         if self.mixer is not None:
@@ -503,7 +500,8 @@ class vdnLearner:
         load_states(path, {"opt.th": self.optimiser, "predict_opt.th": self.predict_optimiser})
         counters = load_delayed_state(
             path,
+            counter_names=("last_target_update_episode",),
             agent=self.target_mac.agent,
             soft_agent=self.soft_target_mac.agent,
         )
-        self.last_target_update_episode = counters.get("last_target_update_episode", 0)
+        self.last_target_update_episode = counters["last_target_update_episode"]

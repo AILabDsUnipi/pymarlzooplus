@@ -5,6 +5,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, Tuple
 from unittest import mock
@@ -13,6 +14,7 @@ import numpy as np
 import pyro
 import torch
 
+from pymarlzooplus.components.buffers.replay_storage import replay_scheme
 from tests.helpers.import_helpers import isolated_project_imports
 from tests.algorithms import test_checkpoint_regressions as checkpoints
 from tests.algorithms.test_algorithm_configs import configured_args
@@ -182,27 +184,35 @@ class TestImageObservations(unittest.TestCase):
         pyro.clear_param_store()
 
     def test_raw_image_replay_owns_one_byte_per_pixel(self) -> None:
-        """Round-trip actual pixels without narrowing the learner-facing batch."""
+        """Train on uint8 replay and share one observation stack through sampling.
+
+        Returns:
+            None: Both samplers preserve pixels and respect the configured memory limit.
+        """
         args, _, learner, batch, _ = image_rollout("qmix")
         args.buffer_size = batch.batch_size
         args.image_memory_limit_mib = 64
         args.replay_burn_in_episodes = 0
         scheme = {key: value for key, value in batch.scheme.items() if key != "filled"}
+        args.replay_compression = "none"
+        scheme["obs"] = dict(scheme["obs"], image_layout="pixels", dtype=torch.uint8)
+        scheme["state"] = dict(scheme["state"], dtype=torch.uint8)
+        planned = replay_scheme(args, scheme, on_policy=False, direct=False)
         replay = buffers.ReplayBuffer(
-            buffers.image_replay_scheme(args, scheme),
+            planned,
             batch.groups,
             args,
             args.buffer_size,
             batch.max_seq_length,
         )
-        self.assertNotIn("compact_pixels", scheme["obs"])
         replay.insert_episode_batch(batch)
         self.assertIs(replay["obs"], replay["state"])
         self.assertEqual(replay["obs"].dtype, torch.uint8)
         sample = replay.sample(args.batch_size)
-        self.assertEqual(sample["obs"].dtype, torch.float32)
-        torch.testing.assert_close(sample["obs"], batch["obs"])
-        torch.testing.assert_close(sample["state"], batch["state"])
+        self.assertEqual(sample["obs"].dtype, torch.uint8)
+        pixels = batch["obs"].to(torch.uint8)
+        torch.testing.assert_close(sample["obs"], pixels)
+        torch.testing.assert_close(sample["state"], pixels)
         trimmed = sample[:, :2]
         self.assertIs(trimmed["obs"], trimmed["state"])
         before = [param.detach().clone() for param in learner.mac.parameters()]
@@ -211,7 +221,7 @@ class TestImageObservations(unittest.TestCase):
             any(not torch.equal(p, q) for p, q in zip(learner.mac.parameters(), before))
         )
         prioritized = per_buffers.PrioritizedReplayBuffer(
-            buffers.image_replay_scheme(args, scheme),
+            planned,
             batch.groups,
             args.buffer_size,
             batch.max_seq_length,
@@ -220,11 +230,11 @@ class TestImageObservations(unittest.TestCase):
         prioritized.insert_episode_batch(batch)
         indices, sample = prioritized.sample(args.batch_size, newest=True)
         self.assertIs(prioritized["state"], prioritized["obs"])
-        torch.testing.assert_close(sample["state"], batch["state"][indices])
-        torch.testing.assert_close(sample["obs"], batch["obs"][indices])
+        torch.testing.assert_close(sample["state"], pixels[indices])
+        torch.testing.assert_close(sample["obs"], pixels[indices])
         args.buffer_size = 50000
         with self.assertRaisesRegex(ValueError, "image_memory_limit_mib"):
-            buffers.image_replay_scheme(args, scheme)
+            replay_scheme(args, scheme, on_policy=False, direct=False)
         self.assertEqual(args.buffer_size, 50000)
 
     def _check_update(self, name: str, compact: bool) -> None:
@@ -482,31 +492,24 @@ class TestImageObservations(unittest.TestCase):
                 for original, loaded in zip(before, after):
                     check.assert_state_equal(loaded.state_dict(), original.state_dict())
 
-    def test_legacy_maser_optimizer_resume(self) -> None:
-        """Older MASER checkpoints retain policy/mixer moments while adding the distance model.
+    def test_maser_requires_distance_model_and_optimizer_parameters(self) -> None:
+        """Vector MASER checkpoints must include the complete distance model.
 
         Returns:
-            None: Assertions fail on mismatched optimizer groups or lost existing moments.
+            None: Missing weights and truncated optimizer groups both fail to load.
         """
-        check = checkpoints.TestCheckpointRegressions()
-        args, mac, learner, _ = rollout("maser")
-        parameters = list(mac.parameters()) + list(learner.mixer.parameters())
-        old_optimizer = torch.optim.RMSprop(
-            parameters, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
-        )
-        check.populate_optimizer(old_optimizer)
-        expected = copy.deepcopy(old_optimizer.state_dict())
-        _, _, restored, _ = rollout("maser")
+        _, _, learner, _ = rollout("maser")
         with tempfile.TemporaryDirectory() as directory:
-            mac.save_models(directory)
-            torch.save(learner.mixer.state_dict(), f"{directory}/mixer.th")
-            torch.save(expected, f"{directory}/opt.th")
-            restored.load_models(directory)
-        check.assert_state_equal(restored.optimiser.state_dict()["state"], expected["state"])
-        self.assertEqual(
-            len(restored.optimiser.param_groups[0]["params"]),
-            len(parameters) + len(list(restored.distance.parameters())),
-        )
+            learner.save_models(directory)
+            (Path(directory) / "distance.th").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "distance.th"):
+                learner.load_models(directory)
+            learner.save_models(directory)
+            optimizer = learner.optimiser.state_dict()
+            optimizer["param_groups"][0]["params"].pop()
+            torch.save(optimizer, Path(directory) / "opt.th")
+            with self.assertRaisesRegex(ValueError, "parameter group"):
+                learner.load_models(directory)
 
     def test_mat_optional_local_observation(self) -> None:
         """MAT's optional local-observation input also accepts pixels and trains the critic CNN.

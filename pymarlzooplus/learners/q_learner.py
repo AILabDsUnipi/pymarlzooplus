@@ -363,7 +363,7 @@ class qLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            New checkpoints restore delayed networks and their refresh counters.
+            Restores delayed networks and their refresh counters.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
@@ -376,18 +376,16 @@ class qLearner:
         if self.args.standardise_returns:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
-        # Start from the online weights for checkpoints predating targets.th.
-        self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
         load_states(path, {"opt.th": self.optimiser})
         counters = load_delayed_state(
             path,
+            counter_names=("training_steps", "last_target_update_step"),
             agent=self.target_mac.agent,
             mixer=self.target_mixer if self.mixer is not None else None,
         )
-        self.training_steps = counters.get("training_steps", 0)
-        self.last_target_update_step = counters.get("last_target_update_step", 0)
+        self.training_steps = counters["training_steps"]
+        self.last_target_update_step = counters["last_target_update_step"]

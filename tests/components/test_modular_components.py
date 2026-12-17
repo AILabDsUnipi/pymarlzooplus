@@ -1,4 +1,3 @@
-import copy
 import importlib
 import pickle
 import subprocess
@@ -105,8 +104,8 @@ class TestSharedReturns(unittest.TestCase):
         torch.testing.assert_close(advantages.grad, torch.tensor([1.0, 1.0, 0.0]) / 1.00001)
 
 
-class TestIndependentCriticCompatibility(unittest.TestCase):
-    """Preserve legacy state files while adopting normal PyTorch child registration."""
+class TestIndependentCritic(unittest.TestCase):
+    """Check independent critic registration and the PyTorch checkpoint layout."""
 
     def setUp(self) -> None:
         """Reset random state before constructing independent critic networks.
@@ -116,8 +115,8 @@ class TestIndependentCriticCompatibility(unittest.TestCase):
         """
         seed_everything()
 
-    def test_loads_legacy_critic_files_for_every_non_shared_family(self) -> None:
-        """Load legacy lists and modern nested mappings for every independent critic family.
+    def test_loads_critic_files_for_every_non_shared_family(self) -> None:
+        """Load nested PyTorch state mappings for every independent critic family.
 
         Returns:
             None: Requires exact parameter restoration and correctly prefixed keys
@@ -126,8 +125,7 @@ class TestIndependentCriticCompatibility(unittest.TestCase):
         for name in ("ia2c_ns", "maa2c_ns", "coma_ns", "maddpg_ns"):
             with self.subTest(algorithm=name), tempfile.TemporaryDirectory() as directory:
                 critic = make_case(name).learner.critic
-                legacy = [copy.deepcopy(child.state_dict()) for child in critic.critics]
-                torch.save(legacy, Path(directory) / "critic.th")
+                torch.save(critic.state_dict(), Path(directory) / "critic.th")
                 restored = make_case(name).learner.critic
                 load_states(directory, {"critic.th": restored})
                 for actual, expected in zip(restored.parameters(), critic.parameters()):
@@ -153,19 +151,21 @@ class TestIndependentCriticCompatibility(unittest.TestCase):
         critic.train()
         self.assertTrue(all(child.training for child in critic.modules()))
 
-    def test_legacy_state_loading_remains_strict(self) -> None:
-        """Reject wrong agent counts and incomplete per-agent legacy state mappings.
+    def test_critic_requires_a_complete_module_mapping(self) -> None:
+        """Reject lists of agent states and incomplete PyTorch state dictionaries.
 
         Returns:
-            None: Confirms compatibility conversion preserves strict loading errors.
+            None: Only a complete module mapping restores all registered children.
         """
         critic = make_case("ia2c_ns").learner.critic
-        legacy = [copy.deepcopy(child.state_dict()) for child in critic.critics]
-        with self.assertRaisesRegex(RuntimeError, "agent count"):
-            critic.load_state_dict(legacy[:-1])
-        legacy[0].pop(next(iter(legacy[0])))
+        states = [child.state_dict() for child in critic.critics]
+        for sequence in (states, tuple(states)):
+            with self.assertRaises(TypeError):
+                critic.load_state_dict(sequence)
+        state = critic.state_dict()
+        state.pop(next(iter(state)))
         with self.assertRaises(RuntimeError):
-            critic.load_state_dict(legacy)
+            critic.load_state_dict(state)
 
 
 class TestFeatureConstruction(unittest.TestCase):
@@ -226,18 +226,14 @@ class TestFeatureConstruction(unittest.TestCase):
 
 
 class TestModularBoundaries(unittest.TestCase):
-    """Check lazy dependencies, compatibility aliases, and explorer-stage ordering."""
+    """Check lazy dependencies, worker serialization and explorer-stage ordering."""
 
-    def test_learner_alias_and_explorer_serialization(self) -> None:
-        """Preserve the learner alias and round-trip hooks at their current utility path.
+    def test_explorer_serialization(self) -> None:
+        """Round-trip explorer hooks for worker processes.
 
         Returns:
-            None: Requires the retained learner import paths to expose the same helper
-            and checks that a serialized explorer adapter restores its class and state.
+            None: A serialized explorer adapter restores its class and state.
         """
-        legacy = importlib.import_module("pymarlzooplus.learners.learner_utils")
-        current = importlib.import_module("pymarlzooplus.utils.learner_utils")
-        self.assertIs(legacy.train_value_critic, current.train_value_critic)
         current = importlib.import_module("pymarlzooplus.utils.exploration_utils")
         hook = current.MavenHooks(SimpleNamespace(marker="restored"))
         restored = pickle.loads(pickle.dumps(hook))
@@ -316,19 +312,19 @@ assert 'pymarlzooplus.main' not in sys.modules
                 else:
                     load.assert_called_once_with("pymarlzooplus.envs." + module)
 
-    def test_original_auxiliary_import_paths_still_resolve(self) -> None:
-        """Keep historical learner/explorer imports aliased to the relocated networks.
+    def test_auxiliary_networks_use_their_own_modules(self) -> None:
+        """Check that the canonical network modules own the auxiliary classes.
 
         Returns:
-            None: Checks object identity rather than merely matching class names.
+            None: Learners and explorers no longer export the relocated models.
         """
-        from pymarlzooplus.learners.maven_learner import Discrim, RNNAggregator
-        from pymarlzooplus.modules.auxiliary import ices_models, maven_models
-        from pymarlzooplus.modules.explorers.ices_explorer import icesCvaeStatePredictor
-
-        self.assertIs(Discrim, maven_models.Discrim)
-        self.assertIs(RNNAggregator, maven_models.RNNAggregator)
-        self.assertIs(icesCvaeStatePredictor, ices_models.icesCvaeStatePredictor)
+        for path, names in (
+            ("learners.maven_learner", ("Discrim", "RNNAggregator")),
+            ("modules.explorers.ices_explorer", ("icesCvaeStatePredictor",)),
+        ):
+            module = importlib.import_module("pymarlzooplus." + path)
+            for name in names:
+                self.assertFalse(hasattr(module, name))
 
     def test_explorer_update_order_in_the_production_training_loop(self) -> None:
         """Observe MAVEN/EOI/ICES stages inside the actual training-loop function.

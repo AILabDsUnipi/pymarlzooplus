@@ -122,8 +122,8 @@ class TestCheckpointRegressions(unittest.TestCase):
                     restored.critic_optimiser.state_dict(), learner.critic_optimiser.state_dict()
                 )
 
-    def test_loaded_mixers_initialize_the_target_network(self) -> None:
-        """Learners without separate target checkpoints synchronize targets from loaded weights.
+    def test_mixers_require_the_saved_target_network(self) -> None:
+        """Restore the delayed mixer exactly and reject a missing target checkpoint.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
@@ -143,12 +143,46 @@ class TestCheckpointRegressions(unittest.TestCase):
                     self.assert_state_equal(
                         restored.target_mixer.state_dict(), learner.target_mixer.state_dict()
                     )
-                    # Legacy checkpoints reconstruct the target from the online mixer.
                     (Path(directory) / "targets.th").unlink()
-                    restored.load_models(directory)
-                self.assert_state_equal(
-                    restored.target_mixer.state_dict(), learner.mixer.state_dict()
-                )
+                    with self.assertRaisesRegex(FileNotFoundError, "targets.th"):
+                        restored.load_models(directory)
+
+    def test_auxiliary_checkpoint_components_are_required(self) -> None:
+        """Reject incomplete vector checkpoints for ICES and CDS.
+
+        Returns:
+            None: Each error identifies the missing component.
+        """
+        for name, filename in (
+            ("ices", "intrinsic.th"),
+            ("cds", "cds_predictor_optimizers.th"),
+            ("cds", "cds_targets.th"),
+        ):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
+                _, _, learner, _ = rollout(name)
+                learner.save_models(directory)
+                (Path(directory) / filename).unlink()
+                with self.assertRaisesRegex(FileNotFoundError, filename):
+                    learner.load_models(directory)
+
+    def test_target_schedule_and_networks_must_match(self) -> None:
+        """Reject partial target state even when the checkpoint file exists.
+
+        Returns:
+            None: Missing counters and networks both fail before a target refresh.
+        """
+        _, _, learner, _ = rollout("qmix")
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            path = Path(directory) / "targets.th"
+            saved = torch.load(path, map_location="cpu")
+            for section, key in (("counters", "training_steps"), ("targets", "mixer")):
+                with self.subTest(section=section):
+                    incomplete = copy.deepcopy(saved)
+                    del incomplete[section][key]
+                    torch.save(incomplete, path)
+                    with self.assertRaisesRegex(ValueError, key):
+                        learner.load_models(directory)
 
     def test_maven_loads_the_saved_target_agent(self) -> None:
         """MAVEN restores its target agent through the agent module, not a nonexistent controller API.

@@ -132,28 +132,25 @@ class cdsExplorer:
                 image, or result data.
 
         Returns:
-            None: Restores delayed targets when present. Older files use the
-                original target initialization for this component.
+            None: Restores the saved networks, optimizers and delayed state.
+
+        Raises:
+            FileNotFoundError: A required checkpoint component is missing.
+            ValueError: The checkpoint layout or update counters are incompatible.
         """
         self.eval_predict_with_id.load_state_dict(
-            th.load("{}/pid.th".format(path), map_location=lambda storage, loc: storage)
-        )
-        self.target_predict_with_id.load_state_dict(
             th.load("{}/pid.th".format(path), map_location=lambda storage, loc: storage)
         )
         self.eval_predict_without_id.load_state_dict(
             th.load("{}/poid.th".format(path), map_location=lambda storage, loc: storage)
         )
-        self.target_predict_without_id.load_state_dict(
-            th.load("{}/poid.th".format(path), map_location=lambda storage, loc: storage)
-        )
         optimizer_path = Path(path) / "cds_predictor_optimizers.th"
-        if optimizer_path.exists():
-            optimizers = th.load(optimizer_path, map_location=self.args.device)
-            self.eval_predict_with_id.optimizer.load_state_dict(optimizers["with_id"])
-            self.eval_predict_without_id.optimizer.load_state_dict(optimizers["without_id"])
+        optimizers = th.load(optimizer_path, map_location=self.args.device)
+        self.eval_predict_with_id.optimizer.load_state_dict(optimizers["with_id"])
+        self.eval_predict_without_id.optimizer.load_state_dict(optimizers["without_id"])
         load_delayed_state(
             path,
+            counter_names=(),
             filename="cds_targets.th",
             with_id=self.target_predict_with_id,
             without_id=self.target_predict_without_id,

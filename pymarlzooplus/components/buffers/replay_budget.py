@@ -191,7 +191,6 @@ def plan_memory(
     external: bool,
     disk: bool,
     cache: int,
-    legacy: bool = False,
 ) -> Tuple[int, Optional[int], int]:
     """Check host and CUDA placement before allocating dense tensors.
 
@@ -203,23 +202,19 @@ def plan_memory(
         external: Variable-length records in compressed RAM or on disk.
         disk: Records live on the selected filesystem.
         cache: Maximum host bytes reserved for encoded disk records.
-        legacy: Legacy rollouts own two float stacks and decode one float sample.
 
     Returns:
         Full-length bytes per episode, remaining configured RAM payload allowance,
         and host bytes reserved for sampling and codec work during insertion.
     """
     obs = scheme["obs"]
-    image = legacy or "image_layout" in obs
+    image = "image_layout" in obs
     width = _field_bytes(obs, args.n_agents)
-    if legacy:
-        width = args.n_agents * math.prod(obs["vshape"])
-    elif not image:
+    if not image:
         width += _field_bytes(scheme["state"], args.n_agents)
     episode = (args.episode_limit + 1) * width
     stored = 0 if external or direct else episode
-    sample = 0 if direct else episode * (4 if legacy else 1)
-    rollout = episode * (8 if legacy else 1)
+    sample = 0 if direct else episode
     scratch = 0
     if external:
         scratch = episode * (3 + int(disk and args.replay_prefetch))
@@ -234,7 +229,7 @@ def plan_memory(
         if type(limit) is not int or limit <= 0:
             raise ValueError("image_memory_limit_mib must be a positive integer")
         configured = _Budget(
-            f"image_memory_limit_mib={limit}", limit * MIB, stored, sample, rollout, reserve, True
+            f"image_memory_limit_mib={limit}", limit * MIB, stored, sample, episode, reserve, True
         )
         budgets.append(configured)
         remaining = limit * MIB - configured.required(sizes) + (reserve - scratch)
@@ -247,14 +242,14 @@ def plan_memory(
         psutil.virtual_memory().available,
         stored if cpu_buffer else 0,
         sample if cpu_buffer else 0,
-        0 if gpu else rollout,
+        0 if gpu else episode,
         reserve,
         True,
     )
     budgets.append(host)
     # A CPU replay sample and its CUDA copy coexist during transfer. If only
     # the CNN uses CUDA, its input still needs space for at least one frame.
-    pixels = legacy or obs.get("image_layout") == "pixels"
+    pixels = obs.get("image_layout") == "pixels"
     if gpu or (pixels and th.device(args.device_cnn_modules).type == "cuda"):
         cuda = device if gpu else th.device(args.device_cnn_modules)
         free, _ = th.cuda.mem_get_info(cuda)
@@ -265,7 +260,7 @@ def plan_memory(
                 free,
                 0 if cpu_buffer else stored,
                 sample if gpu else 0,
-                rollout if gpu else 0,
+                episode if gpu else 0,
                 frame,
             )
         )

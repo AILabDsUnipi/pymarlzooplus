@@ -62,7 +62,8 @@ class TestReplayCheckpoint(unittest.TestCase):
             None. Verify identical samples, restored burn-in and the next insertion.
         """
         first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
-        self.assertFalse(load_replay_buffer(self.directory, first, self.args))
+        with self.assertRaisesRegex(FileNotFoundError, "replay_buffer.npz"):
+            load_replay_buffer(self.directory, first, self.args)
         first.insert_episode_batch(self.batch)
         save_replay_buffer(self.directory, first, self.args)
         with np.load(Path(self.directory) / "replay_buffer.npz", allow_pickle=False) as archive:
@@ -83,15 +84,13 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertEqual(empty.buffer_index, 0)
         self.assertFalse(empty["filled"].any())
 
-    def test_on_policy_resume_excludes_unverified_legacy_rollouts(self) -> None:
-        """Keep same-policy partial collections and reject stale historical episodes.
+    def test_resume_requires_policy_and_storage_metadata(self) -> None:
+        """Reject unmarked rollouts for every learner, including PPO.
 
         Returns:
-            None. Before the fix a HAPPO checkpoint could include prior policy versions.
-            The same unmarked format remains valid for learners that already cleared replay.
+            None: A valid partial collection restores before the metadata checks.
         """
-        cases = (("happo_learner", False), ("ppo_learner", True), ("q_learner", True))
-        for learner, expected in cases:
+        for learner in ("happo_learner", "ppo_learner", "q_learner"):
             with self.subTest(learner=learner):
                 self.args.learner = learner
                 first = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
@@ -104,12 +103,16 @@ class TestReplayCheckpoint(unittest.TestCase):
                 with np.load(path, allow_pickle=False) as archive:
                     contents = dict(archive)
                 metadata = json.loads(contents["metadata"].item())
-                del metadata["on_policy"]
-                contents["metadata"] = np.asarray(json.dumps(metadata))
-                np.savez(path, **contents)
-                legacy = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
-                self.assertEqual(load_replay_buffer(self.directory, legacy, self.args), expected)
-                self.assertEqual(legacy.episodes_in_buffer, int(expected))
+                for key in ("on_policy", "records"):
+                    with self.subTest(missing=key):
+                        incomplete = metadata.copy()
+                        del incomplete[key]
+                        contents["metadata"] = np.asarray(json.dumps(incomplete))
+                        np.savez(path, **contents)
+                        target = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
+                        with self.assertRaisesRegex(ValueError, key):
+                            load_replay_buffer(self.directory, target, self.args)
+                        self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_prioritized_wraparound_and_sampling(self) -> None:
         """Check non-power-of-two rings with nonuniform and uniform PER sampling.
@@ -148,7 +151,11 @@ class TestReplayCheckpoint(unittest.TestCase):
         Returns:
             None. When CUDA is available the source lives on GPU and reloads on CPU.
         """
-        scheme = dict(self.scheme, obs={"vshape": 2, "compact_pixels": True})
+        scheme = dict(
+            self.scheme,
+            obs={"vshape": 2, "image_layout": "pixels", "dtype": torch.uint8},
+            state={"vshape": 2, "dtype": torch.uint8},
+        )
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
         first = ReplayBuffer(scheme, {}, self.args, 5, 3, device=device)
         first.insert_episode_batch(self.batch)
@@ -159,7 +166,8 @@ class TestReplayCheckpoint(unittest.TestCase):
         restored = ReplayBuffer(scheme, {}, self.args, 5, 3)
         load_replay_buffer(self.directory, restored, self.args)
         self.assertIs(restored["state"], restored["obs"])
-        self.assertTrue(torch.equal(restored["obs"].float(), self.batch["obs"]))
+        self.assertEqual(restored["obs"].dtype, torch.uint8)
+        torch.testing.assert_close(restored["obs"], self.batch["obs"].to(torch.uint8))
 
     def test_emc_rebuilds_index_and_restores_discount_mass(self) -> None:
         """Recover the nearest-neighbor memory without serializing a library-specific tree.
@@ -175,12 +183,16 @@ class TestReplayCheckpoint(unittest.TestCase):
         memory.lookup_count = 9
         save_replay_buffer(self.directory, first, self.args, memory)
         recovered = EpisodicMemoryBuffer(self.args, self.scheme)
+        pending = np.array([1.0, 2.0], dtype=np.float32)
+        recovered.ec_buffer.add(pending, 100.0)
         restored = ReplayBuffer(self.scheme, {}, self.args, 7, 3)
         load_replay_buffer(self.directory, restored, self.args, recovered)
         self.assertEqual(recovered.lookup_count, 9)
         self.assertEqual(recovered.ec_buffer.tm, memory.ec_buffer.tm)
         self.assertEqual(recovered.ec_buffer.discount_mass[0], 2.0)
         self.assertEqual(recovered.ec_buffer.peek(key, None, False), 11.0)
+        self.assertIsNone(recovered.ec_buffer.peek(pending, 1000.0, True))
+        self.assertEqual(recovered.ec_buffer.peek(key, 13.0, True), 13.0)
 
     def test_incompatible_and_interrupted_checkpoints(self) -> None:
         """Reject a changed environment, layout or sampler and preserve a previous good file.

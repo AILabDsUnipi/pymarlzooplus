@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 import torch as th
 
-from pymarlzooplus.modules.mixers.maven_mixer import mavenMixer as mavenMixer
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:

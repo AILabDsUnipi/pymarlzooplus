@@ -186,27 +186,30 @@ class TestReplayStorage(unittest.TestCase):
                         if layout == "features":
                             self.assertEqual(actual["obs"].data_ptr(), actual["state"].data_ptr())
 
-    def test_previous_image_checkpoints(self) -> None:
-        """Read square uint8 stacks and older frozen checkpoints with a second state copy."""
+    def test_rejects_obsolete_image_layouts(self) -> None:
+        """Reject padded pixel storage and duplicated frozen feature states.
+
+        Returns:
+            None: Loading fails before changing the destination replay.
+        """
         for layout in ("features", "pixels"):
             with self.subTest(layout=layout):
-                scheme, batch = self._batch(layout)
+                scheme, _ = self._batch(layout)
                 old = dict(scheme)
-                old["obs"] = {"vshape": scheme["obs"]["vshape"], "group": "agents"}
+                old["obs"] = scheme["obs"].copy()
                 if layout == "pixels":
-                    old["obs"]["compact_pixels"] = True
-                legacy = ReplayBuffer(old, self.groups, self.args, 3, 4)
-                fields = dict(batch.data.transition_data)
-                if layout == "pixels":
-                    fields["obs"] = restore_image_border(batch["obs"], (10, 11))
-                    fields["state"] = fields["obs"]
-                legacy.update(fields, mark_filled=False)
-                legacy.episodes_in_buffer = 3
-                save_replay_buffer(str(self.root), legacy, self.args)
+                    # Original checkpoints retained the full square border.
+                    del old["obs"]["storage_shape"]
+                else:
+                    # Frozen feature checkpoints used to save a second state tensor.
+                    del old["obs"]["image_layout"]
+                source = ReplayBuffer(old, self.groups, self.args, 3, 4)
+                source.episodes_in_buffer = 3
+                save_replay_buffer(str(self.root), source, self.args)
                 target = self._buffer(scheme)
-                self.assertTrue(load_replay_buffer(str(self.root), target, self.args))
-                for field in ("state", "obs", "filled"):
-                    torch.testing.assert_close(target[:][field], batch[field])
+                with self.assertRaisesRegex(ValueError, "tensor layout"):
+                    load_replay_buffer(str(self.root), target, self.args)
+                self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_actual_ram_and_configured_limit(self) -> None:
         """Recheck the suggested maximum against both bounds without allocating the ring."""

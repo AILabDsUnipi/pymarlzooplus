@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 from unittest import mock
@@ -136,7 +134,7 @@ class TestEMCMemory(unittest.TestCase):
     def test_neighbors_follow_insertions_and_eviction(self) -> None:
         """Check live keys after both growth and replacement of a previously indexed slot."""
         _, _, memory = collection([[1]], [True])
-        store = type(memory.ec_buffer)(2, 1, "test")
+        store = type(memory.ec_buffer)(2, 1)
         store.add(np.array([0]), 3)
         store.update_kdtree()
         store.add(np.array([10]), 7)
@@ -234,7 +232,7 @@ class TestEMCMemory(unittest.TestCase):
             None: Pending writes retain maxima without changing read-index visibility.
         """
         _, _, memory = collection([[1]], [True])
-        store = type(memory.ec_buffer)(2, 2, "test")
+        store = type(memory.ec_buffer)(2, 2)
         first, second, third = (
             np.array(value, dtype=np.float32) for value in ([1, 1], [2, 2], [3, 3])
         )
@@ -288,27 +286,6 @@ class TestEMCMemory(unittest.TestCase):
         for row, expected in enumerate((2, 8)):
             self.assertEqual(memory.peek(key(memory, batch, row, 0), None, False), expected)
         self.assertIsNone(batch["state"].grad)
-
-    def test_numpy_snapshot_replaces_pending_entries(self) -> None:
-        """Restore returns and discount weights without keeping stale pending row indices.
-
-        Returns:
-            None: Loaded entries remain queryable and accept maximum-return updates.
-        """
-        _, _, memory = collection([[1]], [True])
-        store = memory.ec_buffer
-        store.add(np.array([1, 2, 3]), 100)
-        with tempfile.TemporaryDirectory() as directory:
-            store.bufpath = directory
-            np.save(Path(directory) / "states_0.npy", np.array([[4, 5, 6]], dtype=np.float32))
-            np.save(Path(directory) / "q_values_decay_0.npy", np.array([7.0]))
-            np.save(Path(directory) / "lru_0.npy", np.array([0.0]))
-            np.save(Path(directory) / "discount_mass_0.npy", np.array([1.5]))
-            store.load(0)
-            self.assertEqual(store.discount_mass[0], 1.5)
-        self.assertEqual(store.peek(np.array([4, 5, 6]), None, False), 7)
-        self.assertIsNone(store.peek(np.array([1, 2, 3]), 1000, True))
-        self.assertEqual(store.peek(np.array([4, 5, 6]), 9, True), 9)
 
     def test_learner_uses_memory_after_truncation_but_not_true_termination(self) -> None:
         """Train a real value model with identical memory values at both kinds of ending.

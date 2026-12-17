@@ -117,7 +117,7 @@ def _restore_rows(
     dtype: th.dtype,
     separate: bool,
 ) -> Iterator[Tensor]:
-    """Stream physical episodes from separate records or legacy flat blocks.
+    """Stream physical episodes from external records or dense storage blocks.
 
     Args:
         archive: Pickle-disabled NumPy archive.
@@ -128,7 +128,7 @@ def _restore_rows(
         separate: Whether each episode has its own compressed archive member.
 
     Yields:
-        One CPU row at a time, even when a legacy block straddles episodes.
+        One CPU row at a time, even when a dense block straddles episodes.
 
     Raises:
         ValueError: Incompatible shape or dtype.
@@ -250,62 +250,36 @@ def load_replay_buffer(
         memory: Optional empty EMC memory. Rebuild its index from the saved points.
 
     Returns:
-        False for legacy model-only checkpoints or unverified on-policy episodes
-        left by older versions. A successful restore returns True
-        and restores the global RNG used by the sampler (Python for prioritized
-        replay and NumPy for uniform replay). This is not a simulator snapshot.
+        True after restoring the buffer and the global RNG used by the sampler
+        (Python for prioritized replay and NumPy for uniform replay).
 
     Raises:
+        FileNotFoundError: Replay was requested without a replay_buffer.npz checkpoint.
         ValueError: Incompatible configuration, invalid cursor or malformed storage.
             If loading fails the caller must discard the partially filled buffer.
     """
     path = Path(directory) / _FILENAME
-    if not path.is_file():
-        return False
 
-    fields = _storage(buffer, memory)
     with np.load(path, allow_pickle=False) as archive:
         metadata = json.loads(archive["metadata"].item())
+        fields = _storage(buffer, memory)
         expected = _schema(buffer, args, fields)
-        actual = metadata["schema"]
-        source_fields = actual["fields"]
-        if buffer.image_layout == "features" and "transition.state" in source_fields:
-            # Older frozen-encoder checkpoints stored a redundant flattened state.
-            state = buffer.data.transition_data["state"]
-            shape = [buffer.buffer_size, *state.shape[1:]]
-            if source_fields["transition.state"] == [shape, str(state.dtype)]:
-                del source_fields["transition.state"]
-        records = set(metadata.get("records", ()))
-        if not records.issubset({"obs", "state"}):
-            raise ValueError("Invalid external replay fields")
-        stream_fields = records.union(buffer.stored_fields)
-        crop = False
-        if buffer.image_layout == "pixels":
-            spec = source_fields.get("transition.obs")
-            full = [buffer.buffer_size, buffer.max_seq_length, args.n_agents]
-            full.extend(buffer.scheme["obs"]["vshape"])
-            if spec == [full, "torch.uint8"] and spec != expected["fields"]["transition.obs"]:
-                # Import the original one-byte, square image layout.
-                expected["fields"]["transition.obs"] = spec
-                stream_fields.add("obs")
-                crop = True
-        if actual != expected:
+        if metadata.get("schema") != expected:
             raise ValueError(f"Incompatible replay buffer configuration or tensor layout: {path}")
+        if metadata.get("on_policy") is not (args.learner in ON_POLICY_LEARNERS):
+            raise ValueError(f"Missing or incompatible on_policy flag in {path}")
+        # Both dense and external storage can be restored into either backend.
+        records = metadata.get("records")
+        external = ["obs"] if buffer.image_layout else ["obs", "state"]
+        if records not in ([], external):
+            raise ValueError(f"Missing or incompatible replay records in {path}")
+        stream_fields = set(records).union(buffer.stored_fields)
         size, cursor = metadata["size"], metadata["cursor"]
         capacity = buffer.buffer_size
         if not (0 <= size <= capacity and 0 <= cursor < capacity):
             raise ValueError("Invalid replay size or insertion cursor")
         if size < capacity and cursor != size:
             raise ValueError("Invalid cursor for partially filled replay")
-        # Before the rollout fix only PPO invalidated replay after each update.
-        # Old files for the other on-policy learners can contain several policies.
-        if (
-            size
-            and args.learner in ON_POLICY_LEARNERS
-            and args.learner != "ppo_learner"
-            and not metadata.get("on_policy", False)
-        ):
-            return False
         memory_size = metadata["memory_size"]
         if not 0 <= memory_size <= (memory.ec_buffer.capacity if memory is not None else 0):
             raise ValueError("Invalid EMC memory size")
@@ -341,14 +315,9 @@ def load_replay_buffer(
         for field in sorted(stream_fields):
             name = "transition." + field
             target = fields[name]
-            shape = tuple(source_fields[name][0][1:])
+            shape = tuple(target.shape[1:])
             rows = _restore_rows(archive, name, size, shape, target.dtype, field in records)
             for slot, value in enumerate(rows):
-                if crop and field == "obs":
-                    height, width = target.shape[-2:]
-                    y = (value.shape[-2] - height) // 2
-                    x = (value.shape[-1] - width) // 2
-                    value = value[..., y : y + height, x : x + width]
                 if buffer.store is None:
                     target[slot].copy_(value)
                 else:

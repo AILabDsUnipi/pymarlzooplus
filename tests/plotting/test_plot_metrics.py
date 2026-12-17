@@ -4,7 +4,6 @@ import copy
 import importlib.util
 import json
 import os
-import pickle
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,7 +112,7 @@ def write_results(path: str, results: Dict[str, Any], metrics_format: bool = Fal
         results (Dict[str, Any]): Structured value whose concrete fields or element types
             are determined by the calling code.
         metrics_format (bool): Whether to write the fixture using the metrics-format schema
-            instead of the legacy result schema. Defaults to ``False``.
+            instead of info.json. Defaults to ``False``.
 
     Returns:
         None: No value is returned.
@@ -133,6 +132,20 @@ def write_results(path: str, results: Dict[str, Any], metrics_format: bool = Fal
 
 class TestMetricParsing(unittest.TestCase):
     """Verify supported metric encodings, missing values, and return normalization."""
+
+    def test_corrupt_info_is_not_hidden_by_metrics(self) -> None:
+        """Surface a malformed Sacred history even when an alternate export exists.
+
+        Returns:
+            None: The parser reports the error in the selected file.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_results(root, make_results(), metrics_format=True)
+            source = root / "info.json"
+            source.write_text("{", encoding="utf-8")
+            with self.assertRaises(json.JSONDecodeError):
+                plot_utils.read_json(str(source))
 
     def test_numeric_sequences_and_zero_values(self) -> None:
         """Verify numeric sequences and zero values.
@@ -348,6 +361,17 @@ class TestPlotRendering(unittest.TestCase):
                     self.assertEqual(fill.call_count, 1)
                 self.assert_nonempty_files(Path(tmp), ["partial.png"])
 
+    def test_plot_train_requires_a_boolean(self) -> None:
+        """Keep quoted strings from selecting different series in the charts and CSV.
+
+        Returns:
+            None: Invalid configuration fails before reading or writing files.
+        """
+        with self.assertRaisesRegex(ValueError, "plot_train"):
+            plot_utils.plot_multiple_experiment_results(
+                ["source"], ["QMIX"], "fixture", "output", "false", False
+            )
+
     def test_normalized_maximum_and_value_at_raw_maximum_are_separate(self) -> None:
         """Check distinct raw and normalized peaks through the whole CSV pipeline.
 
@@ -366,7 +390,7 @@ class TestPlotRendering(unittest.TestCase):
             output = root / "plots"
             with patch.object(plot_utils, "create_multiple_exps_plot"):
                 plot_utils.plot_multiple_experiment_results(
-                    [root], ["QMIX"], "peaks", str(output), False, False
+                    [root], ["QMIX"], "peaks", str(output), True, False
                 )
             csv = pd.read_csv(output / "best_rewards_env=peaks.csv", index_col=0)["QMIX"]
             for window in ("overall", "last_values"):
@@ -389,7 +413,7 @@ class TestPlotRendering(unittest.TestCase):
         histories = [None] * 11 + [raw, normalized, raw, normalized]
         with tempfile.TemporaryDirectory() as tmp:
             plot_utils.calculate_mean_best_reward_over_multiple_experiments(
-                [histories], tmp, ["QMIX"], "tail", n_last_values=2
+                [histories], tmp, ["QMIX"], "tail", n_last_values=2, plot_train=True
             )
             csv = pd.read_csv(Path(tmp) / "best_rewards_env=tail.csv", index_col=0)["QMIX"]
             self.assertTrue(csv.index.is_unique)
@@ -444,6 +468,8 @@ class TestPlotRendering(unittest.TestCase):
                     plot_legend_bool=False,
                 )
             data = pd.read_csv(output / "best_rewards_env=timing.csv", index_col=0)
+            self.assertFalse(any(row.startswith("train_") for row in data.index))
+            self.assertIn("test_norm_last_values_mean_reward_at_raw_max", data.index)
             for algo, mean, std, count in (("QMIX", 20.0, 10.0, 2), ("MAA2C", 0.0, 0.0, 1)):
                 self.assertEqual(data.loc["training_time_mean_seconds", algo], mean)
                 self.assertEqual(data.loc["training_time_std_seconds", algo], std)
@@ -468,14 +494,18 @@ class TestPlotRendering(unittest.TestCase):
             write_results(root / "5", make_results())
             (root / "5" / "run.json").unlink()
             with self.assertWarnsRegex(UserWarning, "FAILED"):
-                groups = plot_utils._group_completed_runs(root, "A", "new", None, False)
+                groups = plot_utils._group_completed_runs(root, "A", "new", None)
             self.assertEqual(groups, {"A [a]": [root / "1"], "A [b]": [root / "2"]})
             with self.assertWarnsRegex(UserWarning, "different hypergroup"):
-                chosen = plot_utils._group_completed_runs(root, "A", "new", "a", False)
+                chosen = plot_utils._group_completed_runs(root, "A", "new", "a")
             self.assertEqual(chosen, {"A": [root / "1"]})
-            with self.assertWarnsRegex(UserWarning, "FAILED"):
-                legacy = plot_utils._group_completed_runs(root, "A", None, None, True)
-            self.assertEqual(legacy["A [legacy]"], [root / "5"])
+            with self.assertWarnsRegex(UserWarning, "run.json"):
+                groups = plot_utils._group_completed_runs(root, "A", None, None)
+            self.assertNotIn(root / "5", [run for runs in groups.values() for run in runs])
+            (root / "1" / "config.json").unlink()
+            with self.assertWarnsRegex(UserWarning, "config.json"):
+                remaining = plot_utils._group_completed_runs(root, "A", "new", None)
+            self.assertEqual(list(remaining.values()), [[root / "2"]])
 
     def test_duplicate_effective_seed_cannot_bias_the_average(self) -> None:
         """A fixed environment seed overrides distinct launcher seeds in historical logs."""
@@ -493,7 +523,7 @@ class TestPlotRendering(unittest.TestCase):
             # Reusing a seed across different settings is necessary for paired comparisons.
             config["hypergroup"] = "hp_grp_1"
             (root / "2" / "config.json").write_text(json.dumps(config), encoding="utf-8")
-            groups = plot_utils._group_completed_runs(root, "A", None, None, False)
+            groups = plot_utils._group_completed_runs(root, "A", None, None)
             self.assertEqual(len(groups), 2)
 
     def test_csv_and_portable_export_keep_last_shared_step(self) -> None:
@@ -521,10 +551,17 @@ class TestPlotRendering(unittest.TestCase):
             self.assertEqual(payload["version"], 1)
             self.assertEqual(payload["run_ids"], {"IPPO": ["1", "2"]})
             self.assertEqual(payload["all_results_list"][0][5], [0, 0, 50])
-            with patch.object(pickle, "load", side_effect=AssertionError("Loaded pickle")):
-                plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark(
-                    [str(portable)], "portable", str(output), False
-                )
+            average = plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark
+            average([str(portable)], "portable", str(output), False)
+            obsolete = portable.with_suffix(".pkl")
+            self.assertFalse(obsolete.exists())
+            # Even a valid adjacent JSON file must not make an obsolete path work.
+            with self.assertRaisesRegex(ValueError, "json aggregate"):
+                average([str(obsolete)], "portable", str(output), False)
+            for invalid in ({}, {"version": 0}, {"version": True}):
+                portable.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Unknown plot format"):
+                    average([str(portable)], "portable", str(output), False)
 
     def test_alignment_retains_brackets_and_handles_disjoint_ranges(self) -> None:
         """Cover both seed orders, a shared endpoint, and an empty intersection."""
@@ -547,12 +584,12 @@ class TestPlotRendering(unittest.TestCase):
             root = Path(tmp)
             paths = []
             for last in (10, 100):
-                path = root / f"task-{last}.pkl"
+                path = root / f"task-{last}.json"
                 series = [None] * 10
                 series[5] = np.array([0.0, 1.0])
                 series[9] = np.array([1, last])
-                data = {"all_results_list": [series], "algo_names": ["QMIX"]}
-                path.write_bytes(pickle.dumps(data))
+                data = {"version": 1, "all_results_list": [series], "algo_names": ["QMIX"]}
+                path.write_text(json.dumps(data, default=np.ndarray.tolist), encoding="utf-8")
                 paths.append(str(path))
             for order in (1, -1):
                 with patch.object(plot_utils.plt, "plot", wraps=plot_utils.plt.plot) as lines:
@@ -592,7 +629,8 @@ class TestPlotRendering(unittest.TestCase):
                 self.assertEqual((output / filename).read_bytes()[:4], b"\x89PNG")
             csv_path = output / "best_rewards_env=lbforaging%3Aexample.csv"
             self.assertIn("QMIX", pd.read_csv(csv_path).columns)
-            data = pickle.loads((output / "all_results_env=lbforaging%3Aexample.pkl").read_bytes())
+            aggregate = output / "all_results_env=lbforaging%3Aexample.json"
+            data = json.loads(aggregate.read_text(encoding="utf-8"))
             self.assertEqual(data["env_name"], "lbforaging:example")
 
 
@@ -612,7 +650,7 @@ class TestPlotRendering(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            pickle_paths = []
+            json_paths = []
             for task in ("pistonball", "pong"):
                 for algorithm, (steps, scores) in evaluations.items():
                     results = make_results()
@@ -636,7 +674,7 @@ class TestPlotRendering(unittest.TestCase):
                         plot_train=False,
                         plot_legend_bool=False,
                     )
-                pickle_paths.append(str(output / f"all_results_env={task}.pkl"))
+                json_paths.append(str(output / f"all_results_env={task}.json"))
 
             draw_lines = patch.object(plot_utils.plt, "plot", wraps=plot_utils.plt.plot)
             draw_bands = patch.object(
@@ -646,7 +684,7 @@ class TestPlotRendering(unittest.TestCase):
             )
             with draw_lines as lines, draw_bands as bands:
                 plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark(
-                    pickle_paths,
+                    json_paths,
                     "PettingZoo",
                     str(root),
                     plot_legend_bool=False,
@@ -671,7 +709,7 @@ class TestPlotRendering(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            pickle_paths = []
+            json_paths = []
             for env_index, env in enumerate(("task_a", "task_b")):
                 algo_paths = []
                 for algo_index, (algo, style) in enumerate((("QMIX", "plain"), ("MAA2C", "typed"))):
@@ -689,21 +727,21 @@ class TestPlotRendering(unittest.TestCase):
                     plot_train=True,
                     plot_legend_bool=True,
                 )
-                pickle_name = "all_results_env=" + env + ".pkl"
+                json_name = "all_results_env=" + env + ".json"
                 self.assert_nonempty_files(
                     output,
                     [
                         "return_mean_env=" + env + ".png",
                         "normalized_return_mean_env=" + env + ".png",
                         "best_rewards_env=" + env + ".csv",
-                        pickle_name,
+                        json_name,
                     ],
                 )
-                pickle_paths.append(str(output / pickle_name))
+                json_paths.append(str(output / json_name))
             benchmark_output = root / "benchmark"
             benchmark_output.mkdir()
             plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark(
-                pickle_paths, "Regression benchmark", str(benchmark_output), True
+                json_paths, "Regression benchmark", str(benchmark_output), True
             )
             pngs = list(benchmark_output.glob("*.png"))
             self.assertTrue(pngs)

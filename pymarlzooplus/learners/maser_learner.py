@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import copy
-from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
@@ -25,6 +24,7 @@ from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.checkpoint_utils import (
     hard_update,
     load_delayed_state,
+    load_states,
     save_delayed_state,
     save_states,
 )
@@ -504,36 +504,22 @@ class maserLearner:
                 image, or result data.
 
         Returns:
-            None: Restores delayed targets when present. Older files use the
-                original target initialization for this component.
+            None: Restores the saved networks, optimizers and delayed state.
+
+        Raises:
+            FileNotFoundError: A required checkpoint component is missing.
+            ValueError: The checkpoint layout or update counters are incompatible.
         """
         self.mac.load_models(path)
-        # Start from the online weights for checkpoints predating targets.th.
-        self.target_mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(
                 th.load("{}/mixer.th".format(path), map_location=lambda storage, loc: storage)
             )
-            self.target_mixer.load_state_dict(self.mixer.state_dict())
-        distance_path = Path(path) / "distance.th"
-        optimizer_state = th.load(
-            "{}/opt.th".format(path), map_location=lambda storage, loc: storage
-        )
-        if distance_path.exists():
-            self.distance.load_state_dict(th.load(distance_path, map_location=self.device))
-        elif not self.mac.is_image:
-            # Older vector checkpoints omitted the distance model and its optimizer entries.
-            # Preserve the saved policy/mixer moments and start the missing distance moments fresh.
-            saved_ids = optimizer_state["param_groups"][0]["params"]
-            missing = len(self.optimiser.param_groups[0]["params"]) - len(saved_ids)
-            next_id = max(saved_ids, default=-1) + 1
-            saved_ids.extend(range(next_id, next_id + missing))
-        else:
-            raise FileNotFoundError(f"Image MASER checkpoint is missing {distance_path}")
-        self.optimiser.load_state_dict(optimizer_state)
+        load_states(path, {"distance.th": self.distance, "opt.th": self.optimiser})
         counters = load_delayed_state(
             path,
+            counter_names=("last_target_update_episode",),
             agent=self.target_mac.agent,
             mixer=self.target_mixer if self.mixer is not None else None,
         )
-        self.last_target_update_episode = counters.get("last_target_update_episode", 0)
+        self.last_target_update_episode = counters["last_target_update_episode"]

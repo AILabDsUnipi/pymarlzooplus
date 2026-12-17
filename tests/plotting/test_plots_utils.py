@@ -3,7 +3,6 @@ from __future__ import annotations
 import csv
 import json
 import os
-import pickle
 import shutil
 import signal
 import subprocess
@@ -284,10 +283,10 @@ class TestPlotUtilsIntegration(unittest.TestCase):
             destination (Path): Fresh output parent owned by the current test only.
 
         Returns:
-            List[str]: One new pickle per task, each containing both algorithms and
+            List[str]: One JSON aggregate per task, each containing both algorithms and
                 all three repetitions. Plot files and CSV columns are also checked.
         """
-        pickles = []
+        aggregates = []
         labels = [label for _, label in ALGORITHMS]
         for environment in ENVIRONMENTS:
             output = destination / environment
@@ -309,12 +308,14 @@ class TestPlotUtilsIntegration(unittest.TestCase):
             ) as file:
                 rows = csv.DictReader(file)
                 self.assertEqual(rows.fieldnames[1:], labels)
-                self.assertTrue(list(rows))
-            path = output / ("all_results_env=" + environment + ".pkl")
+                metrics = {row[rows.fieldnames[0]] for row in rows}
+                self.assertIn("test_overall_mean_max_reward", metrics)
+                self.assertIn("training_time_num_runs", metrics)
+                self.assertFalse(any(name.startswith("train_") for name in metrics))
+            path = output / ("all_results_env=" + environment + ".json")
             self.assertTrue(path.is_file(), "Missing generated aggregate: {}".format(path))
-            # Only load a pickle just produced by this test's own plotting call.
-            with path.open("rb") as file:
-                data = pickle.load(file)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], 1)
             self.assertEqual(data["env_name"], environment)
             self.assertEqual(data["algo_names"], labels)
             self.assertEqual(len(data["all_results_list"]), len(ALGORITHMS))
@@ -325,8 +326,8 @@ class TestPlotUtilsIntegration(unittest.TestCase):
                 for mean in (results[0], results[5]):
                     self.assertGreater(len(mean), 0)
                     self.assertTrue(np.isfinite(mean).all())
-            pickles.append(str(path))
-        return pickles
+            aggregates.append(str(path))
+        return aggregates
 
     def test_single_algo_plot(self) -> None:
         """Render copied raw data so automatic training plots cannot pass assertions.
@@ -344,10 +345,10 @@ class TestPlotUtilsIntegration(unittest.TestCase):
         """Aggregate both algorithms for both environments using this test's outputs.
 
         Returns:
-            None: Checks plots, CSV columns, pickle contents and all input repetitions.
+            None: Checks plots, CSV columns, JSON contents and all input repetitions.
         """
-        pickles = self.prepare_aggregates(self.output_root / "aggregates")
-        self.assertEqual(len(pickles), len(ENVIRONMENTS))
+        aggregates = self.prepare_aggregates(self.output_root / "aggregates")
+        self.assertEqual(len(aggregates), len(ENVIRONMENTS))
 
     def test_benchmark_average_plot(self) -> None:
         """Build benchmark inputs directly, independent of all other test methods.
@@ -355,10 +356,10 @@ class TestPlotUtilsIntegration(unittest.TestCase):
         Returns:
             None: Requires a new benchmark PNG in a directory separate from its inputs.
         """
-        pickles = self.prepare_aggregates(self.output_root / "inputs")
+        aggregates = self.prepare_aggregates(self.output_root / "inputs")
         output = self.output_root / "benchmark"
         plot_average_per_algo_for_all_tasks_of_a_benchmark(
-            paths_to_pickle_results=pickles,
+            paths_to_json_results=aggregates,
             plot_title="PettingZoo",
             path_to_save=str(output),
             plot_legend_bool=True,
