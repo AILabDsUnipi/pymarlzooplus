@@ -73,8 +73,14 @@ class updetController(basicController):
                 probabilities according to agent_output_type.
         """
         agent_inputs = self._build_inputs(ep_batch, t)
+        boxes = None
+        if "updet_boxes" in ep_batch.scheme:
+            # Match the observation's batch-major, then agent-major row order.
+            boxes = ep_batch["updet_boxes"][:, t].flatten(0, 1)
         agent_outs, self.hidden_states = self.agent(
-            agent_inputs, self.hidden_states.reshape(-1, 1, self.args.transformer_embed_dim)
+            agent_inputs,
+            self.hidden_states.reshape(-1, 1, self.args.transformer_embed_dim),
+            boxes,
         )
         return agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
 
@@ -94,7 +100,7 @@ class updetController(basicController):
         )
 
     def _build_inputs(self, batch: EpisodeBatch, t: int) -> Tensor:
-        """Supply one private observation token per acting agent.
+        """Supply one private observation per acting agent for local tokenization.
 
         Args:
             batch: Rollout with vector or channel-first pixel observations.
@@ -102,8 +108,8 @@ class updetController(basicController):
 
         Returns:
             Tensor: Local inputs shaped (batch * agents, 1, *observation_shape).
-            The transformer appends each agent's own recurrent token. The agent
-            axis stays in the batch dimension so attention cannot cross agents.
+            The agent splits each row into entity tokens before appending memory.
+            Keeping observers in the batch dimension prevents cross-agent attention.
         """
         obs = batch["obs"][:, t]
         return obs.reshape(batch.batch_size * self.n_agents, 1, *obs.shape[2:])

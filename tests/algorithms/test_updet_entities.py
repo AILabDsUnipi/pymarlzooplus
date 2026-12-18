@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import unittest
+from typing import Any
+
+import numpy as np
+import torch
+
+from pymarlzooplus.utils.training_utils import build_episode_scheme
+from pymarlzooplus.utils.updet_images import VISUAL_ENTITIES, local_boxes
+from tests.helpers.component_helpers import (
+    REGISTRIES,
+    buffers,
+    make_learner,
+    seed_everything,
+    small_args,
+)
+
+
+def _agent(env: str, width: int, n_agents: int, **options: Any) -> torch.nn.Module:
+    """Construct the registered UPDeT policy for a particular local observation format.
+
+    Args:
+        env: Wrapper name.
+        width: Local vector width, including any padding across roles.
+        n_agents: Number of observer rows in one environment.
+        **options: Wrapper key and options defining the layout.
+
+    Returns:
+        The actual policy held by the registered controller, in evaluation mode.
+    """
+    args = small_args("updet", env=env, env_args=options, n_agents=n_agents, unit_dim=width)
+    scheme = {"obs": {"vshape": width, "group": "agents"}}
+    mac = REGISTRIES["controllers"][args.mac](scheme, {"agents": n_agents}, args)
+    return mac.agent.eval()
+
+
+class TestLocalEntities(unittest.TestCase):
+    """Check token semantics, masking and the information available to decentralized policies."""
+
+    def setUp(self) -> None:
+        """Fix network initialization and replay sampling before each independent test."""
+        seed_everything()
+
+    def test_foraging_visibility_memory_and_observer_isolation(self) -> None:
+        """A teammate's private row cannot affect the observer, but a visible player can."""
+        for version in (2, 3):
+            with self.subTest(version=version):
+                key = f"lbforaging:Foraging-4s-11x11-3p-2f-coop-v{version}"
+                agent = _agent("gymma", 15, 3, key=key)
+                # Two foods, self, two other players. The second food and last player
+                # lie outside the observer's view. The first food is at the origin.
+                row = [0, 0, 2, -1, -1, 0, 2, 2, 1, 2, 3, 1, -1, -1, 0]
+                x = torch.tensor(row, dtype=torch.float32).repeat(6, 1, 1)
+                hidden = agent.init_hidden().expand(6, 1, -1)
+                tokens, valid = agent.tokenizer(x)
+                self.assertEqual(valid[0].tolist(), [True, True, False, True, False])
+                self.assertFalse(torch.equal(tokens[0, 0], tokens[0, 1]))
+                q, memory = agent(x, hidden)
+
+                changed = x.clone()
+                changed[1] += 5
+                changed[0, 0, 5] = float("nan")
+                changed[0, 0, 14] = 900
+                q2, h2 = agent(changed, hidden)
+                torch.testing.assert_close(q[0], q2[0], rtol=0, atol=0)
+                torch.testing.assert_close(memory[0], h2[0], rtol=0, atol=0)
+                self.assertFalse(torch.equal(q[1], q2[1]))
+                q2.sum().backward()
+                self.assertTrue(torch.isfinite(agent.tokenizer.project.weight.grad).all())
+
+                changed[0, 0, 11] += 2
+                q3, h3 = agent(changed, hidden)
+                self.assertFalse(torch.equal(q[0], q3[0]))
+                self.assertFalse(torch.equal(memory[0], h3[0]))
+
+    def test_invalid_keys_are_excluded_at_every_depth(self) -> None:
+        """Removing masked tokens must match running the full padded sequence."""
+        agent = _agent("gymma", 12, 2, key="lbforaging:Foraging-2s-12x12-2p-2f-coop-v3")
+        tokens = torch.randn(2, 4, 8, requires_grad=True)
+        memory = torch.randn(2, 1, 8)
+        valid = torch.tensor([[True, False, True, False]] * 2)
+        padded = agent.transformer(tokens, memory, valid)
+        compact = agent.transformer(tokens[:, ::2], memory, valid[:, ::2])
+        torch.testing.assert_close(padded[:, [0, 2, 4]], compact)
+        padded[:, [0, 4]].square().sum().backward()
+        self.assertEqual(torch.count_nonzero(tokens.grad[:, 1::2]).item(), 0)
+        self.assertGreater(torch.count_nonzero(tokens.grad[:, 2]).item(), 0)
+
+    def test_mpe_role_layouts_cover_only_real_fields(self) -> None:
+        """Verify field ownership for every registered family, including padded roles."""
+        scenarios = {
+            "SimpleSpread-3": [18] * 3,
+            "SimpleSpread-8": [48] * 8,
+            "DoubleSpread-4ag": [14] * 4,
+            "ClimbingSpread": [14, 14],
+            "SimpleSpeakerListener": [3, 11],
+            "MultiSpeakerListener": [13] * 4 + [8] * 4,
+            "SimpleAdversary": [8, 10, 10],
+            "SimpleCrypto": [4, 8, 8],
+            "SimplePush": [8, 19],
+            "SimpleReference": [21, 21],
+            "SimpleTag": [16, 16, 16, 14],
+            "SimpleWorldComm": [34] * 4 + [28] * 2,
+        }
+        for scenario, sizes in scenarios.items():
+            with self.subTest(scenario=scenario):
+                width = max(sizes)
+                key = f"mpe:{scenario}-v0"
+                agent = _agent("gymma", width, len(sizes), key=key)
+                x = torch.randn(len(sizes), 1, width)
+                for i, size in enumerate(sizes):
+                    fields = agent.tokenizer.indices[i].flatten()
+                    self.assertEqual(sorted(fields[fields < width].tolist()), list(range(size)))
+                    x[i, :, size:] = float("nan")
+                q, h = agent(x, agent.init_hidden().expand(len(sizes), 1, -1))
+                self.assertTrue(torch.isfinite(q).all() and torch.isfinite(h).all())
+
+    def test_mpe_pairing_and_occlusion(self) -> None:
+        """Bind each message to its own teammate and respect forest-masked observations."""
+        policy = _agent("gymma", 18, 3, key="mpe:SimpleSpread-3-v0")
+        self.assertEqual(policy.tokenizer.indices[0, -2].tolist(), [10, 11, 14, 15])
+        self.assertEqual(policy.tokenizer.indices[0, -1].tolist(), [12, 13, 16, 17])
+
+        world = _agent("gymma", 34, 6, key="mpe:SimpleWorldComm-v0")
+        x = torch.zeros(6, 1, 34)
+        _, hidden = world.tokenizer(x)
+        self.assertTrue(hidden[0].all())  # The leader sees through forests.
+        self.assertFalse(hidden[1, -1])
+        x[1, 0, 26] = 1  # Velocity of the second prey.
+        _, visible = world.tokenizer(x)
+        self.assertTrue(visible[1, -1])
+        self.assertFalse(visible[1, -2])
+
+    def test_warehouse_and_pressure_plate_cells(self) -> None:
+        """Check relative cell order, overlapping entities and the different RWARE prefixes."""
+        for version, width in ((1, 91), (2, 71)):
+            key = f"rware:rware-tiny-2ag-hard-v{version}"
+            agent = _agent("gymma", width, 2, key=key)
+            x = torch.zeros(2, 1, width)
+            start = width - 63
+            x[0, 0, start] = 1
+            x[0, 0, start + 5] = 1
+            x[0, 0, start + 4 * 7 + 5] = 1
+            _, mask = agent.tokenizer(x)
+            self.assertEqual(mask.sum(1).tolist(), [4, 1])
+            self.assertEqual(agent.tokenizer.offsets[0, 1].tolist(), [-1, -1])
+            self.assertEqual(agent.tokenizer.offsets[0, 9].tolist(), [0, 0])
+
+        agent = _agent("pressureplate", 102, 4)
+        x = torch.zeros(4, 1, 102)
+        x[0, 0, [0, 12, 25, 37, 51, 99]] = 1
+        _, valid = agent.tokenizer(x)
+        self.assertEqual(valid[0].nonzero().flatten().tolist(), [0, 1, 2, 24])
+        self.assertEqual(agent.tokenizer.indices[0, 0].tolist(), [100, 101, 37, 62, 87])
+        self.assertEqual(agent.tokenizer.offsets[0, 24].tolist(), [2, 2])
+
+    def test_kitchen_objects_and_pots_keep_their_owner(self) -> None:
+        """Identify held soup counts, present pots and positions in the two chef records."""
+        agent = _agent("overcooked", 96, 2)
+        x = torch.zeros(2, 1, 96)
+        x[0, 0, [16, 22, 46 + 8, 46 + 32]] = 1
+        _, valid = agent.tokenizer(x)
+        self.assertEqual(valid[0].nonzero().flatten().tolist(), [0, 4, 7, 9, 10, 17])
+        self.assertEqual(agent.tokenizer.indices[0, 0, -2:].tolist(), [94, 95])
+        self.assertEqual(agent.tokenizer.indices[0, 9, -2:].tolist(), [92, 93])
+
+    def test_front_cell_and_flickering_target(self) -> None:
+        """Keep zero coordinates visible and distinguish both target encodings and box sizes."""
+        boxes = _agent("boxpushing", 5, 2)
+        x = torch.tensor([[[1, 0, 0, 0, 1]], [[0, 1, 0, 0, 0]]], dtype=torch.float32)
+        _, valid = boxes.tokenizer(x)
+        self.assertEqual(
+            valid.tolist(), [[True, True, False, False, True], [True, False, True, False, False]]
+        )
+        for one_hot, width in ((False, 4), (True, 72)):
+            target = _agent("capturetarget", width, 2, obs_one_hot=one_hot)
+            x = torch.zeros(2, 1, width)
+            if one_hot:
+                x[0, 0, 36] = 1
+            else:
+                x[1, 0, 2:] = -1
+            _, valid = target.tokenizer(x)
+            self.assertEqual(valid.tolist(), [[True, True], [True, False]])
+
+    def test_visual_rollout_replay_and_updates(self) -> None:
+        """Local boxes survive replay and learn with both pixel and frozen observations."""
+        key = "cooperative_pong_v5"
+        for pixels in (True, False):
+            with self.subTest(pixels=pixels):
+                shape = (3, 40, 44) if pixels else 16
+                state = (2, *shape) if pixels else 32
+                args = small_args(
+                    "updet",
+                    env="pettingzoo",
+                    env_args={"key": key, "trainable_cnn": pixels},
+                    unit_dim=shape,
+                    state_shape=state,
+                    cnn_features_dim=8,
+                    episode_limit=2,
+                )
+                info = {
+                    "obs_shape": shape,
+                    "state_shape": state,
+                    "n_actions": args.n_actions,
+                    "image_layout": "pixels" if pixels else "features",
+                    "updet_boxes": (len(VISUAL_ENTITIES[key]), 5),
+                }
+                scheme, groups, prep = build_episode_scheme(args, info)
+                batch = buffers.EpisodeBatch(scheme, groups, 2, 3, preprocess=prep)
+                boxes = torch.randint(0, 255, batch["updet_boxes"].shape, dtype=torch.uint8)
+                boxes[..., 4] = 255
+                batch.update(
+                    {
+                        "obs": torch.randint(0, 256, batch["obs"].shape).to(batch["obs"].dtype),
+                        "updet_boxes": boxes,
+                        "actions": torch.zeros_like(batch["actions"]),
+                        "avail_actions": torch.ones_like(batch["avail_actions"]),
+                        "reward": torch.randn_like(batch["reward"]),
+                        "terminated": torch.zeros_like(batch["terminated"]),
+                    }
+                )
+                replay = buffers.ReplayBuffer(
+                    scheme, groups, 2, 3, preprocess=prep, burn_in_period=0
+                )
+                replay.insert_episode_batch(batch)
+                sample = replay[:2]
+                torch.testing.assert_close(sample["updet_boxes"], boxes)
+                mac, learner, _ = make_learner(args, sample.scheme, groups)
+                mac.init_hidden(2)
+                before = mac.forward(sample, 0).detach()
+                sample["updet_boxes"][0, 0, 1] = 0
+                mac.init_hidden(2)
+                after = mac.forward(sample, 0).detach()
+                torch.testing.assert_close(before[:, 0], after[:, 0], rtol=0, atol=0)
+                self.assertFalse(torch.equal(before[0, 1], after[0, 1]))
+                weight = mac.agent.tokenizer.box.weight
+                old = weight.detach().clone()
+                learner.train(sample, 10, 0)
+                self.assertTrue(torch.isfinite(weight.grad).all())
+                self.assertFalse(torch.equal(old, weight))
+
+    def test_cooperative_games_use_only_local_pixels(self) -> None:
+        """Attribute sprites to their observer and leave absent agents and hidden views empty."""
+        agents = ["first_0", "second_0"]
+        for key, own, partner in (
+            ("space_invaders_v2", (50, 132, 50), (162, 134, 56)),
+            ("entombed_cooperative_v3", (197, 124, 238), (232, 232, 74)),
+        ):
+            frame = np.zeros((210, 160, 3), dtype=np.uint8)
+            frame[182:188, 48:53] = own
+            frame[:8, 20:30] = partner  # A HUD glyph is not a visible partner.
+            other = frame.copy()
+            other[182:188, 100:105] = partner
+            if key == "space_invaders_v2":
+                frame[60:65, 20:26] = (134, 134, 29)
+                frame[60:65, 40:46] = (134, 134, 29)
+            else:
+                frame[60:65, 20:46] = (180, 90, 90)
+            records = local_boxes(key, agents, {"second_0": other, "first_0": frame})
+            self.assertEqual(records[:, :2, 4].tolist(), [[255, 0], [255, 255]])
+            self.assertEqual(np.count_nonzero(records[0, 2:, 4]), 2 if "invaders" in key else 1)
+            self.assertFalse(local_boxes(key, agents, {"first_0": frame})[1].any())
+
+        pong = np.zeros((280, 480, 3), dtype=np.uint8)
+        pong[20:60, :10] = pong[50:100, -10:] = pong[120:130, 180:190] = 255
+        names = ["paddle_0", "paddle_1"]
+        records = local_boxes("cooperative_pong_v5", names, dict.fromkeys(names, pong))
+        self.assertEqual(records[:, :, 4].sum(), 6 * 255)
+        np.testing.assert_array_equal(records[0, 0], records[1, 1])
+
+        crop = np.full((457, 120, 3), 255, dtype=np.uint8)
+        crop[:, :40] = (68, 76, 77)
+        crop[-20:, 51:69] = crop[-30:, 91:109] = (65, 159, 221)
+        crop[100:120, 70:90] = (65, 159, 221)
+        records = local_boxes("pistonball_v6", ["piston_0"], {"piston_0": crop})
+        self.assertEqual(records[0, :, 4].tolist(), [255, 255, 0, 255])
+        self.assertLess(records[0, 3, 1], records[0, 0, 1])
+
+    def test_moving_shields_saucer_and_cannon_crossing_hud(self) -> None:
+        """Track playfield objects at HUD and lane boundaries using the local frame alone."""
+        key = "space_invaders_v2"
+        agents = ["second_0"]
+        frame = np.zeros((210, 160, 3), dtype=np.uint8)
+        frame[12:20, 150:157] = (151, 25, 122)
+        frame[185:195, 84:96] = (162, 134, 56)
+        for left in (51, 83, 115):
+            frame[157:175, left : left + 8] = (181, 83, 40)
+        frame[157:175, 54:56] = 0
+        records = local_boxes(key, agents, {"second_0": frame})[0]
+        self.assertEqual(records[:6, 4].tolist(), [0, 0, 255, 255, 255, 255])
+        self.assertEqual(len(set(records[3:6, 2].tolist())), 1)
+        frame[185:195, 84:96] = 0
+        frame[185:195, 85:92] = (162, 134, 56)
+        records = local_boxes(key, agents, {"second_0": frame})[0]
+        self.assertEqual(records[0, 4], 255)
+
+    def test_other_pettingzoo_games_keep_their_opaque_observation(self) -> None:
+        """Non-cooperative tasks never require or consume an additional visual record."""
+        agent = _agent("pettingzoo", 8, 2, key="rps_v2")
+        self.assertFalse(agent.tokenizer.has_objects)
+        q, _ = agent(torch.ones(2, 1, 8), agent.init_hidden().expand(2, 1, -1))
+        self.assertTrue(torch.isfinite(q).all())

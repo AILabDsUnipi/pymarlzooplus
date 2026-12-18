@@ -15,6 +15,7 @@ MODULES = (
     "tests.infrastructure.test_import_helpers",
     "tests.infrastructure.test_test_layout",
     "tests.algorithms.test_policy_consistency",
+    "tests.algorithms.test_updet_entities",
     "tests.components.test_modular_components",
     "tests.algorithms.test_learning_boundaries",
     "tests.algorithms.test_nstep_returns",

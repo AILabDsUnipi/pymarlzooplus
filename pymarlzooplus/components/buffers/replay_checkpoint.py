@@ -13,6 +13,7 @@ import torch as th
 
 from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer, SumTree
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
+from pymarlzooplus.components.buffers.replay_budget import observation_fields
 from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS
 
 if TYPE_CHECKING:
@@ -270,7 +271,7 @@ def load_replay_buffer(
             raise ValueError(f"Missing or incompatible on_policy flag in {path}")
         # Both dense and external storage can be restored into either backend.
         records = metadata.get("records")
-        external = ["obs"] if buffer.image_layout else ["obs", "state"]
+        external = list(observation_fields(buffer.scheme))
         if records not in ([], external):
             raise ValueError(f"Missing or incompatible replay records in {path}")
         stream_fields = set(records).union(buffer.stored_fields)

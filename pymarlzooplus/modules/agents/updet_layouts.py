@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import math
+import re
+from types import SimpleNamespace
+from typing import List, NamedTuple, Tuple
+
+
+class Entity(NamedTuple):
+    """Describe one token using offsets in the acting agent's observation only.
+
+    Attributes:
+        kind: Semantic type shared by interchangeable entities.
+        fields: Local feature indices in the order consumed by the projection.
+        visibility: Presence rule evaluated before adding spatial information.
+        offset: Relative (column, row) for a cell in a local sensor grid.
+    """
+
+    kind: str
+    fields: Tuple[int, ...] = ()
+    visibility: str = "always"
+    offset: Tuple[int, int] = (0, 0)
+
+
+Layout = List[Entity]
+
+
+def _span(start: int, count: int) -> Tuple[int, ...]:
+    """Return consecutive local feature indices starting at start, spanning count values."""
+    return tuple(range(start, start + count))
+
+
+def _foraging(width: int, agents: int, foods: int) -> Layout:
+    """Read LBF v2/v3 food triples followed by self and visible player records.
+
+    Args:
+        width: Local vector width, including unused observation slots.
+        agents: Player capacity.
+        foods: Food capacity recorded in the scenario ID.
+
+    Returns:
+        Self first, then other players and foods. Both coordinates of an absent
+        record are -1. Player levels are optional in the simulator.
+    """
+    start = foods * 3
+    size, remainder = divmod(width - start, agents)
+    if remainder or size not in (2, 3):
+        raise ValueError(f"Invalid Foraging width {width} for {foods} foods and {agents} players")
+    result = [Entity("self", _span(start, size))]
+    for i in range(1, agents):
+        result.append(Entity("player", _span(start + i * size, size), "position"))
+    for i in range(foods):
+        result.append(Entity("food", _span(i * 3, 3), "position"))
+    return result
+
+
+def _warehouse(width: int, radius: int, bits: int) -> Layout:
+    """Separate robots and shelves, including a shelf underneath the observer.
+
+    Args:
+        width: Vector width. The coordinate and carrying prefix differs across versions.
+        radius: Number of sensor cells either side of the robot.
+        bits: Message features per robot.
+
+    Returns:
+        Robot state and distinct records for each potentially occupied sensor cell.
+    """
+    side = 2 * radius + 1
+    stride = 7 + bits
+    start = width - side * side * stride
+    if start < 8:
+        raise ValueError(f"Invalid warehouse width {width} for {side}x{side} sensors")
+    # The central robot's heading duplicates the prefix, but its message is local input.
+    center = start + (side * side // 2) * stride
+    result = [Entity("self", _span(0, start) + _span(center + 5, bits))]
+    for i in range(side * side):
+        offset = (i % side - radius, i // side - radius)
+        base = start + stride * i
+        if offset != (0, 0):
+            result.append(Entity("robot", _span(base, 5 + bits), "present", offset))
+        result.append(Entity("shelf", _span(base + 5 + bits, 2), "present", offset))
+    return result
+
+
+def _pressure_plate(width: int) -> Layout:
+    """Decode four row-major sensor planes and the observer's absolute coordinates.
+
+    Args:
+        width: Four equal square grids followed by x and y.
+
+    Returns:
+        Self and one token per occupied cell, retaining all overlapping layers.
+    """
+    cells = (width - 2) // 4
+    side = math.isqrt(cells)
+    if side % 2 != 1 or 4 * side * side + 2 != width:
+        raise ValueError(f"Invalid PressurePlate sensor width {width}")
+    # The observer always occupies the middle cell. Fold any plate, door or goal
+    # under it into self so the observer cannot also appear as a second agent.
+    center = cells // 2
+    underfoot = tuple(layer * cells + center for layer in (1, 2, 3))
+    result = [Entity("self", (width - 2, width - 1) + underfoot)]
+    for i in range(cells):
+        if i == center:
+            continue
+        offset = (i % side - side // 2, i // side - side // 2)
+        # Agents, plates, doors and goals can coincide.
+        fields = tuple(layer * cells + i for layer in range(4))
+        result.append(Entity("cell", fields, "nonempty", offset))
+    return result
+
+
+def _kitchen(width: int) -> Layout:
+    """Read Overcooked's two local chef descriptions and final relative/absolute positions.
+
+    Args:
+        width: Size of the featurized two-player observation.
+
+    Returns:
+        Chef records, nearest objects and pot records in each chef's reference frame.
+        Held objects are already encoded in the chef's inventory. Soup counts stay
+        available even when a held soup has zero displacement.
+    """
+    pots, remainder = divmod(width - 56, 20)
+    if remainder or pots < 0:
+        raise ValueError(f"Invalid Overcooked width {width}")
+    stride = 26 + 10 * pots
+    result = []
+    for owner, start, pos in (("self", 0, width - 2), ("partner", stride, width - 4)):
+        # Orientation, held item, four adjacent walls, then absolute or relative position.
+        chef = _span(start, 8) + _span(start + stride - 4, 4) + _span(pos, 2)
+        result.append(Entity(owner, chef))
+        cursor = start + 8
+        for item in ("onion", "tomato", "dish", "soup", "serving", "counter"):
+            size = 4 if item == "soup" else 2
+            result.append(Entity(f"{owner}_{item}", _span(cursor, size), "nonempty"))
+            cursor += size
+        for _ in range(pots):
+            result.append(Entity(f"{owner}_pot", _span(cursor, 10), "present"))
+            cursor += 10
+    return result
+
+
+def _pursuit(observer: int, world_comm: bool) -> Layout:
+    """Pair other agents' positions and prey velocities in MPE's skip-self order.
+
+    Args:
+        observer: Role index in the fixed predator-first agent order.
+        world_comm: Use WorldComm's food, forests, occlusion and leader broadcast.
+
+    Returns:
+        The observer's own motion and role, scenery and observed agents. WorldComm
+        places forest flags before the velocities for prey and after them for predators.
+    """
+    predators, agents = (4, 6) if world_comm else (3, 4)
+    predator = observer < predators
+    role = "predator" if predator else "prey"
+    if world_comm and observer == 0:
+        role = "leader"
+    result = [Entity(role, _span(0, 4)), Entity("obstacle", (4, 5))]
+    if world_comm:
+        flags = 28 if predator else 24
+        result.extend(
+            [
+                Entity("food", (6, 7)),
+                Entity("food", (8, 9)),
+                Entity("forest", (10, 11, flags)),
+                Entity("forest", (12, 13, flags + 1)),
+            ]
+        )
+        if predator:
+            result.append(Entity("broadcast", _span(30, 4)))
+        position = 14
+        velocity = 24 if predator else 26
+    else:
+        result.append(Entity("obstacle", (6, 7)))
+        position, velocity = 8, 14
+
+    for other in range(agents):
+        if other == observer:
+            continue
+        fields = _span(position, 2)
+        position += 2
+        kind = "predator"
+        if other >= predators:
+            kind = "prey"
+            fields += _span(velocity, 2)
+            velocity += 2
+        elif world_comm and other == 0:
+            kind = "leader"
+        # WorldComm masks both position and velocity in a different forest.
+        rule = "nonempty" if world_comm and observer != 0 else "always"
+        result.append(Entity("other_" + kind, fields, rule))
+    return result
+
+
+def _particles(task: str, agents: int, observer: int) -> Layout:
+    """Describe the real fields of an MPE role, ignoring Gymma's right padding.
+
+    Args:
+        task: Registered scenario name without the agent count or version.
+        agents: Total number of particles controlled by the policy.
+        observer: Index selecting the local observation format, never another row.
+
+    Returns:
+        A self query followed by landmarks, messages, goals and visible agents.
+        Named colors or roles retain their identity where the task depends on it.
+    """
+    if task in ("SimpleSpread", "DoubleSpread", "ClimbingSpread"):
+        count = {"SimpleSpread": agents, "DoubleSpread": 2, "ClimbingSpread": 3}[task]
+        result = [Entity("self", _span(0, 4))]
+        for i in range(count):
+            result.append(Entity("landmark", _span(4 + 2 * i, 2)))
+        start = 4 + 2 * count
+        for i in range(agents - 1):
+            fields = _span(start + 2 * i, 2)
+            if task != "DoubleSpread":
+                fields += _span(start + 2 * (agents - 1 + i), 2)
+            result.append(Entity("teammate", fields))
+        return result
+
+    if task in ("SimpleSpeakerListener", "SimpleReference"):
+        if task == "SimpleSpeakerListener" and observer == 0:
+            return [Entity("speaker"), Entity("goal", (0, 1, 2))]
+        result = [Entity("listener", (0, 1))]
+        for i in range(3):
+            result.append(Entity(f"landmark_{i}", _span(2 + 2 * i, 2)))
+        if task == "SimpleReference":
+            result.extend([Entity("goal", _span(8, 3)), Entity("message", _span(11, 10))])
+        else:
+            result.append(Entity("message", _span(8, 3)))
+        return result
+
+    if task == "MultiSpeakerListener":
+        if observer < agents // 2:
+            return [Entity("listener", _span(9, 4)), Entity("speaker_link", _span(0, 9))]
+        return [
+            Entity("speaker", _span(0, 4)),
+            Entity("goal_a", (4, 5)),
+            Entity("goal_b", (6, 7)),
+        ]
+
+    if task == "SimpleCrypto":
+        if observer == 0:
+            return [Entity("adversary"), Entity("message", _span(0, 4))]
+        if observer == 1:
+            return [Entity("listener", _span(0, 4)), Entity("message", _span(4, 4))]
+        return [Entity("speaker", _span(4, 4)), Entity("goal", _span(0, 4))]
+
+    if task == "SimpleAdversary":
+        start = 0 if observer == 0 else 2
+        result = [Entity("adversary")] if observer == 0 else [Entity("self", (0, 1))]
+        result.extend(Entity("landmark", _span(start + 2 * i, 2)) for i in range(2))
+        second = "opponent" if observer == 0 else "teammate"
+        result.append(Entity("opponent", _span(start + 4, 2)))
+        result.append(Entity(second, _span(start + 6, 2)))
+        return result
+
+    if task == "SimplePush":
+        if observer == 0:
+            return [
+                Entity("adversary", (0, 1)),
+                Entity("landmark", (2, 3)),
+                Entity("landmark", (4, 5)),
+                Entity("opponent", (6, 7)),
+            ]
+        return [
+            Entity("self", (0, 1, 4, 5, 6)),
+            Entity("goal", (2, 3)),
+            Entity("landmark", (7, 8, 11, 12, 13)),
+            Entity("landmark", (9, 10, 14, 15, 16)),
+            Entity("opponent", (17, 18)),
+        ]
+
+    if task in ("SimpleTag", "SimpleWorldComm"):
+        return _pursuit(observer, task == "SimpleWorldComm")
+    raise ValueError(f"Unknown MPE observation layout {task}")
+
+
+def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
+    """Build observation layouts once, before allocating the policy's parameters.
+
+    Args:
+        args: Configured environment, scenario options and real agent count.
+        width: Width after Gymma's padding of unequal observation spaces.
+
+    Returns:
+        One layout per local role, or an empty list for images and custom environments
+        which supply an opaque observation. Every declared layout starts with self.
+
+    Raises:
+        ValueError: A known scenario and the observed feature dimensions disagree.
+    """
+    agents = args.n_agents
+    options = args.env_args
+    if args.env == "gymma":
+        family, task = options["key"].split(":", 1)
+        if family == "lbforaging":
+            match = re.search(r"-(\d+)f-", task)
+            if not match:
+                raise ValueError(f"Missing food count in {task}")
+            layout = _foraging(width, agents, int(match.group(1)))
+        elif family == "rware":
+            layout = _warehouse(width, options.get("sensor_range", 1), options.get("msg_bits", 0))
+        elif family == "mpe":
+            name = task.split("-")[0]
+            layouts = [_particles(name, agents, i) for i in range(agents)]
+            required = max(index for row in layouts for token in row for index in token.fields) + 1
+            if required != width:
+                raise ValueError(f"{name} requires {required} features, received {width}")
+            return layouts
+        else:
+            raise ValueError(f"Unknown Gymma observation layout {family}")
+    elif args.env == "overcooked":
+        layout = _kitchen(width)
+    elif args.env == "pressureplate":
+        layout = _pressure_plate(width)
+    elif args.env == "capturetarget":
+        size = width // 2
+        rule = "nonempty" if options["obs_one_hot"] else "position"
+        layout = [Entity("self", _span(0, size)), Entity("target", _span(size, size), rule)]
+    elif args.env == "boxpushing":
+        # A single front cell can contain both a teammate and a box.
+        layout = [
+            Entity("self", (2,)),
+            Entity("small_box", (0,), "present"),
+            Entity("large_box", (1,), "present"),
+            Entity("wall", (3,), "present"),
+            Entity("teammate", (4,), "present"),
+        ]
+    else:
+        return []
+    return [layout] * agents

@@ -382,6 +382,7 @@ class TestAtariObservations(unittest.TestCase):
                         partial_observation=partial,
                         trainable_cnn=True,
                         centralized_image_encoding=False,
+                        collect_entities=True,
                     )
                 )
             full, partial = wrappers
@@ -416,6 +417,7 @@ class TestAtariObservations(unittest.TestCase):
                     for tick in range(last_tick + 1):
                         full_image = full_trace.agents[AGENTS[0]]
                         np.testing.assert_array_equal(full_image, full_trace.agents[AGENTS[1]])
+                        self.assertEqual(full.get_updet_boxes().shape[0], len(full_obs))
                         lives_visible = full_trace.lives_visible[-1]
                         protected = hud_mask(full_image, game, lives_visible)
                         for index, agent in enumerate(AGENTS):
@@ -427,6 +429,14 @@ class TestAtariObservations(unittest.TestCase):
                                 game,
                                 lives_visible=lives_visible,
                             )
+                            # Compare local detections to independently verified controller
+                            # colors, including a cannon crossing the reserve-lives area.
+                            own_visible = bool(own_mask.any())
+                            detected = full.get_updet_boxes()[index, 0, 4]
+                            self.assertEqual(bool(detected), own_visible)
+                            boxes = partial.get_updet_boxes()[index]
+                            self.assertEqual(bool(boxes[0, 4]), own_visible)
+                            self.assertFalse(boxes[1, 4])
                             if not np.all(view[own_mask] == own):
                                 violations.append(f"step {tick}: {agent} loses its own sprite")
                             if color_mask(

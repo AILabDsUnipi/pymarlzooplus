@@ -193,6 +193,8 @@ class ParallelRunner:
                 self.parent_conns.append(parent_conn)
                 self.worker_conns.append(worker_conn)
                 env_arg = self.args.env_args.copy()
+                if self.args.env == "pettingzoo" and self.args.name == "updet":
+                    env_arg["collect_entities"] = True
                 env_arg["seed"] = seed
                 process = context.Process(
                     target=env_worker,
@@ -215,6 +217,9 @@ class ParallelRunner:
             ready = [self._receive(index) for index in range(self.batch_size)]
             self.env_info = ready[0]["env_info"]
             self.episode_limit = self.env_info["episode_limit"]
+            self.observation_fields = ("state", "avail_actions", "obs")
+            if "updet_boxes" in self.env_info:
+                self.observation_fields += ("updet_boxes",)
             print_info = ready[0]["print_info"]
             if print_info != "None" and print_info is not None:
                 self.logger.console_logger.info(print_info)
@@ -514,14 +519,13 @@ class ParallelRunner:
         # Reset hidden states
         self.mac.init_hidden(batch_size=self.batch_size)
 
-        pre_transition_data = {"state": [], "avail_actions": [], "obs": []}
+        pre_transition_data = {field: [] for field in self.observation_fields}
 
         # Get the obs, state and avail_actions back
         for index in range(self.batch_size):
             data = self._receive(index)
-            pre_transition_data["state"].append(data["state"])
-            pre_transition_data["avail_actions"].append(data["avail_actions"])
-            pre_transition_data["obs"].append(data["obs"])
+            for field in self.observation_fields:
+                pre_transition_data[field].append(data[field])
 
         if (
             "hidden_states" in self.args.extra_in_buffer
@@ -664,7 +668,7 @@ class ParallelRunner:
             # Post-step data we will insert for the current timestep
             post_transition_data = {"reward": [], "terminated": []}
             # Data for the next step we will insert in order to select an action
-            pre_transition_data = {"state": [], "avail_actions": [], "obs": []}
+            pre_transition_data = {field: [] for field in self.observation_fields}
             # The next stored state carries the recurrent state after the current
             # policy step, allowing sampled training chunks to resume that history.
             if "hidden_states" in self.args.extra_in_buffer:
@@ -699,9 +703,8 @@ class ParallelRunner:
                     post_transition_data["terminated"].append((env_terminated,))
 
                     # Data for the next timestep needed to select an action
-                    pre_transition_data["state"].append(data["state"])
-                    pre_transition_data["avail_actions"].append(data["avail_actions"])
-                    pre_transition_data["obs"].append(data["obs"])
+                    for field in self.observation_fields:
+                        pre_transition_data[field].append(data[field])
 
             if video is not None:
                 # The pre-step active set still includes workers that ended on this step.
@@ -909,6 +912,8 @@ def env_worker(
                 payload = None
             else:
                 raise NotImplementedError("Unknown worker command: {}".format(command))
+            if command in ("reset", "step") and "updet_boxes" in ready["env_info"]:
+                payload["updet_boxes"] = env.get_updet_boxes()
             remote.send({"command": command, "data": payload, "error": None})
             if command == "close":
                 return

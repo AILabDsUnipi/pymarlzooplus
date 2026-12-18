@@ -17,7 +17,9 @@ from tests.helpers.component_helpers import (
     Logger,
     load_modules,
     make_case,
+    make_learner,
     seed_everything,
+    small_args,
     train_case,
 )
 from tests.helpers.contract_environment import ContractEnvironment, indexed_worker_factory
@@ -352,6 +354,59 @@ class TestRunners(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "metadata failed"), runner_case("qmix"):
                 self.fail("Construction should have failed")
             close.assert_called_once()
+
+    def test_updet_visual_records_follow_active_workers_and_bootstrap(self) -> None:
+        """Keep local records in lockstep with observations through unequal episode lengths."""
+        from pymarlzooplus.utils.training_utils import build_episode_scheme
+
+        class VisualTeam(ContractEnvironment):
+            """Use timestep and worker index as unique markers in every visual record."""
+
+            def __init__(self, seed: int, collect_entities: bool, **options: Any) -> None:
+                """Require the UPDeT opt-in and accept unused PettingZoo options."""
+                if not collect_entities:
+                    raise AssertionError("Missing visual records")
+                super().__init__(seed)
+
+            def get_env_info(self) -> dict:
+                """Return frozen features with three object slots per observer."""
+                return dict(super().get_env_info(), image_layout="features", updet_boxes=(3, 5))
+
+            def get_updet_boxes(self) -> np.ndarray:
+                """Return a frame marker for each paddle and the visible ball."""
+                return np.full((2, 3, 5), 1 + self.seed * 10 + self.t, dtype=np.uint8)
+
+        episode, parallel = load_modules("runners.episode_runner", "runners.parallel_runner")
+        context = SimpleNamespace(Process=ThreadWorker, Pipe=bounded_pipe)
+        for count, module, cls in (
+            (1, episode, episode.EpisodeRunner),
+            (2, parallel, parallel.ParallelRunner),
+        ):
+            args = small_args(
+                "updet",
+                env="pettingzoo",
+                env_args=dict(key="cooperative_pong_v5", seed=0, centralized_image_encoding=False),
+                batch_size_run=count,
+                test_nepisode=count,
+                render=False,
+            )
+            factory = indexed_worker_factory(VisualTeam, count) if count == 2 else VisualTeam
+            registry = {"pettingzoo": factory}
+            with mock.patch.object(module, "env_REGISTRY", registry), mock.patch.object(
+                parallel, "get_context", return_value=context
+            ):
+                runner = cls(args, Logger())
+                try:
+                    scheme, groups, prep = build_episode_scheme(args, runner.get_env_info())
+                    mac, _, _ = make_learner(args, scheme, groups)
+                    runner.setup(scheme, groups, prep, mac, None)
+                    batch, _ = runner.run(test_mode=True)
+                    markers = batch["updet_boxes"][..., 0, 0, 0]
+                    self.assertEqual(markers[0].tolist(), [1, 2, 3, 0, 0])
+                    if count == 2:
+                        self.assertEqual(markers[1].tolist(), [11, 12, 13, 14, 15])
+                finally:
+                    runner.close_env()
 
     def test_runner_releases_previous_batch_before_allocating_another(self) -> None:
         """Measure live rollout references at allocation across training and evaluation."""

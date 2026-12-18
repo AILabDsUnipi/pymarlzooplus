@@ -186,6 +186,32 @@ class TestReplayStorage(unittest.TestCase):
                         if layout == "features":
                             self.assertEqual(actual["obs"].data_ptr(), actual["state"].data_ptr())
 
+    def test_updet_boxes_follow_image_storage_and_checkpoint_order(self) -> None:
+        """Charge and restore visual boxes with their own frame across disk and RAM replay."""
+        self.args.name = "updet"
+        self.args.env_args["key"] = "cooperative_pong_v5"
+        scheme, original = self._batch("features")
+        scheme["updet_boxes"] = {"group": "agents", "vshape": (3, 5), "dtype": torch.uint8}
+        batch = EpisodeBatch(scheme, self.groups, 3, 4)
+        batch["obs"].copy_(original["obs"])
+        batch["filled"].copy_(original["filled"])
+        boxes = batch["updet_boxes"]
+        boxes.copy_(torch.arange(boxes.numel()).reshape_as(boxes))
+        boxes[1, 2:] = 0
+        disk = self._buffer(scheme, prioritized=True)
+        self.assertEqual(disk.stored_fields, ("obs", "updet_boxes"))
+        self.assertEqual(disk.store.options.episode, 4 * 2 * (5 * 4 + 3 * 5) + 2)
+        disk.insert_episode_batch(batch)
+        save_replay_buffer(str(self.root), disk, self.args)
+        self.args.replay_storage = "ram"
+        self.args.replay_compression = "none"
+        dense = self._buffer(scheme, prioritized=True)
+        self.assertTrue(load_replay_buffer(str(self.root), dense, self.args))
+        for replay in (disk, dense):
+            sampled = replay[[2, 1, 0]]
+            torch.testing.assert_close(sampled["obs"], batch["obs"].flip(0))
+            torch.testing.assert_close(sampled["updet_boxes"], boxes.flip(0))
+
     def test_rejects_obsolete_image_layouts(self) -> None:
         """Reject padded pixel storage and duplicated frozen feature states.
 

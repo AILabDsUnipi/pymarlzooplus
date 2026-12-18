@@ -76,7 +76,10 @@ class EpisodeRunner:
             "In 'episode_runner', the argument 'centralized_image_encoding' of pettingzoo should be False "
             "since there is only one environment, and thus the encoding can be considered as centralized."
         )
-        self.env = env_REGISTRY[self.args.env](**self.args.env_args)
+        env_args = self.args.env_args.copy()
+        if self.args.env == "pettingzoo" and self.args.name == "updet":
+            env_args["collect_entities"] = True
+        self.env = env_REGISTRY[self.args.env](**env_args)
         # Get info from environment to be printed
         try:
             print_info = self.env.get_print_info()
@@ -189,6 +192,21 @@ class EpisodeRunner:
         self.env.reset()
         self.t = 0
 
+    def _observation(self) -> Dict[str, Any]:
+        """Collect one consistent observation, including the final bootstrap frame.
+
+        Returns:
+            Single-batch inputs. Shared image states are reconstructed by EpisodeBatch.
+        """
+        data = {
+            "state": [None if self.batch.image_layout else self.env.get_state()],
+            "avail_actions": [self.env.get_avail_actions()],
+            "obs": [self.env.get_obs()],
+        }
+        if "updet_boxes" in self.batch.scheme:
+            data["updet_boxes"] = [self.env.get_updet_boxes()]
+        return data
+
     @th.no_grad()
     def run(
         self, test_mode: bool = False, video: Optional[FrameSink] = None
@@ -217,12 +235,7 @@ class EpisodeRunner:
         self.mac.init_hidden(batch_size=self.batch_size)
 
         while not terminated:
-            pre_transition_data = {
-                "state": [None if self.batch.image_layout else self.env.get_state()],
-                "avail_actions": [self.env.get_avail_actions()],
-                "obs": [self.env.get_obs()],
-            }
-
+            pre_transition_data = self._observation()
             self.batch.update(pre_transition_data, ts=self.t)
 
             # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
@@ -276,12 +289,7 @@ class EpisodeRunner:
 
         # The action that ended the episode still needs a successor observation
         # for replay alignment. This extra slot is not another reward transition.
-        last_data = {
-            "state": [None if self.batch.image_layout else self.env.get_state()],
-            "avail_actions": [self.env.get_avail_actions()],
-            "obs": [self.env.get_obs()],
-        }
-        self.batch.update(last_data, ts=self.t)
+        self.batch.update(self._observation(), ts=self.t)
 
         # Select actions in the last stored state
         actions, extra_returns = self.mac.select_actions(

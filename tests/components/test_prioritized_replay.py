@@ -145,6 +145,7 @@ def config(name: str, **overrides: Any) -> SimpleNamespace:
         yaml.safe_load((ROOT / ("pymarlzooplus/config/algs/" + filename + ".yaml")).read_text())
     )
     values.update(
+        env="synthetic",  # These three features have no simulator-specific layout.
         n_agents=2,
         n_actions=3,
         state_shape=6,

@@ -11,6 +11,7 @@ from pymarlzooplus.utils.env_utils import pettingzoo_make
 from pymarlzooplus.utils.episode_utils import episode_end_info
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.rendering_utils import RGBFrameViewer, display_available
+from pymarlzooplus.utils.updet_images import VISUAL_ENTITIES, local_boxes
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space
@@ -275,6 +276,8 @@ class ObservationPZ(object):
             or action representation.
     """
 
+    entity_key: Optional[str] = None
+
     def __init__(
         self,
         env: ParallelEnv,
@@ -331,6 +334,7 @@ class ObservationPZ(object):
         )
         self.print_info = self.image_encoder.print_info
         self.observation_agents: List[str] = []
+        self.boxes: Optional[ndarray] = None
         self.observation_space = self.image_encoder.observation_space
 
         self.partial_observation = partial_observation
@@ -392,6 +396,14 @@ class ObservationPZ(object):
                 agent for agent in self.env.env.possible_agents if agent in observations
             ]
             observations = {agent: observations[agent] for agent in self.observation_agents}
+            # Atari has already hidden the other player in partial views. Record boxes
+            # here, before either a worker or the shared encoder discards local pixels.
+            if self.entity_key is not None:
+                self.boxes = local_boxes(
+                    self.entity_key,
+                    self.env.env.possible_agents,
+                    observations,
+                )
             if not observations:
                 return ()
         return self.image_encoder.observation(observations)
@@ -673,6 +685,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             component; supported keys depend on that component. Defaults to ``''``.
         given_observation_space (Optional[Space]): Gymnasium space defining the accepted
             observation or action representation. Defaults to ``None``.
+        collect_entities: Record visible objects for cooperative UPDeT observations.
     """
 
     def __init__(
@@ -689,6 +702,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         centralized_image_encoding: bool = False,
         kwargs: Dict[str, Any] = "",
         given_observation_space: Optional[Space] = None,
+        collect_entities: bool = False,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
@@ -720,6 +734,7 @@ class _PettingZooWrapper(MultiAgentEnv):
                 component; supported keys depend on that component. Defaults to ``''``.
             given_observation_space (Optional[Space]): Gymnasium space defining the accepted
                 observation or action representation. Defaults to ``None``.
+            collect_entities: Extract local visual records for cooperative UPDeT rollouts.
 
         Returns:
             None: Initializes the instance in place.
@@ -778,12 +793,8 @@ class _PettingZooWrapper(MultiAgentEnv):
             self.render_capable = False
 
         # Define the keys for fully cooperative and classic tasks
-        self.fully_cooperative_task_keys = [
-            "pistonball_v6",
-            "cooperative_pong_v5",
-            "entombed_cooperative_v3",
-            "space_invaders_v2",
-        ]
+        self.fully_cooperative_task_keys = list(VISUAL_ENTITIES)
+        self.collect_entities = collect_entities and key in self.fully_cooperative_task_keys
         self.classic_task_keys = [
             "chess_v6",
             "connect_four_v3",
@@ -932,6 +943,8 @@ class _PettingZooWrapper(MultiAgentEnv):
                 given_observation_space,
             )
             self.__env._obs_wrapper = self._env
+            if self.collect_entities:
+                self._env.entity_key = key
             # Define the observation space
             self.observation_space = self._env.observation_space
             # Define the step function
@@ -1037,12 +1050,27 @@ class _PettingZooWrapper(MultiAgentEnv):
         info = super().get_env_info()
         if self._is_image and self.key in self.fully_cooperative_task_keys:
             info["image_layout"] = "pixels" if self.trainable_cnn else "features"
+            if self.collect_entities:
+                info["updet_boxes"] = (len(VISUAL_ENTITIES[self.key]), 5)
             if self.trainable_cnn and self._common_observation_space:
                 resize = self._env.image_encoder.transform[0]
                 probe = np.zeros(self.original_observation_space.shape, dtype=np.uint8)
                 height, width = resize(image=probe)["image"].shape[:2]
                 info["image_content_shape"] = (height, width)
         return info
+
+    def get_updet_boxes(self) -> ndarray:
+        """Read the same timestep's visual records without re-encoding the observation.
+
+        Returns:
+            Uint8 boxes in possible-agent order with missing agents padded by zeros.
+
+        Raises:
+            RuntimeError: Called before reset or outside a cooperative UPDeT rollout.
+        """
+        if not self.collect_entities or self._env.boxes is None:
+            raise RuntimeError("No current UPDeT visual observation")
+        return self._env.boxes
 
     def is_image(self) -> bool:
         """Return whether this task provides image observations.

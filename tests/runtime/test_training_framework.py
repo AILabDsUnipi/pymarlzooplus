@@ -128,6 +128,27 @@ class TestsTrainingFramework(unittest.TestCase):
         )
         self.train_framework_params_dict.update(partial_configs)
 
+        # Exercise the two remaining cooperative visual layouts with each encoding.
+        # The Pistonball fixture's n_pistons option is specific to that simulator.
+        for game, partial in (("cooperative_pong_v5", False), ("space_invaders_v2", True)):
+            self.train_framework_params_dict.update(
+                generate_training_configs(
+                    env_type="pettingzoo",
+                    keys=[game],
+                    common_args={
+                        **pettingzoo_common,
+                        "partial_observation": partial,
+                        "centralized_image_encoding": False,
+                        "render_mode": "rgb_array",
+                    },
+                    variants={
+                        "_encoded": {"trainable_cnn": False},
+                        "_raw": {"trainable_cnn": True},
+                    },
+                    algo_names=["UPDET"],
+                )
+            )
+
         overcooked_variants = {
             "_sparse": {"reward_type": "sparse"},
             "_shaped": {"reward_type": "shaped"},
@@ -180,6 +201,16 @@ class TestsTrainingFramework(unittest.TestCase):
             algo_names=all_algos,
         )
         self.train_framework_params_dict.update(mpe_configs)
+
+        # RWARE v2 changes the self prefix. Speaker/listener pads unequal local roles.
+        self.train_framework_params_dict.update(
+            generate_training_configs(
+                env_type="gymma",
+                keys=["rware:rware-tiny-2ag-hard-v2", "mpe:SimpleSpeakerListener-v0"],
+                common_args=common,
+                algo_names=["UPDET"],
+            )
+        )
 
         capturetarget_variants = {
             "": {},

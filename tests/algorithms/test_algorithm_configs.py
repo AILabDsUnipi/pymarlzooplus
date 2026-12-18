@@ -83,6 +83,7 @@ def configured_args(name: str, **overrides: Any) -> SimpleNamespace:
     # Environment-provided dimensions and small CPU buffers. In particular, do
     # not inject hidden_dim, optimizer options, or normalization defaults here.
     values.update(
+        env="synthetic",  # The fixture supplies arbitrary vectors or images.
         n_agents=2,
         n_actions=3,
         state_shape=6,

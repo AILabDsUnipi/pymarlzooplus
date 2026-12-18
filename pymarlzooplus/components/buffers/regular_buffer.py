@@ -8,6 +8,7 @@ import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.episode_storage import insert_episodes
+from pymarlzooplus.components.buffers.replay_budget import observation_fields
 from pymarlzooplus.components.buffers.replay_storage import EpisodeStore
 from pymarlzooplus.utils.torch_utils import to_cuda
 
@@ -85,7 +86,7 @@ class EpisodeBatch:
         if options is not None:
             self.scheme["obs"] = self.scheme["obs"].copy()
             del self.scheme["obs"]["replay_store"]
-            self.stored_fields = ("obs",) if self.image_layout else ("obs", "state")
+            self.stored_fields = observation_fields(scheme)
         self.groups = groups
         self.batch_size = batch_size
         self.max_seq_length = max_seq_length

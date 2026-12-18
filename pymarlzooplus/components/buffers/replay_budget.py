@@ -175,6 +175,21 @@ def disk_space(directory: Optional[str]) -> Tuple[Path, int]:
     return path, shutil.disk_usage(existing).free
 
 
+def observation_fields(scheme: Dict[str, Dict[str, Any]]) -> Tuple[str, ...]:
+    """Identify independent observation payloads for budgeting, storage and restoration.
+
+    Args:
+        scheme: Rollout or replay fields, including any visual object descriptors.
+
+    Returns:
+        Names in checkpoint order. Image state is a view of obs and costs no extra record.
+    """
+    fields = ("obs",) if "image_layout" in scheme["obs"] else ("obs", "state")
+    if "updet_boxes" in scheme:
+        fields += ("updet_boxes",)
+    return fields
+
+
 def _field_bytes(field: Dict[str, Any], agents: int) -> int:
     """Return one time position's physical byte width, including any agent axis."""
     shape = field.get("storage_shape", field["vshape"])
@@ -209,9 +224,7 @@ def plan_memory(
     """
     obs = scheme["obs"]
     image = "image_layout" in obs
-    width = _field_bytes(obs, args.n_agents)
-    if not image:
-        width += _field_bytes(scheme["state"], args.n_agents)
+    width = sum(_field_bytes(scheme[key], args.n_agents) for key in observation_fields(scheme))
     episode = (args.episode_limit + 1) * width
     stored = 0 if external or direct else episode
     sample = 0 if direct else episode

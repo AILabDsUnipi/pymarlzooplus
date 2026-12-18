@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.modules.agents.updet_layouts import vector_layouts
+from pymarlzooplus.modules.agents.updet_tokens import ObservationTokens, VectorTokens
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.updet_images import VISUAL_ENTITIES
 
 if TYPE_CHECKING:
     from torch import Tensor
 
 
 class updetAgent(nn.Module):
-    """UPDeT action-value network using a self-observation token and a recurrent memory token.
+    """UPDeT action values from the local self, visible entities and private memory.
 
     Args:
         input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -23,13 +26,10 @@ class updetAgent(nn.Module):
             and environment-provided dimensions.
     """
 
-    # These tasks expose flat vectors or images and a fixed action set. Without
-    # per-entity visibility and action metadata, use the local observation and
-    # private memory as the two tokens. Centralized state belongs to the mixer.
     def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
-        UPDeT action-value network using a self-observation token and a recurrent memory token.
+        UPDeT action values from the local self, visible entities and private memory.
 
         Args:
             input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -50,8 +50,17 @@ class updetAgent(nn.Module):
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
+        embedding = args.transformer_embed_dim
+        layouts = vector_layouts(args, input_shape)
+        if layouts:
+            self.tokenizer = VectorTokens(layouts, input_shape, embedding)
+        else:
+            objects = ()
+            if args.env == "pettingzoo":
+                objects = VISUAL_ENTITIES.get(args.env_args["key"], ())
+            self.tokenizer = ObservationTokens(input_shape, embedding, objects)
+
         self.transformer = updetTransformer(
-            input_shape,
             args.transformer_embed_dim,
             args.transformer_num_heads,
             args.transformer_num_blocks,
@@ -66,32 +75,33 @@ class updetAgent(nn.Module):
             Tensor: Zero initial recurrent state on the model device. Controllers expand its
                 leading axis to the rollout batch and agent count.
         """
-        return self.transformer.token_embedding.weight.new(
-            1, self.args.transformer_embed_dim
-        ).zero_()
+        return self.q_linear.weight.new_zeros(1, self.args.transformer_embed_dim)
 
     def forward(
-        self, inputs: Union[Tensor, Sequence[Any]], hidden_state: Tensor
+        self,
+        inputs: Tensor,
+        hidden_state: Tensor,
+        boxes: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
-        """Return Q-values from the first observation token and next memory from the last token.
+        """Use a fixed action head on the self token and retain only the last token as memory.
 
         Args:
-            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
-                Image-capable paths accept image tensors plus appended scalar features.
-            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
-                controller supplies batch/agent axes and the network uses hidden_dim features.
+            inputs: One local observation per (batch, agent), with a singleton token axis.
+            hidden_state: Private memory (batch * agents, 1, embedding).
+            boxes: Optional local visual records (batch * agents, slots, 5) from replay.
 
         Returns:
-            Tuple[Tensor, Tensor]: Per-action outputs and updated recurrent hidden state. Action
-                outputs have a final n_actions axis; the hidden state has a final hidden_dim or
-                transformer embedding axis.
+            Action values (batch * agents, actions) and new memory matching hidden_state.
         """
         if self.is_image:
-            # Each token keeps the same agent observation as in the vector implementation.
             inputs = self.cnn(inputs)
-        outputs, _ = self.transformer.forward(inputs, hidden_state)
+        if isinstance(self.tokenizer, VectorTokens):
+            tokens, valid = self.tokenizer(inputs)
+        else:
+            tokens, valid = self.tokenizer(inputs, boxes)
+        outputs = self.transformer(tokens, hidden_state, valid)
 
-        # The local observation attends to its own recurrent memory.
+        # These action spaces have no per-enemy action indices.
         q = self.q_linear(outputs[:, 0, :])  # (batch, n_actions)
         h = outputs[:, -1:, :]  # (batch, 1, emb) — recurrent hidden state
 
@@ -103,8 +113,7 @@ class updetSelfAttention(nn.Module):
 
     Args:
         emb (int): Width of the hidden or embedding feature dimension.
-        heads (int): Number of attention heads; the embedding width must split evenly across
-            heads. Defaults to ``8``.
+        heads (int): Number of full-width attention heads. Defaults to ``8``.
     """
 
     def __init__(self, emb: int, heads: int = 8) -> None:
@@ -114,8 +123,7 @@ class updetSelfAttention(nn.Module):
 
         Args:
             emb (int): Width of the hidden or embedding feature dimension.
-            heads (int): Number of attention heads; the embedding width must split evenly across
-                heads. Defaults to ``8``.
+            heads (int): Number of full-width attention heads. Defaults to ``8``.
 
         Returns:
             None: Initializes the instance in place.
@@ -128,12 +136,12 @@ class updetSelfAttention(nn.Module):
         self.tovalues = nn.Linear(emb, emb * heads, bias=False)
         self.unifyheads = nn.Linear(heads * emb, emb)
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, valid: Tensor) -> Tensor:
         """Attend over [batch, tokens, embedding] inputs and merge the attention heads.
 
         Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
+            x: Embedded features (batch * agents, tokens, embedding).
+            valid: Boolean key mask (batch * agents, tokens), including memory.
 
         Returns:
             Tensor: Transformed features or action logits with the same leading sample/token
@@ -155,7 +163,10 @@ class updetSelfAttention(nn.Module):
         dot = torch.bmm(queries, keys.transpose(1, 2))
         assert dot.size() == (b * h, t, t)
 
-        dot = F.softmax(dot, dim=2)
+        # Mask keys in every block. An invalid query is never read out or exposed
+        # as a key later. Self and memory always provide finite attention candidates.
+        dot = dot.view(b, h, t, t).masked_fill(~valid[:, None, None, :], float("-inf"))
+        dot = F.softmax(dot.view(b * h, t, t), dim=2)
         out = torch.bmm(dot, values).view(b, h, t, e)
         out = out.transpose(1, 2).contiguous().view(b, t, h * e)
         return self.unifyheads(out)
@@ -166,8 +177,7 @@ class updetTransformerBlock(nn.Module):
 
     Args:
         emb (int): Width of the hidden or embedding feature dimension.
-        heads (int): Number of attention heads; the embedding width must split evenly across
-            heads.
+        heads (int): Number of full-width attention heads.
         ff_hidden_mult (int): Multiplier converting the embedding width to the transformer
             feed-forward hidden width. Defaults to ``4``.
         dropout (float): Probability of dropping an activation or attention weight during
@@ -181,8 +191,7 @@ class updetTransformerBlock(nn.Module):
 
         Args:
             emb (int): Width of the hidden or embedding feature dimension.
-            heads (int): Number of attention heads; the embedding width must split evenly across
-                heads.
+            heads (int): Number of full-width attention heads.
             ff_hidden_mult (int): Multiplier converting the embedding width to the transformer
                 feed-forward hidden width. Defaults to ``4``.
             dropout (float): Probability of dropping an activation or attention weight during
@@ -200,18 +209,18 @@ class updetTransformerBlock(nn.Module):
         )
         self.do = nn.Dropout(dropout)
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor, valid: Tensor) -> Tensor:
         """Apply attention and feed-forward residual updates without changing the token layout.
 
         Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
+            x: Embedded features (batch * agents, tokens, embedding).
+            valid: Boolean key mask (batch * agents, tokens), including memory.
 
         Returns:
             Tensor: Transformed features or action logits with the same leading sample/token
                 axes and the output feature dimension last.
         """
-        attended = self.attention(x)
+        attended = self.attention(x, valid)
         x = self.norm1(attended + x)
         x = self.do(x)
         fedforward = self.ff(x)
@@ -221,58 +230,41 @@ class updetTransformerBlock(nn.Module):
 
 
 class updetTransformer(nn.Module):
-    """Token encoder that appends the previous memory and transforms the full sequence.
+    """Transform local entity embeddings with one recurrent token shared across timesteps.
 
     Args:
-        input_dim (int): Width of the input feature dimension.
-        emb (int): Width of the hidden or embedding feature dimension.
-        heads (int): Number of attention heads; the embedding width must split evenly across
-            heads.
-        depth (int): Number of stacked transformation or attention blocks.
-        output_dim (int): Width of the output feature dimension.
+        emb: Width of each input and recurrent token.
+        heads: Attention heads per block.
+        depth: Number of stacked transformer blocks.
+        output_dim: Width after the final projection.
     """
 
-    def __init__(self, input_dim: int, emb: int, heads: int, depth: int, output_dim: int) -> None:
-        """Construct the layers and configuration for this network.
-
-        Token encoder that appends the previous memory and transforms the full sequence.
+    def __init__(self, emb: int, heads: int, depth: int, output_dim: int) -> None:
+        """Create attention blocks that all use the same observation visibility mask.
 
         Args:
-            input_dim (int): Width of the input feature dimension.
-            emb (int): Width of the hidden or embedding feature dimension.
-            heads (int): Number of attention heads; the embedding width must split evenly across
-                heads.
-            depth (int): Number of stacked transformation or attention blocks.
-            output_dim (int): Width of the output feature dimension.
-
-        Returns:
-            None: Initializes the instance in place.
+            emb: Feature width of each token.
+            heads: Number of attention heads.
+            depth: Number of residual blocks.
+            output_dim: Width of each projected output.
         """
         super().__init__()
-        self.num_tokens = output_dim
-        self.token_embedding = nn.Linear(input_dim, emb)
-        tblocks = [updetTransformerBlock(emb=emb, heads=heads) for _ in range(depth)]
-        self.tblocks = nn.Sequential(*tblocks)
+        self.tblocks = nn.ModuleList(updetTransformerBlock(emb, heads) for _ in range(depth))
         self.toprobs = nn.Linear(emb, output_dim)
 
-    def forward(self, x: Tensor, h: Tensor) -> Tuple[Tensor, Tensor]:
-        """Append hidden token h to embedded observations and return transformed outputs and the
-        input tokens.
+    def forward(self, x: Tensor, h: Tensor, valid: Tensor) -> Tensor:
+        """Append private memory and propagate the key mask through every layer.
 
         Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
-            h (Tensor): Recurrent hidden state carried from the previous step.
+            x: Self and local entity embeddings (batch * agents, slots, embedding).
+            h: One recurrent token for the same observer rows.
+            valid: Boolean visibility (batch * agents, slots) on the input device.
 
         Returns:
-            Tuple[Tensor, Tensor]: Transformed token predictions and the embedded input tokens
-                (including the appended memory token), in that order.
+            Projected tokens in input order followed by the updated memory.
         """
-        tokens = self.token_embedding(x)
-        # The final token carries temporal memory; observation tokens provide the
-        # current inter-agent context. The controller stores only the new memory token.
-        tokens = torch.cat((tokens, h), 1)
-        b, t, e = tokens.size()
-        x = self.tblocks(tokens)
-        x = self.toprobs(x.view(b * t, e)).view(b, t, self.num_tokens)
-        return x, tokens
+        x = torch.cat((x, h), dim=1)
+        valid = F.pad(valid, (0, 1), value=True)
+        for block in self.tblocks:
+            x = block(x, valid)
+        return self.toprobs(x)

@@ -12,7 +12,12 @@ import numpy as np
 import psutil
 import torch as th
 
-from pymarlzooplus.components.buffers.replay_budget import MIB, disk_space, plan_memory
+from pymarlzooplus.components.buffers.replay_budget import (
+    MIB,
+    disk_space,
+    observation_fields,
+    plan_memory,
+)
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -100,8 +105,7 @@ def replay_scheme(args: SimpleNamespace, scheme: _Scheme, on_policy: bool, direc
     configured = args.image_disk_limit_mib if disk else None
     if not disk and remaining is not None:
         configured = args.image_memory_limit_mib
-    # A shared image state has one field. Ordinary vector states and observations
-    # are encoded independently, with a one-byte tag per record.
+    # Each independently stored field has a one-byte codec tag.
     options = StorageOptions(
         disk,
         args.replay_storage_path,
@@ -109,7 +113,7 @@ def replay_scheme(args: SimpleNamespace, scheme: _Scheme, on_policy: bool, direc
         limit,
         cache,
         args.replay_prefetch,
-        episode + (1 if "image_layout" in obs else 2),
+        episode + len(observation_fields(scheme)),
         args.buffer_size,
         args.batch_size,
         args.replay_burn_in_episodes,

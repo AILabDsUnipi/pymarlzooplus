@@ -62,6 +62,15 @@ def build_episode_scheme(
         )
         scheme["state"]["dtype"] = th.uint8
 
+    if "updet_boxes" in env_info:
+        # A separate, replayable field keeps the original observation and QMIX state
+        # layouts intact for raw pixels as well as frozen features.
+        scheme["updet_boxes"] = {
+            "vshape": env_info["updet_boxes"],
+            "group": "agents",
+            "dtype": th.uint8,
+        }
+
     # In the case of MAVEN, we need to add the noise vector dimension to the scheme
     if args.has_explorer is True and args.explorer == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
