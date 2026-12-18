@@ -7,10 +7,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.modules.agents.updet_layouts import vector_layouts
-from pymarlzooplus.modules.agents.updet_tokens import ObservationTokens, VectorTokens
 from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.updet_images import VISUAL_ENTITIES
+from pymarlzooplus.utils.updet_images_utils import VISUAL_ENTITIES
+from pymarlzooplus.utils.updet_layouts_utils import vector_layouts
+from pymarlzooplus.utils.updet_tokens_utils import ObservationTokens, VectorTokens
 
 if TYPE_CHECKING:
     from torch import Tensor

@@ -11,7 +11,7 @@ from pymarlzooplus.utils.env_utils import pettingzoo_make
 from pymarlzooplus.utils.episode_utils import episode_end_info
 from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.rendering_utils import RGBFrameViewer, display_available
-from pymarlzooplus.utils.updet_images import VISUAL_ENTITIES, local_boxes
+from pymarlzooplus.utils.updet_images_utils import VISUAL_ENTITIES, local_boxes
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space

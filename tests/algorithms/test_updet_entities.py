@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from pymarlzooplus.utils.training_utils import build_episode_scheme
-from pymarlzooplus.utils.updet_images import VISUAL_ENTITIES, local_boxes
+from pymarlzooplus.utils.updet_images_utils import VISUAL_ENTITIES, local_boxes
 from tests.helpers.component_helpers import (
     REGISTRIES,
     buffers,

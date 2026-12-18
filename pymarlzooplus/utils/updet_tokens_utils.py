@@ -6,7 +6,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from pymarlzooplus.modules.agents.updet_layouts import Layout
+from pymarlzooplus.utils.updet_layouts_utils import Layout
 
 
 class VectorTokens(nn.Module):
