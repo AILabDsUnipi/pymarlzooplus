@@ -63,8 +63,14 @@ ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
 ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 
 # --- CommFormer communication graph ---
-# Rollouts and PPO action probabilities use the same deterministic top-k rule.
-# The critic trains on dense, sampled and optionally frozen graphs.
+# Rollouts and bootstrap values always use deterministic top-k. The critic trains on a
+# dense graph during warmup, then sampled top-k and optionally frozen top-k.
+# "original" (default) follows the authors' code. PPO uses the critic's training graph
+# for action probabilities and entropy, so the ratio can differ from 1 before any update.
+# "rollout_consistent" uses deterministic top-k with dropout off for the policy, keeping
+# the initial PPO ratio at 1. The critic still follows the training schedule below.
+ppo_graph_mode: "original"  # Options: original, rollout_consistent
+
 communication_graph_warmup_steps: 1000000  # Environment steps of dense-graph training
 freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction. Options: true, false
 communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled

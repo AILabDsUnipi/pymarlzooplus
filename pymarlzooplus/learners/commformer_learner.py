@@ -85,20 +85,32 @@ class commformerLearner(matLearner):
         index: int = 0,
         total_step: int = 0,
     ) -> Dict[str, List[float]]:
-        r"""Apply one clipped policy/value minibatch update and append its diagnostics to
-        train_stats.
+        r"""Apply one clipped PPO update and record its minibatch statistics.
 
-        Stored behavior log probabilities define the policy ratio; stored behavior values anchor
-        optional value clipping.
+        For a stored action :math:`a` and policy inputs :math:`x`, the denominator
+        is fixed at collection time under the rollout graph :math:`G_{\rm old}`.
+        The agent chooses :math:`G_{\rm PPO}` when recomputing the numerator.
 
         .. math::
 
-            \rho=\exp(\log\pi_\theta(a)-\log\pi_{\mathrm{old}}(a)),\quad L_\pi=-\mathbb{E}[\min(\rho A,\operatorname{clip}(\rho,1-\epsilon,1+\epsilon)A)]
+            \rho = \frac{\pi_\theta(a \mid x, G_{\rm PPO})}
+                        {\pi_{\rm old}(a \mid x, G_{\rm old})}
 
-        A is the fixed behavior-policy advantage and epsilon is the PPO clipping range. The
-        implementation applies its validity mask, entropy coefficient, and agent/minibatch
-        reductions around this surrogate. HAPPO additionally weights the surrogate by the
-        accumulated ratios of already-updated agents.
+        With ``ppo_graph_mode="original"``, the numerator uses the critic's training
+        graph. If the stored probability is 0.6 and the training graph gives 0.3,
+        PPO sees a ratio of 0.5 even with unchanged weights. In ``rollout_consistent``
+        mode the actor repeats the rollout rule, so clipping initially sees a ratio
+        of one up to rounding. Both modes use the same fixed advantages and clip
+        the surrogate objective with the configured epsilon.
+
+        .. math::
+
+            L_\pi = -\mathbb{E}\left[\min\left(\rho A,
+            \operatorname{clip}(\rho,1-\epsilon,1+\epsilon)A\right)\right]
+
+        Stored behavior values anchor optional value clipping. The combined policy,
+        entropy and value losses update either the learned edges or the model weights
+        according to the bilevel schedule.
 
         Args:
             sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values

@@ -14,6 +14,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_commformer_ppo_graph_mode
 from pymarlzooplus.utils.torch_utils import init_orthogonal, to_cuda
 
 if TYPE_CHECKING:
@@ -30,12 +31,14 @@ class commformerAgent(nn.Module):
             and appended scalar-feature widths for the image-capable path.
         args (SimpleNamespace): Merged experiment settings, including the algorithm options
             and environment-provided dimensions.
+
+    Attributes:
+        ppo_graph_mode: Selects the graph used to score recorded actions. The learner
+            attaches its critic to supply the encoder and learned edge scores in both modes.
     """
 
     def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
-        """Construct the layers and configuration for this network.
-
-        CommFormer policy decoding actions under a learned inter-agent communication graph.
+        """Validate PPO graph selection and construct the observation and action networks.
 
         Args:
             input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -45,10 +48,15 @@ class commformerAgent(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The requested PPO graph mode is unsupported.
         """
 
         super().__init__()
 
+        validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
+        self.ppo_graph_mode: str = args.ppo_graph_mode
         self.args = args
         self.n_agent = args.n_agents
 
@@ -256,11 +264,10 @@ class commformerAgent(nn.Module):
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """Collect actions, log probabilities and values under an exact top-k graph.
 
-        Match upstream CommFormer: collection always selects deterministic graph edges,
-        including during training warmup. The action distribution remains categorical;
+        Both PPO modes select deterministic graph edges during collection, including
+        during training warmup. The action distribution remains categorical and
         ``deterministic`` controls only whether actions are sampled or chosen greedily.
-        Graph warmup and freezing schedules remain in training action evaluation.
-        Rollout callers own the no-grad boundary; this method does not detach outputs.
+        Rollout callers own the no-grad boundary. This method does not detach outputs.
 
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
@@ -318,56 +325,75 @@ class commformerAgent(nn.Module):
         steps: int = 0,
         total_step: int = 0,
     ) -> Tuple[Tensor, Tensor, Tensor]:
-        """Return (action_log_probs, values, entropy) for stored actions under the current
-        parameters.
+        """Score stored actions and estimate values under the selected PPO graph rule.
 
-        Policy likelihoods use the rollout graph and dropout mode. The value
-        objective retains the configured dense, sampled and frozen graph phases.
+        Rollout log probabilities always come from deterministic top-k edges. PPO
+        divides the current probability of each stored action by its rollout probability.
+        The choice of ``ppo_graph_mode`` affects the numerator and policy entropy.
+
+        ``original`` follows the authors' CommFormer.forward. One encoder pass supplies
+        the values, observation features and relations for the whole minibatch. The
+        actor shares the critic's dense warmup graph, a single Gumbel top-k sample
+        after warmup, or the exact top-k graph after optional freezing. A different
+        graph or training dropout can change the ratio even before an optimizer step.
+
+        ``rollout_consistent`` scores actions with dropout disabled and exact top-k
+        from the current edge scores. With unchanged parameters the initial ratio is
+        one up to rounding. Later updates can change which edges rank highest. A
+        separate value pass keeps the critic's training schedule until freezing.
+        Both passes share parameters and retain gradients through the encoder and
+        straight-through top-k selection.
 
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
                 on-policy minibatch with matching tensor fields and batch-size/time metadata.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
-            agent_inputs (Tensor): Per-action scores with the action axis last; controller
-                selection usually uses shape (batch, agents, actions).
-            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
-                time axes.
-            available_actions (Tensor): Legal-action indicator with the same leading axes and
-                final action axis as the policy scores; zero marks an unavailable action.
-            steps (int): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``0``.
-            total_step (int): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``0``.
+            t (int): Timestep within the batch, zero for a prepared minibatch.
+            agent_inputs (Tensor): Vector or encoded image features of shape
+                (batch, agents, features) on the policy device.
+            actions (Tensor): Recorded action indices of shape (batch, agents, 1).
+            available_actions (Tensor): Mask of shape (batch, agents, actions).
+                A zero excludes that action from the categorical distribution.
+            steps (int): Environment steps collected so far. Defaults to ``0``.
+            total_step (int): Environment-step budget for optional graph freezing.
+                Defaults to ``0``.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor]: Recorded-action log probabilities, centralized
                 values, and per-agent entropy, in that order. Each retains the batch/agent axes
                 and trailing singleton value axis.
         """
-        # A PPO ratio must compare the same graph-selection rule before and
-        # after an update. Evaluation mode disables dropout but keeps gradients
-        # through both the policy and the straight-through top-k graph.
-        training = self.training
-        self.eval()
+        match_rollout = self.ppo_graph_mode == "rollout_consistent"
+        restore_training = match_rollout and self.training
+        if restore_training:
+            # eval() reproduces rollout dropout behavior while preserving autograd.
+            self.eval()
         try:
-            values, obs_rep, relations, relations_embed = self.critic(
-                ep_batch, t, deterministic=True
-            )
+            if match_rollout:
+                # Omit the schedule counters so dense warmup cannot override exact top-k.
+                values, obs_rep, relations, relations_embed = self.critic(
+                    ep_batch, t, deterministic=True
+                )
+            else:
+                # Reuse this exact draw for the decoder. Sampling again would give
+                # the policy and value losses different communication graphs.
+                values, obs_rep, relations, relations_embed = self.critic(
+                    ep_batch, t, steps=steps, total_step=total_step
+                )
             action_log, entropy = self.forward(
                 obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
             )
         finally:
-            self.train(training)
+            if restore_training:
+                self.train()
 
-        # The critic still explores alternative graphs during graph learning.
-        # Once the graph is frozen both passes use the same deterministic edges.
+        # Only the rollout-consistent policy needs a separate value pass. Once
+        # frozen, both objectives can reuse the same deterministic encoder output.
         frozen = (
             steps > self.critic.warmup
             and self.critic.post_stable
             and steps > int(self.critic.post_ratio * total_step)
         )
-        if not frozen:
+        if match_rollout and not frozen:
             values = self.critic(ep_batch, t, steps=steps, total_step=total_step)[0]
         return action_log, values, entropy
 

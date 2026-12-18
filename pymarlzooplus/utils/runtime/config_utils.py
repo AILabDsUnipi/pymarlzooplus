@@ -36,6 +36,22 @@ def validate_ppo_epochs(epochs: int) -> None:
         raise ValueError("ppo_epochs must be a positive integer")
 
 
+def validate_commformer_ppo_graph_mode(mode: str) -> None:
+    """Validate how CommFormer scores stored actions during PPO training.
+
+    Args:
+        mode: Graph selection rule for the policy likelihood and entropy.
+
+    Raises:
+        AssertionError: The mode selects neither the shared training graph nor
+            the deterministic rollout rule.
+    """
+    _require(
+        mode in ("original", "rollout_consistent"),
+        "CommFormer ppo_graph_mode must be 'original' or 'rollout_consistent'",
+    )
+
+
 def validate_ices_kl_mode(mode: str) -> None:
     """Check the ICES reward convention before allocating world models.
 
@@ -188,6 +204,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             "CommFormer requires commformer_mac, commformer_agent, and commformer_critic",
         )
         _require(not args.obs_agent_id, "CommFormer requires obs_agent_id=False")
+        validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
     _require(
         set(args.extra_in_buffer) == expected_fields,
         f"{args.learner} requires extra_in_buffer={sorted(expected_fields)}",

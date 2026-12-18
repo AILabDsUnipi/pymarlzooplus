@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import unittest
 from contextlib import contextmanager
-from typing import Any, Iterator, List, Tuple
+from itertools import product
+from typing import Any, Iterator, List, Optional, Tuple
 
 import torch
 from torch import Tensor, nn
@@ -67,6 +68,7 @@ class TestCommFormerGraphs(unittest.TestCase):
         image: bool,
         decentralized: bool = True,
         freeze: bool = True,
+        ppo_graph_mode: Optional[str] = None,
     ) -> AlgorithmCase:
         """Build real components with known, distinct top-one edges for two agents.
 
@@ -74,6 +76,8 @@ class TestCommFormerGraphs(unittest.TestCase):
             image (bool): Use raw RGB observations and real actor/critic CNNs.
             decentralized (bool): Select decentralized heads or autoregressive attention.
             freeze (bool): Enable deterministic training graphs after step 60.
+            ppo_graph_mode: Override the shipped graph rule for scoring stored actions.
+                Leave unset to exercise the YAML default.
 
         Returns:
             AlgorithmCase: An owned two-episode CPU fixture in rollout mode. Warmup
@@ -92,6 +96,8 @@ class TestCommFormerGraphs(unittest.TestCase):
             t_max=100,
             use_popart=False,
         )
+        if ppo_graph_mode is not None:
+            options["ppo_graph_mode"] = ppo_graph_mode
         if image:
             case = AlgorithmCase(*image_rollout("commformer", **options))
         else:
@@ -187,23 +193,35 @@ class TestCommFormerGraphs(unittest.TestCase):
                     torch.testing.assert_close(actions[..., 0], logits.argmax(-1))
                     self.assertTrue(torch.equal(torch.get_rng_state(), rng))
 
+    def test_invalid_mode_fails_during_direct_construction(self) -> None:
+        """Reject unknown graph rules even when the launcher is bypassed.
+
+        Returns:
+            None: The agent must identify the invalid setting before training.
+        """
+        with self.assertRaisesRegex(AssertionError, "ppo_graph_mode"):
+            self.make_graph_case(False, ppo_graph_mode="unknown")
+
     def test_training_retains_dense_sampled_and_frozen_phases(self) -> None:
-        """Preserve the learner's distinct graph schedule, including exact boundaries.
+        """Preserve the critic's graph schedule and check the policy pass in both modes.
 
         Returns:
             None: Warmup uses raw dense scores through step 20, sparse sampling starts
             at 21, and optional freezing starts strictly after 60. Training graph
             changes remain possible with unchanged model parameters, as upstream.
         """
-        for image in (False, True):
+        for image, mode in product((False, True), ("original", "rollout_consistent")):
             for freeze in (False, True):
-                with self.subTest(image=image, freeze=freeze):
-                    case = self.make_graph_case(image, freeze=freeze)
+                with self.subTest(image=image, mode=mode, freeze=freeze):
+                    case = self.make_graph_case(image, freeze=freeze, ppo_graph_mode=mode)
                     expected = torch.eye(case.args.n_agents)
                     with traced_graphs(case.learner.critic) as graphs, torch.no_grad():
                         for step in (0, 20, 21, 60, 61, 100):
+                            frozen = freeze and step > 60
+                            separate = mode == "rollout_consistent" and not frozen
                             sampled: List[Tensor] = []
                             for seed in range(8):
+                                graphs.clear()
                                 torch.manual_seed(seed)
                                 rng = torch.get_rng_state()
                                 values, logs, entropy = case.mac.evaluate_actions(
@@ -215,11 +233,14 @@ class TestCommFormerGraphs(unittest.TestCase):
                                 self.assertTrue(torch.isfinite(values).all())
                                 self.assertTrue(torch.isfinite(logs).all())
                                 self.assertTrue(torch.isfinite(entropy).all())
+                                self.assertEqual(len(graphs), 2 if separate else 1)
+                                if mode == "rollout_consistent":
+                                    torch.testing.assert_close(graphs[0], expected, rtol=0, atol=0)
                                 graph = graphs[-1]
                                 if step <= 20:
                                     torch.testing.assert_close(graph, case.learner.critic.edges)
                                     self.assertTrue(torch.equal(torch.get_rng_state(), rng))
-                                elif freeze and step > 60:
+                                elif frozen:
                                     torch.testing.assert_close(graph, expected, rtol=0, atol=0)
                                     self.assertTrue(torch.equal(torch.get_rng_state(), rng))
                                 else:
@@ -232,10 +253,52 @@ class TestCommFormerGraphs(unittest.TestCase):
                                     any(not torch.equal(sampled[0], graph) for graph in sampled)
                                 )
 
+    def test_default_shares_one_training_graph_for_policy_and_value(self) -> None:
+        """Compare the default PPO outputs with one scheduled encoder and decoder pass.
+
+        Returns:
+            None: Replaying the same random draws in training mode must reproduce the
+            values, log probabilities and entropy for both decoder architectures.
+        """
+        for decentralized, step in product((False, True), (10, 30, 90)):
+            with self.subTest(decentralized=decentralized, step=step):
+                case = self.make_graph_case(False, decentralized)
+                self.assertEqual(case.args.ppo_graph_mode, "original")
+                collect_actions(case)
+                case.learner.prep_training()
+                batch = case.batch
+                # Replay graph sampling and dropout so the reference and the PPO call
+                # differ only if they use different encoder or decoder inputs.
+                rng = torch.get_rng_state()
+                values, features, graph, embeddings = case.learner.critic(
+                    batch, 0, steps=step, total_step=100
+                )
+                logs, entropy = case.mac.agent(
+                    features,
+                    batch["obs"][:, 0],
+                    batch["actions"][:, 0],
+                    batch["avail_actions"][:, 0],
+                    graph,
+                    embeddings,
+                )
+                torch.set_rng_state(rng)
+                actual_values, actual_logs, actual_entropy = case.mac.evaluate_actions(
+                    batch, 0, steps=step, total_step=100
+                )
+                torch.testing.assert_close(actual_values, values.reshape(-1, 1))
+                torch.testing.assert_close(actual_logs, logs.reshape(-1, 1))
+                torch.testing.assert_close(actual_entropy, entropy.mean())
+                self.assertTrue(case.mac.agent.training)
+
     def test_pre_update_likelihood_matches_rollout_in_every_graph_phase(self) -> None:
-        """The policy ratio stays one while the critic samples its training graphs."""
-        for decentralized in (True, False):
-            case = self.make_graph_case(False, decentralized, freeze=True)
+        """Check the initial PPO ratio under the rollout-consistent graph rule.
+
+        Returns:
+            None: Both decoder architectures reproduce the recorded log probabilities
+            for vector and image inputs and restore training mode after scoring.
+        """
+        for image, decentralized in product((False, True), repeat=2):
+            case = self.make_graph_case(image, decentralized, ppo_graph_mode="rollout_consistent")
             collect_actions(case)
             expected = case.batch["log_probs"][:, 0].reshape(-1, 1)
             case.learner.prep_training()
@@ -245,19 +308,21 @@ class TestCommFormerGraphs(unittest.TestCase):
                 self.assertTrue(case.mac.agent.training)
 
     def test_real_updates_remain_finite_in_each_training_phase(self) -> None:
-        """Train collected terminal/truncated batches through real PPO optimizers.
+        """Train terminal/truncated batches through real PPO optimizers in both modes.
 
         Returns:
             None: Actor/critic and image CNNs receive finite gradients and change
-            parameters in all three phases. Final pre-reset observations remain in
-            the truncated episode; no transition from a reset episode is appended.
+            parameters in all three phases. Only the sampled phase updates edge scores
+            on the fifth minibatch. The truncated episode keeps its final observation.
         """
-        for image in (False, True):
+        for image, mode in product((False, True), ("original", "rollout_consistent")):
             for step in (20, 21, 61):
-                with self.subTest(image=image, step=step):
-                    case = self.make_graph_case(image)
+                with self.subTest(image=image, mode=mode, step=step):
+                    case = self.make_graph_case(image, ppo_graph_mode=mode)
                     case.batch["terminated"][1].zero_()
                     collect_actions(case)
+                    edges = case.learner.critic.edges
+                    initial_edges = edges.detach().clone()
                     groups = {
                         "actor": list(case.mac.agent.decoder.parameters()),
                         "critic": list(case.learner.critic.encoder.parameters()),
@@ -270,6 +335,8 @@ class TestCommFormerGraphs(unittest.TestCase):
                         for name, parameters in groups.items()
                     }
                     case.learner.train(case.batch, t_env=step, episode_num=0)
+                    self.assertTrue(torch.isfinite(edges).all())
+                    self.assertEqual(not torch.equal(initial_edges, edges), step == 21)
                     for name, parameters in groups.items():
                         self.assertTrue(
                             any(
