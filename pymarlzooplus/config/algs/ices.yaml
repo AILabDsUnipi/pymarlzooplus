@@ -65,7 +65,11 @@ world_grad_clip: 0.1         # Gradient clipping threshold for variational world
 world_lr_decay_factor: 0.01  # Total decay factor used to derive per-step world-model learning-rate decay
 
 # --- ICES intrinsic policy ---
-# Rewards use the mean Gaussian KL in nats, mapped to [0, 1] by 1 - exp(-KL).
+# "original" (default) matches the authors' SMAC and GRF code. It uses log2 only for the
+# scale term, so the intrinsic reward can be negative.
+# "standard" uses natural logs for the nonnegative Gaussian KL in nats.
+# Both average over latent dimensions, then compute the reward as 1 - exp(-mean_score).
+intrinsic_kl_mode: "original"      # Options: original, standard
 intrinsic_actor_lr: 0.01           # Adam learning rate for the intrinsic exploration policy
 intrinsic_critic_lr: 0.01          # Adam learning rate for the intrinsic value critic
 intrinsic_action_prob_start: 0.1   # Initial intrinsic-policy action probability before epsilon-random exploration

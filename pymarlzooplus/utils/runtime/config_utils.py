@@ -36,6 +36,21 @@ def validate_ppo_epochs(epochs: int) -> None:
         raise ValueError("ppo_epochs must be a positive integer")
 
 
+def validate_ices_kl_mode(mode: str) -> None:
+    """Check the ICES reward convention before allocating world models.
+
+    Args:
+        mode: Configured intrinsic score formula.
+
+    Raises:
+        AssertionError: The mode does not select a supported formula.
+    """
+    _require(
+        mode in ("original", "standard"),
+        "ICES intrinsic_kl_mode must be 'original' or 'standard'",
+    )
+
+
 def validate_algorithm_config(args: SimpleNamespace) -> None:
     """Check component contracts before constructing environments or networks.
 
@@ -259,3 +274,4 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")
     elif args.learner == "ices_learner":
         _require(args.mixer == "qmix", "ICES requires mixer='qmix'")
+        validate_ices_kl_mode(args.intrinsic_kl_mode)

@@ -157,9 +157,37 @@ class TestExplorationComponents(unittest.TestCase):
         assert_nested_equal(self, restored.policy.state_dict(), explorer.policy.state_dict())
         assert_nested_equal(self, restored.optimizer.state_dict(), explorer.optimizer.state_dict())
 
+    def test_ices_original_and_standard_intrinsic_rewards(self) -> None:
+        """Check the default, the sign of the reward and averaging before the exponential."""
+        # Both latent scales shrink by 15% for agent 0. For agent 1, the first
+        # mean shifts by one and the second scale doubles.
+        p_mean = torch.zeros(1, 2)
+        p_scale = torch.tensor([[1.0, 2.0]])
+        q_mean = torch.tensor([[0.0, 0.0], [1.0, 0.0]])
+        q_scale = torch.tensor([[0.85, 1.7], [1.0, 4.0]])
+        # The authors' SMAC and GRF helpers give a negative score for agent 0.
+        original = torch.tensor([-0.0424237311, 0.5625])
+        standard = kl_divergence(Normal(p_mean, p_scale), Normal(q_mean, q_scale)).mean(-1)
+        for mode, scores in ((None, original), ("original", original), ("standard", standard)):
+            with self.subTest(mode=mode):
+                overrides = {} if mode is None else {"intrinsic_kl_mode": mode}
+                case = make_case("ices", **overrides)
+                self.assertEqual(case.args.intrinsic_kl_mode, mode or "original")
+                steps = case.batch.batch_size * (case.batch.max_seq_length - 1)
+                full = (p_mean.expand(steps, -1), p_scale.expand(steps, -1), None, None)
+                local = (q_mean.repeat(steps, 1), q_scale.repeat(steps, 1), None, None)
+                model = case.explorer.world_model
+                with mock.patch.object(model, "model_global", return_value=full), mock.patch.object(
+                    model, "model_local", return_value=local
+                ):
+                    rewards = case.explorer.get_intrinsic_rewards(case.batch)
+                expected = 1.0 - torch.exp(-scores)
+                torch.testing.assert_close(rewards, expected.expand_as(rewards))
+                self.assertFalse(rewards.requires_grad)
+
     def test_ices_divergence_matches_gaussian_kl_for_unequal_scales(self) -> None:
         """Check nonnegative scores against the Gaussian KL for shifted and scaled priors."""
-        explorer = make_case("ices").explorer
+        explorer = make_case("ices", intrinsic_kl_mode="standard").explorer
         zeros = torch.zeros(1, 2)
         p_scale = torch.tensor([[1.0, 2.0]])
         q_scale = torch.tensor([[2.0, 1.0]])

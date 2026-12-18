@@ -17,6 +17,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     restore_image_border,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_ices_kl_mode
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -56,7 +57,8 @@ class icesExplorer:
     ) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
-        ICES world-model trainer and intrinsic-reward provider shared by the runner and learner.
+        The intrinsic KL mode affects only the reward calculation. Both modes use
+        the same world models and checkpoint layout.
 
         Args:
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -75,7 +77,12 @@ class icesExplorer:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The requested intrinsic KL mode is unsupported.
         """
+        validate_ices_kl_mode(args.intrinsic_kl_mode)
+        self._use_original_kl: bool = args.intrinsic_kl_mode == "original"
         self.args = args
         self.logger = logger
         self.episode_limit = episode_limit
@@ -288,19 +295,18 @@ class icesExplorer:
         self.world_flag = not self.world_flag
 
     def get_intrinsic_rewards(self, batch: EpisodeBatch) -> Tensor:
-        """Return [batch, transitions, agents] intrinsic rewards without updating world-model
-        parameters.
+        """Compare full and masked action priors without updating world-model parameters.
 
-        Compare the global latent prior with a local prior that hides the focal agent's action.
-        Transform their Gaussian KL divergence with 1 - exp(-KL).
+        Hide the focal agent's action in the local prior. Average the configured
+        score over latent features before applying the bounded exponential transform.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: Detached rewards shaped (batch, transitions, agents). The original
+                formula can produce negative rewards. Standard KL gives rewards in [0, 1].
         """
         actions = batch["actions"][:, :-1]
         bs, seq_len, n_agents, _ = actions.shape
@@ -337,20 +343,17 @@ class icesExplorer:
             # Broadcast the full-action Gaussian (B*T, 1, Z) against N
             # leave-one-action-out Gaussians (B*T, N, Z). Reducing Z produces
             # one influence score per transition and focal agent, (B*T, N).
-            div = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
-            # The exponential transform is stable even for nearly equal priors.
-            div = -torch.expm1(-div)
-
-            int_rewards = div.reshape(
-                bs,
-                seq_len,
-                n_agents,
-            )
-
-        return int_rewards
+            score = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
+            if self._use_original_kl:
+                # Preserve the authors' operation order, including negative scores.
+                rewards = 1.0 - torch.exp(-score)
+            else:
+                # Avoid cancellation when the two priors are nearly identical.
+                rewards = -torch.expm1(-score)
+        return rewards.reshape(bs, seq_len, n_agents)
 
     def _kl_div(self, p_mu: Tensor, p_sigma: Tensor, q_mu: Tensor, q_sigma: Tensor) -> Tensor:
-        """Measure the mean Gaussian KL in nats across latent features.
+        """Average the configured full-to-local influence score over latent features.
 
         Args:
             p_mu: Full-action prior means shaped (batch * time, 1, latent).
@@ -359,11 +362,21 @@ class icesExplorer:
             q_sigma: Positive standard deviations aligned with q_mu.
 
         Returns:
-            Tensor: Nonnegative influence per transition and agent. Averaging
-            keeps the reward scale independent of latent width.
+            Tensor: Mean score over the last axis, shaped (batch * time, agents).
+                Only the standard mode is a nonnegative Gaussian KL in nats.
         """
-        # Use a single log base throughout the Gaussian KL (ICES equation 2).
-        # Mixing a log2 scale term with natural units can give negative rewards.
+        if self._use_original_kl:
+            # LXXXXR/ICES uses log2 only for the scale term in both SMAC and GRF
+            # (src/utils/helper_func.py). Clamping would change the published code's rewards.
+            div = (
+                torch.log2(q_sigma)
+                - torch.log2(p_sigma)
+                + (p_sigma.square() + (p_mu - q_mu).square()) / (2 * q_sigma.square())
+                - 0.5
+            )
+            return div.mean(dim=-1)
+
+        # Standard Gaussian KL in nats, with a roundoff guard at zero.
         log_ratio = p_sigma.log() - q_sigma.log()
         mean_offset = (p_mu - q_mu) / q_sigma
         div = 0.5 * (torch.expm1(2 * log_ratio) - 2 * log_ratio + mean_offset.square())
