@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Union
+from typing import TYPE_CHECKING, Any, Dict, Tuple
 
 import torch as th
 from torch.optim import RMSprop
@@ -15,9 +15,7 @@ from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 if TYPE_CHECKING:
     from torch import Tensor
 
-    from pymarlzooplus.controllers.basic_controller import basicController
-    from pymarlzooplus.controllers.maddpg_controller import maddpgController
-    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.controllers.magic_controller import magicController
     from pymarlzooplus.utils.logger_utils import Logger
 
 
@@ -25,8 +23,7 @@ class magicLearner:
     """Joint optimization of MAGIC communication policies and their value baseline.
 
     Args:
-        mac (Union[basicController, nonSharedController, maddpgController]): Controller
-            providing the policy network and recurrent-state/action-selection interface.
+        mac: MAGIC controller shared with the runner. The learner owns its value head.
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
             shape, dtype, optional agent group, and whether it is constant within an
             episode.
@@ -40,19 +37,18 @@ class magicLearner:
 
     def __init__(
         self,
-        mac: Union[basicController, nonSharedController, maddpgController],
+        mac: magicController,
         scheme: Dict[str, Dict[str, Any]],
         logger: Logger,
         args: SimpleNamespace,
     ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
-        Construct the required value networks, target copies, optimizers, and counters from the
-        merged arguments. The runner and learner share the live controller.
+        Share the learner's value head with the controller so original-mode rollouts
+        can compute values with the same messages as the sampled action.
 
         Args:
-            mac (Union[basicController, nonSharedController, maddpgController]): Controller
-                providing the policy network and recurrent-state/action-selection interface.
+            mac: MAGIC controller providing the recurrent policy and communication graphs.
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
                 shape, dtype, optional agent group, and whether it is constant within an
                 episode.
@@ -71,6 +67,7 @@ class magicLearner:
 
         self.mac = mac
         self.critic = critic_registry[args.critic_type](scheme, args)
+        self.mac.critic = self.critic
 
         self.params = list(mac.parameters()) + list(self.critic.parameters())
         self.optimiser = RMSprop(
@@ -89,6 +86,40 @@ class magicLearner:
             self.ret_ms = RunningMeanStd(shape=(self.n_agents,), device=device)
         if self.args.standardise_rewards:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
+
+    def _policy_and_values(self, batch: EpisodeBatch, mask: Tensor) -> Tuple[Tensor, Tensor]:
+        """Recover the policy and baseline for the communication links used at rollout.
+
+        The authors' trainer keeps action distributions and values attached to the
+        rollout computation. In ``original`` mode the learner consumes those tensors
+        once, so gradients follow the actual messages without a second network pass.
+
+        In ``replay_noise`` mode, collection runs without gradients. Rebuild the LSTM
+        history and apply the stored Gumbel draws to both schedulers. With unchanged
+        weights this yields the same binary links and straight-through derivatives.
+        The same reconstruction handles batches restored without live autograd state.
+        Drawing fresh noise here could score an action under different messages.
+
+        Args:
+            batch: Episodes on the model device, including a final observation.
+            mask: Valid transitions of shape (batch, time, 1).
+
+        Returns:
+            Differentiable action probabilities (batch, time, agents, actions) and
+            values (batch, time, agents) for the joint actor and critic loss.
+        """
+        retained = self.mac.take_rollout_outputs(batch, mask)
+        if retained is not None:
+            return retained
+
+        self.mac.init_hidden(batch.batch_size)
+        policies = []
+        values = []
+        for t in range(batch.max_seq_length - 1):
+            policy, features = self.mac.forward(batch, t=t, return_critic_inputs=True)
+            policies.append(policy)
+            values.append(self.critic(*features))
+        return th.stack(policies, dim=1), th.stack(values, dim=1).squeeze(-1)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Optimize the communication policy and critic using discounted returns and entropy
@@ -127,21 +158,14 @@ class magicLearner:
 
         # No experiences to train on in this minibatch
         if mask.sum() == 0:
+            self.mac.clear_rollout_outputs()
             self.logger.log_stat("Mask_Sum_Zero", 1, t_env)
             self.logger.console_logger.error(
                 "magicLearner: mask.sum() == 0 at t_env {}".format(t_env)
             )
             return
 
-        self.mac.init_hidden(batch.batch_size)
-        mac_out = []
-        values = []
-        for t in range(batch.max_seq_length - 1):
-            agent_outs, critic_inputs = self.mac.forward(batch, t=t, return_critic_inputs=True)
-            mac_out.append(agent_outs)
-            values.append(self.critic(*critic_inputs))
-        mac_out = th.stack(mac_out, dim=1)
-        values = th.stack(values, dim=1).squeeze(3)
+        mac_out, values = self._policy_and_values(batch, mask)
 
         # Raw invalid rewards must also stay zero when only return normalization is enabled.
         returns = self._build_returns(th.where(mask.bool(), rewards, 0.0), terminated)
@@ -268,7 +292,7 @@ class magicLearner:
             save_states(path, {"return_normalization.th": self.ret_ms})
 
     def load_models(self, path: str) -> None:
-        """Restore models, optimizers and required running normalization state.
+        """Discard pending rollout graphs and restore model, optimizer and normalization state.
 
         Args:
             path: Checkpoint directory matching this learner's enabled normalization profile.
@@ -283,6 +307,7 @@ class magicLearner:
             ValueError: Normalization state is malformed or has incompatible feature dimensions.
             RuntimeError: Model or optimizer state is incompatible with the learner.
         """
+        self.mac.clear_rollout_outputs()
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:

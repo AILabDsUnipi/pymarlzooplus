@@ -37,12 +37,13 @@ def _storage(buffer: Buffer, memory: Optional[EpisodicMemoryBuffer]) -> Dict[str
     Returns:
         Storage views keyed by field type and name. The leading axis is capacity.
         Compact replay aliases state and obs, so it only needs one copy on disk.
+        Transient indices into live rollout computations stay in memory.
     """
     transitions = buffer.data.transition_data
     fields = {
         f"transition.{key}": value
         for key, value in transitions.items()
-        if key != "state" or not buffer._shared()
+        if (key != "state" or not buffer._shared()) and not buffer.scheme[key].get("transient")
     }
     fields.update({f"episode.{key}": value for key, value in buffer.data.episode_data.items()})
     if memory is not None:
@@ -252,7 +253,8 @@ def load_replay_buffer(
 
     Returns:
         True after restoring the buffer and the global RNG used by the sampler
-        (Python for prioritized replay and NumPy for uniform replay).
+        (Python for prioritized replay and NumPy for uniform replay). Restored
+        transitions have no live rollout indices, even in reused storage.
 
     Raises:
         FileNotFoundError: Replay was requested without a replay_buffer.npz checkpoint.
@@ -302,6 +304,12 @@ def load_replay_buffer(
             tree.cursor = cursor
             buffer.proportional.tree = tree
             buffer.proportional.max_priority = maximum
+
+        # A cleared ring can still contain indices into an earlier autograd graph.
+        # Mark restored rows as detached before inserting any new live rollouts.
+        for key, tensor in buffer.data.transition_data.items():
+            if buffer.scheme[key].get("transient"):
+                tensor[:size].zero_()
 
         # Restore masks first so short episodes can be repacked without padding.
         ordinary = {

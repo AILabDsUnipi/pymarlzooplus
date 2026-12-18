@@ -84,7 +84,7 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
             scheme[key] = {"vshape": (args.hidden_dim,), "group": "agents"}
     if name == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
-    add_policy_fields(scheme, name, args.n_agents)
+    add_policy_fields(scheme, args)
     groups = {"agents": args.n_agents}
     batch = buffers.EpisodeBatch(
         scheme,
@@ -185,6 +185,32 @@ class TestImageObservations(unittest.TestCase):
         """
         torch.manual_seed(17)
         pyro.clear_param_store()
+
+    def test_magic_retains_image_gradients_across_runner_writes(self) -> None:
+        """Fill future frames in place while the policy retains rollout computations.
+
+        Returns:
+            None: Unequal episode lengths and subsequent writes to the shared pixel
+            storage preserve finite CNN gradients and an actual parameter update.
+        """
+        _, mac, learner, batch, _ = image_rollout("magic")
+        before = mac.agent.cnn.cnn[0].weight.detach().clone()
+        batch["filled"][0, 2:] = 0
+        mac.init_hidden(batch.batch_size)
+        with torch.no_grad():
+            for t in range(batch.max_seq_length - 1):
+                active = [0, 1] if t == 0 else [1]
+                batch["obs"][:, t].add_(1)
+                actions, _ = mac.select_actions(batch, t, 0, bs=active)
+                batch["actions"][active, t] = actions.unsqueeze(-1)
+            batch["obs"][:, -1].zero_()
+        self.assertFalse(batch["magic_output_index"][0, 1:].any())
+        with mock.patch.object(mac, "forward", wraps=mac.forward) as actor:
+            learner.train(batch, 10, 0)
+        actor.assert_not_called()
+        weight = mac.agent.cnn.cnn[0].weight
+        self.assertTrue(torch.isfinite(weight.grad).all())
+        self.assertFalse(torch.equal(before, weight))
 
     def test_updet_encodes_each_local_frame_once(self) -> None:
         """Check the real CNN input batch and isolate another agent's private pixels."""

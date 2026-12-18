@@ -209,7 +209,7 @@ def make_data(args: SimpleNamespace, count: int = 6) -> Tuple[Any, Dict[str, Any
         "reward": {"vshape": (1,)},
         "terminated": {"vshape": (1,), "dtype": torch.uint8},
     }
-    add_policy_fields(scheme, args.name, args.n_agents)
+    add_policy_fields(scheme, args)
     if args.name == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
     groups = {"agents": args.n_agents}

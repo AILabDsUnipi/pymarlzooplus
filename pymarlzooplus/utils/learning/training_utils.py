@@ -75,7 +75,7 @@ def build_episode_scheme(
     if args.has_explorer is True and args.explorer == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
 
-    add_policy_fields(scheme, args.name, args.n_agents)
+    add_policy_fields(scheme, args)
 
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
@@ -106,19 +106,28 @@ def build_episode_scheme(
     return scheme, groups, preprocess
 
 
-def add_policy_fields(scheme: Dict[str, Dict[str, Any]], name: str, n_agents: int) -> None:
+def add_policy_fields(scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) -> None:
     """Add rollout fields needed to reconstruct behavior-policy decisions.
 
     Args:
         scheme: Mutable episode schema shared by collection and replay.
-        name: Algorithm preset.
-        n_agents: Number of possible senders and receivers.
+        args: Algorithm preset, agent count and MAGIC graph reuse mode when applicable.
 
     Returns:
-        None: Adds MAGIC's independent noise for each round, edge and class,
-        or EOI's per-agent override flags. Other schemas stay unchanged.
+        None: Adds MAGIC's Gumbel draws and optional live output indices, or EOI's
+            per-agent override flags. Other schemas stay unchanged.
     """
-    if name == "magic":
-        scheme["magic_noise"] = {"vshape": (2, n_agents, n_agents, 2)}
-    elif name == "eoi":
+    if args.name == "magic":
+        # Noise also makes partially collected replay checkpoints portable. A live
+        # autograd graph belongs to the collecting process and cannot be serialized.
+        scheme["magic_noise"] = {"vshape": (2, args.n_agents, args.n_agents, 2)}
+        if args.graph_reuse_mode == "original":
+            # One integer follows each transition through replay sampling and slicing.
+            # The differentiable policy and value tensors stay on the controller.
+            scheme["magic_output_index"] = {
+                "vshape": (1,),
+                "dtype": th.long,
+                "transient": True,
+            }
+    elif args.name == "eoi":
         scheme["eoi_override"] = {"vshape": (1,), "group": "agents", "dtype": th.bool}

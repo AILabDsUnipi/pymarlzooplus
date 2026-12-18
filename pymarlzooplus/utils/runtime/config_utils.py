@@ -52,6 +52,21 @@ def validate_commformer_ppo_graph_mode(mode: str) -> None:
     )
 
 
+def validate_magic_graph_reuse_mode(mode: str) -> None:
+    """Check how MAGIC carries sampled communication decisions into the loss.
+
+    Args:
+        mode: Retain live rollout outputs or reconstruct them from Gumbel noise.
+
+    Raises:
+        AssertionError: The mode does not select a supported training path.
+    """
+    _require(
+        mode in ("original", "replay_noise"),
+        "MAGIC graph_reuse_mode must be 'original' or 'replay_noise'",
+    )
+
+
 def validate_ices_kl_mode(mode: str) -> None:
     """Check the ICES reward convention before allocating world models.
 
@@ -205,6 +220,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         )
         _require(not args.obs_agent_id, "CommFormer requires obs_agent_id=False")
         validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
+    elif args.learner == "magic_learner":
+        validate_magic_graph_reuse_mode(args.graph_reuse_mode)
     _require(
         set(args.extra_in_buffer) == expected_fields,
         f"{args.learner} requires extra_in_buffer={sorted(expected_fields)}",

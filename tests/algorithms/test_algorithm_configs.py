@@ -182,6 +182,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("mat_dec", {"use_rnn": True}, "use_rnn"),
             ("commformer", {"obs_agent_id": True}, "obs_agent_id"),
             ("commformer", {"ppo_graph_mode": "unknown"}, "ppo_graph_mode"),
+            ("magic", {"graph_reuse_mode": "unknown"}, "graph_reuse_mode"),
             ("maddpg", {"critic_type": "maddpg_critic_ns"}, "critic_type"),
             ("maddpg", {"runner": "parallel"}, "episode"),
             ("maddpg_ns", {"obs_agent_id": True}, "obs_agent_id"),
@@ -273,6 +274,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("qmix", dict(runner="parallel")),
             ("maser", dict(mixer="vdn")),
             ("magic", dict(action_selector="soft_policies")),
+            ("magic", dict(graph_reuse_mode="replay_noise")),
         ]
         for name, changes in variants:
             with self.subTest(algorithm=name, changes=changes):

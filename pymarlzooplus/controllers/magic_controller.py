@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+
+import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
+from pymarlzooplus.utils.runtime.config_utils import validate_magic_graph_reuse_mode
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -16,9 +19,9 @@ if TYPE_CHECKING:
 class magicController(basicController):
     """MAGIC controller carrying LSTM state and communication features for the critic.
 
-    The runner calls select_actions during collection; learners call forward or evaluate_actions
-    on stored batches. Controller state belongs to the current rollout or recurrent unroll and
-    must be initialized at its start.
+    In original mode, training rollouts retain differentiable policy and value outputs until
+    the next on-policy update. Only integer indices and detached Gumbel draws enter replay.
+    In replay_noise mode the learner rebuilds the two communication rounds from those draws.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -28,6 +31,10 @@ class magicController(basicController):
             number of cooperating agents.
         args (SimpleNamespace): Merged experiment settings, including the algorithm options
             and environment-provided dimensions.
+
+    Attributes:
+        graph_reuse_mode: How to preserve communication decisions across the update.
+        critic: Value head shared with the learner for original-mode collection.
     """
 
     def __init__(
@@ -49,6 +56,9 @@ class magicController(basicController):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The action selector, policy output or graph mode is incompatible.
         """
         assert args.agent_output_type == "pi_logits", (
             "MAGIC requires agent_output_type='pi_logits'"
@@ -56,8 +66,14 @@ class magicController(basicController):
         assert args.action_selector in ("soft_policies", "multinomial"), (
             "MAGIC requires a policy action selector"
         )
+        validate_magic_graph_reuse_mode(args.graph_reuse_mode)
         super().__init__(scheme, groups, args)
+        self.graph_reuse_mode: str = args.graph_reuse_mode
+        self._rollout_outputs: List[Tensor] = []
+        self._output_base: int = 1  # Zero marks padding and restored transitions.
+        self._output_rows: int = 0
 
+    @th.no_grad()
     def select_actions(
         self,
         ep_batch: EpisodeBatch,
@@ -66,7 +82,12 @@ class magicController(basicController):
         bs: Union[int, slice, Sequence[int], ndarray, Tensor] = slice(None),
         test_mode: bool = False,
     ) -> Tuple[Tensor, Dict[str, Any]]:
-        """Record both graph draws before applying the behavior policy.
+        """Sample both communication graphs once and select actions for active rows.
+
+        The authors' trainer keeps the policy and value computations that produced
+        the rollout. Both PyMARL runners normally disable gradients, so original mode
+        enables them just for those computations. Sampling and batch writes remain
+        detached. Evaluation never retains a graph or replaces pending training data.
 
         Args:
             ep_batch: Rollout owning the per-episode graph noise.
@@ -76,14 +97,74 @@ class magicController(basicController):
             test_mode: Whether to use the evaluation action selector.
 
         Returns:
-            Tuple: Selected action indices and runner metadata. Only the noise
-            for active rows changes. Learner forwards reuse it without resampling.
+            Tuple: Selected action indices and an empty runner metadata dictionary.
+                Live outputs stay on the model device until the learner consumes them.
         """
         noise = ep_batch["magic_noise"][:, t_ep]
         # If X is unit exponential then -log(X) is a standard Gumbel.
         selected = noise[bs]
         noise[bs] = selected.new_empty(selected.shape).exponential_().log_().neg_()
-        return super().select_actions(ep_batch, t_ep, t_env, bs=bs, test_mode=test_mode)
+        if test_mode or self.graph_reuse_mode == "replay_noise":
+            return super().select_actions(ep_batch, t_ep, t_env, bs=bs, test_mode=test_mode)
+
+        with th.enable_grad():
+            policy, features = self.forward(ep_batch, t_ep, return_critic_inputs=True)
+            values = self.critic(*features)
+            self._rollout_outputs.append(th.cat((policy, values), dim=-1))
+
+        # A minibatch can combine collections or reorder workers. Each live row
+        # has a unique positive index that travels with its transition in memory.
+        indices = ep_batch["magic_output_index"][:, t_ep, 0]
+        rows = th.arange(ep_batch.batch_size, device=indices.device)
+        indices[bs] = rows[bs] + self._output_base + self._output_rows
+        self._output_rows += ep_batch.batch_size
+
+        actions = self.action_selector.select_action(
+            policy[bs], ep_batch["avail_actions"][bs, t_ep], t_env, test_mode=False
+        )
+        return actions, {}
+
+    def clear_rollout_outputs(self) -> None:
+        """Release references to collected graphs, including the recurrent state.
+
+        Returns:
+            None: Invalidates all rows of the previous policy, including any rows
+                omitted from the sampled batch. The next rollout starts fresh.
+        """
+        self._output_base += self._output_rows
+        self._rollout_outputs = []
+        self._output_rows = 0
+        self.hidden_states = None
+
+    def take_rollout_outputs(
+        self, batch: EpisodeBatch, mask: Tensor
+    ) -> Optional[Tuple[Tensor, Tensor]]:
+        """Consume the live outputs in the order of the learner's sampled transitions.
+
+        Graphs cannot survive a replay checkpoint. If a valid transition predates
+        this collection, reconstruct the batch from its saved noise instead. Padding
+        and final observation-only slots never require a live index.
+
+        Args:
+            batch: Sampled episodes, possibly sliced or shuffled by the replay buffer.
+            mask: Valid transitions of shape (batch, time, 1) on the learner device.
+
+        Returns:
+            Policy probabilities (batch, time, agents, actions) and values (batch,
+            time, agents) with gradients, or None when a fresh forward pass is needed.
+        """
+        if not self._rollout_outputs:
+            return None
+        indices = batch["magic_output_index"][:, :-1, 0] - self._output_base
+        outputs, count = self._rollout_outputs, self._output_rows
+        self.clear_rollout_outputs()
+        valid = mask.squeeze(-1).bool()
+        if (valid & ((indices < 0) | (indices >= count))).any():
+            return None
+
+        # Inactive workers have no recorded index. The loss masks those entries.
+        selected = th.cat(outputs, dim=0)[indices.masked_fill(~valid, 0)]
+        return selected[..., :-1], selected[..., -1]
 
     def forward(
         self,
@@ -114,6 +195,11 @@ class magicController(basicController):
                 when return_critic_inputs is true.
         """
         agent_inputs = self._build_inputs(ep_batch, t)
+        if self.is_image and th.is_grad_enabled() and self.graph_reuse_mode == "original":
+            # The runner writes future frames into the same storage. A convolution
+            # can save the current frame for backward, so give it an independent
+            # copy whose version counter cannot change during collection.
+            agent_inputs = [agent_inputs[0].clone(), agent_inputs[1]]
         avail_actions = ep_batch["avail_actions"][:, t]
 
         agent_outs, self.hidden_states, critic_inputs = self.agent(

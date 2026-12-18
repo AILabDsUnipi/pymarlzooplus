@@ -48,7 +48,14 @@ entropy_coef: 0.0      # Entropy bonus coefficient encouraging policy exploratio
 value_loss_coef: 0.01  # Coefficient multiplying the value-function regression loss
 
 # --- MAGIC graph communication ---
-# Rollouts store the Gumbel draws from both rounds to replay the same edges during learning.
+# Both modes keep the authors' default uniform initialization and use the same sampled
+# links for action selection and learning in both communication rounds.
+# "original" (default) retains the rollout policy and value outputs with gradients until
+# the update, as in the authors' trainer. This uses more memory for long episodes.
+# "replay_noise" saves the Gumbel draws and repeats the forward pass during training.
+# A restored replay batch has no live gradients, so it also uses the saved draws.
+graph_reuse_mode: "original"  # Options: original, replay_noise
+
 gat_hidden_dim: 32            # Per-head width of the first graph-attention message processor
 gat_num_heads: 4              # Attention heads in the first message processor (concatenated)
 gat_num_heads_out: 1          # Attention heads in the output message processor (averaged)

@@ -7,8 +7,14 @@ from unittest.mock import patch
 
 import torch
 
+from pymarlzooplus.components.buffers.regular_buffer import transition_mask
+from pymarlzooplus.components.buffers.replay_checkpoint import (
+    load_replay_buffer,
+    save_replay_buffer,
+)
 from tests.helpers.component_helpers import (
     assert_nested_equal,
+    buffers,
     collect_actions,
     make_case,
     seed_everything,
@@ -42,8 +48,14 @@ class TestPolicyConsistency(unittest.TestCase):
         self.assertFalse(torch.equal(original[0, :, 1], changed[0, :, 1]))
 
     def test_magic_replays_graph_noise_and_learns_pairwise_scores(self) -> None:
-        """Check exact behavior probabilities and gradients through both schedulers."""
-        case = make_case("magic")
+        """Check reconstruction from saved noise without retaining rollout graphs.
+
+        Returns:
+            None: Rescoring repeats the policy probabilities without drawing noise.
+            Both schedulers learn input-dependent scores from actual updates.
+        """
+        case = make_case("magic", graph_reuse_mode="replay_noise")
+        self.assertNotIn("magic_output_index", case.batch.scheme)
         mac, batch = case.mac, case.batch
         mac.init_hidden(batch.batch_size)
         with torch.no_grad(), patch.object(
@@ -68,6 +80,116 @@ class TestPolicyConsistency(unittest.TestCase):
             self.assertFalse(torch.equal(previous, module[0].weight))
             scores = module(torch.randn(32, module[0].in_features))
             self.assertGreater(scores.softmax(-1)[:, 1].std().item(), 0.0)
+
+    def test_magic_modes_match_actions_gradients_and_updates(self) -> None:
+        """Compare retained and reconstructed graphs under identical random draws.
+
+        Returns:
+            None: Only replay_noise reruns the policy and critic at training time.
+            Both paths update the two schedulers and agree on the joint optimizer step.
+        """
+        original = make_case("magic")
+        self.assertEqual(original.args.graph_reuse_mode, "original")
+        seed_everything(61)
+        replay = make_case("magic", graph_reuse_mode="replay_noise")
+        for step in (10, 20):
+            torch.manual_seed(step)
+            expected = collect_actions(original)
+            torch.manual_seed(step)
+            self.assertTrue(torch.equal(collect_actions(replay), expected))
+            self.assertTrue(torch.equal(original.batch["magic_noise"], replay.batch["magic_noise"]))
+
+            for case, calls in ((original, 0), (replay, replay.batch.max_seq_length - 1)):
+                policy_call = patch.object(case.mac, "forward", wraps=case.mac.forward)
+                value_call = patch.object(
+                    case.learner.critic, "forward", wraps=case.learner.critic.forward
+                )
+                with policy_call as actor, value_call as critic:
+                    train_case(case, t_env=step)
+                self.assertEqual(actor.call_count, calls)
+                self.assertEqual(critic.call_count, calls)
+                self.assertFalse(case.mac._rollout_outputs)
+
+            for live, rebuilt in zip(original.learner.params, replay.learner.params):
+                torch.testing.assert_close(live.grad, rebuilt.grad)
+                torch.testing.assert_close(live, rebuilt)
+            agent = original.mac.agent
+            for scheduler in (agent.sub_scheduler_mlp1, agent.sub_scheduler_mlp2):
+                gradient = scheduler[0].weight.grad
+                self.assertTrue(torch.isfinite(gradient).all())
+                self.assertTrue(torch.count_nonzero(gradient))
+
+    def test_magic_retained_outputs_follow_sampled_episodes(self) -> None:
+        """Check multiple collections, intervening evaluation and reordered replay rows.
+
+        Returns:
+            None: Every valid sampled action distribution and value matches an independent
+            unroll of its own saved noise. Replay storage has no gradient history.
+        """
+        case = make_case("magic")
+        mac, batch = case.mac, case.batch
+        scheme = {name: field for name, field in batch.scheme.items() if name != "filled"}
+        ring = buffers.ReplayBuffer(scheme, batch.groups, 4, batch.max_seq_length)
+        self.addCleanup(ring.close)
+        for _ in range(2):
+            collect_actions(case)
+            ring.insert_episode_batch(batch)
+            count = len(mac._rollout_outputs)
+            collect_actions(case, test_mode=True)
+            self.assertEqual(len(mac._rollout_outputs), count)
+        sample = ring[[3, 0, 2], :4]
+        self.assertFalse(any(t.requires_grad for t in sample.data.transition_data.values()))
+        sample["filled"][0, 2:] = 0
+        sample["magic_output_index"][0, 1:] = 0
+        mask = transition_mask(sample)
+        retained = mac.take_rollout_outputs(sample, mask)
+        self.assertIsNotNone(retained)
+        with torch.no_grad():
+            reference = case.learner._policy_and_values(sample, mask)
+        for actual, expected in zip(retained, reference):
+            valid = mask[..., 0].bool()
+            torch.testing.assert_close(actual[valid], expected[valid])
+            self.assertTrue(actual.requires_grad)
+
+    def test_magic_restored_batch_rebuilds_expired_graphs(self) -> None:
+        """Restore partial replay and mix it with a new collection.
+
+        Returns:
+            None: The saved Gumbel draws recover the whole sampled batch when
+            the old live graph is unavailable, even with new outputs pending.
+        """
+        case = make_case("magic", save_replay_buffer=True)
+        batch = case.batch
+        scheme = {name: field for name, field in batch.scheme.items() if name != "filled"}
+        ring = buffers.ReplayBuffer(scheme, batch.groups, 4, batch.max_seq_length)
+        self.addCleanup(ring.close)
+        collect_actions(case)
+        ring.insert_episode_batch(batch)
+        with tempfile.TemporaryDirectory() as path:
+            case.learner.save_models(path)
+            save_replay_buffer(path, ring, case.args)
+            ring.clear()
+            case.learner.load_models(path)
+            self.assertFalse(case.mac._rollout_outputs)
+            load_replay_buffer(path, ring, case.args)
+            self.assertFalse(ring["magic_output_index"][:2].any())
+        collect_actions(case)
+        ring.insert_episode_batch(batch)
+        sample = ring[[2, 0], :]
+        with patch.object(case.mac, "forward", wraps=case.mac.forward) as actor:
+            case.learner.train(sample, t_env=10, episode_num=0)
+        self.assertEqual(actor.call_count, sample.max_seq_length - 1)
+        self.assertFalse(case.mac._rollout_outputs)
+        self.assertTrue(all(torch.isfinite(p).all() for p in case.learner.params))
+
+    def test_magic_rejects_unknown_mode_without_launcher(self) -> None:
+        """Check the controller's validation for direct registry construction.
+
+        Returns:
+            None: A typo fails with a diagnostic naming the configuration key.
+        """
+        with self.assertRaisesRegex(AssertionError, "graph_reuse_mode"):
+            make_case("magic", graph_reuse_mode="unknown")
 
     def test_emc_resume_matches_next_update_and_next_decay(self) -> None:
         """Match reward scaling, decay timing and policy updates across a save boundary."""

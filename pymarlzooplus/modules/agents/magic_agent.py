@@ -92,8 +92,9 @@ class magicAgent(nn.Module):
         self.message_decoder = nn.Linear(self.hidden_dim, self.hidden_dim)
 
         self.action_head = nn.Linear(2 * self.hidden_dim, self.n_actions)
-        # Keep the independent Linear initializations. Zeroing every ReLU
-        # layer traps the schedulers at input-independent edge probabilities.
+        # The authors' default comm_init="uniform" leaves nn.Linear's initialization
+        # intact in both graph reuse modes. Zeroing every scheduler layer would leave
+        # its ReLU features at zero and allow only the final biases to learn.
 
     def _build_scheduler(self, input_dim: int) -> Module:
         """Build a pairwise network producing two logits for whether agents communicate.
@@ -233,8 +234,10 @@ class magicAgent(nn.Module):
             dim=1,
         ).view(n_agents, n_agents, 2 * hidden_dim)
 
-        # Use the same random variables as collection. Replaying a detached
-        # adjacency alone would cut off the gradient to the scheduler.
+        # In original mode this computation remains live from action selection to
+        # backward(). In replay_noise mode the learner rebuilds it with the same
+        # Gumbel draws. The forward value is binary while the backward pass uses
+        # the soft probabilities. A detached adjacency alone would lose this path.
         soft = (scheduler(pair_inputs) + noise).softmax(dim=-1)
         hard = th.zeros_like(soft).scatter_(-1, soft.argmax(dim=-1, keepdim=True), 1.0)
         hard_attention = hard - soft.detach() + soft
