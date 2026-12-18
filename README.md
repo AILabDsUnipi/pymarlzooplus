@@ -773,10 +773,13 @@ of the YAML file and omit `--seeds`.
 Training saves plots for each run automatically. Use `single` to regenerate them,
 `multiple` to compare algorithms and **export a CSV**, or `average` to **combine tasks**.
 
-After [installing from source](#-install-locally), run `cd pymarlzooplus` from the repository
-root. [plot_utils.py](pymarlzooplus/utils/plot_utils.py) loads the linked YAML for each mode.
-Edit its paths or append `--config comparison.yaml` to use your own file. Paths are relative
-to the working directory unless you use an absolute path or `~/`.
+After [installing from source](#-install-locally), run the commands below from the directory
+containing `results/`. For runs created by `pymarlzooplus/main.py` with the default settings,
+use `cd pymarlzooplus` from the repository root.
+
+Each mode loads its linked YAML preset automatically. Edit the preset or append
+`--config comparison.yaml` to use your own file. Relative paths start from the directory
+where you run the command. Absolute paths and `~/` also work.
 
 ### Inspect one run
 
@@ -786,7 +789,7 @@ In [single.yaml](pymarlzooplus/config/plots/single.yaml), set `path_to_results` 
 Use `algo_name` and `env_name` to label the plots.
 
 ```sh
-python utils/plot_utils.py single
+python -m pymarlzooplus.utils.plotting single
 ```
 
 The command reads `info.json` or falls back to `metrics.json`. Open the run's `plots/` folder
@@ -813,7 +816,7 @@ in `paths_to_results`.<br>
 List `algo_names` in the same order as the folders and set `env_name` to the task ID.
 
 ```sh
-python utils/plot_utils.py multiple
+python -m pymarlzooplus.utils.plotting multiple
 ```
 
 Each curve averages completed training runs that differ only by seed. The script interpolates
@@ -875,7 +878,7 @@ Run `multiple` once per task, keeping algorithm labels consistent. In
 `results/multiple-exps-plots/pistonball_v6/all_results_env=pistonball_v6.json`.
 
 ```sh
-python utils/plot_utils.py average
+python -m pymarlzooplus.utils.plotting average
 ```
 
 The command saves **`benchmark=<plot_title>.png`** in `path_to_save`.

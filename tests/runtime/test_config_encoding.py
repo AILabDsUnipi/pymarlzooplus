@@ -24,7 +24,7 @@ from tests.helpers.import_helpers import load_functions
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = ROOT / "pymarlzooplus" / "main.py"
-PLOTS = ROOT / "pymarlzooplus" / "utils" / "plot_utils.py"
+PLOTS = ROOT / "pymarlzooplus" / "utils" / "plotting" / "__main__.py"
 UNICODE_VALUE = "café δοκιμή"
 
 
@@ -345,7 +345,11 @@ class TestConfigEncoding(unittest.TestCase):
             None: Plot labels, Unicode paths and existing home expansion reach the renderer.
         """
         plot_mode = mock.Mock()
+        # Model a package installed outside the caller's working directory.
+        package = self.root.resolve() / "installed" / "pymarlzooplus"
         namespace = {
+            "__file__": str(package / "utils" / "plotting" / "__main__.py"),
+            "Path": Path,
             "argparse": argparse,
             "os": os,
             "sys": sys,
@@ -369,11 +373,12 @@ class TestConfigEncoding(unittest.TestCase):
         for mode in ("single", "multiple", "average"):
             for explicit in (False, True):
                 path = (
-                    self.root / "σχήμα.yaml" if explicit
-                    else Path("config") / "plots" / (mode + ".yaml")
+                    Path("σχήμα.yaml")
+                    if explicit
+                    else package / "config" / "plots" / (mode + ".yaml")
                 )
                 self.write_yaml(path, settings)
-                argv = ["plot_utils.py", mode] + (["--config", str(path)] if explicit else [])
+                argv = [str(PLOTS), mode] + (["--config", str(path)] if explicit else [])
                 for encoding in (None, "cp1252"):
                     with self.subTest(mode=mode, explicit=explicit, encoding=encoding):
                         plot_mode.reset_mock()

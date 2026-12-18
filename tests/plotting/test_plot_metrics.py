@@ -4,6 +4,8 @@ import copy
 import importlib.util
 import json
 import os
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +18,9 @@ import matplotlib
 matplotlib.use("Agg")
 import numpy as np
 import pandas as pd
+import yaml
+
+from tests.helpers.paths import REPO_ROOT
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -34,8 +39,7 @@ def load_plot_utils(path: str, name: str) -> ModuleType:
     Returns:
         ModuleType: Isolated plotting module loaded from the requested file.
     """
-    # Import the plotting file directly: the package initializer loads training
-    # dependencies that these tests do not need.
+    # Keep the renderer under test separate from the reference version on main.
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -43,7 +47,7 @@ def load_plot_utils(path: str, name: str) -> ModuleType:
 
 
 plot_utils = load_plot_utils(
-    Path(__file__).resolve().parents[2] / "pymarlzooplus/utils/plotting/plot_utils.py",
+    REPO_ROOT / "pymarlzooplus/utils/plotting/plot_utils.py",
     "plot_utils_under_test",
 )
 
@@ -295,6 +299,19 @@ class TestPlotRendering(unittest.TestCase):
             path = directory / name
             self.assertTrue(path.is_file(), str(path))
             self.assertGreater(path.stat().st_size, 0)
+
+    def test_module_loads_each_bundled_preset(self) -> None:
+        """Run the package entry point for all modes without requiring saved training runs."""
+        package = "pymarlzooplus.utils.plotting"
+        for mode in ("single", "multiple", "average"):
+            with self.subTest(mode=mode):
+                preset = REPO_ROOT / "pymarlzooplus" / "config" / "plots" / f"{mode}.yaml"
+                expected = yaml.safe_load(preset.read_text(encoding="utf-8"))
+                with patch.object(sys, "argv", [package, mode]), patch(
+                    f"{package}.plot_utils.plot_mode"
+                ) as dispatch:
+                    runpy.run_module(package, run_name="__main__")
+                dispatch.assert_called_once_with(mode, str(preset), expected)
 
     def test_auxiliary_returns_have_distinct_plot_names(self) -> None:
         """Generate each train/test reward plot once and keep both learner metrics."""

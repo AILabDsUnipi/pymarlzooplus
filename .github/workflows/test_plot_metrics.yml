@@ -4,8 +4,8 @@ on:
   push:
     branches: [main, magic]
     paths:
-      - 'pymarlzooplus/utils/plot_utils.py'
       - 'pymarlzooplus/utils/plotting/**'
+      - 'pymarlzooplus/config/plots/**'
       - 'pymarlzooplus/utils/runtime/path_utils.py'
       - 'tests/plotting/**'
       - 'tests/helpers/**'
@@ -13,8 +13,8 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'pymarlzooplus/utils/plot_utils.py'
       - 'pymarlzooplus/utils/plotting/**'
+      - 'pymarlzooplus/config/plots/**'
       - 'pymarlzooplus/utils/runtime/path_utils.py'
       - 'tests/plotting/**'
       - 'tests/helpers/**'
