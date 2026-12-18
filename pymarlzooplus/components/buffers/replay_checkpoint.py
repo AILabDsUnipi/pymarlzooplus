@@ -14,7 +14,7 @@ import torch as th
 from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer, SumTree
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
 from pymarlzooplus.components.buffers.replay_budget import observation_fields
-from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS
+from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS
 
 if TYPE_CHECKING:
     from types import SimpleNamespace

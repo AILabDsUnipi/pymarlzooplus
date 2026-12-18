@@ -14,8 +14,8 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.config_utils import validate_ppo_epochs
-from pymarlzooplus.utils.rl_utils import gae_returns, standardize_advantages
+from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
+from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
     get_grad_norm,
     huber_loss,

@@ -16,8 +16,8 @@ import yaml
 
 from pymarlzooplus.run import resolve_devices, run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
-from pymarlzooplus.utils.path_utils import safe_path_component
-from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
+from pymarlzooplus.utils.runtime.path_utils import safe_path_component
+from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.torch_utils import validate_torch_num_threads
 
 if TYPE_CHECKING:
@@ -312,7 +312,7 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
 
         # Sacred reapplies CLI overrides after config hooks. Merge device and output
         # options into the preset first so the hook can record their effective values.
-        from pymarlzooplus.utils.sacred_utils import merge_runtime_options
+        from pymarlzooplus.utils.runtime.sacred_utils import merge_runtime_options
 
         merge_runtime_options(config_dict, params)
         caller = get_caller_path()
@@ -320,7 +320,7 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         # Create a fresh Sacred experiment
         ex = Experiment("pymarlzooplus", save_git_info=os.name != "nt")
         if os.name == "nt" and ex.sources:
-            from pymarlzooplus.utils.sacred_utils import record_windows_git_metadata
+            from pymarlzooplus.utils.runtime.sacred_utils import record_windows_git_metadata
 
             record_windows_git_metadata(ex.sources)
         ex.logger = logger

@@ -20,15 +20,15 @@ from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
 from pymarlzooplus.modules.explorers import REGISTRY as explorer_REGISTRY
 from pymarlzooplus.runners import REGISTRY as r_REGISTRY
-from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
-from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.logger_utils import Logger
-from pymarlzooplus.utils.path_utils import safe_path_component
-from pymarlzooplus.utils.plot_utils import plot_single_experiment_results
-from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
-from pymarlzooplus.utils.time_utils import time_left, time_str
+from pymarlzooplus.utils.plotting.plot_utils import plot_single_experiment_results
+from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
+from pymarlzooplus.utils.runtime.path_utils import safe_path_component
+from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
+from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
-from pymarlzooplus.utils.training_utils import build_episode_scheme
 
 if TYPE_CHECKING:
     from sacred.run import Run
@@ -148,14 +148,14 @@ def evaluate_sequential(
     for collection in range(n_test_runs):
         first = collection * runner.batch_size + 1
         if args.save_video:
-            from pymarlzooplus.utils.recording import record_videos
+            from pymarlzooplus.utils.media.recording import record_videos
 
             with record_videos(args.results_path, first, args.video_fps) as video:
                 batch, _ = runner.run(test_mode=True, video=video)
         else:
             batch, _ = runner.run(test_mode=True)
         if args.save_replay:
-            from pymarlzooplus.utils.recording import save_trajectories
+            from pymarlzooplus.utils.media.recording import save_trajectories
 
             save_trajectories(args, batch, first, runner.t_env, runner.worker_seeds)
         # Release this reference before reset allocates the next (possibly GPU) batch.

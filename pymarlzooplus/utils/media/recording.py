@@ -50,7 +50,7 @@ def save_trajectories(
                 stop = steps + 1 if field in ("obs", "state", "avail_actions") else steps
                 value = batch[field][index, :stop].detach().cpu()
                 if field in ("state", "obs") and value.ndim == 5:
-                    from pymarlzooplus.utils.image_encoder_utils import restore_image_border
+                    from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
 
                     # Export model-facing observations, independent of replay layout.
                     size = batch.scheme["obs"]["vshape"][-2:]

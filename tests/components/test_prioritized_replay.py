@@ -199,7 +199,7 @@ def make_data(args: SimpleNamespace, count: int = 6) -> Tuple[Any, Dict[str, Any
         Tuple[Any, Dict[str, Any], Any, Any]: Tuple containing ``buffer.scheme``,
             ``groups``, ``batch``, ``buffer`` in that order.
     """
-    from pymarlzooplus.utils.training_utils import add_policy_fields
+    from pymarlzooplus.utils.learning.training_utils import add_policy_fields
 
     scheme = {
         "state": {"vshape": args.state_shape},

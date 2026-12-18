@@ -8,7 +8,7 @@ import torch
 from numpy import ndarray
 from torch import Tensor, nn
 
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 
 
 def process_images(images: ndarray, return_tensors: str) -> Dict[str, Tensor]:

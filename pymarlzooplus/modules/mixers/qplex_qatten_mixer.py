@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexAdvantageWeights
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from numpy import ndarray

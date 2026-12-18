@@ -7,7 +7,7 @@ from unittest import mock
 
 import torch
 
-from pymarlzooplus.utils.rl_utils import nstep_returns
+from pymarlzooplus.utils.learning.rl_utils import nstep_returns
 from tests.helpers.component_helpers import AlgorithmCase, make_case, seed_everything
 
 

@@ -9,7 +9,7 @@ from torch.optim import RMSprop
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.checkpoint_utils import load_states, save_states
+from pymarlzooplus.utils.learning.checkpoint_utils import load_states, save_states
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:

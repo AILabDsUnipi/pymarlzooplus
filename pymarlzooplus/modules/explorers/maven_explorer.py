@@ -15,7 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:

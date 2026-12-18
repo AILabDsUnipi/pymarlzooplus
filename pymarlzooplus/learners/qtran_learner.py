@@ -13,7 +13,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,

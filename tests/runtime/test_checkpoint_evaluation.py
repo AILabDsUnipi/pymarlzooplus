@@ -16,18 +16,18 @@ import numpy as np
 import torch
 
 from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
-from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
-from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
-from pymarlzooplus.utils.time_utils import time_left, time_str
+from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
+from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
-from pymarlzooplus.utils.training_utils import build_episode_scheme
 from tests.components.test_prioritized_replay import buffers, per_buffers
 from tests.helpers.component_helpers import ROOT, policy_parameters, seed_everything, train_case
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
-    from pymarlzooplus.utils.recording import FrameSink
+    from pymarlzooplus.utils.media.recording import FrameSink
 
 
 class TestCheckpointEvaluation(unittest.TestCase):
@@ -140,7 +140,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 case.args.save_replay_buffer = True  # Never read training replay during evaluation.
                 sink = mock.Mock()
                 stream = mock.patch(
-                    "pymarlzooplus.utils.recording.record_videos",
+                    "pymarlzooplus.utils.media.recording.record_videos",
                     return_value=nullcontext(sink),
                 )
                 videos = stream.start()

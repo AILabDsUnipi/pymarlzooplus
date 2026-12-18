@@ -259,7 +259,7 @@ class TestRenderingCleanup(unittest.TestCase):
                     window = viewer.window
                     with mock.patch.object(window, "close", wraps=window.close) as native_close:
                         with mock.patch(
-                            "pymarlzooplus.utils.rendering_utils.sys.is_finalizing",
+                            "pymarlzooplus.utils.media.rendering_utils.sys.is_finalizing",
                             return_value=True,
                         ):
                             viewer.__del__()

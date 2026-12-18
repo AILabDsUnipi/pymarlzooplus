@@ -13,7 +13,7 @@ from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
-from pymarlzooplus.utils.sacred_utils import _find_loader, prepare_sacred_import
+from pymarlzooplus.utils.runtime.sacred_utils import _find_loader, prepare_sacred_import
 from tests.helpers.paths import REPO_ROOT
 
 

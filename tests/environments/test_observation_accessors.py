@@ -12,7 +12,7 @@ from torch import nn
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
 from pymarlzooplus.runners.parallel_runner import _worker_observation
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 from tests.images.test_image_encoder_layouts import StridedEmbeddingModel, process_images
 

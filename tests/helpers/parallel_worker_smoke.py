@@ -21,8 +21,8 @@ import torch
 from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.runners import parallel_runner as runner_module
 from pymarlzooplus.runners.parallel_runner import CloudpickleWrapper, ParallelRunner
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
-from pymarlzooplus.utils.worker_utils import WorkerError
+from pymarlzooplus.utils.environments.worker_utils import WorkerError
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 from tests.helpers.contract_environment import FaultEnvironment, indexed_worker_factory
 
 if TYPE_CHECKING:

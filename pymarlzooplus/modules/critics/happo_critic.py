@@ -11,7 +11,7 @@ import numpy as np
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init, to_cuda
 
 if TYPE_CHECKING:

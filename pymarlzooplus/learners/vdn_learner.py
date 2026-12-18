@@ -15,7 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,

@@ -28,11 +28,11 @@ from torch.multiprocessing import get_context
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
-from pymarlzooplus.utils.env_utils import check_env_installation
-from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.environments.env_utils import check_env_installation
+from pymarlzooplus.utils.environments.worker_utils import WorkerChannel, WorkerError
+from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.torch_utils import to_cuda, validate_torch_num_threads
-from pymarlzooplus.utils.worker_utils import WorkerChannel, WorkerError
 
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.modules.explorers.ices_explorer import icesExplorer
     from pymarlzooplus.modules.explorers.maven_explorer import mavenExplorer
     from pymarlzooplus.utils.logger_utils import Logger
-    from pymarlzooplus.utils.recording import FrameSink
+    from pymarlzooplus.utils.media.recording import FrameSink
 
 
 def _worker_seeds(experiment_seed: int, count: int) -> List[int]:

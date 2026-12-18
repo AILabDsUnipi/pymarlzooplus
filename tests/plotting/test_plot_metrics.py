@@ -43,7 +43,7 @@ def load_plot_utils(path: str, name: str) -> ModuleType:
 
 
 plot_utils = load_plot_utils(
-    Path(__file__).resolve().parents[2] / "pymarlzooplus/utils/plot_utils.py",
+    Path(__file__).resolve().parents[2] / "pymarlzooplus/utils/plotting/plot_utils.py",
     "plot_utils_under_test",
 )
 

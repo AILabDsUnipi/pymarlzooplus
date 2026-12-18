@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import torch as th
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from torch import Tensor

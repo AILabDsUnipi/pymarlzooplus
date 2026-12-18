@@ -14,8 +14,8 @@ from torch import nn as nn
 from torch.nn import functional as F
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.utils.checkpoint_utils import load_delayed_state, save_delayed_state
-from pymarlzooplus.utils.image_encoder_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import load_delayed_state, save_delayed_state
+from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )

@@ -11,7 +11,7 @@ from numpy import ndarray
 from PIL import Image
 
 from pymarlzooplus.envs.pettingzoo_wrapper import _PettingZooWrapper
-from pymarlzooplus.utils.env_utils import pettingzoo_make
+from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
 
 
 def save_frame(name: str, image: ndarray) -> None:

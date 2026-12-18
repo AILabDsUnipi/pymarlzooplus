@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from pymarlzooplus.utils import time_utils
+from pymarlzooplus.utils.runtime import time_utils
 
 
 class TestTimeUtils(unittest.TestCase):

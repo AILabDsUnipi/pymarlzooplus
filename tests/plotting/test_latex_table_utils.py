@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 
 import numpy as np
 
-from pymarlzooplus.utils.latex_table_utils import compute_stats, print_latex_table
+from pymarlzooplus.utils.plotting.latex_table_utils import compute_stats, print_latex_table
 
 
 class TestLatexStatistics(unittest.TestCase):

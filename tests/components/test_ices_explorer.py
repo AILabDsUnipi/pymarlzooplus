@@ -258,8 +258,8 @@ def compile_block(name: str, parameters: str, body: Sequence[ast.stmt]) -> Calla
     """
     wrapper = ast.parse("def {}({}):\n    pass\n".format(name, parameters))
     wrapper.body[0].body = copy.deepcopy(body)
-    from pymarlzooplus.utils.config_utils import ON_POLICY_LEARNERS
-    from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
+    from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+    from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS
 
     namespace = {
         "make_explorer_hooks": make_explorer_hooks,

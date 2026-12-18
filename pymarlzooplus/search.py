@@ -698,8 +698,8 @@ def locally(obj: SearchContext, cpus: int) -> None:
         print("\nHyperparameter search finished. Triggering plots...")
         try:
             # Plotting dependencies are unnecessary for command generation or --no-plot.
-            from pymarlzooplus.utils.path_utils import safe_path_component
-            from pymarlzooplus.utils.plot_utils import plot_multiple_experiment_results
+            from pymarlzooplus.utils.plotting.plot_utils import plot_multiple_experiment_results
+            from pymarlzooplus.utils.runtime.path_utils import safe_path_component
 
             base_save_path = os.path.expanduser(plot_config["base_save_path"])
             env_name = plot_config["env_name"]

@@ -41,7 +41,7 @@ def load_config_units() -> Tuple[Any, Any, Any, Any]:
         return tuple(
             importlib.import_module("pymarlzooplus." + name)
             for name in (
-                "utils.config_utils",
+                "utils.runtime.config_utils",
                 "components.action_selection.selectors",
                 "modules.mixers.qmix_mixer",
                 "modules.mixers.qplex_qatten_mixer",
@@ -287,7 +287,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
 
     def test_optimized_python_still_validates_user_settings(self) -> None:
         """Compile with the same assertion removal as Python's -O flag."""
-        path = ROOT / "pymarlzooplus" / "utils" / "config_utils.py"
+        path = ROOT / "pymarlzooplus" / "utils" / "runtime" / "config_utils.py"
         namespace = {}
         exec(compile(path.read_text(encoding="utf-8"), str(path), "exec", optimize=1), namespace)
         with self.assertRaisesRegex(AssertionError, "batch_size_run"):

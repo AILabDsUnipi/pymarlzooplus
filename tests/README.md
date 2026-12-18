@@ -906,25 +906,25 @@ The public experiment API, registries, runner/controller/learner methods, and
 `EpisodeBatch` remain the integration points. Common implementation details live
 inside the existing package directories:
 
-- `utils/rl_utils.py` supplies n-step returns, masked GAE, and advantage statistics.
+- `utils/learning/rl_utils.py` supplies n-step returns, masked GAE, and advantage statistics.
   The existing terminal, padding, final-bootstrap, and normalization conventions
   remain explicit arguments; each learner retains its own policy objective.
-- `utils/learner_utils.py` contains the common A2C/PPO value-critic update.
-  `utils/checkpoint_utils.py` shares state-file handling and hard target copies;
+- `utils/learning/learner_utils.py` contains the common A2C/PPO value-critic update.
+  `utils/learning/checkpoint_utils.py` shares state-file handling and hard target copies;
   learners retain their update schedules and checkpoint filenames.
 - `components/data_processing/agent_inputs.py` builds local policy features and
   their declared widths. MAT and CommFormer share `TransformerController`, while
   their registered classes retain their existing public method signatures.
 - Non-shared critics store their registered `ModuleList` children in a single
   PyTorch mapping with keys such as `critics.0...`. Lists of agent states are rejected.
-- `utils/exploration_utils.py` adapts each external explorer at its original
+- `utils/learning/exploration_utils.py` adapts each external explorer at its original
   training stage. MAVEN runs after collection, EOI before the policy update, and
   ICES afterward. EMC episodic-memory updates stay explicit in `run.py`.
-- `utils/training_utils.py` declares the shared episode fields, agent groups, and
+- `utils/learning/training_utils.py` declares the shared episode fields, agent groups, and
   action preprocessing. Import these helpers from their utility modules; the old
   `components` helper files have been removed.
 - Import MAVEN and ICES networks from `modules/auxiliary` and value-critic helpers
-  from `utils/learner_utils.py`. Environment factories load the selected backend
+  from `utils/learning/learner_utils.py`. Environment factories load the selected backend
   when constructed, so public imports avoid optional simulators.
 
 `test_modular_components` covers critic checkpoint mappings, normal PyTorch module

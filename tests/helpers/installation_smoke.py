@@ -108,7 +108,7 @@ def run_sacred_experiment(output: Path) -> Dict[str, object]:
     Returns:
         Dict[str, object]: Actual result and metrics checked after successful completion.
     """
-    from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
+    from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
 
     prepare_sacred_import()
     from sacred import Experiment

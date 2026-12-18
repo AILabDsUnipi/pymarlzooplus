@@ -18,8 +18,8 @@ from pymarlzooplus.components.buffers.replay_checkpoint import (
     save_replay_buffer,
 )
 from pymarlzooplus.components.buffers.replay_storage import replay_scheme
-from pymarlzooplus.utils.image_encoder_utils import restore_image_border
-from pymarlzooplus.utils.training_utils import build_episode_scheme
+from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
 
 
 class TestReplayStorage(unittest.TestCase):

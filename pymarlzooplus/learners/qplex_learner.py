@@ -21,14 +21,14 @@ from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transi
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
 from pymarlzooplus.modules.mixers import build_mixer
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.image_encoder_utils import restore_image_border
+from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:

@@ -42,7 +42,7 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
         Tuple[Any, Any, Any, Any, Any]: Arguments, controller, learner, episode batch,
         and optional ICES explorer. The state stacks the two agents' RGB observations.
     """
-    from pymarlzooplus.utils.training_utils import add_policy_fields
+    from pymarlzooplus.utils.learning.training_utils import add_policy_fields
 
     options = dict(
         state_shape=(2, 3, 40, 44),
@@ -202,7 +202,7 @@ class TestImageObservations(unittest.TestCase):
 
     def test_transformer_batches_share_only_declared_image_layouts(self) -> None:
         """Retain one storage block for raw or frozen images through minibatch indexing."""
-        from pymarlzooplus.utils.training_utils import build_episode_scheme
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 
         for name in ("mat_dec", "commformer"):
             args, _, learner, _, _ = image_rollout(name)
@@ -331,7 +331,7 @@ class TestImageObservations(unittest.TestCase):
             name: Shipped algorithm to exercise, including auxiliary learners.
             compact: Use unpadded uint8 inputs and split CNN calls into three frames.
         """
-        from pymarlzooplus.utils.training_utils import build_episode_scheme
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 
         microbatch = 3 if compact else 0
         args, mac, learner, batch, explorer = image_rollout(name, cnn_microbatch_size=microbatch)

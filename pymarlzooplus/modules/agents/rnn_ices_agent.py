@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
-from pymarlzooplus.utils.image_encoder_utils import (
+from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_state_conditioned_images,
 )

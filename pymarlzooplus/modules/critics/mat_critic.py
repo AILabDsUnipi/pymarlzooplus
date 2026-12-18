@@ -8,7 +8,7 @@ import torch as th
 import torch.nn as nn
 from torch.nn import functional as F
 
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:

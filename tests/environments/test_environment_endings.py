@@ -9,7 +9,7 @@ import numpy as np
 from gymnasium import spaces
 
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
-from pymarlzooplus.utils.rendering_utils import display_available
+from pymarlzooplus.utils.media.rendering_utils import display_available
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 
 

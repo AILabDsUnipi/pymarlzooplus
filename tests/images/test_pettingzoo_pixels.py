@@ -8,7 +8,7 @@ import torch
 from numpy import ndarray
 
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, _PettingZooWrapper
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 
 
 class TestPettingZooPixels(unittest.TestCase):

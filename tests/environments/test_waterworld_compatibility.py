@@ -13,7 +13,7 @@ from numpy import ndarray
 from pettingzoo import ParallelEnv
 from PIL import Image
 
-from pymarlzooplus.utils.env_utils import pettingzoo_make
+from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
 
 
 class TestWaterworldCompatibility(unittest.TestCase):

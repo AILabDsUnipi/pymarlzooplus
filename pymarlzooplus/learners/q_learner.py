@@ -14,7 +14,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.mixers import build_mixer
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,

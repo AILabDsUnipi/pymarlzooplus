@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from pymarlzooplus.utils.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.environments.episode_utils import apply_time_limit, episode_end_info
 
 
 class TestEpisodeEndings(unittest.TestCase):

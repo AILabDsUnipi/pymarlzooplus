@@ -16,7 +16,7 @@ from pygame._sdl2.video import Window
 
 from pymarlzooplus.envs.overcooked_wrapper import _OvercookedWrapper
 from pymarlzooplus.envs.pettingzoo_wrapper import _PettingZooWrapper
-from pymarlzooplus.utils.rendering_utils import RGBFrameViewer
+from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer
 
 
 def pattern(height: int = 61, width: int = 79) -> np.ndarray:

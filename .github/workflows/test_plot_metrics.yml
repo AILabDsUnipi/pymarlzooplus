@@ -5,7 +5,8 @@ on:
     branches: [main, magic]
     paths:
       - 'pymarlzooplus/utils/plot_utils.py'
-      - 'pymarlzooplus/utils/latex_table_utils.py'
+      - 'pymarlzooplus/utils/plotting/**'
+      - 'pymarlzooplus/utils/runtime/path_utils.py'
       - 'tests/plotting/**'
       - 'tests/helpers/**'
       - '.github/workflows/test_plot_metrics.yml'
@@ -13,7 +14,8 @@ on:
     branches: [main]
     paths:
       - 'pymarlzooplus/utils/plot_utils.py'
-      - 'pymarlzooplus/utils/latex_table_utils.py'
+      - 'pymarlzooplus/utils/plotting/**'
+      - 'pymarlzooplus/utils/runtime/path_utils.py'
       - 'tests/plotting/**'
       - 'tests/helpers/**'
       - '.github/workflows/test_plot_metrics.yml'
@@ -38,7 +40,12 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           git rev-parse FETCH_HEAD
-          git show FETCH_HEAD:pymarlzooplus/utils/plot_utils.py > "$RUNNER_TEMP/main_plot_utils.py"
+          # Compare the plotting implementation on main, including before its move.
+          baseline=pymarlzooplus/utils/plotting/plot_utils.py
+          if ! git cat-file -e "FETCH_HEAD:$baseline" 2>/dev/null; then
+            baseline=pymarlzooplus/utils/plot_utils.py
+          fi
+          git show "FETCH_HEAD:$baseline" > "$RUNNER_TEMP/main_plot_utils.py"
       - name: Run plotting regressions without training agents
         env:
           PYMARLZOOPLUS_PLOT_BASELINE: ${{ runner.temp }}/main_plot_utils.py

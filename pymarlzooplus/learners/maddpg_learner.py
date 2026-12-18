@@ -20,7 +20,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.controllers.maddpg_controller import gumbel_softmax
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,

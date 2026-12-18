@@ -15,7 +15,7 @@ from typing import IO, Any, Dict
 from unittest import mock
 from urllib.parse import unquote
 
-from pymarlzooplus.utils.path_utils import safe_path_component
+from pymarlzooplus.utils.runtime.path_utils import safe_path_component
 from tests.helpers.import_helpers import load_functions
 
 ROOT = Path(__file__).resolve().parents[2]

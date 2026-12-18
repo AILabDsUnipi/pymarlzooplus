@@ -9,7 +9,7 @@ from typing import Any, Dict
 import numpy as np
 import torch
 
-from pymarlzooplus.utils.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 
 
 class TestFrozenImageEncoders(unittest.TestCase):

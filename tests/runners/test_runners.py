@@ -357,7 +357,7 @@ class TestRunners(unittest.TestCase):
 
     def test_updet_visual_records_follow_active_workers_and_bootstrap(self) -> None:
         """Keep local records in lockstep with observations through unequal episode lengths."""
-        from pymarlzooplus.utils.training_utils import build_episode_scheme
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 
         class VisualTeam(ContractEnvironment):
             """Use timestep and worker index as unique markers in every visual record."""

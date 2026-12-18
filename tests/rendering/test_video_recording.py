@@ -11,7 +11,7 @@ from unittest import mock
 import numpy as np
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.recording import record_videos
+from pymarlzooplus.utils.media.recording import record_videos
 from tests.runners.test_runners import runner_case
 
 
@@ -143,7 +143,7 @@ class TestVideoRecording(unittest.TestCase):
             None. No folder is created and the error identifies the required program.
         """
         with tempfile.TemporaryDirectory() as directory, mock.patch(
-            "pymarlzooplus.utils.recording.shutil.which", return_value=None
+            "pymarlzooplus.utils.media.recording.shutil.which", return_value=None
         ):
             with self.assertRaisesRegex(RuntimeError, "FFmpeg"):
                 with record_videos(directory, 1, 30):

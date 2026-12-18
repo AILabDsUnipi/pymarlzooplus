@@ -14,8 +14,8 @@ from pymarlzooplus.components.data_processing.agent_inputs import (
     agent_input_shape,
     build_agent_inputs,
 )
-from pymarlzooplus.utils.checkpoint_utils import load_states
-from pymarlzooplus.utils.rl_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import load_states
+from pymarlzooplus.utils.learning.rl_utils import (
     gae_returns,
     nstep_returns,
     standardize_advantages,
@@ -246,7 +246,7 @@ class TestModularBoundaries(unittest.TestCase):
         Returns:
             None: A serialized explorer adapter restores its class and state.
         """
-        current = importlib.import_module("pymarlzooplus.utils.exploration_utils")
+        current = importlib.import_module("pymarlzooplus.utils.learning.exploration_utils")
         hook = current.MavenHooks(SimpleNamespace(marker="restored"))
         restored = pickle.loads(pickle.dumps(hook))
         self.assertIs(type(restored), current.MavenHooks)
@@ -272,8 +272,8 @@ from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.learners.q_learner import qLearner
-from pymarlzooplus.utils.exploration_utils import make_explorer_hooks
-from pymarlzooplus.utils.training_utils import build_episode_scheme
+from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 assert callable(pymarlzooplus) and len(REGISTRY) == 6
 assert callable(make_explorer_hooks) and callable(build_episode_scheme)
 assert 'pymarlzooplus.main' not in sys.modules

@@ -14,7 +14,7 @@ from rich.table import Table
 from rich.traceback import install as install_rich_traceback
 from torch import Tensor
 
-from pymarlzooplus.utils.sacred_utils import prepare_sacred_import
+from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
 
 if TYPE_CHECKING:
     from numpy import ndarray

@@ -8,8 +8,8 @@ import numpy as np
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.episode_utils import apply_time_limit, episode_end_info
-from pymarlzooplus.utils.rendering_utils import display_available
+from pymarlzooplus.utils.environments.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
     from gymnasium import Env

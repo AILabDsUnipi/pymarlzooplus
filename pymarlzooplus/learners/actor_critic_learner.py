@@ -13,15 +13,15 @@ from torch.optim import Adam
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.learner_utils import train_value_critic
-from pymarlzooplus.utils.rl_utils import nstep_returns
+from pymarlzooplus.utils.learning.learner_utils import train_value_critic
+from pymarlzooplus.utils.learning.rl_utils import nstep_returns
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:

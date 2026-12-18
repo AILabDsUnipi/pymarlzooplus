@@ -21,7 +21,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.modules.auxiliary import maven_models
 from pymarlzooplus.modules.mixers import maven_mixer
-from pymarlzooplus.utils.checkpoint_utils import (
+from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
     load_states,

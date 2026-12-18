@@ -11,7 +11,10 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder, restore_image_border
+from pymarlzooplus.utils.media.image_encoder_utils import (
+    TrainableImageEncoder,
+    restore_image_border,
+)
 from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
 
 if TYPE_CHECKING:

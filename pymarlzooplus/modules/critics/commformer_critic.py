@@ -9,7 +9,7 @@ import torch.nn as nn
 from pymarlzooplus.modules.agents.commformer_agent import (
     commformerGraphTransformerLayer,
 )
-from pymarlzooplus.utils.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import gumbel_softmax_topk, init_orthogonal
 
 if TYPE_CHECKING:

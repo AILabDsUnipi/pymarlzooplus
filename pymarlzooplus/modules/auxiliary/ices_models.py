@@ -9,7 +9,7 @@ import pyro.distributions as dist
 import torch
 import torch.nn as nn
 
-from pymarlzooplus.utils.image_encoder_utils import (
+from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
 )

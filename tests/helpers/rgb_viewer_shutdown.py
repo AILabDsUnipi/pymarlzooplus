@@ -7,7 +7,7 @@ from typing import List
 
 import numpy as np
 
-from pymarlzooplus.utils.rendering_utils import RGBFrameViewer
+from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer
 
 
 def main(mode: str) -> None:

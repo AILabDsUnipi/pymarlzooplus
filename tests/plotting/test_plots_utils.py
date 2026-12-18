@@ -19,7 +19,7 @@ import yaml
 from matplotlib import image as mpl_image
 
 from pymarlzooplus import search
-from pymarlzooplus.utils.plot_utils import (
+from pymarlzooplus.utils.plotting.plot_utils import (
     plot_average_per_algo_for_all_tasks_of_a_benchmark,
     plot_multiple_experiment_results,
     plot_single_experiment_results,

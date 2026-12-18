@@ -15,7 +15,7 @@ from pettingzoo import ParallelEnv
 from PIL import Image
 
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, _PettingZooWrapper
-from pymarlzooplus.utils.env_utils import pettingzoo_make
+from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
 
 
 Color = Tuple[int, int, int]

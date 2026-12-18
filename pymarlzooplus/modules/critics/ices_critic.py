@@ -9,7 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.nn.init as init
 
-from pymarlzooplus.utils.image_encoder_utils import (
+from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_state_conditioned_images,
 )

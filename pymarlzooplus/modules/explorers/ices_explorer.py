@@ -12,7 +12,7 @@ from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.auxiliary import ices_models
-from pymarlzooplus.utils.image_encoder_utils import (
+from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
     restore_image_border,

@@ -37,7 +37,7 @@ except ImportError as e:
     )
 
 
-from pymarlzooplus.utils.rendering_utils import close_viewer_window, finalize_viewer_window
+from pymarlzooplus.utils.media.rendering_utils import close_viewer_window, finalize_viewer_window
 
 if TYPE_CHECKING:
     from numpy import ndarray

@@ -185,7 +185,7 @@ class TestSearchLauncher(unittest.TestCase):
         settings = self.write_config(**{"--config": "qmix", "exit_code": [0, 7]})
         settings["plotting"] = {"env_name": "fixture"}
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
-        plots = ModuleType("pymarlzooplus.utils.plot_utils")
+        plots = ModuleType("pymarlzooplus.utils.plotting.plot_utils")
         plots.plot_multiple_experiment_results = mock.Mock()
         with mock.patch.dict(sys.modules, {plots.__name__: plots}):
             result = self.invoke(["locally", "--cpus", "2"], seeds=1, plot=True)
@@ -452,7 +452,7 @@ class TestSearchLauncher(unittest.TestCase):
             "base_save_path": str(self.root / "plots"),
         }
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
-        plots = ModuleType("pymarlzooplus.utils.plot_utils")
+        plots = ModuleType("pymarlzooplus.utils.plotting.plot_utils")
         plots.plot_multiple_experiment_results = mock.Mock()
         with mock.patch.dict(sys.modules, {plots.__name__: plots}):
             result = self.invoke(["locally", "--cpus", "1"], seeds=1, plot=True)
@@ -483,7 +483,7 @@ class TestSearchLauncher(unittest.TestCase):
             "base_save_path": str(self.root / "plots"),
         }
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
-        plots = ModuleType("pymarlzooplus.utils.plot_utils")
+        plots = ModuleType("pymarlzooplus.utils.plotting.plot_utils")
         plots.plot_multiple_experiment_results = mock.Mock()
         with mock.patch.dict(sys.modules, {plots.__name__: plots}):
             result = self.invoke(["locally", "--cpus", "2"], seeds=1, plot=True)
@@ -513,7 +513,7 @@ class TestSearchLauncher(unittest.TestCase):
             "base_save_path": str(self.root / "plots"),
         }
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
-        plots = ModuleType("pymarlzooplus.utils.plot_utils")
+        plots = ModuleType("pymarlzooplus.utils.plotting.plot_utils")
         plots.plot_multiple_experiment_results = mock.Mock(side_effect=OSError("bad plot"))
         with mock.patch.dict(sys.modules, {plots.__name__: plots}):
             result = self.invoke(["locally", "--cpus", "1"], seeds=1, plot=True)
