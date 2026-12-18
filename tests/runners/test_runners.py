@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import unittest
+import weakref
 from contextlib import contextmanager
 from multiprocessing import Pipe
 from types import SimpleNamespace
@@ -351,6 +352,57 @@ class TestRunners(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "metadata failed"), runner_case("qmix"):
                 self.fail("Construction should have failed")
             close.assert_called_once()
+
+    def test_runner_releases_previous_batch_before_allocating_another(self) -> None:
+        """Measure live rollout references at allocation across training and evaluation."""
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), runner_case("qmix", parallel=parallel) as pair:
+                _, runner = pair
+                batch, _ = runner.run()
+                previous = weakref.ref(batch["obs"])
+                del batch
+                allocate = runner.new_batch
+
+                def checked_batch(
+                    old: weakref.ReferenceType = previous,
+                    factory: Callable[[], EpisodeBatch] = allocate,
+                ) -> EpisodeBatch:
+                    """Check the prior observation lifetime immediately before allocation.
+
+                    Args:
+                        old: Non-owning reference to the training rollout's observations.
+                        factory: Original allocation function for this runner.
+
+                    Returns:
+                        EpisodeBatch: Newly allocated evaluation rollout.
+                    """
+                    self.assertIsNone(old())
+                    return factory()
+
+                runner.new_batch = checked_batch
+                runner.run(test_mode=True)
+
+    def test_eoi_records_forced_decisions_and_excludes_them_from_the_actor(self) -> None:
+        """Keep forced actions for value learning and remove their policy gradient."""
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), runner_case("eoi", parallel=parallel) as pair:
+                case, runner = pair
+                case.explorer.episode_ratio = 1.0
+                case.explorer.explore_ratio = 1.0
+                batch, _ = runner.run()
+                flags = batch["eoi_override"][:, :-1, :, 0]
+                valid = batch["filled"][:, 1:, 0].bool()
+                self.assertTrue((flags.sum(-1)[valid] == 1).all())
+                case.batch = batch
+                train_case(case)
+                # With no actor draws, even Adam's existing momentum must stay put.
+                batch["eoi_override"].fill_(True)
+                before = [p.detach().clone() for p in case.mac.parameters()]
+                train_case(case, t_env=20)
+                for left, right in zip(before, case.mac.parameters()):
+                    torch.testing.assert_close(left, right, rtol=0, atol=0)
+                evaluation, _ = runner.run(test_mode=True)
+                self.assertFalse(evaluation["eoi_override"].any())
 
     def test_recurrent_collection_does_not_retain_graphs(self) -> None:
         """Both runner types collect train and evaluation data outside autograd."""

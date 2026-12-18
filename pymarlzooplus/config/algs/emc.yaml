@@ -58,6 +58,8 @@ mask_inactive_agents_in_attention: False   # Keep false: this learner does not s
 include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys. Options: true, false
 
 # --- EMC curiosity ---
+# The checkpoint includes the current multiplier and last decay step in
+# curiosity/curiosity_schedule.th. Both are required when loading EMC.
 curiosity_scale: 0.001           # Multiplier applied to the curiosity intrinsic reward
 mask_other_agents: False  # Compute curiosity from agent 0 only instead of averaging all agents. Options: true, false
 curiosity_decay: True            # Enable periodic multiplicative updates of the curiosity scale. Options: true, false

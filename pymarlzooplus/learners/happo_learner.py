@@ -538,6 +538,13 @@ class happoAgentLearner:
         # Calculate advantages based on the GAE returns
         advantages = self.compute_advantages(batch, returns)
 
+        # Each agent has its own value head. Update its units only once, using
+        # real returns before recurrent chunks are padded or repeated over epochs.
+        valid = transition_mask(batch).bool()
+        scale, shift = self.value_normalizer.update_and_rescale(
+            returns[valid].reshape(-1, 1), self.critic.v_out
+        )
+
         # Initialize stats
         actor_train_stats = None
         critic_train_stats = None
@@ -547,6 +554,7 @@ class happoAgentLearner:
                 mini_batch = self.create_mini_batch(
                     batch, returns, advantages, factor, indices, len(indices)
                 )
+                mini_batch["values"] = mini_batch["values"] * scale + shift
 
                 # Train Actor
                 actor_train_stats = self.train_actor(mini_batch, actor_train_stats)
@@ -679,9 +687,7 @@ class happoAgentLearner:
         value_pred_clipped = old_values + (values - old_values).clamp(
             -self.args.ppo_clip_epsilon, self.args.ppo_clip_epsilon
         )
-        # Update moments once from real transitions; padded recurrent tail slots
-        # must neither change the target scale nor contribute a value loss.
-        self.value_normalizer(returns[mask.bool()].reshape(-1, 1))
+        # Clipping anchors and predictions now share the rollout's updated scale.
         normalized_returns = self.value_normalizer(returns, train=False)
         error_clipped = normalized_returns - value_pred_clipped
         error_original = normalized_returns - values
@@ -732,23 +738,15 @@ class happoAgentLearner:
             raise ValueError("Minibatch count and recurrent chunk length must be positive")
         mask = transition_mask(batch).squeeze(-1)
         if self.mac.agent.use_rnn:
-            chunks_per_episode = (
-                mask.shape[1] + self.data_chunk_length - 1
-            ) // self.data_chunk_length
-            valid = [
-                episode * chunks_per_episode + chunk
-                for episode in range(mask.shape[0])
-                for chunk in range(chunks_per_episode)
-                if mask[
-                    episode,
-                    chunk * self.data_chunk_length : (chunk + 1) * self.data_chunk_length,
-                ].any()
-            ]
-        else:
-            valid = mask.reshape(-1).nonzero(as_tuple=True)[0].cpu().numpy()
+            # Pad only the time axis so the final short chunk stays within
+            # its episode. One batched reduction avoids a GPU sync per chunk.
+            width = self.data_chunk_length
+            padded = th.nn.functional.pad(mask, (0, (-mask.size(1)) % width))
+            mask = padded.reshape(mask.size(0), padded.size(1) // width, width).any(dim=-1)
+        valid = mask.reshape(-1).nonzero(as_tuple=True)[0].cpu().numpy()
         if len(valid) == 0:
             return []
-        shuffled = np.asarray(valid)[th.randperm(len(valid)).numpy()]
+        shuffled = valid[th.randperm(len(valid)).numpy()]
         return np.array_split(shuffled, min(self.num_mini_batch, len(valid)))
 
     def create_mini_batch(

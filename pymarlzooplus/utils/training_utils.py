@@ -66,6 +66,8 @@ def build_episode_scheme(
     if args.has_explorer is True and args.explorer == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
 
+    add_policy_fields(scheme, args.name, args.n_agents)
+
     groups = {"agents": args.n_agents}
     preprocess = {"actions": ("actions_onehot", [OneHot(out_dim=args.n_actions)])}
 
@@ -93,3 +95,21 @@ def build_episode_scheme(
             ]
 
     return scheme, groups, preprocess
+
+
+def add_policy_fields(scheme: Dict[str, Dict[str, Any]], name: str, n_agents: int) -> None:
+    """Add rollout fields needed to reconstruct behavior-policy decisions.
+
+    Args:
+        scheme: Mutable episode schema shared by collection and replay.
+        name: Algorithm preset.
+        n_agents: Number of possible senders and receivers.
+
+    Returns:
+        None: Adds MAGIC's independent noise for each round, edge and class,
+        or EOI's per-agent override flags. Other schemas stay unchanged.
+    """
+    if name == "magic":
+        scheme["magic_noise"] = {"vshape": (2, n_agents, n_agents, 2)}
+    elif name == "eoi":
+        scheme["eoi_override"] = {"vshape": (1,), "group": "agents", "dtype": th.bool}

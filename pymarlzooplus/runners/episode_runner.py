@@ -183,6 +183,8 @@ class EpisodeRunner:
         Returns:
             None: No value is returned.
         """
+        # Drop the old rollout before the allocator constructs its replacement.
+        self.batch = None
         self.batch = self.new_batch()
         self.env.reset()
         self.t = 0
@@ -235,7 +237,7 @@ class EpisodeRunner:
 
             ## In the case of EOI, choose actions based on the explorer.
             actions = self.explorer_hooks.select_actions(
-                actions, self.t, test_mode, pre_transition_data
+                actions, self.t, test_mode, pre_transition_data, self.batch
             )
 
             # Step

@@ -44,12 +44,13 @@ has_explorer: True  # Enable the registered auxiliary exploration component; req
 explorer: "eoi"     # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: eoi
 
 # --- EOI exploration ---
+# Forced actions train the critic and explorer and are excluded from the actor loss.
 eoi_exploration_episode_prob: 0.4  # Probability of enabling intrinsic-value exploration for an episode
 eoi_action_override_prob: 0.2      # Per-step probability of overriding one agent action in an exploration episode
 
 # --- EOI intrinsic value function ---
 ivf_gamma: 0.92                # Discount factor for the intrinsic value function
-ivf_target_update_coef: 0.995  # Target update coefficient c; current update is c * (old_target + online)
+ivf_target_update_coef: 0.995  # Online weight c in (1 - c) * old_target + c * online
 ivf_lr: 0.0001                 # Adam learning rate for the intrinsic value function
 ivf_intrinsic_reward_coef: 10  # Multiplier on identity-classifier rewards used in intrinsic value targets
 

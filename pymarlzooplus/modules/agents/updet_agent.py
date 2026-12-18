@@ -23,24 +23,9 @@ class updetAgent(nn.Module):
             and environment-provided dimensions.
     """
 
-    # Adapted from the original UPDeT (SMAC) for gymma environments (LBF, RWARE, MPE).
-    #
-    # What was removed vs. the original and why:
-    #   - Policy decoupling (separate heads for ally/enemy/self actions): pymarlzoo+ envs have
-    #     homogeneous agents with a shared, fixed action space and no opponent agents, so
-    #     per-entity action heads are meaningless.
-    #   - ally_num / enemy_num inputs: entity counts are not needed, the number of tokens
-    #     is derived automatically as obs_dim // token_dim.
-    #   - Aggregation (mean-pool) forward: the paper shows Aggregation Transformer < GRU,
-    #     so we use the self-token output only.
-    #   - PRESERVE and ABANDON (paper §4.2): these modes carry entity token representations
-    #     across timesteps. Dropped because pymarlzoo+ envs use a flat obs vector with no explicit
-    #     entity structure that benefits from per-entity recurrence — the single recurrent
-    #     hidden-state token (index -1) is sufficient.
-    #
-    # What we keep:
-    #   - Self-token output: after attention, token[0] (the agent's own token) aggregates
-    #     context from all other tokens and is passed through a linear layer to produce Q-values.
+    # These tasks expose flat vectors or images and a fixed action set. Without
+    # per-entity visibility and action metadata, use the local observation and
+    # private memory as the two tokens. Centralized state belongs to the mixer.
     def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
@@ -106,7 +91,7 @@ class updetAgent(nn.Module):
             inputs = self.cnn(inputs)
         outputs, _ = self.transformer.forward(inputs, hidden_state)
 
-        # Self token (index 0) is enriched via attention over all entity tokens.
+        # The local observation attends to its own recurrent memory.
         q = self.q_linear(outputs[:, 0, :])  # (batch, n_actions)
         h = outputs[:, -1:, :]  # (batch, 1, emb) — recurrent hidden state
 

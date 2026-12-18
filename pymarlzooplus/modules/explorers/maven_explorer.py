@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Sequence, Union
 
@@ -28,10 +29,7 @@ class mavenExplorer:
     """State-conditioned latent bandit selecting an exploration skill for each episode.
 
     Args:
-        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-            shape, dtype, optional agent group, and whether it is constant within an
-            episode. Accepted for interface compatibility; this implementation does not read
-            it directly.
+        scheme: Rollout schema, including the compact pixel shape used by bandit history.
         groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
             number of cooperating agents. Accepted for interface compatibility; this
             implementation does not read it directly.
@@ -57,10 +55,7 @@ class mavenExplorer:
         State-conditioned latent bandit selecting an exploration skill for each episode.
 
         Args:
-            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-                shape, dtype, optional agent group, and whether it is constant within an
-                episode. Accepted for interface compatibility; this implementation does not read
-                it directly.
+            scheme: Rollout schema with state and compact image dimensions.
             groups (Dict[str, int]): Sizes of named entity groups; the agents group contains the
                 number of cooperating agents. Accepted for interface compatibility; this
                 implementation does not read it directly.
@@ -85,6 +80,11 @@ class mavenExplorer:
         self.entropy_scaling = args.bandit_entropy_coef
 
         self.buffer = deque(maxlen=self.args.bandit_buffer_size)
+        # Pixel replay can omit the border restored by the CNN.
+        shape = scheme["state"]["vshape"]
+        if scheme["obs"].get("image_layout") == "pixels":
+            shape = (args.n_agents, *scheme["obs"]["storage_shape"])
+        self.state_shape = (shape,) if isinstance(shape, int) else tuple(shape)
         self.logger = logger
 
     def sample(self, state: Tensor) -> Tensor:
@@ -180,7 +180,7 @@ class mavenExplorer:
             to_cuda(self.policy)
 
     def save_models(self, path: str) -> None:
-        """Persist the explorer's model state and any associated checkpoint data.
+        """Persist the selector and, with replay enabled, its ordered training history.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -191,16 +191,33 @@ class mavenExplorer:
         """
         torch.save(self.policy.state_dict(), "{}/explorer_policy.th".format(path))
         torch.save(self.optimizer.state_dict(), "{}/explorer_optim.th".format(path))
+        if self.args.save_replay_buffer:
+            # Bandit samples use NumPy even when prioritized episode replay
+            # checkpoints only Python's random stream.
+            algorithm, keys, position, cached, gaussian = np.random.get_state()
+            torch.save(
+                {
+                    "capacity": self.buffer.maxlen,
+                    "history": list(self.buffer),
+                    "rng": (algorithm, keys.tolist(), position, cached, gaussian),
+                },
+                Path(path) / "bandit_replay.th",
+            )
 
     def load_models(self, path: str) -> None:
-        """Restore the explorer's saved model state and associated checkpoint data.
+        """Restore the selector and its sampling state for a full training resume.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
                 image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None: Restores the policy and optimizer. Evaluation and model-only
+            loads leave no historical training samples in the selector.
+
+        Raises:
+            ValueError: The saved bandit capacity or sample layout is incompatible.
+            FileNotFoundError: A full training resume lacks the bandit checkpoint.
         """
         self.policy.load_state_dict(
             torch.load(
@@ -212,6 +229,29 @@ class mavenExplorer:
                 "{}/explorer_optim.th".format(path), map_location=lambda storage, loc: storage
             )
         )
+
+        self.buffer.clear()
+        if self.args.save_replay_buffer and not (
+            self.args.evaluate or self.args.save_replay or self.args.save_video
+        ):
+            saved = torch.load(
+                Path(path) / "bandit_replay.th", map_location="cpu", weights_only=True
+            )
+            history = saved["history"]
+            if saved["capacity"] != self.buffer.maxlen or len(history) > self.buffer.maxlen:
+                raise ValueError("Incompatible MAVEN bandit capacity")
+            for state, skill, reward in history:
+                if (
+                    skill.shape != (self.args.num_latent_skills,)
+                    or reward.ndim != 0
+                    or state.shape != self.state_shape
+                ):
+                    raise ValueError("Incompatible MAVEN bandit sample layout")
+            algorithm, keys, position, cached, gaussian = saved["rng"]
+            np.random.set_state(
+                (algorithm, np.asarray(keys, dtype=np.uint32), position, cached, gaussian)
+            )
+            self.buffer.extend(history)
 
 
 # Categorical policy for discrete z

@@ -6,6 +6,7 @@ import random
 import types
 import unittest
 from collections import Counter
+from types import SimpleNamespace
 from pathlib import Path
 
 from tests.helpers.import_helpers import isolated_project_imports
@@ -32,6 +33,13 @@ class TestProportionalReplay(unittest.TestCase):
             None: No value is returned.
         """
         random.seed(41)
+
+    def test_replay_flag_requires_boolean_dispatch(self) -> None:
+        """Reject numeric lookalikes before the registry and sample unpacking disagree."""
+        for flag in (1, 0, "true", None):
+            args = SimpleNamespace(prioritized_buffer=flag)
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "boolean"):
+                per_buffer.validate_replay_config(args, object)
 
     def test_sampling_preserves_priorities(self) -> None:
         """Verify sampling preserves priorities.

@@ -52,7 +52,12 @@ class ExplorerHooks:
         return None
 
     def select_actions(
-        self, actions: Tensor, t: int, test_mode: bool, observations: Dict[str, Any]
+        self,
+        actions: Tensor,
+        t: int,
+        test_mode: bool,
+        observations: Dict[str, Any],
+        batch: EpisodeBatch,
     ) -> Tensor:
         """Leave controller-selected actions unchanged for the default adapter.
 
@@ -62,6 +67,7 @@ class ExplorerHooks:
             test_mode (bool): Whether the runner is collecting evaluation data.
             observations (Dict[str, Any]): Runner pre-transition fields, including
                 observations and available actions in the backend's collection form.
+            batch: Rollout in which a specialized hook can mark overridden actions.
 
         Returns:
             Tensor: The original action tensor, without copying or mutation.
@@ -162,7 +168,12 @@ class EoiHooks(ExplorerHooks):
     explorer: eoiExplorer
 
     def select_actions(
-        self, actions: Tensor, t: int, test_mode: bool, observations: Dict[str, Any]
+        self,
+        actions: Tensor,
+        t: int,
+        test_mode: bool,
+        observations: Dict[str, Any],
+        batch: EpisodeBatch,
     ) -> Tensor:
         """Delegate EOI's exploration/evaluation decision to its existing action API.
 
@@ -172,12 +183,20 @@ class EoiHooks(ExplorerHooks):
             test_mode (bool): Evaluation flag, forwarded without modification.
             observations (Dict[str, Any]): Runner pre-transition data with local
                 observations and available-action masks.
+            batch: Rollout owning the per-agent override flags.
 
         Returns:
             Tensor: Explorer-selected actions with the controller's action layout.
             EOI may replace entries of the supplied action tensor in place.
         """
-        return self.explorer.select_actions(actions, t, test_mode, observations)
+        # A forced action can coincide with a policy draw. Record the decision
+        # itself, since equality of the two integer actions cannot identify it.
+        flags = batch["eoi_override"]
+        rows = observations.get("worker_ids", slice(None))
+        overrides = flags.new_zeros((len(actions), flags.size(2)))
+        selected = self.explorer.select_actions(actions, t, test_mode, observations, overrides)
+        flags[rows, t, :, 0] = overrides
+        return selected
 
     def before_learning(self, batch: EpisodeBatch) -> None:
         """Train EOI from the sampled transition sequences before policy updates.

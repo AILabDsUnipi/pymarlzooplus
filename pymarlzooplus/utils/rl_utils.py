@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import numpy as np
 import torch as th
-
-from pymarlzooplus.utils.torch_utils import to_cuda
 
 
 def nstep_returns(
@@ -167,15 +164,18 @@ def gae_returns(
         This function does not detach values; callers own the gradient boundary.
     """
     returns = th.zeros_like(values[:, :-1])
-    gae = 0
+    gae = values.new_zeros(values.shape[:1] + values.shape[2:])
     for step in reversed(range(rewards.shape[1])):
-        delta = (
-            rewards[:, step] + gamma * values[:, step + 1] * continuation[:, step] - values[:, step]
-        )
-        # A terminal stops bootstrapping; padding also clears any trace carried
-        # backward from later storage slots. These two masks serve different roles.
-        gae = (delta + gamma * gae_lambda * continuation[:, step] * gae) * mask[:, step]
-        returns[:, step] = (gae + values[:, step]) * mask[:, step]
+        valid = mask[:, step].bool()
+        weight = th.where(valid, continuation[:, step], 0.0)
+        # Exclude unused values before arithmetic. Multiplying NaN by a zero
+        # mask would corrupt earlier valid steps, even across a true terminal.
+        successor = th.where(weight.bool(), values[:, step + 1], 0.0)
+        trace = th.where(weight.bool(), gae, 0.0)
+        current = th.where(valid, values[:, step], 0.0)
+        delta = th.where(valid, rewards[:, step], 0.0) + gamma * weight * successor - current
+        gae = (delta + gamma * gae_lambda * weight * trace) * mask[:, step]
+        returns[:, step] = (gae + current) * mask[:, step]
     return returns
 
 
@@ -186,18 +186,17 @@ def standardize_advantages(
 
     Args:
         advantages (Tensor): Floating-point advantages on the training device.
-        mask (Tensor): Same-shaped validity mask. At least one valid entry is
-            required for finite population statistics.
+        mask (Tensor): Valid entries, broadcastable to the advantage shape.
         epsilon (float): Stabilizer added to the population standard deviation.
 
     Returns:
         Tensor: Standardized advantages with the original shape and device.
-        Statistics are computed on CPU without gradients; gradients can still
-        flow through ``advantages``. Invalid outputs are not zeroed here, so the
-        caller must apply its loss mask afterward.
+        Statistics stay on-device and detached. Invalid entries are zero with
+        zero gradient, including when a whole minibatch consists of padding.
     """
-    samples = advantages.clone().detach().cpu().numpy()
-    samples[mask.detach().cpu().numpy() == 0.0] = np.nan
-    mean = to_cuda(th.from_numpy(np.nanmean(samples, keepdims=True)), advantages.device)
-    std = to_cuda(th.from_numpy(np.nanstd(samples, keepdims=True)), advantages.device)
-    return (advantages - mean) / (std + epsilon)
+    valid = mask.bool().expand_as(advantages)
+    samples = th.where(valid, advantages.detach(), 0.0)
+    count = valid.sum().clamp_min(1)
+    mean = samples.sum() / count
+    variance = th.where(valid, samples - mean, 0.0).square().sum() / count
+    return th.where(valid, advantages - mean, 0.0) / (variance.sqrt() + epsilon)

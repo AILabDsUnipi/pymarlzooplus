@@ -206,7 +206,7 @@ class commformerLearner(matLearner):
         train_stats = None
         self.prep_training()
 
-        prepared_data = self.prepare_data(batch, returns, advantages)
+        prepared_data = self.prepare_training_data(batch, returns, advantages)
         for _ in range(self.epochs):
             for indices in self.minibatch_indices(len(prepared_data["obs"])):
                 mini_batch = self.create_mini_batch(
@@ -219,6 +219,7 @@ class commformerLearner(matLearner):
                     index=self.graph_minibatches,
                     total_step=self.args.t_max,
                 )
+                del mini_batch
                 if t_env > self.critic.warmup:
                     self.graph_minibatches += 1
 

@@ -377,11 +377,11 @@ def plot_single_experiment_results(path_to_results: str, algo_name: str, env_nam
             "_T" in results_type
             or "_std" in results_type
             or "episode" in results_type
-            or "test_return" in results_type
+            or results_type == "test_return_mean"
         ):
             continue
 
-        if "return" in results_type:
+        if results_type == "return_mean":
             # Get "returns" and normalized "returns" data
             (
                 x_return_data,

@@ -92,7 +92,8 @@ class magicAgent(nn.Module):
         self.message_decoder = nn.Linear(self.hidden_dim, self.hidden_dim)
 
         self.action_head = nn.Linear(2 * self.hidden_dim, self.n_actions)
-        self._zero_init_communication()
+        # Keep the independent Linear initializations. Zeroing every ReLU
+        # layer traps the schedulers at input-independent edge probabilities.
 
     def _build_scheduler(self, input_dim: int) -> Module:
         """Build a pairwise network producing two logits for whether agents communicate.
@@ -113,32 +114,6 @@ class magicAgent(nn.Module):
             nn.Linear(hidden_dim, 2),
         )
 
-    def _zero_init_communication(self) -> None:
-        """Zero-initialize the communication modules selected by this configuration.
-
-        Returns:
-            None: No value is returned.
-        """
-        nn.init.zeros_(self.message_encoder.weight)
-        nn.init.zeros_(self.message_decoder.weight)
-        self.sub_scheduler_mlp1.apply(self._zero_init_linear)
-        self.sub_scheduler_mlp2.apply(self._zero_init_linear)
-
-    @staticmethod
-    def _zero_init_linear(module: Module) -> None:
-        """Set linear-layer weights and biases to zero when visiting communication modules.
-
-        Args:
-            module (Module): Neural-network module participating in the operation; target
-                modules provide detached learning targets where used.
-
-        Returns:
-            None: No value is returned.
-        """
-        if isinstance(module, nn.Linear):
-            nn.init.zeros_(module.weight)
-            nn.init.zeros_(module.bias)
-
     def init_hidden(self) -> Tuple[Tensor, Tensor]:
         """Return separate zero hidden and cell states for the LSTM observation encoder.
 
@@ -152,7 +127,10 @@ class magicAgent(nn.Module):
         )
 
     def forward(
-        self, inputs: Union[Tensor, Sequence[Any]], hidden_state: Tuple[Tensor, Tensor]
+        self,
+        inputs: Union[Tensor, Sequence[Any]],
+        hidden_state: Tuple[Tensor, Tensor],
+        graph_noise: Tensor,
     ) -> Tuple[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor]]:
         """Return policy logits, updated LSTM state, and features for the MAGIC critic.
 
@@ -164,6 +142,8 @@ class magicAgent(nn.Module):
                 Image-capable paths accept image tensors plus appended scalar features.
             hidden_state (Tuple[Tensor, Tensor]): LSTM hidden and cell states, each with a final
                 hidden-feature axis.
+            graph_noise: Detached Gumbel draws on the model device, with axes
+                (batch, round, sender, receiver, edge class).
 
         Returns:
             Tuple[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor]]: Action logits, updated
@@ -187,7 +167,7 @@ class magicAgent(nn.Module):
         h_batched = h.view(batch_size, n_agents, self.hidden_dim)
         comm_outputs = []
         for batch_idx in range(batch_size):
-            comm_outputs.append(self._communicate(h_batched[batch_idx]))
+            comm_outputs.append(self._communicate(h_batched[batch_idx], graph_noise[batch_idx]))
         comm = th.stack(comm_outputs, dim=0)
 
         features = th.cat([h_batched, comm], dim=-1)
@@ -200,18 +180,15 @@ class magicAgent(nn.Module):
 
         return logits.view(batch_size * n_agents, -1), hidden_state, critic_inputs
 
-    def _communicate(self, hidden_state: Tensor) -> Tensor:
-        """Encode messages, apply the configured graph-attention communication rounds, and decode
-        the result.
+    def _communicate(self, hidden_state: Tensor, graph_noise: Tensor) -> Tensor:
+        """Run both communication rounds for one environment.
 
         Args:
-            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
-                controller supplies batch/agent axes and the network uses hidden_dim features.
+            hidden_state: Per-agent recurrent features, shaped (agents, hidden).
+            graph_noise: Independent edge noise for each round, shaped (2, N, N, 2).
 
         Returns:
-            Tensor: Projected features, communication messages, or selected adjacency values on
-                the input device, with the dimensions specified by the projection or graph
-                operation.
+            Tensor: Differentiable messages shaped (agents, hidden).
         """
         agent_mask = hidden_state.new_ones(self.n_agents, 1)
 
@@ -219,30 +196,32 @@ class magicAgent(nn.Module):
         comm = comm * agent_mask
 
         encoded_state = self.gat_encoder(comm, self._complete_graph(agent_mask))
-        adj1 = self._sub_scheduler(self.sub_scheduler_mlp1, encoded_state, agent_mask)
+        adj1 = self._sub_scheduler(
+            self.sub_scheduler_mlp1, encoded_state, agent_mask, graph_noise[0]
+        )
 
         comm = F.elu(self.sub_processor1(comm, adj1))
-        adj2 = self._sub_scheduler(self.sub_scheduler_mlp2, encoded_state, agent_mask)
+        adj2 = self._sub_scheduler(
+            self.sub_scheduler_mlp2, encoded_state, agent_mask, graph_noise[1]
+        )
 
         comm = self.sub_processor2(comm, adj2)
         comm = comm * agent_mask
         return self.message_decoder(comm)
 
-    def _sub_scheduler(self, scheduler: Module, hidden_state: Tensor, agent_mask: Tensor) -> Tensor:
-        """Sample a differentiable pairwise communication graph and apply the active-agent mask.
+    def _sub_scheduler(
+        self, scheduler: Module, hidden_state: Tensor, agent_mask: Tensor, noise: Tensor
+    ) -> Tensor:
+        """Reconstruct hard binary edges with a straight-through softmax gradient.
 
         Args:
-            scheduler (Module): Neural-network module participating in the operation; target
-                modules provide detached learning targets where used.
-            hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
-                controller supplies batch/agent axes and the network uses hidden_dim features.
-            agent_mask (Tensor): Communication adjacency, pairwise relation features, or
-                visibility mask aligned with sender and receiver agent axes.
+            scheduler: Network scoring each ordered pair of agents.
+            hidden_state: Encoded agent features of shape (N, features).
+            agent_mask: Active-agent flags shaped (N, 1).
+            noise: Stored standard Gumbel samples of shape (N, N, 2).
 
         Returns:
-            Tensor: Projected features, communication messages, or selected adjacency values on
-                the input device, with the dimensions specified by the projection or graph
-                operation.
+            Tensor: Masked (N, N) adjacency, differentiable through the soft logits.
         """
         n_agents = self.n_agents
         hidden_dim = hidden_state.size(-1)
@@ -254,7 +233,11 @@ class magicAgent(nn.Module):
             dim=1,
         ).view(n_agents, n_agents, 2 * hidden_dim)
 
-        hard_attention = F.gumbel_softmax(scheduler(pair_inputs), hard=True, dim=-1)
+        # Use the same random variables as collection. Replaying a detached
+        # adjacency alone would cut off the gradient to the scheduler.
+        soft = (scheduler(pair_inputs) + noise).softmax(dim=-1)
+        hard = th.zeros_like(soft).scatter_(-1, soft.argmax(dim=-1, keepdim=True), 1.0)
+        hard_attention = hard - soft.detach() + soft
 
         adj = hard_attention[:, :, 1]
         agent_mask = agent_mask.expand(n_agents, n_agents)

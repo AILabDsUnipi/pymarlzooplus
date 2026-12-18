@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
@@ -97,7 +98,6 @@ class vdnLearner:
         self.predict_params = list(self.predict_mac.parameters())
 
         self.decay_stats_t = 0
-        self.decay_stats_t_2 = 0
         self.state_shape = scheme["state"]["vshape"]
 
         self.optimiser = RMSprop(
@@ -440,9 +440,8 @@ class vdnLearner:
             path: Existing checkpoint directory created and owned by the caller.
 
         Returns:
-            None: Saves delayed networks, refresh counters and enabled moments without
-            changing live weights or statistics. Reward moments use ``reward_normalization.th``;
-            disabled reward normalization does not write a statistics file.
+            None: Saves the curiosity schedule along with delayed networks, refresh
+            counters and enabled reward moments. The live learner is unchanged.
 
         Raises:
             OSError: A checkpoint file cannot be created or written.
@@ -458,6 +457,11 @@ class vdnLearner:
         save_states(path, {"opt.th": self.optimiser, "predict_opt.th": self.predict_optimiser})
         if self.args.standardise_rewards:
             save_states(path, {"reward_normalization.th": self.rew_ms})
+        # The next reward uses the live multiplier before any scheduled decay.
+        th.save(
+            {"scale": float(self.args.curiosity_scale), "last_decay": int(self.decay_stats_t)},
+            Path(path) / "curiosity_schedule.th",
+        )
         save_delayed_state(
             path,
             {"last_target_update_episode": self.last_target_update_episode},
@@ -474,14 +478,27 @@ class vdnLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            Restores delayed networks and their refresh counters.
+            Restores the curiosity scale, decay position and delayed networks.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
                 is absent. Missing running statistics never fall back to fresh moments.
-            ValueError: Normalization state is malformed or has incompatible feature dimensions.
+            ValueError: The schedule or reward moments are malformed.
             RuntimeError: Model or optimizer state is incompatible with the learner.
         """
+        schedule = th.load(
+            Path(path) / "curiosity_schedule.th", map_location="cpu", weights_only=True
+        )
+        if (
+            not isinstance(schedule, dict)
+            or set(schedule) != {"scale", "last_decay"}
+            or type(schedule["scale"]) is not float
+            or not math.isfinite(schedule["scale"])
+            or schedule["scale"] < 0
+            or type(schedule["last_decay"]) is not int
+            or schedule["last_decay"] < 0
+        ):
+            raise ValueError("Invalid EMC curiosity schedule")
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         self.mac.load_models(path)
@@ -505,3 +522,5 @@ class vdnLearner:
             soft_agent=self.soft_target_mac.agent,
         )
         self.last_target_update_episode = counters["last_target_update_episode"]
+        self.args.curiosity_scale = schedule["scale"]
+        self.decay_stats_t = schedule["last_decay"]

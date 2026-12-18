@@ -321,6 +321,9 @@ class commformerAgent(nn.Module):
         """Return (action_log_probs, values, entropy) for stored actions under the current
         parameters.
 
+        Policy likelihoods use the rollout graph and dropout mode. The value
+        objective retains the configured dense, sampled and frozen graph phases.
+
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
                 on-policy minibatch with matching tensor fields and batch-size/time metadata.
@@ -342,15 +345,31 @@ class commformerAgent(nn.Module):
                 values, and per-agent entropy, in that order. Each retains the batch/agent axes
                 and trailing singleton value axis.
         """
-        v_loc, obs_rep, relations, relations_embed = self.critic(
-            ep_batch, t, steps=steps, total_step=total_step
-        )
+        # A PPO ratio must compare the same graph-selection rule before and
+        # after an update. Evaluation mode disables dropout but keeps gradients
+        # through both the policy and the straight-through top-k graph.
+        training = self.training
+        self.eval()
+        try:
+            values, obs_rep, relations, relations_embed = self.critic(
+                ep_batch, t, deterministic=True
+            )
+            action_log, entropy = self.forward(
+                obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
+            )
+        finally:
+            self.train(training)
 
-        action_log, entropy = self.forward(
-            obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
+        # The critic still explores alternative graphs during graph learning.
+        # Once the graph is frozen both passes use the same deterministic edges.
+        frozen = (
+            steps > self.critic.warmup
+            and self.critic.post_stable
+            and steps > int(self.critic.post_ratio * total_step)
         )
-
-        return action_log, v_loc, entropy
+        if not frozen:
+            values = self.critic(ep_batch, t, steps=steps, total_step=total_step)[0]
+        return action_log, values, entropy
 
 
 class commformerRelationAttention(nn.Module):

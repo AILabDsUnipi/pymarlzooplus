@@ -232,6 +232,18 @@ class TestCommFormerGraphs(unittest.TestCase):
                                     any(not torch.equal(sampled[0], graph) for graph in sampled)
                                 )
 
+    def test_pre_update_likelihood_matches_rollout_in_every_graph_phase(self) -> None:
+        """The policy ratio stays one while the critic samples its training graphs."""
+        for decentralized in (True, False):
+            case = self.make_graph_case(False, decentralized, freeze=True)
+            collect_actions(case)
+            expected = case.batch["log_probs"][:, 0].reshape(-1, 1)
+            case.learner.prep_training()
+            for step in (10, 30, 90):
+                _, actual, _ = case.mac.evaluate_actions(case.batch, 0, steps=step, total_step=100)
+                torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+                self.assertTrue(case.mac.agent.training)
+
     def test_real_updates_remain_finite_in_each_training_phase(self) -> None:
         """Train collected terminal/truncated batches through real PPO optimizers.
 

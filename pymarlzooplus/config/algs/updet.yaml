@@ -1,4 +1,6 @@
 # UPDET algorithm configuration.
+# Each policy attends to one local observation token and its own memory.
+# These tasks expose a fixed action set without per-enemy action metadata.
 
 # --- Algorithm and components ---
 name: "updet"           # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: updet

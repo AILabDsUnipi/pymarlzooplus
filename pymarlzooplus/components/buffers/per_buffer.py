@@ -493,7 +493,14 @@ def validate_replay_config(args: SimpleNamespace, learner_class: Type[Any]) -> N
 
     Returns:
         None: No value is returned.
+
+    Raises:
+        ValueError: If the sampler flag is not a Boolean or PER settings are invalid.
     """
+    # Dictionary keys 0 and 1 compare equal to False and True. Reject them
+    # before dispatch so buffer construction and tuple unpacking always agree.
+    if type(args.prioritized_buffer) is not bool:
+        raise ValueError("prioritized_buffer must be a boolean")
     if not args.prioritized_buffer:
         return
     if not learner_class.supports_per:

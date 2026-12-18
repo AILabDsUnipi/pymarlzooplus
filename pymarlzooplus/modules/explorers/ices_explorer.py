@@ -183,7 +183,7 @@ class icesExplorer:
         with pyro.get_param_store().scope(self._param_store_state):
             for _ in range(self.args.world_train_steps):
                 episode_sample = buffer.sample(self.args.batch_size)
-                if self.args.prioritized_buffer is True:
+                if self.args.prioritized_buffer:
                     # Only policy training updates replay priorities.
                     _, episode_sample = episode_sample
                 # Truncate batch to only filled timesteps
@@ -338,9 +338,8 @@ class icesExplorer:
             # leave-one-action-out Gaussians (B*T, N, Z). Reducing Z produces
             # one influence score per transition and focal agent, (B*T, N).
             div = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
-            # Preserve the implemented 1-exp(-score) reward transform. The
-            # base-two score below is not guaranteed nonnegative like a KL.
-            div = 1.0 - torch.exp(-div)
+            # The exponential transform is stable even for nearly equal priors.
+            div = -torch.expm1(-div)
 
             int_rewards = div.reshape(
                 bs,
@@ -351,37 +350,24 @@ class icesExplorer:
         return int_rewards
 
     def _kl_div(self, p_mu: Tensor, p_sigma: Tensor, q_mu: Tensor, q_sigma: Tensor) -> Tensor:
-        r"""Compute the ICES Gaussian influence score, averaged over latent features.
-
-        .. math::
-
-            D=\frac1d\sum_j\left[\log_2\frac{\sigma_{q,j}}{\sigma_{p,j}}+\frac{\sigma_{p,j}^2+(\mu_{p,j}-\mu_{q,j})^2}{2\sigma_{q,j}^2}-\frac12\right]
-
-        This documents the implemented divergence score exactly: the logarithm uses base two and
-        the feature reduction is a mean. It is not the standard natural-log Gaussian KL
-        expression. Intrinsic reward subsequently applies 1 - exp(-D).
+        """Measure the mean Gaussian KL in nats across latent features.
 
         Args:
-            p_mu (Tensor): Full-action latent means, shape ``(B*T, 1, Z)``.
-            p_sigma (Tensor): Positive full-action standard deviations, same shape.
-            q_mu (Tensor): Leave-one-action-out means, shape ``(B*T, N, Z)``.
-            q_sigma (Tensor): Positive local standard deviations, same shape as q_mu.
+            p_mu: Full-action prior means shaped (batch * time, 1, latent).
+            p_sigma: Positive standard deviations aligned with p_mu.
+            q_mu: Local prior means shaped (batch * time, agents, latent).
+            q_sigma: Positive standard deviations aligned with q_mu.
 
         Returns:
-            Tensor: Influence scores of shape ``(B*T, N)``. The logarithm
-            convention differs from a standard KL, so scores can be negative.
+            Tensor: Nonnegative influence per transition and agent. Averaging
+            keeps the reward scale independent of latent width.
         """
-
-        div = (
-            torch.log2(q_sigma)
-            - torch.log2(p_sigma)
-            + (p_sigma**2 + (p_mu - q_mu) ** 2) / (2 * q_sigma**2)
-            - 0.5
-        )
-        # Average the Z latent contributions rather than summing them, keeping
-        # the score scale independent of the number of latent features.
-        div = div.mean(dim=-1)
-        return div
+        # Use a single log base throughout the Gaussian KL (ICES equation 2).
+        # Mixing a log2 scale term with natural units can give negative rewards.
+        log_ratio = p_sigma.log() - q_sigma.log()
+        mean_offset = (p_mu - q_mu) / q_sigma
+        div = 0.5 * (torch.expm1(2 * log_ratio) - 2 * log_ratio + mean_offset.square())
+        return div.mean(dim=-1).clamp_min(0.0)
 
     def save_models(self, path: str) -> None:
         """Persist the explorer's model state and any associated checkpoint data.

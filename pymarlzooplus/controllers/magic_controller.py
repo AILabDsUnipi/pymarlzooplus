@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
 
 from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
 
 if TYPE_CHECKING:
+    from numpy import ndarray
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
@@ -57,6 +58,33 @@ class magicController(basicController):
         )
         super().__init__(scheme, groups, args)
 
+    def select_actions(
+        self,
+        ep_batch: EpisodeBatch,
+        t_ep: int,
+        t_env: int,
+        bs: Union[int, slice, Sequence[int], ndarray, Tensor] = slice(None),
+        test_mode: bool = False,
+    ) -> Tuple[Tensor, Dict[str, Any]]:
+        """Record both graph draws before applying the behavior policy.
+
+        Args:
+            ep_batch: Rollout owning the per-episode graph noise.
+            t_ep: Current observation index.
+            t_env: Environment step for the action selector.
+            bs: Rows still collecting actions.
+            test_mode: Whether to use the evaluation action selector.
+
+        Returns:
+            Tuple: Selected action indices and runner metadata. Only the noise
+            for active rows changes. Learner forwards reuse it without resampling.
+        """
+        noise = ep_batch["magic_noise"][:, t_ep]
+        # If X is unit exponential then -log(X) is a standard Gumbel.
+        selected = noise[bs]
+        noise[bs] = selected.new_empty(selected.shape).exponential_().log_().neg_()
+        return super().select_actions(ep_batch, t_ep, t_env, bs=bs, test_mode=test_mode)
+
     def forward(
         self,
         ep_batch: EpisodeBatch,
@@ -89,7 +117,7 @@ class magicController(basicController):
         avail_actions = ep_batch["avail_actions"][:, t]
 
         agent_outs, self.hidden_states, critic_inputs = self.agent(
-            agent_inputs, self.hidden_states
+            agent_inputs, self.hidden_states, ep_batch["magic_noise"][:, t]
         )
 
         if self.agent_output_type == "pi_logits":

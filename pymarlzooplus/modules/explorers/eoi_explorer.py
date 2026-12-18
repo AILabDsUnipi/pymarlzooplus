@@ -137,7 +137,12 @@ class eoiExplorer(object):
         return torch.cat((observations, identities), dim=-1)
 
     def select_actions(
-        self, actions: Tensor, t: int, test_mode: bool, data: Dict[str, Any]
+        self,
+        actions: Tensor,
+        t: int,
+        test_mode: bool,
+        data: Dict[str, Any],
+        overrides: Optional[Tensor] = None,
     ) -> Tensor:
         """Optionally replace one agent's action with its greedy intrinsic-value action.
 
@@ -155,6 +160,8 @@ class eoiExplorer(object):
             data (Dict[str, Any]): Runner transition fields, including per-environment
                 observations and available actions. Parallel batches include worker_ids
                 mapping compact rows to persistent rollout slots.
+            overrides: Optional zeroed Boolean tensor shaped (active workers, agents).
+                Mark forced actions even when the actor selected the same action.
 
         Returns:
             Tensor: Optionally replace one agent's action with its greedy intrinsic-value
@@ -177,13 +184,15 @@ class eoiExplorer(object):
                         obs = list(obs)
 
                     obs = self.build_obs(obs)
-                    q_p = self.ivf(obs).detach().cpu().numpy()
-
-                    # Change random actions based on Q-values from IVF net
                     j = np.random.randint(self.n_agents)
-                    actions[batch_idx][j] = np.argmax(
-                        q_p[j] - 9e15 * (1 - np.array(data["avail_actions"][batch_idx][j]))
+                    legal = torch.as_tensor(
+                        data["avail_actions"][batch_idx][j], device=self.device, dtype=torch.bool
                     )
+                    with torch.no_grad():
+                        q = self.ivf(obs)[j].masked_fill(~legal, -torch.inf)
+                        actions[batch_idx][j] = q.argmax()
+                    if overrides is not None:
+                        overrides[batch_idx, j] = True
 
         return actions
 
@@ -441,11 +450,11 @@ class eoiTrainer(object):
 
     def train(
         self,
-        obs: ndarray,
-        obs_next: ndarray,
-        actions: ndarray,
-        episode_end: ndarray,
-        next_available: ndarray,
+        obs: Tensor,
+        obs_next: Tensor,
+        actions: Tensor,
+        episode_end: Tensor,
+        next_available: Tensor,
     ) -> None:
         r"""Update identity classification and intrinsic TD prediction on one transition minibatch.
 
@@ -461,14 +470,10 @@ class eoiTrainer(object):
         trains the intrinsic-value network.
 
         Args:
-            obs (ndarray): Sampled observations, action indices, or episode-end flags. The EOI
-                trainer converts these arrays to tensors on its model device.
-            obs_next (ndarray): Sampled observations, action indices, or episode-end flags. The
-                EOI trainer converts these arrays to tensors on its model device.
-            actions (ndarray): Sampled observations, action indices, or episode-end flags. The
-                EOI trainer converts these arrays to tensors on its model device.
-            episode_end (ndarray): Sampled observations, action indices, or episode-end flags.
-                The EOI trainer converts these arrays to tensors on its model device.
+            obs: Detached current features and one-hot identities, shaped (rows, features).
+            obs_next: Successor features and identities in the same row order.
+            actions: Executed indices shaped (rows, 1).
+            episode_end: True terminal flags shaped (rows, 1).
             next_available: Legal successor actions per sampled agent, in row order.
                 A true terminal can have no legal action. A time limit can bootstrap.
 
@@ -476,11 +481,11 @@ class eoiTrainer(object):
             None: No value is returned.
         """
 
-        # numpy to tensor
-        obs = to_cuda(torch.from_numpy(obs).to(torch.float32), self.device)
-        obs_next = to_cuda(torch.from_numpy(obs_next).to(torch.float32), self.device)
-        actions = to_cuda(torch.from_numpy(actions).to(torch.int32), self.device).long()
-        episode_end = to_cuda(torch.from_numpy(episode_end).to(torch.float32), self.device)
+        # Keep GPU replay on-device. CPU replay needs only one transfer per field.
+        obs = obs.to(device=self.device, dtype=torch.float32)
+        obs_next = obs_next.to(device=self.device, dtype=torch.float32)
+        actions = actions.to(device=self.device, dtype=torch.long)
+        episode_end = episode_end.to(device=self.device, dtype=torch.bool)
 
         ## EOI net optimisation
         x = obs_next[:, 0 : self.n_feature]
@@ -614,9 +619,9 @@ class eoiBatchTrainer(object):
             current = torch.cat((current.flatten(start_dim=1), ids), dim=-1)
             following = torch.cat((following.flatten(start_dim=1), ids), dim=-1)
             self.eoi_trainer.train(
-                current.detach().cpu().numpy(),
-                following.detach().cpu().numpy(),
-                actions[rows].cpu().numpy(),
-                ends[rows].cpu().numpy(),
-                episode_sample["avail_actions"][episodes, times + 1, agents].cpu().numpy(),
+                current.detach(),
+                following.detach(),
+                actions[rows],
+                ends[rows],
+                episode_sample["avail_actions"][episodes, times + 1, agents],
             )

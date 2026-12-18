@@ -332,7 +332,7 @@ class icesLearner:
             self.logger.log_stat("int_c_grad_norm", int_c_grad_norm, t_env)
             mask_elems = td_mask.sum().item()
             self.logger.log_stat(
-                "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
+                "td_error_abs", (td_error.detach().abs() * td_mask).sum().item() / mask_elems, t_env
             )
             self.logger.log_stat(
                 "q_taken_mean",
@@ -344,8 +344,12 @@ class icesLearner:
                 (targets * td_mask).sum().item() / mask_elems,
                 t_env,
             )
-            self.logger.log_stat("intrinsic_reward_mean", int_rewards.mean().item(), t_env)
-            self.logger.log_stat("intrinsic_reward_std", int_rewards.std().item(), t_env)
+            # Use the same agent transitions as the intrinsic actor and critic.
+            valid_rewards = int_rewards[mask.bool()]
+            self.logger.log_stat("intrinsic_reward_mean", valid_rewards.mean().item(), t_env)
+            self.logger.log_stat(
+                "intrinsic_reward_std", valid_rewards.std(unbiased=False).item(), t_env
+            )
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:

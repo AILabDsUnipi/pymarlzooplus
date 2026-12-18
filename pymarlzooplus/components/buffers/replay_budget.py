@@ -215,6 +215,12 @@ def plan_memory(
     episode = (args.episode_limit + 1) * width
     stored = 0 if external or direct else episode
     sample = 0 if direct else episode
+    # MAT/CommFormer keep one compact set of valid transitions and, when
+    # partitioned, one indexed minibatch on the learner device. Charge whole
+    # episodes conservatively so size suggestions also cover uneven splits.
+    prepared = 0
+    if image and args.learner in ("mat_learner", "commformer_learner"):
+        prepared = args.episode_limit * width * (1 + int(args.ppo_num_minibatches > 1))
     scratch = 0
     if external:
         scratch = episode * (3 + int(disk and args.replay_prefetch))
@@ -229,7 +235,13 @@ def plan_memory(
         if type(limit) is not int or limit <= 0:
             raise ValueError("image_memory_limit_mib must be a positive integer")
         configured = _Budget(
-            f"image_memory_limit_mib={limit}", limit * MIB, stored, sample, episode, reserve, True
+            f"image_memory_limit_mib={limit}",
+            limit * MIB,
+            stored,
+            sample + prepared,
+            episode,
+            reserve,
+            True,
         )
         budgets.append(configured)
         remaining = limit * MIB - configured.required(sizes) + (reserve - scratch)
@@ -241,7 +253,7 @@ def plan_memory(
         "Host RAM",
         psutil.virtual_memory().available,
         stored if cpu_buffer else 0,
-        sample if cpu_buffer else 0,
+        (sample if cpu_buffer else 0) + (0 if gpu else prepared),
         0 if gpu else episode,
         reserve,
         True,
@@ -259,7 +271,7 @@ def plan_memory(
                 f"VRAM on {cuda} (minimum)",
                 free,
                 0 if cpu_buffer else stored,
-                sample if gpu else 0,
+                sample + prepared if gpu else 0,
                 episode if gpu else 0,
                 frame,
             )

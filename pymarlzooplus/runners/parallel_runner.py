@@ -503,6 +503,8 @@ class ParallelRunner:
             Dict[str, Any]: Reset workers and controller state, then store and return the
                 initial pre-transition data.
         """
+        # Drop the old rollout before the allocator constructs its replacement.
+        self.batch = None
         self.batch = self.new_batch()
 
         # Reset the envs
@@ -625,6 +627,7 @@ class ParallelRunner:
                 self.t,
                 test_mode,
                 dict(pre_transition_data, worker_ids=envs_not_terminated),
+                self.batch,
             )
 
             cpu_actions = to_cuda(actions, "cpu").numpy()

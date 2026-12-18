@@ -326,11 +326,13 @@ class qtranLearner:
                 self.logger.log_stat(
                     "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
                 )
-                self.logger.log_stat(
-                    "td_targets", ((masked_td_error).sum().item() / mask_elems), t_env
-                )
-                self.logger.log_stat("td_chosen_qs", (joint_qs.sum().item() / mask_elems), t_env)
-                self.logger.log_stat("v_mean", (vs.sum().item() / mask_elems), t_env)
+            valid = mask.reshape(-1).bool()
+            for name, value in (
+                ("td_targets", td_targets),
+                ("td_chosen_qs", joint_qs),
+                ("v_mean", vs),
+            ):
+                self.logger.log_stat(name, value.detach().reshape(-1)[valid].mean().item(), t_env)
                 self.logger.log_stat(
                     "agent_indiv_qs",
                     ((chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents)),

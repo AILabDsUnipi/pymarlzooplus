@@ -344,7 +344,15 @@ class TestICESReturnUpdates(unittest.TestCase):
                                 batch, _ = runner.run()
                             padded = self._update(padded_case, batch[0:1, :])
                             trimmed = self._update(trimmed_case, batch[0:1, :3])
-                            for key in ("loss", "target_mean", "int_loss", "loss_int_c"):
+                            for key in (
+                                "loss",
+                                "target_mean",
+                                "int_loss",
+                                "loss_int_c",
+                                "td_error_abs",
+                                "intrinsic_reward_mean",
+                                "intrinsic_reward_std",
+                            ):
                                 self.assertAlmostEqual(padded[0][key], trimmed[0][key], places=6)
                             np.testing.assert_allclose(padded[1], trimmed[1], rtol=1e-5)
                             for left, right in zip(padded[2], trimmed[2]):
@@ -379,6 +387,7 @@ class TestICESReturnUpdates(unittest.TestCase):
                 second = forward_lambda_reference([1.0] * 4, [10.0] * 5, True, 1.0, 0.8)
                 expected_loss = 0.25 * sum(value**2 for value in first + second) / 6
                 self.assertAlmostEqual(stats["loss"], expected_loss, places=5)
+                self.assertAlmostEqual(stats["td_error_abs"], sum(first + second) / 6, places=5)
                 np.testing.assert_allclose(
                     priorities, [sum(first) / np.sqrt(2), sum(second) / 2], rtol=1e-6
                 )

@@ -210,6 +210,31 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
         case.batch["terminated"][1].zero_()
         return case
 
+    def test_return_updates_preserve_unnormalized_predictions(self) -> None:
+        """Isolate PopArt from optimizer changes across several minibatches and epochs."""
+        for name in ("mat_dec", "commformer", "happo"):
+            with self.subTest(name=name):
+                case = self.make_popart_case(name)
+                collect_actions(case)
+                case.batch["reward"].fill_(8.0)
+                units = learner_units(case)
+                inputs, before = [], []
+                for unit in units:
+                    head = unit.critic.v_out if name == "happo" else unit.critic.encoder.head[-1]
+                    optimizer = unit.critic_optimiser if name == "happo" else unit.optimizer
+                    for group in optimizer.param_groups:
+                        group["lr"] = 0.0
+                    features = torch.randn(4, head.in_features)
+                    inputs.append((head, features))
+                    before.append(unit.value_normalizer.denormalize(head(features)).detach())
+                stored = case.batch["values"].clone()
+                train_case(case)
+                torch.testing.assert_close(case.batch["values"], stored, rtol=0, atol=0)
+                for unit, (head, features), original in zip(units, inputs, before):
+                    self.assertGreater(unit.value_normalizer.running_mean.item(), 0.0)
+                    updated = unit.value_normalizer.denormalize(head(features))
+                    torch.testing.assert_close(updated, original, rtol=1e-4, atol=5e-6)
+
     def normalizer_paths(self, case: AlgorithmCase, directory: str) -> List[Path]:
         """Locate the existing checkpoint filenames for every owned value normalizer.
 

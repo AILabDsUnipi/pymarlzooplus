@@ -157,10 +157,9 @@ class TestExplorationComponents(unittest.TestCase):
         assert_nested_equal(self, restored.policy.state_dict(), explorer.policy.state_dict())
         assert_nested_equal(self, restored.optimizer.state_dict(), explorer.optimizer.state_dict())
 
-    def test_ices_divergence_preserves_its_documented_base_two_convention(self):
+    def test_ices_divergence_matches_gaussian_kl_for_unequal_scales(self) -> None:
+        """Check nonnegative scores against the Gaussian KL for shifted and scaled priors."""
         explorer = make_case("ices").explorer
-        # ICES explicitly uses a base-two log in its divergence score. Changing it
-        # to a natural log would change intrinsic rewards, not just refactor code.
         zeros = torch.zeros(1, 2)
         p_scale = torch.tensor([[1.0, 2.0]])
         q_scale = torch.tensor([[2.0, 1.0]])
@@ -169,8 +168,10 @@ class TestExplorationComponents(unittest.TestCase):
         )
         p_mean = torch.tensor([[0.0, 1.0], [-1.0, 0.5]])
         q_mean = torch.tensor([[0.3, -1.0], [1.5, 2.0]])
-        p_scale = q_scale = torch.ones_like(p_mean)
-        # With equal scales the log term vanishes, so the standard Normal is an oracle.
+        p_scale = torch.tensor([[1.0, 0.7], [2.0, 1.0]])
+        q_scale = torch.tensor([[0.85, 1.3], [0.5, 0.9]])
+        near = explorer._kl_div(zeros, torch.ones_like(zeros), zeros, torch.full_like(zeros, 0.85))
+        self.assertGreater(near.item(), 0.0)
         expected = kl_divergence(Normal(p_mean, p_scale), Normal(q_mean, q_scale)).mean(-1)
         torch.testing.assert_close(explorer._kl_div(p_mean, p_scale, q_mean, q_scale), expected)
         torch.testing.assert_close(

@@ -385,7 +385,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 if direct or buffer.can_sample(args.batch_size):
                     if direct:
                         episode_sample = episode_batch
-                    elif args.prioritized_buffer is True:
+                    elif args.prioritized_buffer:
                         sample_indices, episode_sample, importance_weights = buffer.sample(
                             args.batch_size, beta=replay_beta(args, runner.t_env)
                         )
@@ -427,6 +427,10 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                         # Accumulate as many collections as needed for one update, then
                         # discard every episode from the old policy, including unsampled rows.
                         buffer.clear()
+
+            # Release the last collection before evaluation or the next rollout.
+            # Keeping it here overlaps training and evaluation image storage.
+            del episode_batch
 
             # ----------------- End Replay sampling and learner/explorer updates ----------------- #
 

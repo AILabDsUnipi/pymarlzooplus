@@ -14,6 +14,7 @@ MODULES = (
     "tests.runtime.test_sacred_compatibility",
     "tests.infrastructure.test_import_helpers",
     "tests.infrastructure.test_test_layout",
+    "tests.algorithms.test_policy_consistency",
     "tests.components.test_modular_components",
     "tests.algorithms.test_learning_boundaries",
     "tests.algorithms.test_nstep_returns",

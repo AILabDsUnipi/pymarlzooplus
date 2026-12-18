@@ -296,6 +296,25 @@ class TestPlotRendering(unittest.TestCase):
             self.assertTrue(path.is_file(), str(path))
             self.assertGreater(path.stat().st_size, 0)
 
+    def test_auxiliary_returns_have_distinct_plot_names(self) -> None:
+        """Generate each train/test reward plot once and keep both learner metrics."""
+        with tempfile.TemporaryDirectory() as directory:
+            data = make_results()
+            for key in ("magic_target_return_mean", "returns_mean"):
+                data[key] = [1.0, 2.0, 3.0]
+                data[key + "_T"] = [100, 200, 300]
+            write_results(Path(directory), data)
+            with patch.object(plot_utils, "create_plot") as draw:
+                plot_utils.plot_single_experiment_results(directory, "fixture", "env")
+            names = [Path(call.args[3]).name for call in draw.call_args_list]
+            for key in (
+                "return_mean",
+                "normalized_return_mean",
+                "magic_target_return_mean",
+                "returns_mean",
+            ):
+                self.assertEqual(names.count(key), 1, names)
+
     def test_single_experiment_log_formats(self) -> None:
         """Verify single experiment log formats.
 

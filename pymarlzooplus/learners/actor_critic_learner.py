@@ -106,6 +106,9 @@ class actorcriticLearner:
         """Update the value baseline, then optimize masked advantage-weighted policy log
         probabilities and entropy.
 
+        EOI overrides still train the critic and explorer. Exclude them from the
+        actor objective because the behavior action came from the intrinsic policy.
+
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
 
@@ -165,7 +168,9 @@ class actorcriticLearner:
         # Detach advantages from the computational graph
         advantages = advantages.detach()
 
-        # Calculate policy grad with mask
+        if self.args.name == "eoi":
+            mask = mask.masked_fill(batch["eoi_override"][:, :-1, :, 0], 0.0)
+        actor_count = mask.sum().clamp_min(1)
         actions = actions[:, :-1]
         pi[mask == 0] = 1.0
         pi_taken = th.gather(pi, dim=3, index=actions).squeeze(3)
@@ -179,14 +184,16 @@ class actorcriticLearner:
         # bonus encourages exploration; divide only by valid agent transitions.
         pg_loss = (
             -((advantages * log_pi_taken + self.args.entropy_coef * entropy) * mask).sum()
-            / mask.sum()
+            / actor_count
         )
 
         # Optimise agents
         self.agent_optimiser.zero_grad()
         pg_loss.backward()
         grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
-        self.agent_optimiser.step()
+        # An empty actor batch must not trigger an optimizer momentum update.
+        if self.args.name != "eoi" or mask.any():
+            self.agent_optimiser.step()
 
         self.critic_training_steps += 1
         if self.args.target_update_interval_or_tau > 1 and (
@@ -210,12 +217,12 @@ class actorcriticLearner:
             ]:
                 self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
             self.logger.log_stat(
-                "advantage_mean", (advantages * mask).sum().item() / mask.sum().item(), t_env
+                "advantage_mean", (advantages * mask).sum().item() / actor_count.item(), t_env
             )
             self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
             self.logger.log_stat("agent_grad_norm", grad_norm.item(), t_env)
             self.logger.log_stat(
-                "pi_max", (pi.max(dim=-1)[0] * mask).sum().item() / mask.sum().item(), t_env
+                "pi_max", (pi.max(dim=-1)[0] * mask).sum().item() / actor_count.item(), t_env
             )
             self.log_stats_t = t_env
 

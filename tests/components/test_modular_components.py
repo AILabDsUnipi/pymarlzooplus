@@ -47,6 +47,18 @@ class TestSharedReturns(unittest.TestCase):
         )
         torch.testing.assert_close(actual.flatten(), torch.tensor([2.0, 2.0, 0.0]))
 
+    def test_padding_cannot_contaminate_earlier_gae_returns(self) -> None:
+        """Ignore nonfinite padding while retaining valid time-limit bootstraps."""
+        rewards = torch.tensor([[[1.0], [2.0], [float("nan")]]])
+        values = torch.tensor([[[0.0], [0.0], [3.0], [float("nan")]]])
+        valid = torch.tensor([[[1.0], [1.0], [0.0]]])
+        for final, expected in ((0.0, [2.71, 2.0, 0.0]), (1.0, [5.0185, 4.7, 0.0])):
+            continuation = torch.tensor([[[1.0], [final], [1.0]]])
+            result = gae_returns(rewards, values, continuation, valid, 0.9, 0.95)
+            torch.testing.assert_close(result.flatten(), torch.tensor(expected))
+        values[:, 1] = float("nan")
+        self.assertTrue(torch.isnan(gae_returns(rewards, values, valid, valid, 0.9, 0.95)[0, 0]))
+
     def test_gae_separates_terminal_time_limit_and_padding(self) -> None:
         """Separate true-terminal bootstrap, time-limit bootstrap, and padding resets.
 

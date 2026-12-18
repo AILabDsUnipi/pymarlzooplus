@@ -342,6 +342,29 @@ class PopArt(nn.Module):
         debiased_var = (debiased_mean_sq - debiased_mean**2).clamp(min=1e-2)
         return debiased_mean, debiased_var
 
+    @th.no_grad()
+    def update_and_rescale(self, targets: Tensor, head: nn.Linear) -> Tuple[Tensor, Tensor]:
+        """Update return statistics while preserving the critic's decoded predictions.
+
+        Args:
+            targets: Valid, unnormalized returns with one row per agent transition.
+            head: Final affine value layer on the normalizer device. Update it in
+                place before building the critic autograd graph, once per rollout.
+
+        Returns:
+            Tuple: Scale and offset mapping behavior values from the previous
+            normalization to the new one. Use the same transform for PPO clipping.
+        """
+        old_mean, old_var = self.running_mean_var()
+        self(targets, train=True)
+        mean, var = self.running_mean_var()
+        # sigma_new * (scale * z + shift) + mu_new = sigma_old * z + mu_old.
+        scale = old_var.sqrt() / var.sqrt()
+        shift = (old_mean - mean) / var.sqrt()
+        head.weight.mul_(scale.unsqueeze(-1))
+        head.bias.mul_(scale).add_(shift)
+        return scale, shift
+
     def forward(self, input_vector: Union[Tensor, ndarray], train: bool = True) -> Tensor:
         r"""Normalize input features and optionally update running moments.
 

@@ -44,6 +44,8 @@ has_explorer: True  # Enable the registered auxiliary exploration component; req
 explorer: "maven"   # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: maven
 
 # --- MAVEN latent skills and bandit ---
+# save_replay_buffer=True also saves and restores the bandit history and
+# sampling state in bandit_replay.th. Model-only loads start with an empty history.
 num_latent_skills: 16       # Number of discrete latent skills available to the MAVEN bandit
 latent_skill_embed_dim: 32  # Hidden width used to embed the sampled latent skill
 bandit_entropy_coef: 0.001  # Coefficient of the sampled log-probability regularizer in the bandit loss

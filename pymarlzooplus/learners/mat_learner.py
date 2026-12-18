@@ -165,11 +165,9 @@ class matLearner:
         )
 
         if self.use_popart:
-            self.value_normalizer.forward(return_batch, train=True)
-            error_clipped = (
-                self.value_normalizer.forward(return_batch, train=False) - value_pred_clipped
-            )
-            error_original = self.value_normalizer.forward(return_batch, train=False) - values
+            normalized = self.value_normalizer(return_batch, train=False)
+            error_clipped = normalized - value_pred_clipped
+            error_original = normalized - values
         else:
             error_clipped = return_batch - value_pred_clipped
             error_original = return_batch - values
@@ -306,13 +304,14 @@ class matLearner:
         # Prepare the networks for training
         self.prep_training()
 
-        prepared_data = self.prepare_data(batch, returns, advantages)
+        prepared_data = self.prepare_training_data(batch, returns, advantages)
         for _ in range(self.epochs):
             for indices in self.minibatch_indices(len(prepared_data["obs"])):
                 mini_batch = self.create_mini_batch(
                     prepared_data, indices, len(indices), 1, batch["device"]
                 )
                 train_stats = self.ppo_update(mini_batch, train_stats)
+                del mini_batch
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             ts_logged = len(train_stats["value_loss"])
@@ -396,10 +395,31 @@ class matLearner:
 
         return standardize_advantages(advantages, mask)
 
+    def prepare_training_data(
+        self, batch: EpisodeBatch, returns: Tensor, advantages: Tensor
+    ) -> Dict[str, Any]:
+        """Prepare valid samples and set a single PopArt scale for all PPO epochs.
+
+        Args:
+            batch: Collected rollout with normalized behavior values.
+            returns: Denormalized targets with one value per agent and transition.
+            advantages: Standardized advantages computed with the behavior moments.
+
+        Returns:
+            Dict: Valid rows for minibatch selection. Clipping anchors follow the
+            rescaled critic. Stored rollout values remain in their original units.
+        """
+        data = self.prepare_data(batch, returns, advantages)
+        if self.use_popart:
+            scale, shift = self.value_normalizer.update_and_rescale(
+                data["returns"].reshape(-1, 1), self.critic.encoder.head[-1]
+            )
+            data["values"] = data["values"] * scale + shift
+        return data
+
     @staticmethod
     def prepare_data(batch: EpisodeBatch, returns: Tensor, advantages: Tensor) -> Dict[str, Any]:
-        """Flatten episode/time data for minibatch sampling while retaining the agent and feature
-        dimensions.
+        """Gather valid transitions once in time-major order, preserving shared image storage.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -410,58 +430,35 @@ class matLearner:
                 normalize these over valid transitions when configured.
 
         Returns:
-            Dict[str, Any]: Named minibatch tensors and metadata. Recurrent batches preserve
-                chunk ordering and the hidden state at each chunk boundary.
+            Dict[str, Any]: Tensors with axes (valid rows, 1, ...), plus the
+            image layout used to reconstruct state views when sampling.
         """
-        max_ts = batch["max_seq_length"] - 1
-
-        # [batch, timesteps, n_agents, dim] -->
-        # [timesteps, batch, n_agents, dim] -->
-        # [timesteps*batch, 1, n_agents, dim] (1 as a dummy timestep)
-        obs = batch["obs"][:, :max_ts]
-        obs = obs.transpose(1, 0).reshape(-1, 1, *obs.shape[2:])
-        state = batch["state"][:, :max_ts]
-        state = state.transpose(1, 0).reshape(-1, 1, *state.shape[2:])
-        actions = batch["actions"][:, :max_ts]
-        actions = actions.transpose(1, 0).reshape(-1, 1, *actions.shape[2:])
-        actions_onehot = batch["actions_onehot"][:, :max_ts]
-        actions_onehot = actions_onehot.transpose(1, 0).reshape(-1, 1, *actions_onehot.shape[2:])
-        avail_actions = batch["avail_actions"][:, :max_ts]
-        avail_actions = avail_actions.transpose(1, 0).reshape(-1, 1, *avail_actions.shape[2:])
-        reward = batch["reward"][:, :max_ts]
-        reward = reward.transpose(1, 0).reshape(-1, 1, *reward.shape[2:])
-        terminated = batch["terminated"][:, :max_ts].float()
-        terminated = terminated.transpose(1, 0).reshape(-1, 1, *terminated.shape[2:])
-        filled = batch["filled"][:, :max_ts].float()
-        filled = filled.transpose(1, 0).reshape(-1, 1, *filled.shape[2:])
         mask = transition_mask(batch)
-        mask = mask.transpose(1, 0).reshape(-1, 1, *mask.shape[2:])
-        log_probs = batch["log_probs"][:, :max_ts]
-        log_probs = log_probs.transpose(1, 0).reshape(-1, 1, *log_probs.shape[2:])
-        values = batch["values"][:, :max_ts]
-        values = values.transpose(1, 0).reshape(-1, 1, *values.shape[2:])
-        returns = returns.transpose(1, 0).reshape(-1, 1, *returns.shape[2:])
-        advantages = advantages.transpose(1, 0).reshape(-1, 1, *advantages.shape[2:])
-
-        prepared_data = {
-            "obs": obs,
-            "state": state,
-            "actions": actions,
-            "actions_onehot": actions_onehot,
-            "avail_actions": avail_actions,
-            "reward": reward,
-            "terminated": terminated,
-            "filled": filled,
-            "mask": mask,
-            "log_probs": log_probs,
-            "values": values,
-            "returns": returns,
-            "advantages": advantages,
-        }
-        # Sampling only valid transitions also prevents padded returns from changing
-        # value-normalization statistics or contributing an entropy bonus.
-        valid = mask.reshape(-1).bool()
-        return {key: value[valid] for key, value in prepared_data.items()}
+        # Select only valid rows directly from the original rollout. Flattening
+        # a transposed pixel tensor first would copy the entire padded batch.
+        times, episodes = mask.squeeze(-1).transpose(0, 1).nonzero(as_tuple=True)
+        fields = (
+            "obs",
+            "actions",
+            "actions_onehot",
+            "avail_actions",
+            "reward",
+            "terminated",
+            "filled",
+            "log_probs",
+            "values",
+        )
+        data = {key: batch[key][episodes, times].unsqueeze(1) for key in fields}
+        data["terminated"] = data["terminated"].float()
+        data["filled"] = data["filled"].float()
+        data["mask"] = mask[episodes, times].unsqueeze(1)
+        data["returns"] = returns[episodes, times].unsqueeze(1)
+        data["advantages"] = advantages[episodes, times].unsqueeze(1)
+        if batch.image_layout:
+            data["state"] = batch._state_view(data["obs"])
+        else:
+            data["state"] = batch["state"][episodes, times].unsqueeze(1)
+        return {**data, "image_layout": batch.image_layout}
 
     def minibatch_indices(self, batch_size: int) -> List[ndarray]:
         """Partition a shuffled valid batch without dropping leftovers or creating empty batches.
@@ -471,13 +468,15 @@ class matLearner:
                 batch.
 
         Returns:
-            List[ndarray]: Shuffled index partitions, including the final remainder; an empty
-                valid population returns an empty list.
+            List[ndarray]: Shuffled partitions including any remainder. A full
+                batch keeps its existing order so all tensor storage can be reused.
         """
         if self.num_mini_batch < 1:
             raise ValueError("ppo_num_minibatches must be positive")
         if batch_size == 0:
             return []
+        if self.num_mini_batch == 1:
+            return [np.arange(batch_size)]
         return np.array_split(th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size))
 
     @staticmethod
@@ -504,28 +503,24 @@ class matLearner:
                 for example cpu or cuda:0.
 
         Returns:
-            Dict[str, Any]: Named minibatch tensors and metadata. Recurrent batches preserve
-                chunk ordering and the hidden state at each chunk boundary.
+            Dict[str, Any]: Indexed tensors with a singleton time dimension.
+            Raw state shares pixels with observations. Feature state is a flat view.
         """
-
+        layout = prepared_data["image_layout"]
+        if isinstance(indices, np.ndarray) and np.array_equal(
+            indices, np.arange(len(prepared_data["obs"]))
+        ):
+            # One full minibatch is the default. Avoid copying it on every epoch.
+            indices = slice(None)
         mini_batch = {
-            "obs": prepared_data["obs"][indices],
-            "state": prepared_data["state"][indices],
-            "actions": prepared_data["actions"][indices],
-            "actions_onehot": prepared_data["actions_onehot"][indices],
-            "avail_actions": prepared_data["avail_actions"][indices],
-            "reward": prepared_data["reward"][indices],
-            "terminated": prepared_data["terminated"][indices],
-            "filled": prepared_data["filled"][indices],
-            "mask": prepared_data["mask"][indices],
-            "log_probs": prepared_data["log_probs"][indices],
-            "values": prepared_data["values"][indices],
-            "returns": prepared_data["returns"][indices],
-            "advantages": prepared_data["advantages"][indices],
-            "max_seq_length": max_seq_length,
-            "batch_size": mini_batch_size,
-            "device": device,
+            key: value[indices]
+            for key, value in prepared_data.items()
+            if key != "image_layout" and not (key == "state" and layout)
         }
+        if layout:
+            obs = mini_batch["obs"]
+            mini_batch["state"] = obs.flatten(start_dim=2) if layout == "features" else obs
+        mini_batch.update(max_seq_length=max_seq_length, batch_size=mini_batch_size, device=device)
         return mini_batch
 
     def cuda(self) -> None:

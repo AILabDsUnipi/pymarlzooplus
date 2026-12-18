@@ -211,6 +211,31 @@ class TestReplayStorage(unittest.TestCase):
                     load_replay_buffer(str(self.root), target, self.args)
                 self.assertEqual(target.episodes_in_buffer, 0)
 
+    def test_direct_rollout_accounts_for_prepared_images(self) -> None:
+        """Charge valid image rows and any separate minibatch to the configured limit."""
+        args = self.args
+        args.batch_size_run = args.batch_size = 2
+        args.episode_limit = 3
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        info = {
+            "image_layout": "pixels",
+            "obs_shape": (3, 128, 128),
+            "state_shape": (2, 3, 128, 128),
+            "n_actions": 3,
+        }
+        scheme, _, _ = build_episode_scheme(args, info)
+        for learner in ("mat_learner", "commformer_learner"):
+            with self.subTest(learner=learner):
+                args.learner = learner
+                args.ppo_num_minibatches = 1
+                args.image_memory_limit_mib = 1
+                # One rollout needs 0.75 MiB. Prepared rows add 0.5625 MiB.
+                with self.assertRaisesRegex(ValueError, "image_memory_limit_mib"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+                args.image_memory_limit_mib = 2
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+
     def test_actual_ram_and_configured_limit(self) -> None:
         """Recheck the suggested maximum against both bounds without allocating the ring."""
         args = self.args

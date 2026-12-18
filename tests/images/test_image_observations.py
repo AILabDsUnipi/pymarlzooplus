@@ -42,6 +42,8 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
         Tuple[Any, Any, Any, Any, Any]: Arguments, controller, learner, episode batch,
         and optional ICES explorer. The state stacks the two agents' RGB observations.
     """
+    from pymarlzooplus.utils.training_utils import add_policy_fields
+
     options = dict(
         state_shape=(2, 3, 40, 44),
         unit_dim=(3, 40, 44),
@@ -82,6 +84,7 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
             scheme[key] = {"vshape": (args.hidden_dim,), "group": "agents"}
     if name == "maven":
         scheme["noise"] = {"vshape": (args.num_latent_skills,)}
+    add_policy_fields(scheme, name, args.n_agents)
     groups = {"agents": args.n_agents}
     batch = buffers.EpisodeBatch(
         scheme,
@@ -182,6 +185,90 @@ class TestImageObservations(unittest.TestCase):
         """
         torch.manual_seed(17)
         pyro.clear_param_store()
+
+    def test_updet_encodes_each_local_frame_once(self) -> None:
+        """Check the real CNN input batch and isolate another agent's private pixels."""
+        args, mac, _, batch, _ = image_rollout("updet")
+        mac.agent.eval()
+        cnn = mac.agent.cnn.cnn[0]
+        with mock.patch.object(cnn, "forward", wraps=cnn.forward) as encode, torch.no_grad():
+            mac.init_hidden(batch.batch_size)
+            before = mac.forward(batch, 0)
+            self.assertEqual(len(encode.call_args.args[0]), args.batch_size * args.n_agents)
+            batch["obs"][:, 0, 1].zero_()
+            mac.init_hidden(batch.batch_size)
+            after = mac.forward(batch, 0)
+            torch.testing.assert_close(before[:, 0], after[:, 0], rtol=0, atol=0)
+
+    def test_transformer_batches_share_only_declared_image_layouts(self) -> None:
+        """Retain one storage block for raw or frozen images through minibatch indexing."""
+        from pymarlzooplus.utils.training_utils import build_episode_scheme
+
+        for name in ("mat_dec", "commformer"):
+            args, _, learner, _, _ = image_rollout(name)
+            for layout in ("pixels", "features", None):
+                with self.subTest(algorithm=name, layout=layout):
+                    pixels = layout == "pixels"
+                    info = {
+                        "image_layout": layout,
+                        "state_shape": args.state_shape if pixels else 6,
+                        "obs_shape": args.unit_dim if pixels else 3,
+                        "n_actions": args.n_actions,
+                    }
+                    scheme, groups, prep = build_episode_scheme(args, info)
+                    batch = buffers.EpisodeBatch(scheme, groups, 2, 4, preprocess=prep)
+                    batch["filled"].fill_(1)
+                    batch["filled"][0, -1] = 0
+                    batch["obs"][1, 0].fill_(7)
+                    if layout is None:
+                        batch["state"].fill_(13)
+                    targets = torch.zeros_like(batch["values"][:, :-1])
+                    data = learner.prepare_data(batch, targets, targets)
+                    self.assertEqual(len(data["obs"]), 5)
+                    full = learner.create_mini_batch(data, np.arange(5), 5, 1, "cpu")
+                    self.assertEqual(full["obs"].data_ptr(), data["obs"].data_ptr())
+                    part = learner.create_mini_batch(data, np.array([1, 0]), 2, 1, "cpu")
+                    self.assertTrue(part["obs"][0].eq(7).all())
+                    for rows in (data, full, part):
+                        shared = rows["obs"].data_ptr() == rows["state"].data_ptr()
+                        self.assertEqual(shared, layout is not None)
+                        if layout is None:
+                            self.assertTrue(rows["state"].eq(13).all())
+                        elif layout == "features":
+                            torch.testing.assert_close(rows["state"], rows["obs"].flatten(2))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA hardware is unavailable")
+    def test_gpu_image_updates_with_cpu_and_cuda_learners(self) -> None:
+        """Exercise mixed CNN placement and full CUDA updates with real optimizer bindings."""
+        for name in ("updet", "magic", "mat_dec", "commformer", "happo", "eoi"):
+            for device in ("cpu", "cuda"):
+                with self.subTest(algorithm=name, learner=device):
+                    args, mac, learner, batch, explorer = image_rollout(
+                        name,
+                        device=device,
+                        use_cuda=device == "cuda",
+                        device_cnn_modules="cuda",
+                        use_cuda_cnn_modules=True,
+                        use_popart=name in ("mat_dec", "commformer"),
+                    )
+                    if device == "cuda":
+                        learner.cuda()
+                        batch.to(device)
+                    if name == "eoi":
+                        explorer.train(batch)
+                    mac.init_hidden(batch.batch_size)
+                    with torch.no_grad():
+                        for t in range(batch.max_seq_length):
+                            actions, extra = mac.select_actions(batch, t, 10)
+                            batch["actions"][:, t].copy_(actions.reshape_as(batch["actions"][:, t]))
+                            for key in args.extra_in_buffer:
+                                batch[key][:, t].copy_(extra[key].reshape_as(batch[key][:, t]))
+                    policy = learner.learners[0].mac.agent if name == "happo" else mac.agent
+                    parameters = [p for p in policy.parameters() if p.is_cuda]
+                    before = [p.detach().clone() for p in parameters]
+                    learner.train(batch, 10, 0)
+                    self.assertTrue(any(not torch.equal(p, q) for p, q in zip(parameters, before)))
+                    self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
 
     def test_raw_image_replay_owns_one_byte_per_pixel(self) -> None:
         """Train on uint8 replay and share one observation stack through sampling.
