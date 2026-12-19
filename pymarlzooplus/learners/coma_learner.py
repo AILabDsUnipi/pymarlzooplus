@@ -17,7 +17,8 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.learning.rl_utils import nstep_returns
+from pymarlzooplus.utils.learning.rl_utils import nstep_returns, td_lambda_returns
+from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -72,7 +73,11 @@ class comaLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The configured COMA return estimator or its settings are invalid.
         """
+        validate_coma_returns(args)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -221,6 +226,61 @@ class comaLearner:
             )
             self.log_stats_t = t_env
 
+    @th.no_grad()
+    def _critic_targets(
+        self,
+        batch: EpisodeBatch,
+        rewards: Tensor,
+        terminated: Tensor,
+        actions: Tensor,
+        mask: Tensor,
+    ) -> Tensor:
+        r"""Build COMA's action-value targets before optional return normalization.
+
+        Foerster et al. (Eq. 2) mix n-step returns. For an interior transition
+        the backward recursion is
+
+        .. math::
+
+            G_t^\lambda = r_t + \gamma \left[(1-\lambda)\bar Q_{t+1}
+                          + \lambda G_{t+1}^\lambda\right].
+
+        Both terms stop at true termination. At a time limit they share the final
+        action value when add_value_last_step is enabled. The EPyMARL alternative
+        uses one horizon of q_nstep rewards followed by the allowed bootstrap.
+        Both train the same critic and leave the actor's counterfactual baseline intact.
+
+        Args:
+            batch: Collected observations, including the final bootstrap observation.
+            rewards: Team rewards shaped (batch, time, 1) after optional scaling.
+            terminated: True terminal flags with the same shape as rewards.
+            actions: Recorded indices shaped (batch, time + 1, agents, 1).
+            mask: Valid transitions shaped (batch, time, 1), including terminal rewards.
+
+        Returns:
+            Detached targets shaped (batch, time, agents) on the learner device.
+            Padding contributes no target or continuation.
+        """
+        # Both estimators bootstrap from the recorded joint action. The policy
+        # average over alternative actions belongs only to the actor's baseline.
+        target_q = self.target_critic(batch)
+        taken = th.gather(target_q, dim=3, index=actions).squeeze(3)
+        if self.args.standardise_returns:
+            # Recover reward units with the moments from before this update.
+            taken = taken * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
+
+        if self.args.return_estimator == "td_lambda":
+            return td_lambda_returns(
+                rewards,
+                terminated,
+                mask,
+                taken,
+                self.args.gamma,
+                self.args.td_lambda,
+                add_value_last_step=self.args.add_value_last_step,
+            )
+        return self.nstep_returns(rewards, mask, taken, self.args.q_nstep, terminated=terminated)
+
     def _train_critic(
         self,
         batch: EpisodeBatch,
@@ -257,22 +317,9 @@ class comaLearner:
                 implementation does not read it directly.
 
         Returns:
-            Tuple[Tensor, Dict[str, List[float]]]: Critic-derived action values or masked
-                temporal-difference errors, followed by accumulated critic diagnostics.
+            Live action values for the counterfactual baseline and critic diagnostics.
         """
-        # Optimise critic
-        with th.no_grad():
-            target_q_vals = self.target_critic(batch)
-
-        targets_taken = th.gather(target_q_vals, dim=3, index=actions).squeeze(3)
-
-        if self.args.standardise_returns:
-            targets_taken = targets_taken * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
-
-        targets = self.nstep_returns(
-            rewards, mask, targets_taken, self.args.q_nstep, terminated=terminated
-        )
-
+        targets = self._critic_targets(batch, rewards, terminated, actions, mask)
         if self.args.standardise_returns:
             self.ret_ms.update(targets[mask.squeeze(-1).bool()])
             targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)

@@ -7,6 +7,7 @@ from unittest import mock
 
 import torch
 
+from pymarlzooplus.components.buffers.regular_buffer import transition_mask
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns
 from tests.helpers.component_helpers import AlgorithmCase, make_case, seed_everything
 
@@ -173,6 +174,8 @@ class TestNstepLearners(unittest.TestCase):
         seed_everything()
         # Isolate the task rewards for the common analytical n-step target.
         options = {"eoi_intrinsic_reward_coef": 0.0} if name == "eoi" else {}
+        if name in ("coma", "coma_ns"):
+            options["return_estimator"] = "nstep"
         if name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
             # Exercise the EPyMARL profile explicitly now that PPO defaults to GAE.
             options.update(
@@ -206,8 +209,7 @@ class TestNstepLearners(unittest.TestCase):
             case: Real algorithm fixture with two reward-bearing transitions.
 
         Returns:
-            Dict[str, float]: Logged learner statistics after an optimizer step,
-            with COMA's agent-summed target diagnostic converted to a per-agent mean.
+            Dict[str, float]: Logged learner statistics after an optimizer step.
             Only target predictions are controlled; online models and losses run normally.
         """
         width = case.args.n_actions if case.args.learner == "coma_learner" else 1
@@ -223,6 +225,79 @@ class TestNstepLearners(unittest.TestCase):
         self.assertTrue(all(p.grad is None for p in case.learner.target_critic.parameters()))
         # Learners now report the mean over the same valid transition-agent pairs.
         return dict(case.learner.logger.stats)
+
+    def test_coma_lambda_matches_the_finite_nstep_mixture(self) -> None:
+        """Mix explicit horizons for a truncated row and a longer terminal row.
+
+        Returns:
+            None. Checks per-agent returns, action indexing, trace endpoints, cutoff
+            bootstrapping and nonfinite padding with both COMA architectures.
+        """
+        seed_everything()
+        for name in ("coma", "coma_ns"):
+            case = make_case(name, gamma=0.5, standardise_rewards=False)
+            batch = case.batch
+            batch["filled"][0, 3:] = 0
+            batch["filled"][1, 4:] = 0
+            batch["terminated"].zero_()
+            batch["terminated"][1, 2] = 1
+            rewards = torch.full_like(batch["reward"][:, :-1], float("nan"))
+            rewards[:, 0] = 1.0
+            rewards[:, 1] = 2.0
+            rewards[1, 2] = 3.0
+            # Only the recorded actions have meaningful successor values. The
+            # terminal successor and padding must never enter a bootstrap.
+            taken = torch.full_like(batch["actions"].squeeze(-1), float("nan"), dtype=torch.float)
+            taken[:, 1] = torch.tensor([4.0, 8.0])
+            taken[:, 2] = torch.tensor([10.0, 14.0])
+            predictions = torch.full_like(batch["avail_actions"], 1000.0, dtype=torch.float)
+            predictions.scatter_(3, batch["actions"], taken.unsqueeze(-1))
+            predictions.requires_grad_()
+            one = 1.0 + 0.5 * taken[0, 1]
+            two = 1.0 + 0.5 * 2.0 + 0.25 * taken[0, 2]
+            three = 1.0 + 0.5 * 2.0 + 0.25 * 3.0
+            for trace in (0.0, 0.8, 1.0):
+                for bootstrap in (False, True):
+                    with self.subTest(name=name, trace=trace, bootstrap=bootstrap):
+                        case.args.td_lambda = trace
+                        case.args.add_value_last_step = bootstrap
+                        expected = torch.zeros_like(taken[:, :-1])
+                        # The last horizon absorbs all remaining probability mass.
+                        expected[0, 0] = (1 - trace) * one + trace * (two if bootstrap else 2.0)
+                        expected[0, 1] = 2.0 + 0.5 * taken[0, 2] if bootstrap else 2.0
+                        expected[1, 0] = (1 - trace) * (one + trace * two) + trace**2 * three
+                        expected[1, 1] = (1 - trace) * (2.0 + 0.5 * taken[1, 2]) + trace * 3.5
+                        expected[1, 2] = 3.0
+                        with mock.patch.object(
+                            case.learner.target_critic, "forward", return_value=predictions
+                        ):
+                            actual = case.learner._critic_targets(
+                                batch,
+                                rewards,
+                                batch["terminated"][:, :-1],
+                                batch["actions"],
+                                transition_mask(batch),
+                            )
+                        self.assertFalse(actual.requires_grad)
+                        torch.testing.assert_close(actual, expected)
+
+    def test_coma_default_critic_update_uses_td_lambda(self) -> None:
+        """Train both shipped presets on a terminal episode with a known lambda target.
+
+        Returns:
+            None. The first target mixes 6 and 2 at lambda 0.8, giving 2.8.
+            The final reward is 2, so the mean target is 2.4.
+        """
+        for name in ("coma", "coma_ns"):
+            with self.subTest(name=name):
+                seed_everything()
+                case = make_case(name, gamma=0.5, standardise_rewards=False)
+                case.batch = case.batch[:, :3]
+                case.batch["reward"][:, 0] = 1.0
+                case.batch["reward"][:, 1] = 2.0
+                case.batch["terminated"][:, 1] = 1
+                stats = self._train(case)
+                self.assertAlmostEqual(stats["target_mean"], 2.4, places=5)
 
     def test_true_terminal_targets_in_all_affected_configurations(self) -> None:
         """Require correct numeric targets through all eleven shipped configurations.

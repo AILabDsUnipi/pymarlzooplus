@@ -34,9 +34,15 @@ use_rnn: False  # Use recurrent policy state rather than a feed-forward hidden l
 # --- Optimization ---
 lr: 0.0005  # Learning rate for the main policy/learner optimizer
 
+# --- Critic return estimation ---
+# td_lambda mixes horizons as in the COMA paper and PyMARL (lambda 0.8).
+# Select nstep for the EPyMARL approach and this preset's previous 5-step targets.
+return_estimator: "td_lambda"  # Options: td_lambda, nstep
+td_lambda: 0.8                 # td_lambda only. 0 gives one-step TD, 1 uses the full rollout.
+q_nstep: 5                     # nstep only. Number of rewards before bootstrapping.
+
 # --- Returns, normalization, and target networks ---
-q_nstep: 5                          # Number of reward steps in bootstrapped return targets
-add_value_last_step: True  # Bootstrap at nonterminal episode cutoffs. Options: true, false
+add_value_last_step: True  # Both estimators can bootstrap at time limits. Terminals never do.
 standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
 standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
 target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)

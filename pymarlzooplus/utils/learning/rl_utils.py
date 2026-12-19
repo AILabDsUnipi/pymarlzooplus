@@ -76,12 +76,15 @@ def td_lambda_returns(
     values: th.Tensor,
     gamma: float,
     td_lambda: float,
+    *,
+    add_value_last_step: bool = True,
 ) -> th.Tensor:
     r"""Mix one-step and recursive targets with a separate endpoint for each episode.
 
     For a valid transition, the successor return is the next lambda return when
-    another real transition follows, or the next observation's value at a collection
-    cutoff. True termination removes the entire continuation, retaining its reward:
+    another real transition follows. At a collection cutoff, both mixture terms use
+    the final observation's value if enabled, otherwise zero. True termination
+    always removes the entire continuation and retains the reward.
 
     .. math::
 
@@ -103,6 +106,8 @@ def td_lambda_returns(
         gamma (float): Discount in ``[0, 1]``. Zero uses only the current reward.
         td_lambda (float): Trace weight in ``[0, 1]``. Zero gives one-step TD;
             one gives the full reward-to-cutoff return plus any allowed bootstrap.
+        add_value_last_step: Bootstrap at nonterminal cutoffs. The default retains
+            ICES behavior. Within-episode bootstraps are independent of this flag.
 
     Returns:
         Tensor: ``[batch, transitions, values]`` targets. Inputs are neither mutated
@@ -113,6 +118,10 @@ def td_lambda_returns(
     valid = mask.bool()
     continuing = valid & ~terminated.bool()
     next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
+    if not add_value_last_step:
+        # End each trace at its own last reward, including rows shorter than the
+        # batch maximum. This cuts the direct and recursive terms together.
+        continuing = continuing & next_valid
     # Select before arithmetic: zero times a NaN terminal/padded value is still NaN.
     bootstrap = th.where(continuing, values[:, 1:], 0.0)
     returns = th.zeros_like(values[:, :-1])

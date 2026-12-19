@@ -231,6 +231,40 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
 
+    def test_coma_return_estimators(self) -> None:
+        """Check paper defaults and validate each active estimator at both entry points.
+
+        Returns:
+            None. Both variants default to TD(0.8) and retain their n-step horizons.
+        """
+        for name, horizon in (("coma", 10), ("coma_ns", 5)):
+            args = configured_args(name)
+            self.assertEqual(args.return_estimator, "td_lambda")
+            self.assertEqual(args.td_lambda, 0.8)
+            self.assertEqual(args.q_nstep, horizon)
+            for trace in (0, 0.8, 1):
+                validate_algorithm_config(configured_args(name, td_lambda=trace))
+            validate_algorithm_config(configured_args(name, return_estimator="nstep"))
+            for key, invalid in (
+                ("return_estimator", "unknown"),
+                ("td_lambda", True),
+                ("td_lambda", -0.1),
+                ("td_lambda", 1.1),
+                ("td_lambda", float("nan")),
+                ("add_value_last_step", "False"),
+                ("q_nstep", -1),
+                ("q_nstep", 1.5),
+            ):
+                with self.subTest(name=name, key=key, invalid=invalid):
+                    options = {"return_estimator": "nstep"} if key == "q_nstep" else {}
+                    options[key] = invalid
+                    args = configured_args(name, **options)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(args, scheme, groups)
+
     def test_maddpg_teammate_action_modes(self) -> None:
         """Check both MADDPG presets and reject invalid modes before training.
 

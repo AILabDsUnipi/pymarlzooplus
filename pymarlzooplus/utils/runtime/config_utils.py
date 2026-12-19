@@ -84,6 +84,38 @@ def validate_value_normalization(args: SimpleNamespace) -> None:
     )
 
 
+def validate_coma_returns(args: SimpleNamespace) -> None:
+    """Validate the return estimator used by both COMA critic architectures.
+
+    Args:
+        args: Merged settings with a cutoff policy and estimator-specific parameters.
+
+    Returns:
+        None. Only the selected estimator's horizon or trace decay is required.
+
+    Raises:
+        AssertionError: The estimator, cutoff flag or active parameter is invalid.
+    """
+    _require(
+        args.return_estimator in ("td_lambda", "nstep"),
+        "COMA return_estimator must be 'td_lambda' or 'nstep'",
+    )
+    _require(
+        type(args.add_value_last_step) is bool,
+        "COMA add_value_last_step must be a boolean",
+    )
+    if args.return_estimator == "td_lambda":
+        _require(
+            type(args.td_lambda) in (int, float) and 0 <= args.td_lambda <= 1,
+            "COMA td_lambda must be a number in [0, 1]",
+        )
+    else:
+        _require(
+            type(args.q_nstep) is int and args.q_nstep >= 0,
+            "COMA q_nstep must be a nonnegative integer",
+        )
+
+
 def validate_commformer_ppo_graph_mode(mode: str) -> None:
     """Validate how CommFormer scores stored actions during PPO training.
 
@@ -367,6 +399,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     if args.name == "eoi":
         validate_eoi_config(args)
+
+    if args.learner == "coma_learner":
+        validate_coma_returns(args)
 
     if args.name == "cds":
         _require(

@@ -285,7 +285,9 @@ synchronization is used. These tests run in every Python 3.8-3.14 core compatibi
 `add_value_last_step` settings, unequal episode lengths, nonfinite padding, zero
 and finite horizons, agent broadcasting, dtype/device preservation, and gradients.
 It also trains real online critics through all eleven A2C/PPO/COMA configurations
-using known target predictions and the explicit EPyMARL settings for PPO.
+using known target predictions and the explicit EPyMARL settings for PPO and COMA.
+For both COMA variants, it compares TD(lambda) against a finite mixture of n-step
+returns and verifies that the default critic update uses lambda 0.8.
 Final observation-only slots are excluded from
 transition losses and reward/return moments; padded and unpadded episodes must
 produce the same targets, moments, and critic updates. These tests run in every
