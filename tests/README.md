@@ -473,10 +473,13 @@ fresh plotting still run. The standalone benchmark is selected with
 specs, cached modules without specs, and exception chaining. Fresh subprocesses
 exercise both the interpreter's native API state and a deliberately removed
 attribute, so older Python jobs also exercise the fallback. The real public entry
-point runs QMIX with the existing deterministic two-agent environment fixture.
-Sacred selects its native capture mode (Python streams on Windows, file descriptors
-on POSIX). Assertions check stdout and stderr, finite persisted metrics, changed checkpoint
-weights and environment closure. This focused test does not replace the real
+point runs plain QMIX and EOI with the same deterministic two-agent fixture. The
+API selects QMIX with reward shaping and the CLI selects QMIX with exploration.
+Both check that task returns are unchanged and only exploration saves IVF weights.
+Sacred uses its native capture mode (Python streams on Windows, file descriptors
+on POSIX). The short independent experiment waits for Sacred to capture both
+streams before returning. Assertions check the saved output, finite metrics,
+changed checkpoint weights and environment closure. This focused test does not replace the real
 simulator training jobs. The core compatibility artifacts retain both subprocesses'
 logs, configurations, metrics, checkpoints and verification reports under `sacred/`.
 

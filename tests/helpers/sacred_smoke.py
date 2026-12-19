@@ -5,8 +5,9 @@ import json
 import math
 import pkgutil
 import sys
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 from unittest import mock
 
 import torch
@@ -27,21 +28,40 @@ def experiment_body(rate: float, steps: int, _run: Run) -> float:
 
     Returns:
         float: Final value, also serialized into the completed run record.
+
+    Raises:
+        AssertionError: The observer never sees both test messages.
     """
     for step in range(steps):
         _run.log_scalar("probe", rate * (step + 1), step)
     _run.info["configured_steps"] = steps
-    print("Sacred compatibility metrics recorded", file=sys.stderr)
-    print("Sacred compatibility experiment completed")
+    print("Sacred compatibility metrics recorded", file=sys.stderr, flush=True)
+    print("Sacred compatibility experiment completed", flush=True)
+
+    # POSIX capture uses two asynchronous tee processes. A short experiment
+    # can close its capture file before the last write reaches Sacred. Require
+    # a heartbeat to see both streams while capture is still open. The caller
+    # separately checks that the observer persisted both lines to cout.txt.
+    deadline = time.monotonic() + 5.0
+    markers = ("experiment completed", "metrics recorded")
+    while not all(marker in _run.captured_out for marker in markers):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"Sacred did not capture both streams: {_run.captured_out!r}")
+        time.sleep(0.01)
     return rate * steps
 
 
-def verify_training(directory: Path, use_cli: bool = False) -> bool:
-    """Train real QMIX with finalized API or command-line CPU thread settings.
+def verify_training(
+    directory: Path,
+    use_cli: bool = False,
+    eoi_mode: Optional[str] = None,
+) -> bool:
+    """Train plain QMIX or EOI with the documented QMIX options through the public entry point.
 
     Args:
         directory (Path): Owned output directory for this subprocess invocation.
-        use_cli (bool): Supply Sacred command-line overrides instead of API ``algo_args``.
+        use_cli: Supply Sacred command-line overrides or API ``algo_args``.
+        eoi_mode: Optional EOI integration to exercise with the QMIX learner.
 
     Returns:
         bool: True after the runner has closed its deterministic environment, persisted
@@ -78,8 +98,9 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
         environments.append(environment)
         return environment
 
+    preset = "qmix" if eoi_mode is None else "eoi"
     params: Dict[str, Any] = {
-        "config": "qmix",
+        "config": preset,
         "env-config": "gymma",
         "env_args": {"key": "sacred-smoke", "seed": 19, "time_limit": 4},
         "algo_args": {
@@ -103,6 +124,16 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
             "worker_torch_num_threads": 1,
         },
     }
+    if eoi_mode is not None:
+        # Keep the EOI identity so Sacred logs the correct experiment. Select
+        # QMIX using only the documented changes to the EOI preset.
+        params["algo_args"].update(
+            runner="episode",
+            learner="q_learner",
+            agent_output_type="q",
+            action_selector="epsilon_greedy",
+            eoi_mode=eoi_mode,
+        )
     invocation: Union[Dict[str, Any], List[str]] = params
     if use_cli:
         # A null environment override explicitly requests fresh entropy, even
@@ -110,7 +141,7 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
         params["env_args"]["seed"] = None
         invocation = [
             "pymarlzooplus/main.py",
-            "--config=qmix",
+            f"--config={preset}",
             "--env-config=gymma",
             "with",
             "seed=0",
@@ -129,7 +160,7 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
 
     assert torch.get_num_threads() == expected_threads
     assert len(environments) == 1 and environments[0].closed
-    saved = directory / "results" / "sacred" / "qmix" / "sacred-smoke" / "1"
+    saved = directory / "results" / "sacred" / preset / "sacred-smoke" / "1"
     config = json.loads((saved / "config.json").read_text())
     record = json.loads((saved / "run.json").read_text())
     metrics = json.loads((saved / "metrics.json").read_text())
@@ -148,6 +179,16 @@ def verify_training(directory: Path, use_cli: bool = False) -> bool:
     assert "Finished Training" in (saved / "cout.txt").read_text(encoding="utf-8")
     checkpoints = sorted((saved / "models").iterdir(), key=lambda path: int(path.name))
     assert len(checkpoints) >= 2
+    if eoi_mode is not None:
+        assert config["eoi_mode"] == eoi_mode
+        assert config["learner"] == "q_learner" and config["mixer"] == "qmix"
+        assert (checkpoints[-1] / "mixer.th").is_file()
+        assert (checkpoints[-1] / "eoi_net.th").is_file()
+        assert (checkpoints[-1] / "ivf.th").is_file() == (eoi_mode == "exploration")
+        # This fixture always produces four unit rewards. Only the TD targets
+        # may change with the classifier, never the reported episode returns.
+        for key in ("return_mean", "test_return_mean"):
+            assert metrics[key]["values"] and set(metrics[key]["values"]) == {4.0}
     first = torch.load(checkpoints[0] / "agent.th", map_location="cpu", weights_only=True)
     last = torch.load(checkpoints[-1] / "agent.th", map_location="cpu", weights_only=True)
     assert all(torch.isfinite(value).all() for value in last.values())
@@ -180,6 +221,7 @@ def verify_experiment(directory: Path) -> float:
     result = experiment.run(
         named_configs=["short"],
         config_updates={"rate": 0.25},
+        options={"--beat-interval": 0.1},
     )
     saved = directory / "experiment" / str(result._id)
     record = json.loads((saved / "run.json").read_text())
@@ -204,10 +246,13 @@ if __name__ == "__main__":
     use_cli = sys.argv[2] == "missing"
     closed = verify_training(output, use_cli=use_cli)
     value = verify_experiment(output)
+    eoi_mode = "exploration" if use_cli else "reward_shaping"
+    verify_training(output, use_cli=use_cli, eoi_mode=eoi_mode)
     (output / "verified.json").write_text(
         json.dumps(
             {
                 "weights_changed": True,
+                "eoi_mode": eoi_mode,
                 "environment_closed": closed,
                 "experiment_result": value,
                 "configuration_source": "cli" if use_cli else "api",

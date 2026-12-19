@@ -271,11 +271,11 @@ main.pymarlzooplus([
                 self.assertEqual(saved.read_bytes(), original.read_bytes())
 
     def test_real_experiments_and_qmix_training(self) -> None:
-        """Verify native and missing-API startup, metrics, files, and learned weights.
+        """Check startup, metrics and learned weights for plain QMIX and both EOI modes.
 
         Returns:
-            None: Each child runs real Sacred and QMIX with a deterministic test
-                environment. CI retains its logs, JSON files, and checkpoints.
+            None: Both children train plain QMIX. The API also selects EOI shaping
+                and the CLI selects EOI exploration in the same deterministic environment.
         """
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(os.environ.get("PYMARL_COMPAT_ARTIFACTS", temporary)) / "sacred"
@@ -296,6 +296,8 @@ main.pymarlzooplus([
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     report = json.loads((directory / "verified.json").read_text())
+                    expected = "exploration" if mode == "missing" else "reward_shaping"
+                    self.assertEqual(report["eoi_mode"], expected)
                     self.assertTrue(report["weights_changed"])
                     self.assertTrue(report["environment_closed"])
                     self.assertEqual(report["experiment_result"], 0.5)
