@@ -37,4 +37,8 @@ standardise_rewards: True            # Normalize sampled rewards using running m
 target_update_interval_or_tau: 0.01  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
 
 # --- Policy and value losses ---
+# During actor updates, the focal agent always uses its current policy.
+# replay uses teammates' recorded actions as in MADDPG (Lowe et al., Eq. 5).
+# current_policy uses detached samples from teammates' current policies, as in earlier runs.
+actor_teammate_actions: "replay"  # Options: replay, current_policy
 actor_logit_l2_coef: 0.001  # L2 penalty coefficient for raw actor logits

@@ -92,13 +92,20 @@ class TestMaddpgTargetHistory(unittest.TestCase):
                     critic.fc3.weight[0, 0] = scale
                     critic.fc3.bias[0] = 1.0 - scale
 
-    def _case(self, name: str, images: bool = False, recurrent: bool = True) -> AlgorithmCase:
+    def _case(
+        self,
+        name: str,
+        images: bool = False,
+        recurrent: bool = True,
+        teammate_actions: str = "replay",
+    ) -> AlgorithmCase:
         """Build two independent episodes with different lengths and ending semantics.
 
         Args:
             name: Shipped shared or non-shared MADDPG configuration name.
             images: Use real CNN encoders and raw pixel observations when True.
             recurrent: Select GRU policies or the supported feed-forward alternative.
+            teammate_actions: Source of the other agents' actions in the actor loss.
 
         Returns:
             AlgorithmCase: One one-transition truncation and one two-transition true
@@ -106,7 +113,12 @@ class TestMaddpgTargetHistory(unittest.TestCase):
                 Replay actions are zero, so current critic values are exactly two.
         """
         seed_everything(19)
-        options = dict(use_rnn=recurrent, standardise_rewards=False, standardise_returns=False)
+        options = dict(
+            use_rnn=recurrent,
+            standardise_rewards=False,
+            standardise_returns=False,
+            actor_teammate_actions=teammate_actions,
+        )
         if images:
             case = AlgorithmCase(*image_rollout(name, batch_size_run=1, **options))
         else:
@@ -165,6 +177,7 @@ class TestMaddpgTargetHistory(unittest.TestCase):
         observed_actions: List[Tensor] = []
         observed_values: List[Tensor] = []
         observed_current: List[Tensor] = []
+        live_actions: List[Tensor] = []
         hidden_inputs: List[Tensor] = []
 
         def capture_actor(
@@ -207,7 +220,7 @@ class TestMaddpgTargetHistory(unittest.TestCase):
             inputs: Tuple[Union[Tensor, List[Tensor]], Tensor],
             output: Tensor,
         ) -> None:
-            """Retain the critic prediction before its optimizer update for the TD oracle.
+            """Record the two joint inputs to the live critic and its predictions.
 
             Args:
                 module: Observed live centralized critic.
@@ -215,8 +228,9 @@ class TestMaddpgTargetHistory(unittest.TestCase):
                 output: Per-agent Q-values for all transition storage positions.
 
             Returns:
-                None: Appends detached predictions, preserving the original autograd graph.
+                None: Keeps detached copies for checking critic regression and actor context.
             """
+            live_actions.append(inputs[1].detach().clone())
             observed_current.append(output.detach().reshape(batch_size, steps, case.args.n_agents))
 
         # A previous collection or training call must not supply this batch's history.
@@ -237,6 +251,21 @@ class TestMaddpgTargetHistory(unittest.TestCase):
             for handle in handles:
                 handle.remove()
         # -------------- End Observed target-history update -------------- #
+        taken, actor = live_actions
+        replay = saved["actions_onehot"][:, :-1]
+        torch.testing.assert_close(taken, replay.flatten(2).unsqueeze(2).expand_as(taken))
+        # Each diagonal entry is the live sample for that action owner. Inspect
+        # off-diagonal inputs independently of the learner's selection code.
+        rows = actor.reshape(batch_size, steps, case.args.n_agents, case.args.n_agents, -1)
+        for i in range(case.args.n_agents):
+            for j in range(case.args.n_agents):
+                if i == j:
+                    continue
+                if case.args.actor_teammate_actions == "replay":
+                    expected = replay[:, :, j]
+                else:
+                    expected = rows[:, :, j, j]
+                torch.testing.assert_close(rows[:, :, i, j], expected)
         torch.testing.assert_close(observed_actions[0], expected_joint, rtol=0, atol=0)
         torch.testing.assert_close(observed_values[0], expected_values, rtol=0, atol=0)
         self.assertEqual(len(hidden_inputs), steps + 1)
@@ -276,6 +305,37 @@ class TestMaddpgTargetHistory(unittest.TestCase):
             self.assertEqual(priorities.shape, (batch_size,))
             self.assertTrue(torch.isfinite(torch.as_tensor(priorities)).all())
         return observed_actions[0]
+
+    def test_actor_teammate_actions_and_gradients(self) -> None:
+        """Give every agent different actions in replay and in its current policy.
+
+        Returns:
+            None. Checks exact critic inputs and the gradient of each row separately,
+            followed by a real learner update with the same configuration.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            for mode in ("replay", "current_policy"):
+                with self.subTest(name=name, mode=mode):
+                    case = self._case(name, teammate_actions=mode)
+                    actions = torch.eye(3)
+                    policy = actions[[1, 2]].reshape(1, 1, 2, 3).requires_grad_()
+                    replay = actions[[0, 1]].reshape(1, 1, 2, 3).requires_grad_()
+                    joint = case.learner._actor_joint_actions(policy, replay)
+                    rows = joint.reshape(2, 2, 3)
+                    expected = [[1, 1], [0, 2]] if mode == "replay" else [[1, 2], [1, 2]]
+                    torch.testing.assert_close(rows, actions[torch.tensor(expected)])
+                    for agent in range(2):
+                        gradient, recorded = torch.autograd.grad(
+                            rows[agent].sum(),
+                            (policy, replay),
+                            allow_unused=True,
+                            retain_graph=agent == 0,
+                        )
+                        own = torch.zeros_like(policy)
+                        own[:, :, agent] = 1
+                        torch.testing.assert_close(gradient, own)
+                        self.assertIsNone(recorded)
+                    self._update(case)
 
     def test_recurrent_targets_use_complete_episode_history(self) -> None:
         """Use initial history for both actor variants, observation formats and replay modes.

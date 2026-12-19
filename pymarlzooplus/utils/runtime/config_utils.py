@@ -74,6 +74,24 @@ def validate_commformer_ppo_graph_mode(mode: str) -> None:
     )
 
 
+def validate_maddpg_teammate_actions(mode: str) -> None:
+    """Validate the source of teammates' actions during MADDPG actor updates.
+
+    Args:
+        mode: Joint-action context for both shared and non-shared policies.
+
+    Returns:
+        None. Leaves the selected mode unchanged.
+
+    Raises:
+        AssertionError: The mode selects an unsupported source of teammate actions.
+    """
+    _require(
+        mode in ("replay", "current_policy"),
+        "MADDPG actor_teammate_actions must be 'replay' or 'current_policy'",
+    )
+
+
 def validate_magic_graph_reuse_mode(mode: str) -> None:
     """Check how MAGIC carries sampled communication decisions into the loss.
 
@@ -292,6 +310,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     )
 
     if args.learner == "maddpg_learner":
+        validate_maddpg_teammate_actions(args.actor_teammate_actions)
         _require(args.mac == "maddpg_mac", "MADDPG requires maddpg_mac")
         _require(args.runner == "episode", "MADDPG currently requires runner='episode'")
         _require(

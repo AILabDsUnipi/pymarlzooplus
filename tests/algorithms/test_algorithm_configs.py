@@ -231,6 +231,26 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
 
+    def test_maddpg_teammate_action_modes(self) -> None:
+        """Check both MADDPG presets and reject invalid modes before training.
+
+        Returns:
+            None. The launcher and direct learner construction enforce the same choices.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            self.assertEqual(configured_args(name).actor_teammate_actions, "replay")
+            for mode in ("replay", "current_policy", "unknown", None, True):
+                with self.subTest(name=name, mode=mode):
+                    args = configured_args(name, batch_size_run=1, actor_teammate_actions=mode)
+                    if mode in ("replay", "current_policy"):
+                        validate_algorithm_config(args)
+                        continue
+                    with self.assertRaisesRegex(AssertionError, "actor_teammate_actions"):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, "actor_teammate_actions"):
+                        make_learner(args, scheme, groups)
+
     def test_value_normalization_modes(self) -> None:
         """Validate all three presets and reject ambiguous or misspelled overrides.
 

@@ -27,6 +27,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_maddpg_teammate_actions
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -81,7 +82,12 @@ class maddpgLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The teammate action mode or critic input type is incompatible.
         """
+        validate_maddpg_teammate_actions(args.actor_teammate_actions)
+        self._use_replay_teammates: bool = args.actor_teammate_actions == "replay"
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -111,6 +117,35 @@ class maddpgLearner:
         self.is_image = self.mac.is_image
         assert self.critic.is_image == self.is_image, "Critic and MAC must have the same input type"
 
+    def _actor_joint_actions(self, policy: Tensor, replay: Tensor) -> Tensor:
+        """Build the joint action used to optimize each focal agent's policy.
+
+        Lowe et al. (Eq. 5) and OpenAI's MADDPG p_train replace only action i in
+        the recorded joint action when evaluating Q_i. In current_policy mode,
+        all rows reuse the same fresh samples, with teammates held fixed.
+
+        Args:
+            policy: Straight-through Gumbel samples shaped (batch, time, N, A).
+            replay: Recorded one-hot actions from the same transitions and device,
+                also shaped (batch, time, N, A). Both exclude the bootstrap slot.
+
+        Returns:
+            Tensor: Joint actions shaped (batch, time, N, N*A). Row i propagates
+                gradients only through action i. Shared actors accumulate these
+                contributions across rows. Separate actors receive their own.
+        """
+        teammates = replay if self._use_replay_teammates else policy
+        # Broadcast over (focal agent i, action owner j, action feature).
+        # Detach the context before selection so only i == j keeps a gradient.
+        agents = th.arange(self.n_agents, device=policy.device)
+        own = agents[:, None] == agents[None, :]
+        joint = th.where(
+            own.unsqueeze(-1),
+            policy.unsqueeze(2),
+            teammates.detach().unsqueeze(2),
+        )
+        return joint.flatten(start_dim=3)
+
     def train(
         self,
         batch: EpisodeBatch,
@@ -139,12 +174,13 @@ class maddpgLearner:
 
         .. math::
 
-            y=r+\gamma(1-d)Q_{target}(s_{next},\mathbf{u}_{target}),\qquad L_{actor}=-\frac{\sum w m Q(s,\mathbf{u}_{\theta})}{\sum m}
+            y=r+\gamma(1-d)Q_{target}(s_{next},\mathbf{u}_{target}),\qquad
+            L_{actor}=-\frac{\sum w m Q_i(s,u_{\theta,i},\mathbf{u}_{-i})}{\sum m}
 
-        The critic minimizes the masked squared error to y. Actor actions use the differentiable
-        action representation implemented by the controller; a configurable logit L2 penalty is
-        added to the actor objective. True terminals remove the next-state bootstrap, and
-        padding is excluded from both reductions.
+        Critic regression uses the recorded joint action and target policies supply all
+        next actions. Only the actor objective uses actor_teammate_actions to choose
+        the other agents' actions. A configurable logit L2 penalty is added separately.
+        True terminals remove the next-state bootstrap. Both losses exclude padding.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -165,7 +201,7 @@ class maddpgLearner:
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions_onehot"]
+        replay_actions = batch["actions_onehot"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         rewards = rewards.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
         terminated = terminated.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
@@ -181,13 +217,13 @@ class maddpgLearner:
 
         # Train the critic
         inputs = self._build_inputs(batch)
-        actions = actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(
+        taken = replay_actions.detach().flatten(start_dim=2).unsqueeze(2).expand(
             -1, -1, self.n_agents, -1
         )
         if self.is_image is False:  # Vector observation
-            q_taken = self.critic(inputs[:, :-1], actions[:, :-1].detach())
+            q_taken = self.critic(inputs[:, :-1], taken)
         else:  # Image observation
-            q_taken = self.critic([x[:, :-1] for x in inputs], actions[:, :-1].detach())
+            q_taken = self.critic([x[:, :-1] for x in inputs], taken)
         q_taken = q_taken.view(batch_size, -1, 1)
 
         # Reconstruct each episode's history from its own initial observation. Skipping t=0
@@ -246,31 +282,12 @@ class maddpgLearner:
         # Train the actor
         self.mac.init_hidden(batch_size)
         pis = []
-        actions = []
+        policy_actions = []
         for t in range(batch.max_seq_length - 1):
             pi = self.mac.forward(batch, t=t).view(batch_size, 1, self.n_agents, -1)
-            actions.append(gumbel_softmax(pi, hard=True))
+            policy_actions.append(gumbel_softmax(pi, hard=True))
             pis.append(pi)
-        actions = th.cat(actions, dim=1)
-        actions = actions.view(batch_size, -1, 1, self.n_agents * self.n_actions).expand(
-            -1, -1, self.n_agents, -1
-        )
-
-        # Each critic receives a joint action vector of length N*A. For critic i,
-        # only agent i retains its straight-through Gumbel gradient; the other
-        # agents act as fixed context for this deterministic policy update.
-        new_actions = []
-        for i in range(self.n_agents):
-            temp_action = th.split(actions[:, :, i, :], self.n_actions, dim=2)
-            actions_i = []
-            for j in range(self.n_agents):
-                if i == j:
-                    actions_i.append(temp_action[j])
-                else:
-                    actions_i.append(temp_action[j].detach())
-            actions_i = th.cat(actions_i, dim=-1)
-            new_actions.append(actions_i.unsqueeze(2))
-        new_actions = th.cat(new_actions, dim=2)
+        new_actions = self._actor_joint_actions(th.cat(policy_actions, dim=1), replay_actions)
 
         pis = th.cat(pis, dim=1)
         pis[pis == -1e10] = 0
