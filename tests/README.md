@@ -266,6 +266,11 @@ The `none` mode saves and restores without this file. Tests also cover input gra
 float32/float64 conversions, meta-device buffers and CUDA when available. They run in
 the Python 3.8-3.14 core compatibility matrix.
 
+`test_ppo_advantages` checks GAE against hand-calculated targets for true terminals
+and time limits. It checks all eight combinations of estimator, update frequency
+and advantage normalization with shared and non-shared MAPPO/IPPO. The actor and
+critic both train every epoch, even when the rollout estimates stay fixed.
+
 `test_ppo_checkpoint` checks IPPO/MAPPO with shared and non-shared policies. Production loading
 restores `old_mac` from `targets.th`, including when the reference differs from the
 actor. After a normal update, tests load into fresh and previously trained learners, require unit
@@ -280,7 +285,8 @@ synchronization is used. These tests run in every Python 3.8-3.14 core compatibi
 `add_value_last_step` settings, unequal episode lengths, nonfinite padding, zero
 and finite horizons, agent broadcasting, dtype/device preservation, and gradients.
 It also trains real online critics through all eleven A2C/PPO/COMA configurations
-using known target predictions. Final observation-only slots are excluded from
+using known target predictions and the explicit EPyMARL settings for PPO.
+Final observation-only slots are excluded from
 transition losses and reward/return moments; padded and unpadded episodes must
 produce the same targets, moments, and critic updates. These tests run in every
 core Python/NumPy compatibility job through `tests.run_core_tests`.

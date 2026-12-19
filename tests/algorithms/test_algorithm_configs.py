@@ -300,6 +300,31 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 configured_args(name, batch_size_run=1, training_updates_per_collection=2)
             )
 
+    def test_ippo_mappo_advantage_settings(self) -> None:
+        """Check paper defaults and reject invalid choices in both entry points.
+
+        Returns:
+            None. Shared and non-shared presets enforce the same three options.
+        """
+        for name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
+            defaults = configured_args(name)
+            self.assertEqual(defaults.advantage_estimator, "gae")
+            self.assertEqual(defaults.advantage_update, "per_rollout")
+            self.assertIs(defaults.standardise_advantages, True)
+            for key, invalid in (
+                ("advantage_estimator", "unknown"),
+                ("advantage_update", "never"),
+                ("standardise_advantages", "false"),
+                ("standardise_advantages", 1),
+            ):
+                with self.subTest(name=name, key=key, invalid=invalid):
+                    args = configured_args(name, **{key: invalid})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(args, scheme, groups)
+
     def test_ppo_epochs_must_be_positive_integers(self) -> None:
         """Reject empty or ill-typed optimization loops for every PPO-based preset."""
         for name in ("ippo", "ippo_ns", "mappo", "mappo_ns", "happo", "mat_dec", "commformer"):

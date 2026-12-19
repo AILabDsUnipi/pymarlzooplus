@@ -85,10 +85,15 @@ class TestLearningBoundaries(unittest.TestCase):
                 self.assertTrue(any(not torch.equal(p, q) for p, q in zip(live, before)))
 
     def test_delayed_outputs_do_not_build_backward_graphs(self) -> None:
-        """Observe actual target calls and ensure the online model still updates."""
+        """Observe actual target calls and ensure the online model still updates.
+
+        Returns:
+            None. MAPPO uses n-step targets here to exercise the delayed critic.
+        """
         for name in ("qmix", "mappo", "maddpg", "maven", "qplex"):
             with self.subTest(algorithm=name):
-                case = make_case(name)
+                options = {"advantage_estimator": "nstep"} if name == "mappo" else {}
+                case = make_case(name, **options)
                 collect_actions(case)
                 learner = case.learner
                 if name == "mappo":

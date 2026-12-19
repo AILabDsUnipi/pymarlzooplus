@@ -37,6 +37,32 @@ def validate_ppo_epochs(epochs: int) -> None:
         raise ValueError("ppo_epochs must be a positive integer")
 
 
+def validate_ppo_advantages(args: SimpleNamespace) -> None:
+    """Validate independent advantage settings for shared and non-shared IPPO/MAPPO.
+
+    Args:
+        args: Merged algorithm settings before network or optimizer construction.
+
+    Returns:
+        None. All eight combinations are supported.
+
+    Raises:
+        AssertionError: The estimator, update frequency or normalization flag is invalid.
+    """
+    _require(
+        args.advantage_estimator in ("gae", "nstep"),
+        "advantage_estimator must be 'gae' or 'nstep'",
+    )
+    _require(
+        args.advantage_update in ("per_rollout", "per_epoch"),
+        "advantage_update must be 'per_rollout' or 'per_epoch'",
+    )
+    _require(
+        type(args.standardise_advantages) is bool,
+        "standardise_advantages must be a boolean",
+    )
+
+
 def validate_value_normalization(args: SimpleNamespace) -> None:
     """Check the critic target convention used by HAPPO, MAT-Dec and CommFormer.
 
@@ -239,9 +265,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
                 f"{args.learner} requires a policy action selector",
             )
 
-    # Only these controllers provide behavior log probabilities and values.
     if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
+    if args.learner == "ppo_learner":
+        validate_ppo_advantages(args)
+
+    # Only these controllers provide behavior log probabilities and values.
     expected_fields = set()
     if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
         validate_value_normalization(args)

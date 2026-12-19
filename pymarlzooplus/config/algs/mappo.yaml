@@ -32,12 +32,22 @@ use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden l
 # --- Optimization ---
 lr: 0.0005  # Learning rate for the main policy/learner optimizer
 
-# --- Returns, normalization, and target networks ---
-q_nstep: 5                          # Number of reward steps in bootstrapped return targets
-add_value_last_step: True  # Bootstrap at nonterminal episode cutoffs. Options: true, false
-standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
-standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
-target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
+# --- Advantage estimation ---
+# Paper defaults use GAE once per rollout and normalize over valid agent transitions.
+# For the previous EPyMARL behavior, set the three options to nstep, per_epoch and False.
+advantage_estimator: "gae"       # gae (lambda 0.95) or nstep (q_nstep rewards)
+advantage_update: "per_rollout"  # per_rollout reuses estimates, per_epoch refreshes them
+standardise_advantages: True     # Normalize actor advantages only. Options: true, false
+
+# --- Returns and normalization ---
+add_value_last_step: True   # Bootstrap at time limits. True terminals never bootstrap.
+standardise_returns: False  # Normalize critic targets with running return statistics.
+standardise_rewards: True   # Normalize rewards before estimating returns.
+
+# --- nstep only ---
+q_nstep: 5  # Number of rewards before bootstrapping from the delayed critic.
+# Values above 1 give the number of rollout updates between copies. (0, 1] uses soft updates.
+target_update_interval_or_tau: 200
 
 # --- Policy and value losses ---
 entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration

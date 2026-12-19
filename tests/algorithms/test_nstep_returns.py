@@ -173,6 +173,13 @@ class TestNstepLearners(unittest.TestCase):
         seed_everything()
         # Isolate the task rewards for the common analytical n-step target.
         options = {"eoi_intrinsic_reward_coef": 0.0} if name == "eoi" else {}
+        if name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
+            # Exercise the EPyMARL profile explicitly now that PPO defaults to GAE.
+            options.update(
+                advantage_estimator="nstep",
+                advantage_update="per_epoch",
+                standardise_advantages=False,
+            )
         case = make_case(
             name,
             gamma=1.0,

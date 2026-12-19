@@ -62,10 +62,41 @@ def train_value_critic(
     if return_statistics is not None:
         return_statistics.update(target_returns[mask[:, :, 0].bool()])
         target_returns = (target_returns - return_statistics.mean) / th.sqrt(return_statistics.var)
-    # Drop the bootstrap-only observation: values and target_returns are
-    # (B, T, N). The expanded mask gives each valid agent transition one
-    # contribution to the squared-error mean, regardless of episode padding.
-    values = critic(batch)[:, :-1].squeeze(3)
+    return optimize_value_critic(
+        critic(batch)[:, :-1].squeeze(3),
+        target_returns,
+        mask,
+        optimizer=optimizer,
+        parameters=parameters,
+        grad_norm_clip=grad_norm_clip,
+    )
+
+
+def optimize_value_critic(
+    values: Tensor,
+    target_returns: Tensor,
+    mask: Tensor,
+    *,
+    optimizer: Optimizer,
+    parameters: Iterable[Parameter],
+    grad_norm_clip: float,
+) -> Tuple[Tensor, Dict[str, List[float]]]:
+    """Fit fresh predictions to prepared returns for one value update.
+
+    Keeping the fit separate lets PPO reuse detached rollout targets across
+    epochs while computing a new critic gradient at every optimizer step.
+
+    Args:
+        values: Live predictions shaped (batch, transitions, agents).
+        target_returns: Matching targets in the critic's output units.
+        mask: Valid agent transitions, excluding padding and the final observation.
+        optimizer: Optimizer for the live critic.
+        parameters: Live critic parameters to clip.
+        grad_norm_clip: Maximum total gradient norm.
+
+    Returns:
+        Masked pre-update errors and diagnostics for the completed critic step.
+    """
     # Only the online critic receives gradients, regardless of the return builder.
     masked_td_error = (target_returns.detach() - values) * mask
     loss = (masked_td_error**2).sum() / mask.sum()
