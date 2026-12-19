@@ -54,7 +54,6 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
         episode_limit=2,
         transformer_embed_dim=8,
         ppo_epochs=1,
-        use_popart=False,
         mixing_embed_dim=8,
         hypernet_hidden_dim=8,
         observation_predictor_hidden_dim=8,
@@ -269,13 +268,15 @@ class TestImageObservations(unittest.TestCase):
         for name in ("updet", "magic", "mat_dec", "commformer", "happo", "eoi"):
             for device in ("cpu", "cuda"):
                 with self.subTest(algorithm=name, learner=device):
+                    modes = {"happo", "mat_dec", "commformer"}
+                    options = {"value_normalization": "popart"} if name in modes else {}
                     args, mac, learner, batch, explorer = image_rollout(
                         name,
                         device=device,
                         use_cuda=device == "cuda",
                         device_cnn_modules="cuda",
                         use_cuda_cnn_modules=True,
-                        use_popart=name in ("mat_dec", "commformer"),
+                        **options,
                     )
                     if device == "cuda":
                         learner.cuda()

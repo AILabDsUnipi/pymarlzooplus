@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, Tuple
 from unittest import mock
 
@@ -33,7 +32,7 @@ def rollout(name: str, count: int = 2, **overrides: Any) -> Tuple[Any, Any, Any,
         Tuple[Any, Any, Any, Any]: Tuple containing ``args``, ``mac``, ``learner``,
             ``batch`` in that order.
     """
-    options = dict(ppo_epochs=1, use_popart=False, transformer_embed_dim=8, hidden_dim=8)
+    options = dict(ppo_epochs=1, transformer_embed_dim=8, hidden_dim=8)
     options.update(overrides)
     args = configured_args(name, **options)
     scheme, groups, data, _ = make_data(args, count=count)
@@ -477,10 +476,13 @@ class TestTrainingRegressions(unittest.TestCase):
         """
         for name in ("mat_dec", "commformer", "happo"):
             with self.subTest(algorithm=name):
-                _, _, learner, batch = rollout(name, gamma=0.9, gae_lambda=0.95)
+                _, _, learner, batch = rollout(
+                    name,
+                    gamma=0.9,
+                    gae_lambda=0.95,
+                    value_normalization="none",
+                )
                 unit = learner.learners[0] if name == "happo" else learner
-                if name == "happo":
-                    unit.value_normalizer = SimpleNamespace(denormalize=lambda values: values)
                 batch["filled"].zero_()
                 batch["filled"][:, :2] = 1  # one transition and its bootstrap state
                 batch["terminated"].zero_()

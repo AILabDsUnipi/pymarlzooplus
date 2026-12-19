@@ -5,6 +5,7 @@ import io
 import tempfile
 import unittest
 from contextlib import contextmanager
+from itertools import product
 from pathlib import Path
 from typing import Iterator, List
 
@@ -184,12 +185,18 @@ class TestPopArtState(unittest.TestCase):
 class TestPopArtLearnerCheckpoints(unittest.TestCase):
     """Check complete affected learner checkpoints with real CPU models and optimizers."""
 
-    def make_popart_case(self, name: str, image: bool = False) -> AlgorithmCase:
-        """Construct real learners with active PopArt and mixed episode endings.
+    def make_value_case(
+        self,
+        name: str,
+        image: bool = False,
+        mode: str = "popart",
+    ) -> AlgorithmCase:
+        """Construct normalized learners with mixed episode endings.
 
         Args:
             name (str): HAPPO, MAT-DEC or CommFormer configuration name.
             image (bool): Use raw RGB observations and real trainable CNNs.
+            mode: ValueNorm or PopArt training and checkpoint convention.
 
         Returns:
             AlgorithmCase: Two episodes with true termination and time-limit truncation,
@@ -197,7 +204,7 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
         """
         seed_everything(67)
         options = dict(
-            use_popart=True,
+            value_normalization=mode,
             episode_limit=2,
             batch_size_run=2,
             ppo_epochs=5,
@@ -210,11 +217,94 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
         case.batch["terminated"][1].zero_()
         return case
 
+    def test_value_losses_and_decoded_predictions(self) -> None:
+        """Distinguish all three modes with a fixed zero critic and known returns.
+
+        Returns:
+            None: For returns 8 and 12, half the mean squared error is 52 in raw
+            units, 0.5 for ValueNorm and 13 for PopArt. Only ValueNorm changes the
+            decoded prediction when optimizer steps cannot change the weights.
+        """
+        expected = {"none": (52.0, 0.0), "valuenorm": (0.5, 10.0), "popart": (13.0, 0.0)}
+        for name, mode in product(("mat_dec", "commformer", "happo"), expected):
+            with self.subTest(name=name, mode=mode):
+                seed_everything(67)
+                case = make_case(
+                    name,
+                    value_normalization=mode,
+                    gamma=0.0,
+                    lr=0.0,
+                    use_huber_loss=False,
+                    ppo_epochs=1,
+                    ppo_num_minibatches=1,
+                    data_chunk_length=5,
+                    learner_log_interval=1,
+                )
+                units = learner_units(case)
+                heads = [
+                    unit.critic.v_out if name == "happo" else unit.critic.encoder.head[-1]
+                    for unit in units
+                ]
+                with torch.no_grad():
+                    for head in heads:
+                        head.weight.zero_()
+                        head.bias.zero_()
+                collect_actions(case)
+                case.batch["reward"][0].fill_(8.0)
+                case.batch["reward"][1].fill_(12.0)
+                train_case(case)
+                loss, prediction = expected[mode]
+                metric = "critic_loss" if name == "happo" else "value_loss"
+                for unit, head in zip(units, heads):
+                    self.assertAlmostEqual(unit.logger.stats[metric], loss, delta=1e-4)
+                    decoded = head.bias.detach().reshape(1, 1)
+                    if unit.value_normalizer is not None:
+                        decoded = unit.value_normalizer.denormalize(decoded)
+                    self.assertAlmostEqual(decoded.item(), prediction, places=5)
+
+    def test_statistics_follow_reference_minibatches_or_one_popart_update(self) -> None:
+        """Verify how often each learner updates moments across repeated PPO epochs.
+
+        Returns:
+            None: PopArt counts a rollout once. ValueNorm counts each minibatch once
+            in MAT-Dec and CommFormer and twice in the two HAPPO value-loss branches.
+            Neither padding nor the final observation contributes a target.
+        """
+        for name, mode in product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")):
+            with self.subTest(name=name, mode=mode):
+                seed_everything(67)
+                case = make_case(
+                    name,
+                    value_normalization=mode,
+                    gamma=0.0,
+                    ppo_epochs=3,
+                    ppo_num_minibatches=2,
+                    data_chunk_length=3,
+                )
+                collect_actions(case)
+                case.batch["reward"].fill_(7.0)
+                case.batch["filled"][0, 2:] = 0
+                case.batch["reward"][0, 1:] = 1000.0
+                train_case(case)
+                updates = 1 if mode == "popart" else (12 if name == "happo" else 6)
+                for unit in learner_units(case):
+                    norm = unit.value_normalizer
+                    self.assertAlmostEqual(
+                        norm.debiasing_term.item(),
+                        1 - norm.beta**updates,
+                        delta=1e-9,
+                    )
+                    self.assertAlmostEqual(norm.running_mean_var()[0].item(), 7.0, places=5)
+
     def test_return_updates_preserve_unnormalized_predictions(self) -> None:
-        """Isolate PopArt from optimizer changes across several minibatches and epochs."""
+        """Isolate PopArt from optimizer changes across several minibatches and epochs.
+
+        Returns:
+            None: The original batch and the critic's decoded predictions stay fixed.
+        """
         for name in ("mat_dec", "commformer", "happo"):
             with self.subTest(name=name):
-                case = self.make_popart_case(name)
+                case = self.make_value_case(name)
                 collect_actions(case)
                 case.batch["reward"].fill_(8.0)
                 units = learner_units(case)
@@ -261,13 +351,13 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
             normalizer and resume identically from the same batch and RNG state.
             Actor parameters change with finite gradients in the resumed update.
         """
-        for name in ("happo", "mat_dec", "commformer"):
+        for name, mode in product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")):
             for image in (False, True):
-                with self.subTest(name=name, image=image):
-                    source = self.make_popart_case(name, image)
+                with self.subTest(name=name, image=image, mode=mode):
+                    source = self.make_value_case(name, image, mode)
                     collect_actions(source)
                     train_case(source)
-                    restored = self.make_popart_case(name, image)
+                    restored = self.make_value_case(name, image, mode)
                     restored.batch = copy.deepcopy(source.batch)
                     with tempfile.TemporaryDirectory() as directory:
                         source.learner.save_models(directory)
@@ -329,15 +419,15 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
             None: Missing files raise FileNotFoundError; empty or partial dictionaries
             raise RuntimeError for MAT-DEC, CommFormer and every HAPPO agent.
         """
-        for name in ("happo", "mat_dec", "commformer"):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                source = self.make_popart_case(name)
+        for name, mode in product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")):
+            with self.subTest(name=name, mode=mode), tempfile.TemporaryDirectory() as directory:
+                source = self.make_value_case(name, mode=mode)
                 source.learner.save_models(directory)
                 for path in self.normalizer_paths(source, directory):
                     original = path.read_bytes()
                     try:
                         path.unlink()
-                        restored = self.make_popart_case(name)
+                        restored = self.make_value_case(name, mode=mode)
                         with self.assertRaises(FileNotFoundError):
                             restored.learner.load_models(directory)
                         for state in ({}, {"running_mean": torch.zeros(1)}):
@@ -347,20 +437,24 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
                     finally:
                         path.write_bytes(original)
 
-    def test_disabled_popart_requires_no_statistics_file(self) -> None:
-        """Keep checkpoint loading valid when the optional normalizer is disabled.
+    def test_raw_values_require_no_statistics_file(self) -> None:
+        """Train and restore all three learners without a value normalizer.
 
         Returns:
-            None: MAT-DEC and CommFormer save/load without a value-normalizer file
-            when use_popart=False; HAPPO always owns its per-agent normalizers.
+            None: Raw critics learn directly from returns, save no moment buffers,
+            and resume with the trained optimizer and weights.
         """
-        for name in ("mat_dec", "commformer"):
+        for name in ("happo", "mat_dec", "commformer"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 seed_everything(67)
-                source = make_case(name, use_popart=False)
+                source = make_case(name, value_normalization="none")
+                collect_actions(source)
+                train_case(source)
                 source.learner.save_models(directory)
-                self.assertFalse((Path(directory) / "value_normalizer.th").exists())
-                restored = make_case(name, use_popart=False)
+                for path in self.normalizer_paths(source, directory):
+                    self.assertFalse(path.exists())
+                restored = make_case(name, value_normalization="none")
                 restored.learner.load_models(directory)
-                self.assertIsNone(restored.learner.value_normalizer)
+                for unit in learner_units(restored):
+                    self.assertIsNone(unit.value_normalizer)
                 assert_nested_equal(self, optimizer_snapshot(restored), optimizer_snapshot(source))

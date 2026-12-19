@@ -13,7 +13,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
-from pymarlzooplus.components.data_processing.normalization import PopArt
+from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
@@ -73,6 +73,7 @@ class happoLearner:
             None: Initializes the instance in place.
 
         Raises:
+            AssertionError: The critic normalization mode is invalid.
             ValueError: The number of PPO optimization epochs is not a positive integer.
         """
         validate_ppo_epochs(args.ppo_epochs)
@@ -294,10 +295,11 @@ class happoLearner:
 
 
 class happoAgentLearner:
-    """Per-agent HAPPO trainer owning an actor, critic, value normalizer, and optimizers.
+    """Per-agent HAPPO trainer owning an actor, critic and their optimizers.
 
-    The outer learner supplies a correction factor accounting for policies already updated in
-    the current joint training pass.
+    The outer learner supplies a correction factor for policies already updated in
+    the current joint pass. Each agent maintains independent return statistics
+    when value normalization is enabled.
 
     Args:
         mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -339,6 +341,9 @@ class happoAgentLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The critic normalization mode or agent settings are invalid.
         """
         self.args = args
         self.agent_id = agent_id
@@ -373,7 +378,7 @@ class happoAgentLearner:
 
         self.use_huber_loss = args.use_huber_loss
         self.huber_delta = args.huber_delta
-        self.value_normalizer = PopArt(1, device=self.device)
+        self.value_normalizer = make_value_normalizer(args, self.device)
         self.gamma = args.gamma
         self.gae_lambda = args.gae_lambda
         self.data_chunk_length = args.data_chunk_length
@@ -404,7 +409,9 @@ class happoAgentLearner:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
 
-        values = self.value_normalizer.denormalize(batch["values"][:, :, self.agent_id])
+        values = batch["values"][:, :, self.agent_id]
+        if self.value_normalizer is not None:
+            values = self.value_normalizer.denormalize(values)
         return gae_returns(
             batch["reward"][:, :-1],
             values,
@@ -417,8 +424,7 @@ class happoAgentLearner:
     def compute_advantages(
         self, batch: Union[EpisodeBatch, Dict[str, Any]], returns: Tensor
     ) -> Tensor:
-        """Subtract denormalized behavior values from returns and normalize advantages over valid
-        transitions.
+        """Compute advantages in reward units, then standardize valid transitions.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -431,8 +437,10 @@ class happoAgentLearner:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         mask = transition_mask(batch)
-        values = batch["values"]
-        advantages = returns - self.value_normalizer.denormalize(values[:, :-1, self.agent_id])
+        values = batch["values"][:, :-1, self.agent_id]
+        if self.value_normalizer is not None:
+            values = self.value_normalizer.denormalize(values)
+        advantages = returns - values
         return standardize_advantages(advantages, mask)
 
     def evaluate_actions(
@@ -513,8 +521,11 @@ class happoAgentLearner:
         return log_pi_taken, entropy, pi
 
     def train(self, batch: Union[EpisodeBatch, Dict[str, Any]], t_env: int, factor: Tensor) -> None:
-        """Run per-agent PPO actor and critic updates with the current sequential-policy correction
-        factor.
+        """Run this agent's PPO updates with the current sequential-policy correction.
+
+        GAE uses the statistics that decoded the collected predictions. PopArt then
+        adjusts this agent's value head and clipping references once per rollout.
+        ValueNorm updates only during critic fitting. Raw returns need no conversion.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -538,12 +549,14 @@ class happoAgentLearner:
         # Calculate advantages based on the GAE returns
         advantages = self.compute_advantages(batch, returns)
 
-        # Each agent has its own value head. Update its units only once, using
-        # real returns before recurrent chunks are padded or repeated over epochs.
-        valid = transition_mask(batch).bool()
-        scale, shift = self.value_normalizer.update_and_rescale(
-            returns[valid].reshape(-1, 1), self.critic.v_out
-        )
+        # Use real returns before recurrent padding or repeated PPO epochs. Apply
+        # the same affine transform to the clipping reference, never to the rollout.
+        rescaling = None
+        if isinstance(self.value_normalizer, PopArt):
+            valid = transition_mask(batch).bool()
+            rescaling = self.value_normalizer.update_and_rescale(
+                returns[valid].reshape(-1, 1), self.critic.v_out
+            )
 
         # Initialize stats
         actor_train_stats = None
@@ -554,7 +567,9 @@ class happoAgentLearner:
                 mini_batch = self.create_mini_batch(
                     batch, returns, advantages, factor, indices, len(indices)
                 )
-                mini_batch["values"] = mini_batch["values"] * scale + shift
+                if rescaling is not None:
+                    scale, shift = rescaling
+                    mini_batch["values"] = mini_batch["values"] * scale + shift
 
                 # Train Actor
                 actor_train_stats = self.train_actor(mini_batch, actor_train_stats)
@@ -651,8 +666,12 @@ class happoAgentLearner:
     def train_critic(
         self, batch: Union[EpisodeBatch, Dict[str, Any]], running_log: Dict[str, List[float]]
     ) -> Dict[str, List[float]]:
-        """Fit normalized value targets for one minibatch using the configured clipping and
-        regression loss.
+        """Fit this agent's critic to valid return targets in the selected units.
+
+        The reference HAPPO trainer calls its running-statistics helper "PopArt"
+        and normalizes twice, first for the clipped prediction and then for the
+        ordinary prediction. ValueNorm reproduces that order. Full PopArt keeps
+        the rollout statistics fixed across both residuals and every PPO epoch.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -683,14 +702,26 @@ class happoAgentLearner:
             hidden_states = batch["hidden_states_critic"]
 
         critic_returns = self.critic(batch, t=0, hidden_states=hidden_states, masks=mask)
-        values = critic_returns[0]
+        # Recurrent chunks need padding for the unroll, but only real rows should
+        # contribute to the statistics, the loss and the reported minibatch means.
+        valid = mask.squeeze(-1).bool()
+        values = critic_returns[0][valid]
+        old_values = old_values[valid]
+        returns = returns[valid]
         value_pred_clipped = old_values + (values - old_values).clamp(
             -self.args.ppo_clip_epsilon, self.args.ppo_clip_epsilon
         )
-        # Clipping anchors and predictions now share the rollout's updated scale.
-        normalized_returns = self.value_normalizer(returns, train=False)
-        error_clipped = normalized_returns - value_pred_clipped
-        error_original = normalized_returns - values
+
+        if self.value_normalizer is None:
+            clipped_targets = targets = returns
+        elif isinstance(self.value_normalizer, PopArt):
+            clipped_targets = targets = self.value_normalizer(returns, train=False)
+        else:
+            # Match the two moment updates in HAPPO's cal_value_loss.
+            clipped_targets = self.value_normalizer(returns)
+            targets = self.value_normalizer(returns)
+        error_clipped = clipped_targets - value_pred_clipped
+        error_original = targets - values
 
         # Compute loss
         if self.use_huber_loss is True:
@@ -703,8 +734,7 @@ class happoAgentLearner:
         # Clip value loss
         value_loss = th.max(value_loss_original, value_loss_clipped)
 
-        # Take mean over batch
-        value_loss = (value_loss * mask).sum() / mask.sum() * self.value_loss_coef
+        value_loss = value_loss.mean() * self.value_loss_coef
 
         # Optimise Critic
         self.critic_optimiser.zero_grad()
@@ -714,11 +744,9 @@ class happoAgentLearner:
 
         running_log["critic_loss"].append(value_loss.item())
         running_log["critic_grad_norm"].append(grad_norm.item())
-        running_log["q_taken_mean"].append(((values * mask).sum() / mask.sum()).item())
-        running_log["returns_mean"].append(((returns * mask).sum() / mask.sum()).item())
-        running_log["td_error_abs"].append(
-            ((error_original.abs() * mask).sum() / mask.sum()).item()
-        )
+        running_log["q_taken_mean"].append(values.mean().item())
+        running_log["returns_mean"].append(returns.mean().item())
+        running_log["td_error_abs"].append(error_original.abs().mean().item())
 
         return running_log
 
@@ -858,7 +886,7 @@ class happoAgentLearner:
             to_cuda(self.critic)
 
     def save_models(self, path: str) -> None:
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+        """Save this agent's networks, optimizers and any enabled value statistics.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -879,13 +907,14 @@ class happoAgentLearner:
             self.critic_optimiser.state_dict(),
             "{}/agent_{}/critic_opt.th".format(path, str(self.agent_id)),
         )
-        th.save(
-            self.value_normalizer.state_dict(),
-            "{}/agent_{}/value_normalizer.th".format(path, self.agent_id),
-        )
+        if self.value_normalizer is not None:
+            th.save(
+                self.value_normalizer.state_dict(),
+                "{}/agent_{}/value_normalizer.th".format(path, self.agent_id),
+            )
 
     def load_models(self, path: str) -> None:
-        """Restore this agent's models, optimizers and required value-normalization history.
+        """Restore this agent's models, optimizers and any enabled value statistics.
 
         Args:
             path (str): Parent checkpoint directory containing this agent's subdirectory.
@@ -894,8 +923,8 @@ class happoAgentLearner:
             None: Updates the owned models, optimizers and normalizer in place.
 
         Raises:
-            FileNotFoundError: A required checkpoint file, including value_normalizer.th,
-                is absent from the agent's subdirectory.
+            FileNotFoundError: A required file is absent. Both ValueNorm and PopArt
+                require value_normalizer.th for each agent.
             RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
         """
         self.mac.load_models(path + "/agent_" + str(self.agent_id))
@@ -917,8 +946,9 @@ class happoAgentLearner:
                 map_location=lambda storage, loc: storage,
             )
         )
-        normalizer_path = "{}/agent_{}/value_normalizer.th".format(path, self.agent_id)
-        self.value_normalizer.load_state_dict(
-            th.load(normalizer_path, map_location=self.device),
-            strict=True,
-        )
+        if self.value_normalizer is not None:
+            normalizer_path = "{}/agent_{}/value_normalizer.th".format(path, self.agent_id)
+            self.value_normalizer.load_state_dict(
+                th.load(normalizer_path, map_location=self.device),
+                strict=True,
+            )

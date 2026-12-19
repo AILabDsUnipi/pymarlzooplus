@@ -94,7 +94,7 @@ class TestCommFormerGraphs(unittest.TestCase):
             freeze_communication_graph=freeze,
             communication_graph_freeze_fraction=0.6,
             t_max=100,
-            use_popart=False,
+            value_normalization="none",
         )
         if ppo_graph_mode is not None:
             options["ppo_graph_mode"] = ppo_graph_mode

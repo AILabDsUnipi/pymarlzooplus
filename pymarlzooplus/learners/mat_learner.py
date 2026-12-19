@@ -12,7 +12,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
-from pymarlzooplus.components.data_processing.normalization import PopArt
+from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
@@ -60,8 +60,8 @@ class matLearner:
     ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
-        Construct the required value networks, target copies, optimizers, and counters from the
-        merged arguments. The runner and learner share the live controller.
+        The runner and learner share the live controller. MAT-Dec and CommFormer
+        each use one critic and, when enabled, one set of running return statistics.
 
         Args:
             mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -78,6 +78,7 @@ class matLearner:
             None: Initializes the instance in place.
 
         Raises:
+            AssertionError: The critic normalization mode is invalid.
             ValueError: The number of PPO optimization epochs is not a positive integer.
         """
         validate_ppo_epochs(args.ppo_epochs)
@@ -117,17 +118,13 @@ class matLearner:
         self.use_max_grad_norm = args.use_grad_norm_clip
         self.use_clipped_value_loss = args.use_clipped_value_loss
         self.use_huber_loss = args.use_huber_loss
-        self.use_popart = args.use_popart
         self.gamma = args.gamma
         self.gae_lambda = args.gae_lambda
 
         self.device = "cuda" if args.use_cuda else "cpu"
         self.mac.agent.device = self.device
 
-        if self.use_popart:
-            self.value_normalizer = PopArt(1, device=self.device)
-        else:
-            self.value_normalizer = None
+        self.value_normalizer = make_value_normalizer(args, self.device)
 
         assert args.standardise_rewards is False, (
             f"'args.standardise_rewards': {args.standardise_rewards}"
@@ -140,21 +137,21 @@ class matLearner:
     def cal_value_loss(
         self, values: Tensor, value_preds_batch: Tensor, return_batch: Tensor
     ) -> Tensor:
-        """Compute normalized return regression with configured value clipping and Huber or squared
-        error.
+        """Fit raw or normalized targets with optional value clipping.
+
+        The original MAT and CommFormer trainers update ValueNorm once per valid
+        minibatch, before computing both residuals. This leaves the value head
+        and clipping reference unchanged. PopArt sets the scale for all PPO
+        epochs in prepare_training_data.
 
         Args:
-            values (Tensor): Value estimates aligned with the batch transitions; stored behavior
-                values anchor clipped value updates.
-            value_preds_batch (Tensor): Value estimates aligned with the batch transitions;
-                stored behavior values anchor clipped value updates.
-            return_batch (Tensor): Return targets aligned with the value predictions.
-                Bootstrap-only observations and padding are excluded from the training
-                objective.
+            values: Current critic predictions of shape (valid transitions * agents, 1).
+            value_preds_batch: Corresponding behavior values used for PPO clipping.
+            return_batch: Matching targets in reward units, excluding padding and
+                bootstrap-only observations.
 
         Returns:
-            Tensor: Elementwise loss values, or a scalar after the reduction performed here, on
-                the input device.
+            Scalar mean critic loss on the input device.
         """
 
         # Clip changes relative to the stored behavior value, not around zero.
@@ -164,13 +161,14 @@ class matLearner:
             -self.eps_clip, self.eps_clip
         )
 
-        if self.use_popart:
-            normalized = self.value_normalizer(return_batch, train=False)
-            error_clipped = normalized - value_pred_clipped
-            error_original = normalized - values
-        else:
-            error_clipped = return_batch - value_pred_clipped
-            error_original = return_batch - values
+        targets = return_batch
+        if self.value_normalizer is not None:
+            targets = self.value_normalizer(
+                return_batch,
+                train=not isinstance(self.value_normalizer, PopArt),
+            )
+        error_clipped = targets - value_pred_clipped
+        error_original = targets - values
 
         if self.use_huber_loss:
             value_loss_clipped = huber_loss(error_clipped, self.huber_delta)
@@ -358,7 +356,7 @@ class matLearner:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
         values = batch["values"]
-        if self.use_popart:
+        if self.value_normalizer is not None:
             values = self.value_normalizer.denormalize(values)
         return gae_returns(
             batch["reward"][:, :-1, :, None].repeat(1, 1, self.num_agents, 1),
@@ -386,7 +384,7 @@ class matLearner:
         mask = mask[..., None].repeat(1, 1, self.num_agents, 1)
         values = batch["values"]
 
-        if self.use_popart:
+        if self.value_normalizer is not None:
             value_baseline = self.value_normalizer.denormalize(values[:, :-1])
         else:
             value_baseline = values[:, :-1]
@@ -398,11 +396,15 @@ class matLearner:
     def prepare_training_data(
         self, batch: EpisodeBatch, returns: Tensor, advantages: Tensor
     ) -> Dict[str, Any]:
-        """Prepare valid samples and set a single PopArt scale for all PPO epochs.
+        """Collect valid transitions and, for PopArt, change the critic's output scale.
+
+        Compute returns and advantages in reward units first. Only PopArt rescales
+        the last linear layer and the old values used for PPO clipping. ValueNorm
+        updates its statistics later, when the critic sees each minibatch.
 
         Args:
-            batch: Collected rollout with normalized behavior values.
-            returns: Denormalized targets with one value per agent and transition.
+            batch: Collected rollout with behavior values in the critic's output units.
+            returns: Targets in reward units with one value per agent and transition.
             advantages: Standardized advantages computed with the behavior moments.
 
         Returns:
@@ -410,7 +412,7 @@ class matLearner:
             rescaled critic. Stored rollout values remain in their original units.
         """
         data = self.prepare_data(batch, returns, advantages)
-        if self.use_popart:
+        if isinstance(self.value_normalizer, PopArt):
             scale, shift = self.value_normalizer.update_and_rescale(
                 data["returns"].reshape(-1, 1), self.critic.encoder.head[-1]
             )
@@ -563,7 +565,7 @@ class matLearner:
 
         Raises:
             FileNotFoundError: A required checkpoint file is absent, including
-                value_normalizer.th when PopArt is enabled.
+                value_normalizer.th when ValueNorm or PopArt is enabled.
             RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
         """
         self.mac.load_models(path)

@@ -254,16 +254,17 @@ The comparisons match existing target synchronization, including CDS predictors.
 not establish complete training-state reproducibility. These tests run in every Python
 3.8-3.14 core compatibility job through `tests.run_core_tests`.
 
-`test_popart_checkpoint` checks persistent PopArt buffers under float32/float64 factory
-defaults, dtype/device movement, exact restored values, detached statistics and input
-gradients. CPU tests cover the reported empty-checkpoint failure and meta-device
-registration; a CUDA-specific check runs only when hardware is available. Real HAPPO,
-MAT-DEC and CommFormer vector/image checkpoints preserve denormalized values, returns,
-moments, losses and the next optimizer update. Enabled PopArt requires
-`value_normalizer.th` (per agent for HAPPO), including all three statistic keys;
-missing files and empty/partial state dictionaries fail loading. Disabled PopArt needs
-no statistics file. Checkpoint filenames and valid statistic keys remain unchanged.
-The tests belong to every Python 3.8-3.14 core compatibility job.
+`test_popart_checkpoint` checks `value_normalization` for HAPPO, MAT-Dec and CommFormer.
+With a zero learning rate and known returns, it verifies the critic loss and decoded
+value for `none`, `valuenorm` and `popart`. It counts moment updates across minibatches,
+checks that padding cannot change them, and isolates PopArt's output-preserving rescaling.
+
+Both normalized modes require `value_normalizer.th` (one per HAPPO agent). Vector and
+image checkpoints restore all three running statistics, decoded predictions, returns,
+losses and the next optimizer update. Missing or incomplete statistics fail loading.
+The `none` mode saves and restores without this file. Tests also cover input gradients,
+float32/float64 conversions, meta-device buffers and CUDA when available. They run in
+the Python 3.8-3.14 core compatibility matrix.
 
 `test_ppo_checkpoint` checks IPPO/MAPPO with shared and non-shared policies. Production loading
 restores `old_mac` from `targets.th`, including when the reference differs from the

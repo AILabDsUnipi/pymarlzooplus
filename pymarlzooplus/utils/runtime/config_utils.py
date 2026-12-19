@@ -36,6 +36,27 @@ def validate_ppo_epochs(epochs: int) -> None:
         raise ValueError("ppo_epochs must be a positive integer")
 
 
+def validate_value_normalization(args: SimpleNamespace) -> None:
+    """Check the critic target convention used by HAPPO, MAT-Dec and CommFormer.
+
+    Args:
+        args: Merged algorithm settings before network construction.
+
+    Raises:
+        AssertionError: A removed boolean override or an unsupported mode was supplied.
+    """
+    # API overrides can still supply a retired key alongside the new YAML default.
+    # Reject it explicitly so an old experiment cannot silently switch objectives.
+    _require(
+        not hasattr(args, "use_popart"),
+        "use_popart was removed. Set value_normalization to 'popart', 'valuenorm' or 'none'.",
+    )
+    _require(
+        args.value_normalization in ("none", "valuenorm", "popart"),
+        "value_normalization must be 'none', 'valuenorm' or 'popart'",
+    )
+
+
 def validate_commformer_ppo_graph_mode(mode: str) -> None:
     """Validate how CommFormer scores stored actions during PPO training.
 
@@ -163,6 +184,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_ppo_epochs(args.ppo_epochs)
     expected_fields = set()
     if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
+        validate_value_normalization(args)
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
         _require(
             args.action_selector == "soft_policies",

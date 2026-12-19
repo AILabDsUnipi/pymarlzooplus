@@ -77,14 +77,14 @@ class TestCheckpointRegressions(unittest.TestCase):
         """
         for name in ("mat_dec", "commformer"):
             with self.subTest(algorithm=name):
-                _, mac, learner, _ = rollout(name, use_popart=True)
+                _, mac, learner, _ = rollout(name, value_normalization="popart")
                 self.populate_optimizer(learner.optimizer)
                 if name == "commformer":
                     self.populate_optimizer(learner.edge_optimizer)
                 learner.value_normalizer(torch.tensor([[2.0], [8.0]]))
                 expected_model = copy.deepcopy(mac.agent.state_dict())
                 expected_optimizer = copy.deepcopy(learner.optimizer.state_dict())
-                _, restored_mac, restored, _ = rollout(name, use_popart=True)
+                _, restored_mac, restored, _ = rollout(name, value_normalization="popart")
                 with tempfile.TemporaryDirectory() as directory:
                     learner.save_models(directory)
                     restored.load_models(directory)

@@ -45,6 +45,11 @@ gamma: 0.99                 # Discount factor for future rewards
 gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
 standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
 standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
+# "valuenorm" (default) matches the authors' helper named PopArt. Each agent updates
+# its statistics twice per minibatch, once per loss branch, without rescaling its head.
+# "popart" updates statistics once per rollout and rescales the value head to preserve
+# predictions in reward units. "none" trains directly on unnormalized returns.
+value_normalization: "valuenorm"  # Options: none, valuenorm, popart
 
 # --- Policy and value losses ---
 entropy_coef: 0.01    # Entropy bonus coefficient encouraging policy exploration

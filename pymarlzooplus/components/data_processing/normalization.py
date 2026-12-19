@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Tuple, TypedDict, Union
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Optional, Tuple, TypedDict, Union
 
 import numpy as np
 import torch as th
 import torch.nn as nn
+
+from pymarlzooplus.utils.runtime.config_utils import validate_value_normalization
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -235,13 +238,16 @@ class RunningMeanStd(object):
         self.count = new_count
 
 
-class PopArt(nn.Module):
-    """Normalize tensor features using debiased exponentially weighted moments across leading axes.
+class ValueNorm(nn.Module):
+    """Normalize critic targets with running moments without rescaling the value head.
 
-    Statistics are persistent buffers, initialized as float32 on the requested device.
-    Module conversions move/cast them, and subsequent inputs follow their current dtype
-    and device. Normalization and its inverse preserve input gradients; moment updates
-    use detached inputs. Checkpoint keys remain running_mean, running_mean_sq and debiasing_term.
+    Only the statistics change during normalization. The critic optimizer remains
+    responsible for fitting the value head. The same buffers support PopArt, which
+    additionally compensates the final linear layer when these statistics change.
+
+    Statistics are persistent float32 buffers on the requested device. Module conversions
+    move or cast them. Normalization and its inverse preserve input gradients while
+    moment updates use detached inputs.
 
     Args:
         input_shape (Union[int, Tuple[int, ...]]): Feature dimensions retained after
@@ -297,7 +303,7 @@ class PopArt(nn.Module):
             None: Initializes the instance in place.
         """
 
-        super(PopArt, self).__init__()
+        super().__init__()
 
         self.input_shape: Union[int, Tuple[int, ...]] = input_shape
         self.norm_axes: int = norm_axes
@@ -342,29 +348,6 @@ class PopArt(nn.Module):
         debiased_var = (debiased_mean_sq - debiased_mean**2).clamp(min=1e-2)
         return debiased_mean, debiased_var
 
-    @th.no_grad()
-    def update_and_rescale(self, targets: Tensor, head: nn.Linear) -> Tuple[Tensor, Tensor]:
-        """Update return statistics while preserving the critic's decoded predictions.
-
-        Args:
-            targets: Valid, unnormalized returns with one row per agent transition.
-            head: Final affine value layer on the normalizer device. Update it in
-                place before building the critic autograd graph, once per rollout.
-
-        Returns:
-            Tuple: Scale and offset mapping behavior values from the previous
-            normalization to the new one. Use the same transform for PPO clipping.
-        """
-        old_mean, old_var = self.running_mean_var()
-        self(targets, train=True)
-        mean, var = self.running_mean_var()
-        # sigma_new * (scale * z + shift) + mu_new = sigma_old * z + mu_old.
-        scale = old_var.sqrt() / var.sqrt()
-        shift = (old_mean - mean) / var.sqrt()
-        head.weight.mul_(scale.unsqueeze(-1))
-        head.bias.mul_(scale).add_(shift)
-        return scale, shift
-
     def forward(self, input_vector: Union[Tensor, ndarray], train: bool = True) -> Tensor:
         r"""Normalize input features and optionally update running moments.
 
@@ -380,8 +363,8 @@ class PopArt(nn.Module):
             \mu=m/d,\quad v=\max(s/d-\mu^2,0.01),\quad y=(x-\mu)/\sqrt{v}
 
         w is beta, or beta raised to the reduced sample count when per_element_update is
-        enabled. d is floored by epsilon for division. This implementation normalizes values
-        with running moments; it does not rescale an external value-network output layer.
+        enabled. The bias correction d has a lower bound of epsilon. Only
+        PopArt.update_and_rescale also changes the external value head.
 
         Args:
             input_vector (Union[Tensor, ndarray]): Input values with leading sample axes and
@@ -399,7 +382,7 @@ class PopArt(nn.Module):
         input_vector = input_vector.to(self.running_mean)
 
         if input_vector.shape[self.norm_axes :] != self.running_mean.shape:
-            raise ValueError("PopArt feature shape does not match the running moments")
+            raise ValueError("Value feature shape does not match the running moments")
         if train and input_vector.numel() > 0:
             # Detach input before adding it to running means to avoid backpropagating through it on
             # subsequent batches.
@@ -446,3 +429,57 @@ class PopArt(nn.Module):
         out = input_vector * th.sqrt(var)[(None,) * self.norm_axes] + mean[(None,) * self.norm_axes]
 
         return out
+
+
+class PopArt(ValueNorm):
+    """Preserve decoded critic values when the return distribution changes.
+
+    Constructor arguments and checkpoint buffers are inherited from ValueNorm.
+    Call update_and_rescale once on valid rollout returns. During optimization,
+    normalize minibatch targets with train=False to keep the new scale fixed.
+    """
+
+    @th.no_grad()
+    def update_and_rescale(self, targets: Tensor, head: nn.Linear) -> Tuple[Tensor, Tensor]:
+        """Update return statistics while preserving the critic's decoded predictions.
+
+        Args:
+            targets: Valid, unnormalized returns with one row per agent transition.
+            head: Final affine value layer on the normalizer device. Update it in
+                place before building the critic autograd graph, once per rollout.
+
+        Returns:
+            Tuple: Scale and offset mapping behavior values from the previous
+            normalization to the new one. Use the same transform for PPO clipping.
+        """
+        old_mean, old_var = self.running_mean_var()
+        self(targets, train=True)
+        mean, var = self.running_mean_var()
+        # sigma_new * (scale * z + shift) + mu_new = sigma_old * z + mu_old.
+        scale = old_var.sqrt() / var.sqrt()
+        shift = (old_mean - mean) / var.sqrt()
+        head.weight.mul_(scale.unsqueeze(-1))
+        head.bias.mul_(scale).add_(shift)
+        return scale, shift
+
+
+def make_value_normalizer(args: SimpleNamespace, device: Union[str, device]) -> Optional[ValueNorm]:
+    """Build the scalar return normalizer for a single critic.
+
+    Args:
+        args: Merged settings containing the critic's value_normalization mode.
+        device: Initial device for the three running-statistic buffers.
+
+    Returns:
+        An independent ValueNorm or PopArt instance, or None for raw returns.
+        HAPPO calls this once per agent. MAT-Dec and CommFormer share one critic.
+
+    Raises:
+        AssertionError: The configured normalization mode is invalid.
+    """
+    validate_value_normalization(args)
+    if args.value_normalization == "none":
+        return None
+    if args.value_normalization == "popart":
+        return PopArt(1, device=device)
+    return ValueNorm(1, device=device)

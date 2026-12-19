@@ -210,6 +210,31 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
 
+    def test_value_normalization_modes(self) -> None:
+        """Validate all three presets and reject ambiguous or misspelled overrides.
+
+        Returns:
+            None: The launcher and direct learner construction both diagnose an
+            invalid choice. The defaults select the reference normalization method.
+        """
+        for name in ("happo", "mat_dec", "commformer"):
+            self.assertEqual(configured_args(name).value_normalization, "valuenorm")
+            for mode in ("none", "valuenorm", "popart"):
+                validate_algorithm_config(configured_args(name, value_normalization=mode))
+            for options in (
+                {"value_normalization": "unknown"},
+                {"value_normalization": False},
+                {"value_normalization": None},
+                {"use_popart": True},
+            ):
+                with self.subTest(algorithm=name, options=options):
+                    args = configured_args(name, **options)
+                    with self.assertRaisesRegex(AssertionError, "value_normalization"):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, "value_normalization"):
+                        make_learner(args, scheme, groups)
+
     def test_ppo_reuses_rollouts_only_within_one_update(self) -> None:
         """Reject a second old-policy refresh before a new collection."""
         for name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):

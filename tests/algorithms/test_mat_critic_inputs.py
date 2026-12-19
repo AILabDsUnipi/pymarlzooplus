@@ -49,7 +49,7 @@ class TestMatCriticInputs(unittest.TestCase):
             episode_limit=4,
             obs_individual_obs=individual_obs,
             obs_agent_id=agent_id,
-            use_popart=True,
+            value_normalization="popart",
         )
         if image:
             case = AlgorithmCase(*image_rollout("mat_dec", **options))
