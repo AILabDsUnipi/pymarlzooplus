@@ -129,5 +129,10 @@ def add_policy_fields(scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) 
                 "dtype": th.long,
                 "transient": True,
             }
-    elif args.name == "eoi":
+    elif (
+        args.name == "eoi"
+        and args.learner == "actor_critic_learner"
+        and args.eoi_mode == "exploration"
+    ):
+        # Only the on-policy actor needs to exclude explorer-selected actions.
         scheme["eoi_override"] = {"vshape": (1,), "group": "agents", "dtype": th.bool}

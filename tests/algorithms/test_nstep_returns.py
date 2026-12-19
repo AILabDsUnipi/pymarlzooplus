@@ -152,7 +152,11 @@ class TestNstepLearners(unittest.TestCase):
     """Exercise production learner calls with real online critics and optimizers."""
 
     def _case(
-        self, name: str, terminal: bool, padded: bool, normalized: bool = False
+        self,
+        name: str,
+        terminal: bool,
+        padded: bool,
+        normalized: bool = False,
     ) -> AlgorithmCase:
         """Build two identical-length episodes with a known reward sequence.
 
@@ -167,12 +171,15 @@ class TestNstepLearners(unittest.TestCase):
             final observation is filled, exactly as production runners record it.
         """
         seed_everything()
+        # Isolate the task rewards for the common analytical n-step target.
+        options = {"eoi_intrinsic_reward_coef": 0.0} if name == "eoi" else {}
         case = make_case(
             name,
             gamma=1.0,
             q_nstep=5,
             standardise_rewards=normalized,
             standardise_returns=normalized,
+            **options,
         )
         if not padded:
             case.batch = case.batch[:, :3]

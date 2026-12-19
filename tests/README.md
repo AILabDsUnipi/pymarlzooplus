@@ -73,7 +73,7 @@ mixer is added without a behavioral case.
 | Critics | All 13 registered critics update from real losses; full-sequence versus timestep evaluation, COMA counterfactual action exclusion, intrinsic-critic gradients |
 | Mixers | All 6 mixer modules, supported hypernetwork depths, VDN additivity, QMIX/MAVEN monotonicity, QPLEX value/advantage contracts, Qatten masking and diagnostics, both QTRAN architectures and sizes |
 | Target networks | Hard updates across all target-bearing learners, soft actor/critic/mixer updates, independent parameter storage, no target gradients |
-| Exploration and auxiliary models | EOI identity/value networks and complete transition batches; MAVEN skill policy; CDS predictors and optimizers; ICES divergence convention, world models, intrinsic rewards, Pyro isolation, and resumed updates |
+| Exploration and auxiliary models | EOI classifier, per-agent and team rewards, exploration overrides and intrinsic values, MAVEN skill policy; CDS predictors and optimizers; ICES divergence convention, world models, intrinsic rewards, Pyro isolation, and resumed updates |
 | Buffers and data | EpisodeBatch transforms/slices, replay wraparound/burn-in, PER distributions/weights/priorities, EMC memory lookup/eviction, terminal and padding masks |
 | Selectors and normalization | All 3 selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
 | Runners | Production episode/parallel loops, actual spawned-worker errors and bounded cleanup, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
@@ -957,6 +957,13 @@ runner suites check sliced replay, per-worker EOI decisions, terminal targets an
 gradient-free collection. `tests.environments.test_simulator_dynamics` checks registered
 layouts, movement and speech, observation values and interleaved Overcooked grids.
 
+`tests.algorithms.test_eoi` checks the EOI modes in `pymarlzooplus/config/algs/eoi.yaml`. With
+shaping, MAA2C receives each agent's identity bonus and QMIX receives the team
+mean. The tests verify classifier updates, detached scores, valid observations,
+unchanged task rewards and classifier checkpoint resumption. With exploration,
+both runners exercise legal overrides during training and disable them in
+evaluation. Only MAA2C needs to mask overridden decisions in the actor loss.
+
 Run the additional simulator tests with the pixel-job dependencies and pytest.
 
 ```bash
@@ -972,7 +979,7 @@ a fixed action set or full trajectories.
 | Paper | Implementation checked | Behavior tested in PyMARLzoo+ |
 | --- | --- | --- |
 | [ICES](https://proceedings.mlr.press/v235/li24aw.html) | [LXXXXR/ICES](https://github.com/LXXXXR/ICES/blob/2fcc47385b840a444e7f54c1b0fadfc9729b7d31/ICES_SMAC/src/learners/ices_nq_learner.py) | Learn global and masked-action state differences on the same valid pairs. Sample and score the intrinsic policy on the same legal support. |
-| [EOI](https://proceedings.mlr.press/v139/jiang21g/jiang21g.pdf) | [jiechuanjiang/EOI_on_SMAC](https://github.com/jiechuanjiang/EOI_on_SMAC/blob/ff0340688c0ad6bce923369ee83b37ff8fd4eedb/main.py) | Train the classifier and the intrinsic value function on actual transitions. Restrict the successor maximum to executable actions. |
+| [EOI](https://proceedings.mlr.press/v139/jiang21g/jiang21g.pdf) | [EOI on SMAC](https://github.com/jiechuanjiang/EOI_on_SMAC/blob/ff0340688c0ad6bce923369ee83b37ff8fd4eedb/main.py) and [EOI PyMARL](https://github.com/jiechuanjiang/eoi_pymarl/blob/846dcd7a1726a19b388fe9360b1e753424d7f8a3/eoi_pymarl/src/runners/episode_runner.py) | Adapt the paper's MAAC reward to MAA2C. Check QMIX exploration against the authors' later code. Team-average shaping for QMIX is a PyMARLzooplus extension. |
 | [EMC](https://proceedings.neurips.cc/paper/2021/file/1e8ca836c962598551882e689265c1c5-Paper.pdf) | [kikojay/EMC](https://github.com/kikojay/EMC/blob/ff0b6d0b3247eea8853b28ce692b0d82c9b5fdb6/pymarl/src/learners/qplex_curiosity_vdn_learner.py) | Keep the best observed raw return. For Eq. 7, transform its entire suffix with current reward moments before adding the immediate reward. |
 | [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py) | Use cosine dissimilarity of utility vectors. Zero unavailable coordinates so the action-selection penalty cannot determine distance. |
 | [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |

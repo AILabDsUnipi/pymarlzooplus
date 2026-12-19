@@ -40,7 +40,7 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
 
     Returns:
         Tuple[Any, Any, Any, Any, Any]: Arguments, controller, learner, episode batch,
-        and optional ICES explorer. The state stacks the two agents' RGB observations.
+        and optional explorer. The state stacks the two agents' RGB observations.
     """
     from pymarlzooplus.utils.learning.training_utils import add_policy_fields
 
@@ -111,6 +111,7 @@ def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]
         explorer = EXPLORERS[args.explorer](
             batch.scheme, groups, args, args.episode_limit, Logger()
         )
+        learner.explorer = explorer
     return args, mac, learner, batch, explorer
 
 
@@ -157,8 +158,9 @@ def online_networks(algorithm: str, learner: Any, explorer: Any) -> Dict[str, to
         modules["explorer/policy"] = explorer.policy
     elif algorithm == "eoi":
         modules["explorer/eoi_net"] = explorer.eoi_net
-        modules["explorer/ivf"] = explorer.ivf
-        modules["explorer/ivf_tar"] = explorer.ivf_tar
+        if explorer.mode == "exploration":
+            modules["explorer/ivf"] = explorer.ivf
+            modules["explorer/ivf_tar"] = explorer.ivf_tar
     elif algorithm == "ices":
         modules["explorer/world_model"] = explorer.world_model
     return modules
@@ -534,14 +536,16 @@ class TestImageObservations(unittest.TestCase):
             "eoi",
         ):
             with self.subTest(algorithm=name):
-                _, _, learner, _, explorer = image_rollout(name)
+                # Preserve coverage of both IVF networks in addition to the classifier.
+                options = {"eoi_mode": "exploration"} if name == "eoi" else {}
+                _, _, learner, _, explorer = image_rollout(name, **options)
                 models = online_networks(name, learner, explorer)
                 with torch.no_grad():
                     for model in models.values():
                         for p in model.parameters():
                             p.add_(0.03125)
                 expected = {key: copy.deepcopy(model.state_dict()) for key, model in models.items()}
-                _, _, restored, _, restored_explorer = image_rollout(name)
+                _, _, restored, _, restored_explorer = image_rollout(name, **options)
                 with tempfile.TemporaryDirectory() as directory:
                     learner.save_models(directory)
                     if explorer is not None:
@@ -686,7 +690,11 @@ class TestImageObservations(unittest.TestCase):
         Returns:
             None: Assertions check the complete CNN/value target update and unmodified images.
         """
-        args, _, _, batch, explorer = image_rollout("eoi", eoi_batch_size=1000)
+        args, _, _, batch, explorer = image_rollout(
+            "eoi",
+            eoi_mode="exploration",
+            eoi_batch_size=1000,
+        )
         observations = batch["obs"][:, 0].numpy().copy()
         original = observations.copy()
         explorer.build_obs(observations[0])

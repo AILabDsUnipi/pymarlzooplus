@@ -24,8 +24,18 @@ class TestExplorationComponents(unittest.TestCase):
     def test_all_explorer_registrations_have_cases(self):
         self.assertEqual(set(EXPLORERS), {"eoi", "maven", "ices"})
 
-    def test_eoi_identity_probabilities_and_masked_action_overrides(self):
-        case = make_case("eoi", eoi_exploration_episode_prob=1, eoi_action_override_prob=1)
+    def test_eoi_identity_probabilities_and_masked_action_overrides(self) -> None:
+        """Check legal overrides during training and unchanged actions in evaluation.
+
+        Returns:
+            None: Verifies the identity distribution and original observation arrays.
+        """
+        case = make_case(
+            "eoi",
+            eoi_mode="exploration",
+            eoi_exploration_episode_prob=1,
+            eoi_action_override_prob=1,
+        )
         explorer = case.explorer
         probabilities = explorer.eoi_net(torch.randn(5, 3))
         torch.testing.assert_close(probabilities.sum(-1), torch.ones(5))
@@ -45,7 +55,7 @@ class TestExplorationComponents(unittest.TestCase):
     def test_eoi_successor_availability_and_terminal_bootstrap(self) -> None:
         """Only legal successors on continuing or truncated rows affect the IVF gradient."""
         for terminal in (True, False):
-            case = make_case("eoi", eoi_batch_size=16)
+            case = make_case("eoi", eoi_mode="exploration", eoi_batch_size=16)
             trainer = case.explorer.trainer.eoi_trainer
             trainer.gamma = 1.0
             trainer.alpha_intrinsic_r = 0.0
@@ -66,7 +76,7 @@ class TestExplorationComponents(unittest.TestCase):
 
     def test_eoi_keeps_original_worker_flags_when_batches_shrink(self) -> None:
         """Test either survivor against opposite exploration choices in compact row zero."""
-        case = make_case("eoi", eoi_action_override_prob=1)
+        case = make_case("eoi", eoi_mode="exploration", eoi_action_override_prob=1)
         explorer = case.explorer
         explorer.ivf_flag = [False, True]
         data = {
@@ -79,9 +89,13 @@ class TestExplorationComponents(unittest.TestCase):
             selected = explorer.select_actions(actions, 3, False, data)
             self.assertEqual(int(selected.sum()), worker)
 
+    def test_eoi_trains_all_valid_transitions_including_terminal_and_remainder(self) -> None:
+        """Check the exploration minibatches from unequal episode lengths.
 
-    def test_eoi_trains_all_valid_transitions_including_terminal_and_remainder(self):
-        case = make_case("eoi", eoi_batch_size=5)
+        Returns:
+            None: Every valid agent transition appears once in storage order.
+        """
+        case = make_case("eoi", eoi_mode="exploration", eoi_batch_size=5)
         case.batch["terminated"][0].zero_()
         case.batch["terminated"][0, 1] = 1
         case.batch["filled"][0, 3:] = 0
@@ -99,10 +113,15 @@ class TestExplorationComponents(unittest.TestCase):
         np.testing.assert_array_equal(actual, expected)
         self.assertTrue(all(p.grad is None for p in case.explorer.ivf_tar.parameters()))
 
-    def test_eoi_checkpoint_restores_networks_and_both_optimizers(self):
-        case = make_case("eoi")
+    def test_eoi_checkpoint_restores_networks_and_both_optimizers(self) -> None:
+        """Restore the additional value networks required by exploration.
+
+        Returns:
+            None: Compares live, target and optimizer state after a real update.
+        """
+        case = make_case("eoi", eoi_mode="exploration")
         case.explorer.train(case.batch)
-        restored = make_case("eoi").explorer
+        restored = make_case("eoi", eoi_mode="exploration").explorer
         with tempfile.TemporaryDirectory() as directory:
             case.explorer.save_models(directory)
             restored.load_models(directory)

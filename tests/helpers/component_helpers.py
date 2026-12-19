@@ -89,13 +89,22 @@ class AlgorithmCase:
     explorer: object
 
 
-def make_case(name, **overrides):
-    """Construct an actor, learner, critics/mixers, explorer, and matching rollout batch."""
+def make_case(name: str, **overrides: object) -> AlgorithmCase:
+    """Wire a small real learner to the same external explorer used by collection.
+
+    Args:
+        name: Shipped algorithm preset.
+        **overrides: Environment dimensions and settings for the selected algorithm.
+
+    Returns:
+        An initialized CPU fixture with a pair of fully populated episodes by default.
+    """
     args = small_args(name, **overrides)
     scheme, groups, data, _ = make_data(args, count=args.batch_size)
     mac, learner, explorer = make_learner(args, scheme, groups)
     if args.has_explorer and name != "ices":
         explorer = EXPLORERS[args.explorer](scheme, groups, args, args.episode_limit, Logger())
+        learner.explorer = explorer
     scheme = {key: value for key, value in scheme.items() if key != "filled"}
     for key in args.extra_in_buffer:
         width = args.hidden_dim if key.startswith("hidden_states") else 1

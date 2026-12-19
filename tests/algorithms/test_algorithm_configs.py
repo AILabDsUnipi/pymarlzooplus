@@ -196,6 +196,26 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("cds", {"mask_inactive_agents_in_attention": True}, "mask_inactive_agents"),
             ("ices", {"mixer": "vdn"}, "mixer"),
             ("ices", {"intrinsic_kl_mode": "unknown"}, "intrinsic_kl_mode"),
+            ("eoi", {"eoi_mode": "unknown"}, "eoi_mode"),
+            ("eoi", {"eoi_intrinsic_reward_coef": -1}, "eoi_intrinsic_reward_coef"),
+            ("eoi", {"eoi_intrinsic_reward_coef": float("nan")}, "eoi_intrinsic_reward_coef"),
+            ("eoi", {"eoi_batch_size": 0}, "eoi_batch_size"),
+            ("eoi", {"learner": "coma_learner"}, "EOI requires"),
+            (
+                "eoi",
+                {"eoi_mode": "exploration", "eoi_action_override_prob": 1.1},
+                "eoi_action_override_prob",
+            ),
+            (
+                "eoi",
+                {
+                    "learner": "q_learner",
+                    "agent_output_type": "q",
+                    "action_selector": "epsilon_greedy",
+                    "mixer": "vdn",
+                },
+                "mixer",
+            ),
             ("maven", {"has_explorer": False, "explorer": None}, "has_explorer"),
             ("qmix", {"has_explorer": True}, "has_explorer"),
             ("qmix", {"extra_in_buffer": ["log_probs"]}, "extra_in_buffer"),
@@ -494,7 +514,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertTrue(all(torch.isfinite(p).all() for p in explorer.policy.parameters()))
 
     def test_eoi_explorer_updates_and_overrides_actions(self) -> None:
-        """Verify eoi explorer updates and overrides actions.
+        """Exercise both learned components in EOI exploration mode.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
@@ -502,6 +522,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         torch.manual_seed(12)
         args = configured_args(
             "eoi",
+            eoi_mode="exploration",
             eoi_batch_size=4,
             eoi_exploration_episode_prob=1.0,
             eoi_action_override_prob=1.0,

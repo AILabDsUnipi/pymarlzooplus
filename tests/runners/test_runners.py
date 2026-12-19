@@ -143,6 +143,7 @@ def runner_case(
     parallel: bool = False,
     time_limit: bool = False,
     batch_size_run: Optional[int] = None,
+    **overrides: Any,
 ) -> Iterator[Tuple[AlgorithmCase, Union[EpisodeRunner, ParallelRunner]]]:
     """Wire real algorithm components to the deterministic environment and pipe protocol.
 
@@ -152,6 +153,7 @@ def runner_case(
         time_limit (bool): Preserve bootstrap values at the fixture's episode endings.
         batch_size_run (Optional[int]): Collection batch size; defaults to two for
             parallel collection and one for the episode runner, which requires one.
+        **overrides: Explicit learner, selector and explorer options for this rollout.
 
     Yields:
         Tuple: Component case and configured production runner. Exiting the context
@@ -162,7 +164,7 @@ def runner_case(
     """
     if batch_size_run is None:
         batch_size_run = 2 if parallel else 1
-    case = make_case(name, batch_size_run=batch_size_run, render=False)
+    case = make_case(name, batch_size_run=batch_size_run, render=False, **overrides)
     case.args.env = "contract_env"
     case.args.env_args = dict(seed=0, time_limit=time_limit)
     case.args.test_nepisode = case.args.batch_size_run
@@ -438,9 +440,17 @@ class TestRunners(unittest.TestCase):
                 runner.run(test_mode=True)
 
     def test_eoi_records_forced_decisions_and_excludes_them_from_the_actor(self) -> None:
-        """Keep forced actions for value learning and remove their policy gradient."""
+        """Keep forced actions for value learning and remove their policy gradient.
+
+        Returns:
+            None: Checks both runner layouts and a fully masked optimizer step.
+        """
         for parallel in (False, True):
-            with self.subTest(parallel=parallel), runner_case("eoi", parallel=parallel) as pair:
+            with self.subTest(parallel=parallel), runner_case(
+                "eoi",
+                parallel=parallel,
+                eoi_mode="exploration",
+            ) as pair:
                 case, runner = pair
                 case.explorer.episode_ratio = 1.0
                 case.explorer.explore_ratio = 1.0
@@ -459,6 +469,52 @@ class TestRunners(unittest.TestCase):
                 evaluation, _ = runner.run(test_mode=True)
                 self.assertFalse(evaluation["eoi_override"].any())
 
+    def test_eoi_qmix_exploration_stores_overrides_and_evaluates_greedily(self) -> None:
+        """Check that the QMIX rollout and replay action match for both runners.
+
+        Returns:
+            None: Forcing IVF action 1 replaces exactly one greedy action 0.
+            Evaluation never overrides. The mixer learns from the executed actions.
+        """
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), runner_case(
+                "eoi",
+                parallel=parallel,
+                learner="q_learner",
+                agent_output_type="q",
+                action_selector="epsilon_greedy",
+                eoi_mode="exploration",
+                eoi_exploration_episode_prob=1.0,
+                eoi_action_override_prob=1.0,
+                epsilon_start=0.0,
+                epsilon_finish=0.0,
+                standardise_rewards=False,
+            ) as pair:
+                case, runner = pair
+                with torch.no_grad():
+                    for network in (case.mac.agent, case.explorer.ivf):
+                        for parameter in network.parameters():
+                            parameter.zero_()
+                    # Action 2 has the largest score but the environment forbids it.
+                    case.explorer.ivf.fc3.bias.copy_(torch.tensor([0.0, 1.0, 2.0]))
+                batch, _ = runner.run()
+                valid = batch["filled"][:, 1:, 0].bool()
+                actual = batch["actions"][:, :-1, :, 0][valid]
+                self.assertTrue((actual.sum(-1) == 1).all())
+                recorded = batch["actions_onehot"][:, :-1][valid].argmax(dim=-1)
+                torch.testing.assert_close(recorded, actual)
+                self.assertNotIn("eoi_override", batch.scheme)
+                case.batch = batch
+                case.explorer.train(batch)
+                train_case(case)
+                self.assertTrue(torch.isfinite(torch.tensor(case.learner.logger.stats["loss"])))
+                # Pin the updated Q network again to isolate the evaluation path.
+                with torch.no_grad():
+                    for parameter in case.mac.parameters():
+                        parameter.zero_()
+                evaluation, _ = runner.run(test_mode=True)
+                self.assertFalse(evaluation["actions"][:, :-1, :, 0][valid].any())
+
     def test_recurrent_collection_does_not_retain_graphs(self) -> None:
         """Both runner types collect train and evaluation data outside autograd."""
         for parallel in (True, False):
@@ -470,8 +526,17 @@ class TestRunners(unittest.TestCase):
                     self.assertTrue(torch.is_grad_enabled())
 
     def test_eoi_truncation_uses_exactly_the_collected_transitions(self) -> None:
-        """A short worker's final observation is a destination, never a new source."""
-        with runner_case("eoi", parallel=True, time_limit=True) as (case, runner):
+        """Check the number of real IVF transitions across parallel workers.
+
+        Returns:
+            None: A short worker's final observation is only a destination.
+        """
+        with runner_case(
+            "eoi",
+            parallel=True,
+            time_limit=True,
+            eoi_mode="exploration",
+        ) as (case, runner):
             batch, returns = runner.run()
             trainer = case.explorer.trainer.eoi_trainer
             with mock.patch.object(trainer, "train", wraps=trainer.train) as update:

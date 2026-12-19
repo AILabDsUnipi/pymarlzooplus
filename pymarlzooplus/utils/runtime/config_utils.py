@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 # These learners consume data from one behavior policy per update. MADDPG also
@@ -86,6 +87,47 @@ def validate_magic_graph_reuse_mode(mode: str) -> None:
         mode in ("original", "replay_noise"),
         "MAGIC graph_reuse_mode must be 'original' or 'replay_noise'",
     )
+
+
+def validate_eoi_config(args: SimpleNamespace) -> None:
+    """Check EOI's learner, reward mode and active exploration settings.
+
+    Args:
+        args: Merged settings used by the launcher or a standalone EOI explorer.
+
+    Raises:
+        AssertionError: The combination has no supported EOI training objective,
+            or a probability, reward scale or minibatch size is invalid.
+    """
+    _require(
+        args.learner in ("actor_critic_learner", "q_learner"),
+        "EOI requires learner='actor_critic_learner' (MAA2C) or 'q_learner' (QMIX)",
+    )
+    if args.learner == "q_learner":
+        _require(args.mixer == "qmix", "EOI with q_learner requires mixer='qmix'")
+    _require(
+        args.eoi_mode in ("reward_shaping", "exploration"),
+        "eoi_mode must be 'reward_shaping' or 'exploration'",
+    )
+    _require(
+        type(args.eoi_batch_size) is int and args.eoi_batch_size > 0,
+        "eoi_batch_size must be a positive integer",
+    )
+    if args.eoi_mode == "reward_shaping":
+        alpha = args.eoi_intrinsic_reward_coef
+        _require(
+            type(alpha) in (float, int) and math.isfinite(alpha) and alpha >= 0,
+            "eoi_intrinsic_reward_coef must be finite and nonnegative",
+        )
+    else:
+        for key, probability in (
+            ("eoi_exploration_episode_prob", args.eoi_exploration_episode_prob),
+            ("eoi_action_override_prob", args.eoi_action_override_prob),
+        ):
+            _require(
+                type(probability) in (float, int) and 0 <= probability <= 1,
+                f"{key} must be a probability in [0, 1]",
+            )
 
 
 def validate_ices_kl_mode(mode: str) -> None:
@@ -274,6 +316,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.has_explorer and args.explorer == args.name,
             f"{args.name} requires has_explorer=True and explorer='{args.name}'",
         )
+
+    if args.name == "eoi":
+        validate_eoi_config(args)
 
     if args.name == "cds":
         _require(

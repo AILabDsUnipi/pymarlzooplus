@@ -30,6 +30,7 @@ MODULES = (
     "tests.algorithms.test_maser_auxiliary",
     "tests.algorithms.test_maser_exploration",
     "tests.algorithms.test_ices_returns",
+    "tests.algorithms.test_eoi",
     "tests.algorithms.test_normalization_masks",
     "tests.components.test_emc_memory",
     "tests.algorithms.test_algorithm_matrix",

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
 import torch as th
 from torch.optim import Adam
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning.checkpoint_utils import (
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.modules.explorers.eoi_explorer import eoiExplorer
     from pymarlzooplus.utils.logger_utils import Logger
 
 
@@ -50,6 +51,7 @@ class actorcriticLearner:
     """
 
     supports_per = False
+    explorer: eoiExplorer  # Shared with the runner when the EOI preset is active.
 
     def __init__(
         self,
@@ -78,6 +80,7 @@ class actorcriticLearner:
             None: Initializes the instance in place.
         """
         self.args = args
+        self.eoi_mode = args.eoi_mode if args.name == "eoi" else None
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
         self.logger = logger
@@ -100,14 +103,17 @@ class actorcriticLearner:
         if self.args.standardise_returns:
             self.ret_ms = RunningMeanStd(shape=(self.n_agents,), device=device)
         if self.args.standardise_rewards:
-            self.rew_ms = RunningMeanStd(shape=(1,), device=device)
+            # Shaped rewards are per agent. Preserve separate moments for each identity.
+            width = self.n_agents if self.eoi_mode == "reward_shaping" else 1
+            self.rew_ms = RunningMeanStd(shape=(width,), device=device)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
         """Update the value baseline, then optimize masked advantage-weighted policy log
         probabilities and entropy.
 
-        EOI overrides still train the critic and explorer. Exclude them from the
-        actor objective because the behavior action came from the intrinsic policy.
+        MAA2C shaping adds an agent-specific identity bonus before computing
+        returns. In exploration mode, forced actions still train the critic
+        and explorer but have no direct policy-gradient or entropy term.
 
         The batch includes a final state for bootstrapping. t_env drives logging/schedules and
         episode_num drives episode-based target synchronization where used.
@@ -128,16 +134,7 @@ class actorcriticLearner:
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
         actions = batch["actions"][:, :]
-        terminated = batch["terminated"][:, :-1].float()
-        # Both observations must exist: filled also marks the final observation,
-        # which has no outgoing reward transition in a shorter collected episode.
-        mask = (batch["filled"][:, :-1] * batch["filled"][:, 1:]).float()
-        # Retain the terminal reward; only a following transition is invalidated.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
-
-        if self.args.standardise_rewards:
-            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+        mask = transition_mask(batch)
 
         # No experiences to train on in this minibatch
         if mask.sum() == 0:
@@ -146,6 +143,15 @@ class actorcriticLearner:
                 "Actor Critic Learner: mask.sum() == 0 at t_env {}".format(t_env)
             )
             return
+
+        if self.eoi_mode == "reward_shaping":
+            # Adapt Jiang and Lu's MAAC reward to MAA2C. Broadcast the team
+            # reward [B,T,1] across distinct P(i | o_t^i) scores [B,T,N].
+            # Keep the stored task reward intact for future updates and reporting.
+            scores = self.explorer.get_intrinsic_rewards(batch)
+            rewards = rewards + self.args.eoi_intrinsic_reward_coef * scores
+        if self.args.standardise_rewards:
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         mask = mask.repeat(1, 1, self.n_agents)
         critic_mask = mask.clone()
@@ -168,7 +174,7 @@ class actorcriticLearner:
         # Detach advantages from the computational graph
         advantages = advantages.detach()
 
-        if self.args.name == "eoi":
+        if self.eoi_mode == "exploration":
             mask = mask.masked_fill(batch["eoi_override"][:, :-1, :, 0], 0.0)
         actor_count = mask.sum().clamp_min(1)
         actions = actions[:, :-1]
@@ -192,7 +198,7 @@ class actorcriticLearner:
         pg_loss.backward()
         grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
         # An empty actor batch must not trigger an optimizer momentum update.
-        if self.args.name != "eoi" or mask.any():
+        if self.eoi_mode != "exploration" or mask.any():
             self.agent_optimiser.step()
 
         self.critic_training_steps += 1
@@ -244,8 +250,8 @@ class actorcriticLearner:
                 modules provide detached learning targets where used.
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
-                axes support broadcasting across agents.
+            rewards: Team rewards [batch, transitions, 1] or per-agent shaped
+                rewards [batch, transitions, agents] for EOI.
             mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
                 padded transitions or reset the corresponding hidden state.
 

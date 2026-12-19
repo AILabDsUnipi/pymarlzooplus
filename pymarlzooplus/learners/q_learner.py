@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.modules.explorers.eoi_explorer import eoiExplorer
     from pymarlzooplus.utils.logger_utils import Logger
 
 
@@ -51,6 +52,7 @@ class qLearner:
     """
 
     supports_per = True
+    explorer: eoiExplorer  # Shared with the runner when the EOI preset is active.
 
     def __init__(
         self,
@@ -124,6 +126,8 @@ class qLearner:
         final bootstrap value. t_env drives logging/schedules and episode_num drives
         episode-based target synchronization where used.
 
+        EOI exploration leaves the team reward unchanged. EOI shaping adds
+        the mean identity bonus to the joint QMIX target before normalization.
         Reward and return moments include only real transitions, retaining terminal rewards
         and excluding padding/final observation slots. Normalized invalid entries are zero.
 
@@ -166,6 +170,15 @@ class qLearner:
         mask = transition_mask(batch)
         avail_actions = batch["avail_actions"]
 
+        if self.args.name == "eoi" and self.args.eoi_mode == "reward_shaping":
+            # PyMARLzooplus extension. QMIX fits one joint value, so average
+            # per-agent bonuses into [B,T,1] to keep their scale independent
+            # of team size. The paper's QMIX auxiliary gradient is a different objective.
+            scores = self.explorer.get_intrinsic_rewards(batch)
+            rewards = rewards + self.args.eoi_intrinsic_reward_coef * scores.mean(
+                dim=-1,
+                keepdim=True,
+            )
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, mask)
 

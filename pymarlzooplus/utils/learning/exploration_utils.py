@@ -183,12 +183,18 @@ class EoiHooks(ExplorerHooks):
             test_mode (bool): Evaluation flag, forwarded without modification.
             observations (Dict[str, Any]): Runner pre-transition data with local
                 observations and available-action masks.
-            batch: Rollout owning the per-agent override flags.
+            batch: Rollout with override flags only for MAA2C exploration.
 
         Returns:
             Tensor: Explorer-selected actions with the controller's action layout.
             EOI may replace entries of the supplied action tensor in place.
         """
+        if test_mode or self.explorer.mode == "reward_shaping":
+            return actions
+        if "eoi_override" not in batch.scheme:
+            # Off-policy QMIX learns directly from the executed actions.
+            return self.explorer.select_actions(actions, t, test_mode, observations)
+
         # A forced action can coincide with a policy draw. Record the decision
         # itself, since equality of the two integer actions cannot identify it.
         flags = batch["eoi_override"]
