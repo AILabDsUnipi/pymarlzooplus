@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Dict, Mapping, Optional, Tuple, Union
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Dict, Iterator, Mapping, Optional, Tuple, Union
 
 import torch as th
 
@@ -13,6 +16,33 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+
+
+@contextmanager
+def checkpoint_directory(destination: str) -> Iterator[str]:
+    """Publish a complete checkpoint with one rename on the same filesystem.
+
+    Args:
+        destination: New numeric step directory inside the run's models directory.
+
+    Yields:
+        A private directory with the final step name. All writers must finish and
+        close their files before leaving the context. The nonnumeric parent keeps
+        partial saves out of latest and nearest step selection, even after a crash.
+
+    Raises:
+        FileExistsError: A previously published checkpoint occupies this step.
+        OSError: Directory creation, publication or cleanup failed.
+    """
+    final = Path(destination)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    if final.exists():
+        raise FileExistsError(f"Checkpoint already exists: {final}")
+    with TemporaryDirectory(prefix=".saving-", dir=final.parent) as temp:
+        staging = Path(temp) / final.name
+        staging.mkdir()
+        yield str(staging)
+        staging.rename(final)
 
 
 def save_states(

@@ -258,6 +258,54 @@ class TestTrainingTime(unittest.TestCase):
         self.assertEqual(Path(self.learner.save_models.call_args.args[0]).name, "2")
 
 
+    def test_save_preserves_published_step(self) -> None:
+        """Refuse to replace an existing checkpoint for the same training step.
+
+        Returns:
+            None. The original weights remain intact and the writer is never called.
+        """
+        step = Path(self.args.results_path) / "models" / "1"
+        step.mkdir(parents=True)
+        (step / "agent.th").write_bytes(b"saved model")
+        with self.assertRaises(FileExistsError):
+            self.run_sequential(self.args, self.logger)
+        self.learner.save_models.assert_not_called()
+        self.assertEqual((step / "agent.th").read_bytes(), b"saved model")
+
+    def test_interrupted_save_keeps_last_complete_checkpoint(self) -> None:
+        """Interrupt the second checkpoint after the learner starts writing.
+
+        Returns:
+            None. Only the complete first step remains eligible for automatic resume.
+        """
+        models = Path(self.args.results_path) / "models"
+
+        def partial_save(path: str) -> None:
+            """Simulate an interruption with one model component on disk.
+
+            Args:
+                path: Directory assigned by the training loop to this save.
+
+            Raises:
+                KeyboardInterrupt: After writing the second step's partial weights.
+            """
+            step = Path(path)
+            (step / "agent.th").write_bytes(b"weights")
+            self.assertFalse((models / step.name).exists())
+            if self.runner.t_env == 2:
+                raise KeyboardInterrupt
+
+        self.learner.save_models.side_effect = partial_save
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_sequential(self.args, self.logger)
+        self.assertEqual(list(models.iterdir()), [models / "1"])
+        self.assertEqual((models / "1" / "episodes.txt").read_text(), "1")
+        self.assertEqual((models / "1" / "agent.th").read_bytes(), b"weights")
+        self.args.checkpoint_path = str(models)
+        self.args.save_model = False
+        self.run_sequential(self.args, self.logger)
+        self.learner.load_models.assert_called_once_with(str(models / "1"))
+
     def test_duration_includes_training_evaluation_and_saving_only(self) -> None:
         """Record two loop iterations while excluding setup and environment cleanup.
 

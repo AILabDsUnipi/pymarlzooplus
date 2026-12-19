@@ -193,6 +193,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 self.assertEqual(len(completed_returns), expected)
                 self.assertEqual(collect_spy.call_count, expected // batch_size)
                 self.assertEqual(runner.t_env, 123)
+                logger.log_stat.assert_any_call("episode", expected, 123)
                 load_spy.assert_called_once_with(str(checkpoint))
                 train_spy.assert_not_called()
                 replays = Path(case.args.results_path) / "replays"

@@ -295,7 +295,11 @@ class TestRunners(unittest.TestCase):
             self.assertEqual(maximum, collect(2**32 - 1, 10))
 
     def test_windows_shared_encoder_uses_cpu_without_disabling_learner_cuda(self) -> None:
-        """Exercise worker initialization, resets, steps and cleanup with CPU features."""
+        """Exercise worker initialization, resets, steps and cleanup with CPU features.
+
+        Returns:
+            None. The parent owns the encoder until all worker processes exit.
+        """
         (module,) = load_modules("runners.parallel_runner")
         case = make_case("qmix", batch_size_run=2, render=False)
         case.args.env = "pettingzoo"
@@ -325,6 +329,7 @@ class TestRunners(unittest.TestCase):
             try:
                 self.assertIs(create.call_args.args[-1], False)
                 self.assertTrue(case.args.use_cuda)
+                self.assertIs(runner.image_encoder, encoder)
                 encoder.share_memory.assert_called_once_with()
                 for call in factory.call_args_list:
                     self.assertFalse(call.kwargs["image_encoder_use_cuda"])
@@ -345,6 +350,7 @@ class TestRunners(unittest.TestCase):
             finally:
                 runner.close_env()
             self.assertTrue(all(not worker.is_alive() for worker in runner.ps))
+            self.assertIsNone(runner.image_encoder)
 
     def test_metadata_failure_closes_newly_opened_environment(self) -> None:
         """A constructor failure occurs before the training loop can own the runner."""

@@ -155,8 +155,9 @@ class ParallelRunner:
         # changing the application's global multiprocessing start method.
         context = get_context("spawn")
 
-        # In case of pettingzoo and centralized image encoding, initialize image encoder here
-        image_encoder = None
+        # Spawn drops the parent's process arguments after start. Keep the original
+        # CUDA tensors alive until every consumer of the shared encoder has exited.
+        self.image_encoder: Optional[ImageEncoder] = None
         if (
             self.args.env == "pettingzoo"
             and self.args.env_args["centralized_image_encoding"] is True
@@ -177,10 +178,10 @@ class ParallelRunner:
                 self.args.env_args["image_encoder_batch_size"],
                 self.args.env_args["image_encoder_use_cuda"],
             ]
-            image_encoder = ImageEncoder(*image_encoder_args)
-            image_encoder.share_memory()  # Make model parameters shareable across processes
-            self.args.env_args["given_observation_space"] = image_encoder.observation_space
-            self.logger.console_logger.info(image_encoder.print_info)
+            self.image_encoder = ImageEncoder(*image_encoder_args)
+            self.image_encoder.share_memory()
+            self.args.env_args["given_observation_space"] = self.image_encoder.observation_space
+            self.logger.console_logger.info(self.image_encoder.print_info)
 
         # ---------------- Worker creation and readiness ---------------- #
         try:
@@ -201,7 +202,7 @@ class ParallelRunner:
                     args=(
                         worker_conn,
                         CloudpickleWrapper(partial(env_fn, **env_arg)),
-                        image_encoder,
+                        self.image_encoder,
                         self.worker_torch_num_threads,
                     ),
                     daemon=True,
@@ -437,7 +438,8 @@ class ParallelRunner:
         Close requests are queued through I/O threads so a full pipe cannot block
         shutdown. All workers share the configured grace period, then group-wide
         one-second terminate and kill budgets. I/O threads are joined before pipe
-        handles are released. Repeated calls after successful cleanup are no-ops.
+        handles are released. Retain the shared encoder while any worker survives.
+        Repeated calls after successful cleanup are no-ops.
 
         Returns:
             None: Releases only this runner's processes, I/O threads, and pipe handles.
@@ -485,6 +487,8 @@ class ParallelRunner:
             for connection in (*self.parent_conns, *self.worker_conns):
                 connection.close()
         alive = [index for index, worker in enumerate(self.ps) if worker.is_alive()]
+        if not alive:
+            self.image_encoder = None
         self._resources_closed = not alive and all(threads_closed)
         if interrupted is not None:
             raise interrupted

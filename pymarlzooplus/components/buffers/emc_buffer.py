@@ -189,6 +189,60 @@ class NearestNeighborMemory:
         self._pending_indices[self.states[index].tobytes()] = index
         self.tm += 0.01
 
+    def snapshot_index(self) -> Tuple[int, ndarray, ndarray]:
+        """Describe the last published tree without refreshing it or changing recency.
+
+        Returns:
+            The indexed prefix length, one pending flag per occupied slot, and the
+            previous float32 keys of overwritten indexed slots in ascending slot order.
+            Unchanged keys already live in the regular checkpoint state array.
+        """
+        pending = np.zeros(self.curr_capacity, dtype=bool)
+        for slot in self._pending_indices.values():
+            pending[slot] = True
+        if self.tree is None:
+            return 0, pending, self.states[:0]
+        # A tree can still point at an evicted key. Keep its original coordinates
+        # so nearest-neighbor selection, including misses, survives a restore.
+        published = self.tree.get_arrays()[0]
+        count = len(published)
+        previous = published[pending[:count]].astype(self.states.dtype, copy=False)
+        return count, pending, previous
+
+    def restore_index(self, count: int, pending: ndarray, previous: ndarray) -> None:
+        """Restore read and write visibility after loading the occupied state rows.
+
+        Args:
+            count: Number of entries at the last scheduled refresh.
+            pending: Boolean mask over current slots awaiting publication.
+            previous: Original keys for pending slots inside the indexed prefix.
+
+        Returns:
+            None. Restore the search tree and pending-write map without changing
+            stored values, recency or the target update schedule.
+
+        Raises:
+            ValueError: The saved index is inconsistent with the occupied rows.
+        """
+        if (
+            type(count) is not int
+            or not 0 <= count <= self.curr_capacity
+            or pending.dtype != np.bool_
+            or pending.shape != (self.curr_capacity,)
+            or not pending[count:].all()
+            or previous.dtype != self.states.dtype
+            or previous.shape != (np.count_nonzero(pending[:count]), self.states.shape[1])
+            or not np.isfinite(previous).all()
+        ):
+            raise ValueError("Invalid EMC checkpoint index")
+        published = self.states[:count].copy()
+        published[pending[:count]] = previous
+        self.tree = KDTree(published) if count else None
+        self.build_tree = self.tree is not None
+        self._pending_indices = {
+            self.states[slot].tobytes(): int(slot) for slot in np.flatnonzero(pending)
+        }
+
     def update_kdtree(self) -> None:
         """Publish occupied states to learner lookups and clear the pending-write index.
 

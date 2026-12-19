@@ -24,7 +24,7 @@ action_selector: "soft_policies"  # Action selection required by the controller 
 # --- Observations ---
 obs_agent_id: False        # Keep false: the CommFormer controller rejects appended agent identifiers. Options: false
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
-obs_individual_obs: True   # Append each agent's local observation to critic inputs. Options: true, false
+obs_individual_obs: True   # The graph critic always encodes local observations once.
 
 # --- Policy and critic networks ---
 use_rnn: False                 # Keep False: this configuration uses a feed-forward transformer policy. Options: false

@@ -9,7 +9,7 @@ from unittest import mock
 import torch
 from torch import Tensor, nn
 
-from tests.helpers.component_helpers import AlgorithmCase, make_case, seed_everything
+from tests.helpers.component_helpers import AlgorithmCase, load_modules, make_case, seed_everything
 from tests.algorithms.test_algorithm_configs import validate_algorithm_config
 from tests.images.test_image_observations import image_rollout
 from tests.runners.test_runners import runner_case
@@ -22,6 +22,25 @@ class TestMaddpgTargetHistory(unittest.TestCase):
     hooks observe calculations without replacing them; runner fixtures close their owned
     environment. No recurrent state is shared between fixture cases.
     """
+
+    def test_gumbel_uses_logits_random_stream(self) -> None:
+        """Check device-local noise and differentiable action probabilities.
+
+        Returns:
+            None. A reseeded draw on the logits' device reproduces the sample.
+        """
+        (controller,) = load_modules("controllers.maddpg_controller")
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                logits = torch.zeros(3, 5, device=device, dtype=torch.float64, requires_grad=True)
+                torch.manual_seed(31)
+                uniform = torch.empty_like(logits).uniform_()
+                expected = (-torch.log(-torch.log(uniform + 1e-20) + 1e-20)).softmax(-1)
+                torch.manual_seed(31)
+                actual = controller.gumbel_softmax_sample(logits, 1.0)
+                torch.testing.assert_close(actual, expected)
+                actual[:, 0].sum().backward()
+                self.assertGreater(logits.grad.abs().sum().item(), 0)
 
     def _configure_networks(self, case: AlgorithmCase) -> None:
         """Give real actors and critics an analytically identifiable history dependence.

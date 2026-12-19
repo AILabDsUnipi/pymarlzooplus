@@ -264,77 +264,74 @@ def get_mean_and_std_data(
     return x_data, mean_data, std_data
 
 
-def get_return_data(
-    results_data: Dict[str, Any],
-) -> Tuple[Any, Any, Any, Any, Any, Any, ndarray, Optional[ndarray], ndarray, Optional[ndarray]]:
-    """Extract training/evaluation returns and normalize them by mean episode length.
-
-    Return both raw and normalized mean/deviation series with their timestamps. Missing standard
-    deviations remain None instead of discarding valid mean returns.
+def _return_history(
+    data: Dict[str, Any],
+    prefix: str,
+    required: bool,
+) -> Tuple[ndarray, ndarray, Optional[ndarray], ndarray, Optional[ndarray]]:
+    """Read one training or evaluation curve independently of the other.
 
     Args:
-        results_data (Dict[str, Any]): Metric series or per-experiment summaries keyed by
-            the names used in the results files.
+        data: Sacred metric histories, including step arrays and optional deviations.
+        prefix: Empty for training and ``test_`` for evaluation.
+        required: Whether missing return or episode-length data should stop plotting.
 
     Returns:
-        Tuple[Any, Any, Any, Any, Any, Any, ndarray, Optional[ndarray], ndarray, Optional[ndarray]]: Tuple
-            containing ``x_return_data``, ``return_mean_data``, ``return_std_data``,
-            ``x_test_return_data``, ``test_return_mean_data``, ``test_return_std_data``,
-            ``normalized_return_mean_data``, ``normalized_return_std_data``,
-            ``test_normalized_return_mean_data``, ``test_normalized_return_std_data`` in
-            that order.
+        Steps, raw means and deviations, then means and deviations per step. Missing
+        optional histories have zero points and unavailable deviations are None.
+
+    Raises:
+        ValueError: A required history is absent or recorded series have unequal sizes.
     """
+    reward = prefix + "return_mean"
+    length = prefix + "ep_length_mean"
+    label = "evaluation" if prefix else "training"
+    steps = means = std = None
+    if reward in data and reward + "_T" in data:
+        steps, means, std = get_mean_and_std_data(data, reward)
+    lengths = _extract_metric_values(data.get(length))
+    if steps is None or not len(steps) or means is None or lengths is None:
+        if required:
+            raise ValueError(f"Missing {label} returns, steps or episode lengths")
+        return np.empty(0), np.empty(0), None, np.empty(0), None
+    if len(steps) != len(means) or len(means) != len(lengths):
+        raise ValueError(f"Inconsistent {label} return, step and episode length counts")
+    return np.asarray(steps), means, std, means / lengths, None if std is None else std / lengths
 
-    # Get "return" data for x and y axes
-    x_return_data, return_mean_data, return_std_data = get_mean_and_std_data(
-        results_data, "return_mean"
-    )
-    # Get "test_return" data for x and y axes
-    x_test_return_data, test_return_mean_data, test_return_std_data = get_mean_and_std_data(
-        results_data, "test_return_mean"
-    )
 
-    # Get "ep_length_mean" to divide "return_mean_data"
-    _, ep_length_mean_data, _ = get_mean_and_std_data(results_data, "ep_length_mean")
-    # Get "test_ep_length_mean" to divide "test_return_mean_data"
-    _, test_ep_length_mean_data, _ = get_mean_and_std_data(results_data, "test_ep_length_mean")
+def get_return_data(
+    results_data: Dict[str, Any],
+    *,
+    require_train: bool = True,
+) -> Tuple[
+    ndarray,
+    ndarray,
+    Optional[ndarray],
+    ndarray,
+    ndarray,
+    Optional[ndarray],
+    ndarray,
+    Optional[ndarray],
+    ndarray,
+    Optional[ndarray],
+]:
+    """Collect training and evaluation summaries with independent timelines.
 
-    # Calculate the normalized returns
-    assert len(return_mean_data) == len(ep_length_mean_data), (
-        f"'len(return_mean_data)': {len(return_mean_data)}, "
-        + f"'len(ep_length_mean_data)': {len(ep_length_mean_data)}"
-    )
-    normalized_return_mean_data = np.array(return_mean_data) / np.array(ep_length_mean_data)
-    normalized_return_std_data = (
-        None
-        if return_std_data is None
-        else np.array(return_std_data) / np.array(ep_length_mean_data)
-    )
-    assert len(test_return_mean_data) == len(test_ep_length_mean_data), (
-        f"'len(test_return_mean_data)': {len(test_return_mean_data)}, "
-        + f"'len(test_ep_length_mean_data)': {len(test_ep_length_mean_data)}"
-    )
-    test_normalized_return_mean_data = np.array(test_return_mean_data) / np.array(
-        test_ep_length_mean_data
-    )
-    test_normalized_return_std_data = (
-        None
-        if test_return_std_data is None
-        else np.array(test_return_std_data) / np.array(test_ep_length_mean_data)
-    )
+    Args:
+        results_data: Metric histories keyed by their Sacred names.
+        require_train: Require training data for single-run and combined plots.
+            Evaluation-only comparisons still export training data when available.
 
-    return (
-        x_return_data,
-        return_mean_data,
-        return_std_data,
-        x_test_return_data,
-        test_return_mean_data,
-        test_return_std_data,
-        normalized_return_mean_data,
-        normalized_return_std_data,
-        test_normalized_return_mean_data,
-        test_normalized_return_std_data,
-    )
+    Returns:
+        Steps, means and optional deviations for training followed by evaluation,
+        then normalized means and deviations in the same order.
+
+    Raises:
+        ValueError: A required history is missing or the series lengths disagree.
+    """
+    train = _return_history(results_data, "", require_train)
+    test = _return_history(results_data, "test_", True)
+    return (*train[:3], *test[:3], *train[3:], *test[3:])
 
 
 def plot_single_experiment_results(path_to_results: str, algo_name: str, env_name: str) -> None:
@@ -967,6 +964,8 @@ def plot_multiple_experiment_results(
     Returns:
         None: Writes plots, ``best_rewards_env=<env_name>.csv``, and
             a versioned JSON aggregate including run IDs and both aligned histories.
+            In evaluation-only mode an unavailable training history has an empty
+            timeline and one empty row per run. Evaluation still uses every run.
 
     Raises:
         ValueError: Invalid plot settings, no eligible runs or incompatible histories.
@@ -1018,7 +1017,7 @@ def plot_multiple_experiment_results(
                 _,
                 test_normalized_return_mean_data,
                 _,
-            ) = get_return_data(results_data)
+            ) = get_return_data(results_data, require_train=plot_train)
 
             # Keep returns to compute their mean and std
             x_return_data_list.append(x_return_data)
@@ -1029,14 +1028,22 @@ def plot_multiple_experiment_results(
             test_normalized_return_mean_data_list.append(test_normalized_return_mean_data)
 
         all_training_times.append(training_times)
-        common_timeline, train = _align_runs(x_return_data_list, return_mean_data_list)
-        _, norm_train = _align_runs(x_return_data_list, normalized_return_mean_data_list)
+        if all(len(steps) for steps in x_return_data_list):
+            common_timeline, train = _align_runs(x_return_data_list, return_mean_data_list)
+            _, norm_train = _align_runs(x_return_data_list, normalized_return_mean_data_list)
+        else:
+            # Keep one empty row per seed. Averaging a subset would change the
+            # population represented by the training and evaluation curves.
+            common_timeline = np.empty(0)
+            train = norm_train = np.empty((len(path_to_exps), 0))
         test_common_timeline, test = _align_runs(
             x_test_return_data_list, test_return_mean_data_list
         )
         _, norm_test = _align_runs(x_test_return_data_list, test_normalized_return_mean_data_list)
-        if not common_timeline.size or not test_common_timeline.size:
-            raise ValueError(f"No overlapping seed steps for {label}")
+        if plot_train and not common_timeline.size:
+            raise ValueError(f"No overlapping training steps for {label}")
+        if not test_common_timeline.size:
+            raise ValueError(f"No overlapping evaluation steps for {label}")
         all_results.append(
             [
                 train.mean(axis=0),
@@ -1049,7 +1056,7 @@ def plot_multiple_experiment_results(
                 norm_test.mean(axis=0),
                 norm_test.std(axis=0),
                 test_common_timeline,
-                len(train),
+                len(test),
                 train,
                 norm_train,
                 test,

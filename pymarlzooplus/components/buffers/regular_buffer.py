@@ -380,10 +380,14 @@ class EpisodeBatch:
         Returns:
             Union[Tensor, int, str, device, EpisodeBatch]: Read a field, select named fields, or
                 slice episode/time dimensions.
+
+        Raises:
+            ValueError: External fields and their shared state view require an episode
+                selection first. Their backing tensors only describe the storage layout.
         """
         if self.store is not None and isinstance(item, (str, tuple)):
             keys = (item,) if isinstance(item, str) else item
-            if any(isinstance(k, str) and k in ("state", "obs") for k in keys):
+            if any(isinstance(k, str) and k in (*self.stored_fields, "state") for k in keys):
                 raise ValueError("Select replay episodes before reading external image fields")
         if isinstance(item, str):
             if item in self.data.episode_data:

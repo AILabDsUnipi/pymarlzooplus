@@ -662,6 +662,50 @@ class TestICESExplorer(unittest.TestCase):
         self.assertEqual(list(pyro.get_param_store().keys()), ["outside"])
         self.assertIs(pyro.param("outside"), outside)
 
+    def test_resave_preserves_lazy_optimizers_and_next_update(self) -> None:
+        """Resume across zero or one alternating update before saving again.
+
+        Returns:
+            None. Compare both sets of moments and the next seeded world-model step.
+        """
+        args = config(world_train_steps=1)
+        scheme, groups, _, buffer = sample_data(args)
+        trained = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+        trained.train(buffer, 10)
+        trained.train(buffer, 20)
+        with tempfile.TemporaryDirectory() as directory:
+            trained.save_models(directory)
+            path = Path(directory) / "ices_explorer.th"
+            baseline = torch.load(path, weights_only=True)
+            for name in ("world_optimizer_local", "world_optimizer_global"):
+                self.assertTrue(baseline[name])
+            for steps in (0, 1):
+                with self.subTest(steps=steps):
+                    restored = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+                    restored.load_models(directory)
+                    if steps:
+                        restored.train(buffer, 30)
+                    restored.save_models(directory)
+                    resaved = torch.load(path, weights_only=True)
+                    torch.testing.assert_close(
+                        resaved["world_optimizer_local"], baseline["world_optimizer_local"]
+                    )
+                    if not steps:
+                        torch.testing.assert_close(resaved, baseline)
+                    else:
+                        with pyro.get_param_store().scope(restored._param_store_state):
+                            live = restored.world_optimizer_global.get_state()
+                        torch.testing.assert_close(resaved["world_optimizer_global"], live)
+
+                    resumed = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+                    resumed.load_models(directory)
+                    for explorer in (restored, resumed):
+                        pyro.set_rng_seed(72)
+                        explorer.train(buffer, 40)
+                    torch.testing.assert_close(
+                        resumed.world_model.state_dict(), restored.world_model.state_dict()
+                    )
+
     def test_checkpoint_round_trip_and_resumed_updates(self) -> None:
         """Verify checkpoint round trip and resumed updates.
 

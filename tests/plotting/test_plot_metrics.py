@@ -599,6 +599,38 @@ class TestPlotRendering(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unknown plot format"):
                     average([str(portable)], "portable", str(output), False)
 
+    def test_evaluation_only_comparison_without_shared_training_steps(self) -> None:
+        """Preserve both evaluation curves if training is missing or disjoint.
+
+        Returns:
+            None. Verify the CSV and aligned JSON, plus strict training-mode checks.
+        """
+        for missing in (False, True):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = root / "plots"
+                for seed in (1, 2):
+                    data = make_results(offset=seed)
+                    for metric in ("return_mean", "ep_length_mean"):
+                        if missing and seed == 2:
+                            del data[metric], data[metric + "_T"]
+                        else:
+                            data[metric + "_T"] = [seed * 10 + i for i in range(3)]
+                    write_results(root / str(seed), data)
+                compare = plot_utils.plot_multiple_experiment_results
+                compare([root], ["QMIX"], "fixture", str(output), False, False)
+                csv = pd.read_csv(output / "best_rewards_env=fixture.csv", index_col=0)
+                self.assertEqual(csv.loc["test_overall_mean_max_reward", "QMIX"], 13.5)
+                self.assertFalse(any(row.startswith("train_") for row in csv.index))
+                path = output / "all_results_env=fixture.json"
+                curves = json.loads(path.read_text(encoding="utf-8"))["all_results_list"][0]
+                self.assertEqual(curves[4], [])
+                self.assertEqual(curves[5], [5.5, 7.5, 13.5])
+                self.assertEqual(curves[10], 2)
+                self.assertEqual(curves[11], [[], []])
+                with self.assertRaisesRegex(ValueError, "training"):
+                    compare([root], ["QMIX"], "fixture", str(output), True, False)
+
     def test_alignment_retains_brackets_and_handles_disjoint_ranges(self) -> None:
         """Cover both seed orders, a shared endpoint, and an empty intersection."""
         align = plot_utils.calculate_mean_and_std_of_multiple_exps

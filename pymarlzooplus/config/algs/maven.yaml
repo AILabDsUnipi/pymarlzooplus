@@ -36,7 +36,7 @@ double_q: True                        # Select target actions with the online ne
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
-mixer: "maven"        # Latent-skill-conditioned joint-value mixer. Options: maven, null (no mixer)
+mixer: "maven"        # Required latent-skill-conditioned joint-value mixer.
 mixing_embed_dim: 32  # Hidden embedding width of the value mixer
 
 # --- Explorer component ---
@@ -46,8 +46,8 @@ explorer: "maven"   # Exploration component registered in modules/explorers/REGI
 # --- MAVEN latent skills and bandit ---
 # save_replay_buffer=True also saves and restores the bandit history and
 # sampling state in bandit_replay.th. Model-only loads start with an empty history.
+# The agent maps skill and agent ID directly to action weights of width hidden_dim.
 num_latent_skills: 16       # Number of discrete latent skills available to the MAVEN bandit
-latent_skill_embed_dim: 32  # Hidden width used to embed the sampled latent skill
 bandit_entropy_coef: 0.001  # Coefficient of the sampled log-probability regularizer in the bandit loss
 bandit_buffer_size: 512     # Maximum state/skill/return records retained by the bandit
 bandit_update_epochs: 8     # Bandit gradient updates after adding new episode returns

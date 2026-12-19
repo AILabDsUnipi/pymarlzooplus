@@ -68,13 +68,31 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
         fields: Full storage views, including any EMC fields.
 
     Returns:
-        JSON-compatible schema independent of the current CPU or CUDA device.
+        JSON-compatible schema independent of the current device and storage backend.
+        The learner, EOI mode and environment settings identify the meaning of a
+        transition even when two configurations have identical tensor shapes.
     """
+    # These settings control execution only. Keep simulator options such as reward
+    # type, observation mode and scenario-specific kwargs in the compatibility check.
+    execution = {
+        "seed",
+        "render",
+        "render_mode",
+        "image_encoder_batch_size",
+        "image_encoder_use_cuda",
+        "centralized_image_encoding",
+        "given_observation_space",
+    }
+    environment = {key: value for key, value in args.env_args.items() if key not in execution}
     schema = {
-        "version": 1,
+        "version": 2,
         "algorithm": args.name,
+        "learner": args.learner,
+        "eoi_mode": args.eoi_mode if args.name == "eoi" else None,
         "env": args.env,
-        "scenario": args.env_args.get("key", args.env_args.get("map_name")),
+        # Round-trip tuple-valued options into the same representation as JSON on disk.
+        "environment": json.loads(json.dumps(environment, allow_nan=False)),
+        "image_layout": buffer.image_layout,
         "gamma": args.gamma,
         "capacity": buffer.buffer_size,
         "burn_in": buffer.burn_in_period,
@@ -101,7 +119,7 @@ def _chunks(fields: Dict[str, Tensor], size: int, memory_size: int) -> Iterator[
 
     Yields:
         Unique archive member name and a detached flat view of at most 32 MiB.
-        The block size is part of the version one format.
+        The block size is part of the replay archive format.
     """
     for name, value in fields.items():
         rows = memory_size if name.startswith("emc.") else size
@@ -171,10 +189,11 @@ def save_replay_buffer(
     """Atomically add replay to a model checkpoint after the learning updates.
 
     Args:
-        directory: Existing numeric model checkpoint directory.
+        directory: Existing checkpoint directory, possibly still in staging.
         buffer: Training replay, including the insertion cursor and sampler state.
         args: Algorithm and environment configuration for compatibility checks.
-        memory: EMC's optional episodic memory. Its projection uses a fixed seed.
+        memory: Optional EMC memory. Store the live rows and last published index
+            separately so a checkpoint cannot advance the learner's refresh schedule.
 
     Returns:
         None. Writes a pickle-free NPZ with only occupied slots. Streaming avoids
@@ -192,6 +211,8 @@ def save_replay_buffer(
         "records": list(buffer.stored_fields),
     }
     if memory is not None:
+        count, pending, previous = memory.ec_buffer.snapshot_index()
+        metadata["indexed_rows"] = count
         metadata["memory"] = [
             memory.ec_buffer.tm,
             memory.qec_found,
@@ -212,6 +233,11 @@ def save_replay_buffer(
         with ZipFile(path, "w") as archive:
             with archive.open("metadata.npy", "w") as stream:
                 np.save(stream, json.dumps(metadata, allow_nan=False), allow_pickle=False)
+            if memory is not None:
+                with archive.open("emc.pending.npy", "w") as stream:
+                    np.save(stream, pending, allow_pickle=False)
+                with archive.open("emc.previous.npy", "w", force_zip64=True) as stream:
+                    np.save(stream, previous, allow_pickle=False)
             if isinstance(buffer, PrioritizedReplayBuffer):
                 # Store powered leaf weights verbatim. Raising to alpha again would
                 # change both sampling probabilities and importance weights.
@@ -249,7 +275,8 @@ def load_replay_buffer(
         directory: Selected numeric model checkpoint directory.
         buffer: Empty training buffer already allocated on the desired device.
         args: Current algorithm and environment configuration.
-        memory: Optional empty EMC memory. Rebuild its index from the saved points.
+        memory: Optional EMC memory. Restore both the last published tree and any
+            pending writes without publishing newly inserted keys early.
 
     Returns:
         True after restoring the buffer and the global RNG used by the sampler
@@ -284,7 +311,8 @@ def load_replay_buffer(
         if size < capacity and cursor != size:
             raise ValueError("Invalid cursor for partially filled replay")
         memory_size = metadata["memory_size"]
-        if not 0 <= memory_size <= (memory.ec_buffer.capacity if memory is not None else 0):
+        memory_capacity = memory.ec_buffer.capacity if memory is not None else 0
+        if type(memory_size) is not int or not 0 <= memory_size <= memory_capacity:
             raise ValueError("Invalid EMC memory size")
 
         if isinstance(buffer, PrioritizedReplayBuffer):
@@ -334,12 +362,17 @@ def load_replay_buffer(
                     length = int(indices[-1, 0]) + 1 if len(indices) else 0
                     buffer.store.write(field, slot, value[:length])
 
-    if memory is not None:
-        memory.ec_buffer.curr_capacity = memory_size
-        (memory.ec_buffer.tm, memory.qec_found, memory.lookup_count, memory.update_counter) = (
-            metadata["memory"]
-        )
-        memory.update_kdtree()
+        if memory is not None:
+            table = memory.ec_buffer
+            table.curr_capacity = memory_size
+            table.restore_index(
+                metadata["indexed_rows"],
+                archive["emc.pending"],
+                archive["emc.previous"],
+            )
+            table.tm, memory.qec_found, memory.lookup_count, memory.update_counter = (
+                metadata["memory"]
+            )
     buffer.buffer_index = cursor
     buffer.episodes_in_buffer = size
     rng = metadata["rng"]

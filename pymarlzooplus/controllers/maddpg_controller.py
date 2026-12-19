@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Type, Union
 
 import torch as th
 import torch.nn.functional as F
-from torch.autograd import Variable
 
 from pymarlzooplus.components.data_processing.agent_inputs import (
     agent_input_shape,
@@ -315,23 +314,29 @@ def onehot_from_logits(logits: Tensor, eps: float = 0.0) -> Tensor:
 
 
 def sample_gumbel(
-    shape: Tuple[int, ...], eps: float = 1e-20, tens_type: Type[Tensor] = th.FloatTensor
+    shape: Tuple[int, ...],
+    eps: float = 1e-20,
+    tens_type: Type[Tensor] = th.FloatTensor,
+    *,
+    like: Optional[Tensor] = None,
 ) -> Tensor:
-    """Sample from Gumbel(0, 1)
+    """Draw independent Gumbel noise directly on the requested device.
 
     Args:
-        shape (Tuple[int, ...]): Tensor dimensions excluding any batch/time axes added by
-            the caller.
-        eps (float): Small numerical stabilizer or exploration probability, as used in the
-            expression below. Defaults to ``1e-20``.
-        tens_type (Type[Tensor]): Tensor constructor determining the dtype/device family of
-            the sampled noise. Defaults to ``th.FloatTensor``.
+        shape: Dimensions of the noise tensor.
+        eps: Stabilizer for the nested logarithms.
+        tens_type: Constructor for standalone samples when no reference is supplied.
+        like: Reference logits. Use their device and floating point dtype.
 
     Returns:
-        Tensor: Sample from Gumbel(0, 1)
+        Tensor: Detached samples from Gumbel(0, 1).
     """
-    U = Variable(tens_type(*shape).uniform_(), requires_grad=False)
-    return -th.log(-th.log(U + eps) + eps)
+    noise = tens_type(*shape) if like is None else like.new_empty(shape)
+    # The stabilizer underflows in float16. Transform the uniform draws in float32.
+    uniform = noise.uniform_()
+    if noise.dtype == th.float16:
+        uniform = uniform.float()
+    return (-th.log(-th.log(uniform + eps) + eps)).to(noise.dtype)
 
 
 # modified for PyTorch from https://github.com/ericjang/gumbel-softmax/blob/master/Categorical%20VAE.ipynb
@@ -347,7 +352,7 @@ def gumbel_softmax_sample(logits: Tensor, temperature: float) -> Tensor:
     Returns:
         Tensor: Draw a sample from the Gumbel-Softmax distribution
     """
-    y = logits + to_cuda(sample_gumbel(logits.shape, tens_type=type(logits.data)), logits.device)
+    y = logits + sample_gumbel(logits.shape, like=logits)
     return F.softmax(y / temperature, dim=-1)
 
 

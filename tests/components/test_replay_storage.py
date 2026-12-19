@@ -202,6 +202,9 @@ class TestReplayStorage(unittest.TestCase):
         self.assertEqual(disk.stored_fields, ("obs", "updet_boxes"))
         self.assertEqual(disk.store.options.episode, 4 * 2 * (5 * 4 + 3 * 5) + 2)
         disk.insert_episode_batch(batch)
+        for selector in ("updet_boxes", ("actions", "updet_boxes")):
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, "episodes"):
+                disk[selector]
         save_replay_buffer(str(self.root), disk, self.args)
         self.args.replay_storage = "ram"
         self.args.replay_compression = "none"

@@ -339,6 +339,27 @@ class icesCvaeStatePredictor(nn.Module):
             args=args,
         )
 
+    @staticmethod
+    def prior_parameters(
+        s: Tensor, a: Tensor, baseline_net: Module, prior_net: Module
+    ) -> Tuple[Tensor, Tensor]:
+        """Compute the same latent prior for training and image reward inference.
+
+        Args:
+            s: Flattened current states, one row per transition.
+            a: Joint actions, optionally hiding one agent with -1.
+            baseline_net: Matching global or local baseline for the state change.
+            prior_net: Encoder conditioned on that baseline estimate.
+
+        Returns:
+            Tuple[Tensor, Tensor]: Latent mean and positive standard deviation.
+        """
+        # The baseline has its own optimizer. Only the prior receives ELBO gradients.
+        with torch.no_grad():
+            prediction = baseline_net(s, a)
+        mean, scale = prior_net(s, a, prediction)
+        return mean, scale.clamp(min=0.01)
+
     def model(
         self,
         s: Tensor,
@@ -375,18 +396,7 @@ class icesCvaeStatePredictor(nn.Module):
         # normalize ELBO
         with pyro.poutine.scale(scale=1.0 / bs):
             with pyro.plate("data"):
-                # Prior network uses the baseline predictions as initial guess.
-                # This is the generative process with recurrent connection
-
-                with torch.no_grad():
-                    # this ensures the training process does not change the
-                    # baseline network
-                    y_s_prime_hat = baseline_net(s, a)
-
-                # Sample the transition latent from the state/action-conditioned prior.
-                prior_mu, prior_sigma = prior_net(s, a, y_s_prime_hat)
-                # for numerical stability
-                prior_sigma = prior_sigma.clamp(min=0.01)
+                prior_mu, prior_sigma = self.prior_parameters(s, a, baseline_net, prior_net)
                 zs = pyro.sample(latent_name, dist.Normal(prior_mu, prior_sigma).to_event(1))
 
                 # the output y is generated from the distribution pθ(y|x, z)

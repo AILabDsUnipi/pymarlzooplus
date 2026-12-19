@@ -498,6 +498,42 @@ class TestImageObservations(unittest.TestCase):
         self.assertTrue((mean.abs() <= 1).all())
         self.assertTrue((scale > 0).all())
 
+    def test_ices_image_rewards_match_full_model_on_valid_transitions(self) -> None:
+        """Check both KL formulas against full inference with one padded transition.
+
+        Returns:
+            None. Reward inference skips padding, latent draws and the image decoder.
+        """
+        for mode in ("original", "standard"):
+            with self.subTest(mode=mode), torch.no_grad():
+                args, _, _, batch, explorer = image_rollout(
+                    "ices", intrinsic_kl_mode=mode, cnn_microbatch_size=2
+                )
+                batch["filled"][1, -1] = 0
+                model = explorer.world_model
+                states = batch["state"][:, :-1].reshape(4, -1) / 255.0
+                joint = batch["actions"][:, :-1].reshape(4, args.n_agents)
+                expected = []
+                with pyro.get_param_store().scope(explorer._param_store_state):
+                    full = model.model_global(states, joint)[:2]
+                    for agent in range(args.n_agents):
+                        masked = joint.clone()
+                        masked[:, agent] = -1
+                        local = model.model_local(states, masked)[:2]
+                        score = explorer._kl_div(*full, *local)
+                        if mode == "original":
+                            expected.append(1.0 - torch.exp(-score))
+                        else:
+                            expected.append(-torch.expm1(-score))
+                reference = torch.stack(expected, dim=-1).reshape(2, 2, args.n_agents)
+                reference[1, 1] = 0
+                with mock.patch.object(model.generation_net, "forward") as decoder:
+                    rng = torch.get_rng_state()
+                    actual = explorer.get_intrinsic_rewards(batch)
+                    decoder.assert_not_called()
+                    self.assertTrue(torch.equal(rng, torch.get_rng_state()))
+                torch.testing.assert_close(actual, reference, rtol=1e-5, atol=1e-6)
+
     def test_decoder_restores_full_resolution(self) -> None:
         """NatureCNN's inverse must restore odd, rectangular, grayscale, and 224-pixel shapes.
 

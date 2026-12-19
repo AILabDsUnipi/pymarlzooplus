@@ -217,6 +217,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 "mixer",
             ),
             ("maven", {"has_explorer": False, "explorer": None}, "has_explorer"),
+            ("maven", {"mixer": None}, "mixer"),
             ("qmix", {"has_explorer": True}, "has_explorer"),
             ("qmix", {"extra_in_buffer": ["log_probs"]}, "extra_in_buffer"),
             ("qmix", {"batch_size": 17}, "batch_size"),
@@ -500,6 +501,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """
         torch.manual_seed(12)
         args = configured_args("maven")
+        self.assertNotIn("latent_skill_embed_dim", vars(args))
         scheme, groups, _, _ = make_data(args)
         explorer = EXPLORERS[args.explorer](scheme, groups, args, args.episode_limit, Logger())
         states = torch.randn(args.batch_size, args.state_shape)

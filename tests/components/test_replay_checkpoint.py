@@ -184,10 +184,10 @@ class TestReplayCheckpoint(unittest.TestCase):
         torch.testing.assert_close(restored["obs"], self.batch["obs"].to(torch.uint8))
 
     def test_emc_rebuilds_index_and_restores_discount_mass(self) -> None:
-        """Recover the nearest-neighbor memory without serializing a library-specific tree.
+        """Preserve deferred lookup visibility without serializing a library-specific tree.
 
         Returns:
-            None. A stored key is searchable on the first resumed update.
+            None. A pending key becomes searchable only after the scheduled refresh.
         """
         self.args.name = "emc"
         first = self._uniform_buffer()
@@ -195,6 +195,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         key = np.array([3.0, 4.0], dtype=np.float32)
         memory.ec_buffer.add(key, 11.0, 2.0)
         memory.lookup_count = 9
+        self.assertIsNone(memory.ec_buffer.peek(key, None, False))
         save_replay_buffer(self.directory, first, self.args, memory)
         recovered = EpisodicMemoryBuffer(self.args, self.scheme)
         pending = np.array([1.0, 2.0], dtype=np.float32)
@@ -204,9 +205,89 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertEqual(recovered.lookup_count, 9)
         self.assertEqual(recovered.ec_buffer.tm, memory.ec_buffer.tm)
         self.assertEqual(recovered.ec_buffer.discount_mass[0], 2.0)
-        self.assertEqual(recovered.ec_buffer.peek(key, None, False), 11.0)
+        self.assertIsNone(recovered.ec_buffer.peek(key, None, False))
         self.assertIsNone(recovered.ec_buffer.peek(pending, 1000.0, True))
+        self.assertEqual(recovered.ec_buffer.peek(key, 10.0, True), 11.0)
+        self.assertEqual(recovered.ec_buffer.curr_capacity, 1)
+        recovered.update_kdtree()
+        self.assertEqual(recovered.ec_buffer.peek(key, None, False), 11.0)
         self.assertEqual(recovered.ec_buffer.peek(key, 13.0, True), 13.0)
+        self.assertEqual(recovered.ec_buffer.peek(key, None, False), 13.0)
+
+    def test_emc_interrupted_refresh_after_eviction(self) -> None:
+        """Keep published keys and pending replacements distinct in a full memory.
+
+        Returns:
+            None. Both copies see identical hits, recency and subsequent eviction.
+        """
+        self.args.name = "emc"
+        self.args.emdqn_buffer_size = 3
+        replay = self._uniform_buffer()
+        original = EpisodicMemoryBuffer(self.args, self.scheme)
+        keys = np.arange(10, dtype=np.float32).reshape(5, 2)
+        original.ec_buffer.add(keys[0], 1)
+        original.ec_buffer.add(keys[1], 2)
+        original.update_kdtree()
+        original.ec_buffer.add(keys[2], 3)
+        original.ec_buffer.add(keys[3], 4)
+        save_replay_buffer(self.directory, replay, self.args, original)
+        restored = EpisodicMemoryBuffer(self.args, self.scheme)
+        load_replay_buffer(self.directory, self._uniform_buffer(), self.args, restored)
+        for memory in (original, restored):
+            table = memory.ec_buffer
+            self.assertEqual(
+                [table.peek(key, None, False) for key in keys[:4]], [None, 2, None, None]
+            )
+            self.assertEqual(table.peek(keys[3], 7, True), 7)
+            table.add(keys[4], 5)
+            memory.update_kdtree()
+            self.assertEqual(
+                [table.peek(key, None, False) for key in keys], [None, 2, None, 7, 5]
+            )
+        np.testing.assert_array_equal(original.ec_buffer.lru, restored.ec_buffer.lru)
+
+    def test_emc_rejects_inconsistent_index_metadata(self) -> None:
+        """Corrupt the pending mask of a key that has never been indexed.
+
+        Returns:
+            None. Loading fails before replay can be sampled.
+        """
+        self.args.name = "emc"
+        memory = EpisodicMemoryBuffer(self.args, self.scheme)
+        memory.ec_buffer.add(np.array([1.0, 2.0], dtype=np.float32), 1.0)
+        save_replay_buffer(self.directory, self._uniform_buffer(), self.args, memory)
+        path = Path(self.directory) / "replay_buffer.npz"
+        with np.load(path, allow_pickle=False) as archive:
+            contents = dict(archive)
+        contents["emc.pending"][0] = False
+        np.savez(path, **contents)
+        target = self._uniform_buffer()
+        with self.assertRaisesRegex(ValueError, "EMC checkpoint index"):
+            load_replay_buffer(self.directory, target, self.args, memory)
+        self.assertEqual(target.episodes_in_buffer, 0)
+
+    def test_replay_rejects_same_shape_changes_in_meaning(self) -> None:
+        """Reject conflicting learner, EOI, reward and observation settings.
+
+        Returns:
+            None. Changing only execution options still permits a resume.
+        """
+        self.args.name = "eoi"
+        self.args.eoi_mode = "exploration"
+        self.args.env_args.update(reward_type="shaped", partial_observation=False)
+        replay = self._uniform_buffer()
+        replay.insert_episode_batch(self.batch)
+        save_replay_buffer(self.directory, replay, self.args)
+        self.args.env_args.update(seed=45, render=True, image_encoder_use_cuda=False)
+        self.assertTrue(load_replay_buffer(self.directory, self._uniform_buffer(), self.args))
+        for field, value in (("learner", "maven_learner"), ("eoi_mode", "reward_shaping")):
+            with self.subTest(field=field), mock.patch.object(self.args, field, value):
+                with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                    load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
+        for change in ({"reward_type": "sparse"}, {"partial_observation": True}):
+            with self.subTest(change=change), mock.patch.dict(self.args.env_args, change):
+                with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                    load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
 
     def test_incompatible_and_interrupted_checkpoints(self) -> None:
         """Reject a changed environment, layout or sampler and preserve a previous good file.

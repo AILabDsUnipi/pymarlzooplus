@@ -125,6 +125,8 @@ class TestExplorationComponents(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             case.explorer.save_models(directory)
             restored.load_models(directory)
+            with self.assertRaisesRegex(ValueError, "eoi_mode"):
+                make_case("eoi", eoi_mode="reward_shaping").explorer.load_models(directory)
         for name in ("eoi_net", "ivf", "ivf_tar"):
             assert_nested_equal(
                 self, vars(restored)[name].state_dict(), vars(case.explorer)[name].state_dict()

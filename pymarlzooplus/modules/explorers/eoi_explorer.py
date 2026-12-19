@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
 
@@ -263,8 +264,11 @@ class eoiExplorer(object):
 
         Raises:
             FileNotFoundError: A file required by this mode is absent.
+            ValueError: A shaping run would discard an exploration checkpoint's IVF.
             RuntimeError: Saved model parameters do not match the live network.
         """
+        if self.ivf is None and (Path(path) / "ivf.th").is_file():
+            raise ValueError("This checkpoint requires eoi_mode='exploration'")
         trainer = self.trainer.eoi_trainer
         self.eoi_net.load_state_dict(torch.load(f"{path}/eoi_net.th", map_location="cpu"))
         trainer.optimizer_eoi.load_state_dict(

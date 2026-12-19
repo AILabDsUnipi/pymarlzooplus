@@ -120,11 +120,16 @@ class icesExplorer:
         one episode even when ``t_max`` is shorter than its limit, so the count is
         floored at one before taking the reciprocal. Longer runs retain their
         original schedule. Baseline optimizers use their separate fixed rate.
+        Recreating optimizers clears any deferred state from a previous checkpoint.
 
         Returns:
             None: No value is returned.
         """
         args = self.args
+        # Pyro creates a separate optimizer the first time each parameter is used.
+        # Its public get_state() only exposes live optimizers, so retain deferred
+        # entries by parameter name until the corresponding SVI step consumes them.
+        self._pending_optimizers: Dict[str, Dict[str, Any]] = {"global": {}, "local": {}}
         self.world_bl_optimizer_global = torch.optim.Adam(
             self.world_model.baseline_net_global.parameters(),
             lr=args.world_baseline_lr,
@@ -282,6 +287,11 @@ class icesExplorer:
             finally:
                 for handle in handles:
                     handle.remove()
+            pending = self._pending_optimizers[name]
+            if pending:
+                # Only release entries that this branch can now export itself.
+                for parameter_name in svi.optim.get_state():
+                    pending.pop(parameter_name, None)
             if log_now:
                 grad_norm = sum(value.item() for value in squared) ** 0.5
                 totals += [loss.item(), norm.item(), variational_loss, grad_norm]
@@ -313,9 +323,7 @@ class icesExplorer:
         # (bs, seq_len, s_dim) -> (bs * seq_len, s_dim)
         states = batch["state"]
         if states.ndim == 6:
-            # The auxiliary target predicts the full padded frame.
-            states = restore_image_border(states, self.args.state_shape[-2:])
-            states = states.flatten(start_dim=2) / 255.0
+            return self._image_intrinsic_rewards(states, actions, transition_mask(batch))
         s = states[:, :-1, :].reshape(bs * seq_len, -1)
         # (bs, seq_len, n_agents, 1) -> (bs * seq_len, n_agents)
         a_all = actions.reshape(bs * seq_len, n_agents).long()
@@ -344,25 +352,75 @@ class icesExplorer:
             # leave-one-action-out Gaussians (B*T, N, Z). Reducing Z produces
             # one influence score per transition and focal agent, (B*T, N).
             score = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
-            if self._use_original_kl:
-                # Preserve the authors' operation order, including negative scores.
-                rewards = 1.0 - torch.exp(-score)
-            else:
-                # Avoid cancellation when the two priors are nearly identical.
-                rewards = -torch.expm1(-score)
-        return rewards.reshape(bs, seq_len, n_agents)
+        return self._reward_from_score(score).reshape(bs, seq_len, n_agents)
+
+    @torch.no_grad()
+    def _image_intrinsic_rewards(self, states: Tensor, actions: Tensor, mask: Tensor) -> Tensor:
+        """Score valid image transitions using bounded batches of latent priors.
+
+        Args:
+            states: Pixel frames shaped (batch, time, agents, channels, height, width).
+            actions: Joint action IDs excluding the final bootstrap observation.
+            mask: Valid transitions shaped (batch, transitions, 1).
+
+        Returns:
+            Tensor: One reward per transition and agent, zero on padding.
+        """
+        model = self.world_model
+        n_agents = actions.size(2)
+        rewards = states.new_zeros(actions.shape[:3], dtype=torch.float32)
+        # One joint state contains N frames. Keep even the default unchunked CNN
+        # path bounded here because each baseline also predicts a full frame stack.
+        frames = model.baseline_net_global.cnn.microbatch or 32
+        rows = max(1, frames // n_agents)
+        positions = mask.squeeze(-1).nonzero()
+        for start in range(0, len(positions), rows):
+            episodes, times = positions[start : start + rows].unbind(1)
+            pixels = restore_image_border(states[episodes, times], self.args.state_shape[-2:])
+            source = pixels.flatten(start_dim=1) / 255.0
+            joint = actions[episodes, times, :, 0].long()
+            full = model.prior_parameters(
+                source, joint, model.baseline_net_global, model.prior_net_global
+            )
+            # Reuse the joint images for each focal agent. The KL needs neither
+            # sampled latents nor decoded next-state distributions.
+            for agent in range(n_agents):
+                masked = joint.clone()
+                masked[:, agent] = -1
+                local = model.prior_parameters(
+                    source, masked, model.baseline_net_local, model.prior_net_local
+                )
+                rewards[episodes, times, agent] = self._reward_from_score(
+                    self._kl_div(*full, *local)
+                )
+        return rewards
+
+    def _reward_from_score(self, score: Tensor) -> Tensor:
+        """Apply the configured influence reward transformation.
+
+        Args:
+            score: Latent divergence for each transition and focal agent.
+
+        Returns:
+            Tensor: Intrinsic rewards with the input shape.
+        """
+        if self._use_original_kl:
+            # Preserve the authors' operation order, including negative scores.
+            return 1.0 - torch.exp(-score)
+        # Avoid cancellation when the two priors are nearly identical.
+        return -torch.expm1(-score)
 
     def _kl_div(self, p_mu: Tensor, p_sigma: Tensor, q_mu: Tensor, q_sigma: Tensor) -> Tensor:
         """Average the configured full-to-local influence score over latent features.
 
         Args:
-            p_mu: Full-action prior means shaped (batch * time, 1, latent).
+            p_mu: Full-action prior means with the latent features last.
             p_sigma: Positive standard deviations aligned with p_mu.
-            q_mu: Local prior means shaped (batch * time, agents, latent).
+            q_mu: Local means for one or more focal agents, broadcastable with p_mu.
             q_sigma: Positive standard deviations aligned with q_mu.
 
         Returns:
-            Tensor: Mean score over the last axis, shaped (batch * time, agents).
+            Tensor: Mean score over the last axis for each transition and focal agent.
                 Only the standard mode is a nonnegative Gaussian KL in nats.
         """
         if self._use_original_kl:
@@ -383,14 +441,14 @@ class icesExplorer:
         return div.mean(dim=-1).clamp_min(0.0)
 
     def save_models(self, path: str) -> None:
-        """Persist the explorer's model state and any associated checkpoint data.
+        """Save world models and both active and deferred Pyro optimizer states.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Directory for the explorer checkpoint.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None. Saving before the first resumed update preserves every parameter's
+            optimizer moments without forcing a training step.
         """
         with pyro.get_param_store().scope(self._param_store_state):
             torch.save(
@@ -398,8 +456,14 @@ class icesExplorer:
                     "world_model": self.world_model.state_dict(),
                     "world_bl_optimizer_global": self.world_bl_optimizer_global.state_dict(),
                     "world_bl_optimizer_local": self.world_bl_optimizer_local.state_dict(),
-                    "world_optimizer_global": self.world_optimizer_global.get_state(),
-                    "world_optimizer_local": self.world_optimizer_local.get_state(),
+                    "world_optimizer_global": {
+                        **self._pending_optimizers["global"],
+                        **self.world_optimizer_global.get_state(),
+                    },
+                    "world_optimizer_local": {
+                        **self._pending_optimizers["local"],
+                        **self.world_optimizer_local.get_state(),
+                    },
                     "world_flag": self.world_flag,
                     "world_log_stats_t": self.world_log_stats_t,
                 },
@@ -407,14 +471,14 @@ class icesExplorer:
             )
 
     def load_models(self, path: str) -> None:
-        """Restore the explorer's saved model state and associated checkpoint data.
+        """Restore both world models and their alternating update schedule.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Directory containing the explorer checkpoint.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None. Baseline optimizers load immediately. The global and local Pyro
+            optimizers consume their saved entries independently on first use.
         """
         checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
         self.world_model.load_state_dict(checkpoint["world_model"])
@@ -426,7 +490,9 @@ class icesExplorer:
         self._setup_optimizers()
         self.world_bl_optimizer_global.load_state_dict(checkpoint["world_bl_optimizer_global"])
         self.world_bl_optimizer_local.load_state_dict(checkpoint["world_bl_optimizer_local"])
-        self.world_optimizer_global.set_state(checkpoint["world_optimizer_global"])
-        self.world_optimizer_local.set_state(checkpoint["world_optimizer_local"])
+        self._pending_optimizers["global"] = checkpoint["world_optimizer_global"]
+        self._pending_optimizers["local"] = checkpoint["world_optimizer_local"]
+        self.world_optimizer_global.set_state(self._pending_optimizers["global"])
+        self.world_optimizer_local.set_state(self._pending_optimizers["local"])
         self.world_flag = checkpoint["world_flag"]
         self.world_log_stats_t = checkpoint["world_log_stats_t"]

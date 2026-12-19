@@ -25,7 +25,8 @@ class qplexMixer(nn.Module):
     def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the configured dimensions, networks, and component state.
 
-        QPLEX dueling mixer combining transformed agent values and weighted advantages.
+        The plain mixer generates one weight and bias per agent. Its hidden width
+        is hypernet_hidden_dim. Only Qatten needs a separate attention embedding.
 
         Args:
             args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -50,8 +51,6 @@ class qplexMixer(nn.Module):
         self.state_action_dim = self.state_dim + self.action_dim + 1
         if self.is_image:
             self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
-
-        self.embed_dim = args.mixing_embed_dim
 
         hypernet_embed = self.args.hypernet_hidden_dim
         self.hyper_w_final = nn.Sequential(

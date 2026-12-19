@@ -172,7 +172,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     On normal completion, log ``training_time_seconds`` for this invocation's training
     loop, including collection, learning, evaluation, and checkpoint saving. Component
     initialization, checkpoint loading, environment cleanup, and final plotting are
-    excluded. Evaluation-only runs do not emit this metric.
+    excluded. Evaluation logs the completed episode count at the checkpoint step.
+    New numeric checkpoint directories appear only after every writer succeeds.
 
     Args:
         args (SimpleNamespace): Configuration namespace, augmented in place with environment
@@ -191,6 +192,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     Raises:
         FileNotFoundError: A model component or a required training file is missing.
             Training resumes need episodes.txt and, when enabled, replay_buffer.npz.
+        FileExistsError: A checkpoint already occupies the destination step.
         ValueError: The checkpoint directory, episode count, recording options or
             replay configuration is invalid, or images exceed the pixel budget.
     """
@@ -340,7 +342,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             if evaluating:
                 runner.log_train_stats_t = runner.t_env
                 evaluate_sequential(args, runner)
-                logger.log_stat("episode", runner.t_env, runner.t_env)
+                logger.log_stat("episode", args.test_nepisode, runner.t_env)
                 logger.print_recent_stats()
                 logger.console_logger.info("Finished Evaluation")
                 return
@@ -458,22 +460,23 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 or model_save_time == 0  # First episode
                 or runner.t_env >= args.t_max  # Include exact-boundary final checkpoints.
             ):
-                model_save_time = runner.t_env
+                from pymarlzooplus.utils.learning.checkpoint_utils import checkpoint_directory
+
                 save_path = os.path.join(args.results_path, "models", str(runner.t_env))
-                os.makedirs(save_path, exist_ok=True)
                 logger.console_logger.info("Saving models to {}".format(save_path))
+                with checkpoint_directory(save_path) as staging:
+                    learner.save_models(staging)
+                    # Resume at the next collection with the same target-update schedule.
+                    counter = os.path.join(staging, "episodes.txt")
+                    with open(counter, "w", encoding="ascii") as saved:
+                        saved.write(str(episode + args.batch_size_run))
+                    if has_explorer:
+                        explorer.save_models(staging)
+                    if args.save_replay_buffer:
+                        from pymarlzooplus.components.buffers import replay_checkpoint
 
-                # learner should handle saving/loading of all the models
-                learner.save_models(save_path)
-                # Resume at the next collection, preserving episode-based target intervals.
-                with open(os.path.join(save_path, "episodes.txt"), "w", encoding="ascii") as saved:
-                    saved.write(str(episode + args.batch_size_run))
-                if has_explorer is True:  # In this case, the explorer should be saved separately
-                    explorer.save_models(save_path)
-                if args.save_replay_buffer:
-                    from pymarlzooplus.components.buffers import replay_checkpoint
-
-                    replay_checkpoint.save_replay_buffer(save_path, buffer, args, ec_buffer)
+                        replay_checkpoint.save_replay_buffer(staging, buffer, args, ec_buffer)
+                model_save_time = runner.t_env
 
             # ------------------------------ End Checkpoint saving ------------------------------- #
 

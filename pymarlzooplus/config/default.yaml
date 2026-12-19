@@ -32,6 +32,8 @@ save_model_interval: 50000 # Save models after this many timesteps
 # Training resumes require episodes.txt and, when enabled, replay_buffer.npz.
 # Evaluation skips both files.
 # Resume restores the sampler's process-wide RNG (NumPy for uniform, Python for prioritized).
+# Replay archives (v2) require matching learner, EOI mode and environment settings.
+# Older archives lack these checks. Leave this off for a model-only resume.
 save_replay_buffer: False # Save replay_buffer.npz with the model and restore it on resume.
 # Start a fresh run if a revision changes observation order, action meanings,
 # optimizer formats or reward units. Keep incompatible results in separate directories.

@@ -41,7 +41,8 @@ target_update_interval_episodes: 200  # Episodes between hard target-network cop
 
 # --- Value mixing ---
 mixer: "qplex"                              # Joint-value mixer; qplex uses hypernetworks and qplex_qatten adds Qatten value attention; qplex_qatten also requires use_advantage_attention and the Mixer attention settings from cds.yaml. Options: qplex, qplex_qatten, null (no mixer)
-mixing_embed_dim: 32                       # Hidden embedding width of the value mixer
+# Only qplex_qatten uses mixing_embed_dim. For qplex, tune hypernet_hidden_dim.
+mixing_embed_dim: 32                       # Qatten attention width
 hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
 adv_hypernet_layers: 3                     # Number of layers in advantage-weight hypernetworks; qplex_qatten with use_advantage_attention=false supports only 1 or 2. Options: 1, 2, 3
 advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks

@@ -81,6 +81,19 @@ class TestMixers(unittest.TestCase):
                         )
                     )
 
+    def test_qplex_widths_control_the_documented_layers(self) -> None:
+        """Exercise the two mixer options with intentionally different widths.
+
+        Returns:
+            None. The plain hypernetworks and Qatten use their respective widths.
+        """
+        args = small_args("emc", hypernet_hidden_dim=11, mixing_embed_dim=7)
+        plain = qplex.qplexMixer(args)
+        self.assertEqual(plain.hyper_w_final[0].out_features, 11)
+        self.assertEqual(plain.V[0].out_features, 11)
+        attention = qatten.qplexQattenMixer(args)
+        self.assertEqual(attention.attention_weight.embed_dim, 7)
+
     def test_qplex_advantage_is_zero_for_greedy_actions_and_nonpositive_otherwise(self):
         for cls in (qplex.qplexMixer, qatten.qplexQattenMixer):
             for attention in (False, True):
