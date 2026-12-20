@@ -193,6 +193,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("emc", {"double_q": False}, "double_q"),
             ("qplex", {"mixer": "dmaq"}, "mixer"),
             ("qplex", {"mixer": "qplex_qatten", "double_q": False}, "double_q"),
+            (
+                "qplex",
+                {"mixer": "qplex_qatten", "use_advantage_attention": "False"},
+                "use_advantage_attention",
+            ),
             ("cds", {"mask_inactive_agents_in_attention": True}, "mask_inactive_agents"),
             ("ices", {"mixer": "vdn"}, "mixer"),
             ("ices", {"intrinsic_kl_mode": "unknown"}, "intrinsic_kl_mode"),
@@ -530,6 +535,40 @@ class TestAlgorithmConfigs(unittest.TestCase):
         selector.select_action(scores, available, 20, test_mode=True, int_agent_inputs=intrinsic)
         self.assertEqual(selector.epsilon, 1.0)
         self.assertIsNone(SoftPoliciesSelector(configured_args("happo")).epsilon)
+
+    def test_qatten_advantage_depth(self) -> None:
+        """Check both advantage branches before training or direct mixer construction.
+
+        Returns:
+            None. Plain QPLEX retains its default mixer. Qatten accepts the preset's
+            three layers with attention and only one or two layers without it.
+        """
+        args = configured_args("qplex", batch_size_run=1)
+        self.assertEqual(args.mixer, "qplex")
+        self.assertEqual(args.adv_hypernet_layers, 3)
+        self.assertEqual(args.advantage_attention_heads, 10)
+        self.assertTrue(args.use_mixer_state_weights)
+        args.mixer = "qplex_qatten"
+        validate_algorithm_config(args)
+        for name in ("qplex", "cds", "emc"):
+            args = configured_args(
+                name,
+                batch_size_run=1,
+                mixer="qplex_qatten",
+                use_advantage_attention=False,
+            )
+            for depth in (1, 2):
+                with self.subTest(name=name, depth=depth):
+                    args.adv_hypernet_layers = depth
+                    validate_algorithm_config(args)
+                    qplexSimpleAdvantageWeights(args)
+            for depth in (0, 3, True, 1.5):
+                with self.subTest(name=name, depth=depth):
+                    args.adv_hypernet_layers = depth
+                    with self.assertRaisesRegex(AssertionError, "adv_hypernet_layers"):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, "adv_hypernet_layers"):
+                        qplexSimpleAdvantageWeights(args)
 
     def test_invalid_mixer_depth_fails_during_construction(self) -> None:
         """Reject depths that leave hypernetwork layers undefined.

@@ -45,16 +45,9 @@ class TestAuxiliaryMasks(unittest.TestCase):
         seed_everything(31)
         options = dict(standardise_rewards=False, episode_limit=4, batch_size_run=1)
         if name == "qplex":
-            options.update(
-                mixer="qplex_qatten",
-                use_advantage_attention=True,
-                use_mixer_state_weights=False,
-                mixer_attention_heads=4,
-                attention_logit_reg_coef=0.001,
-                use_mixer_state_bias=True,
-                mask_inactive_agents_in_attention=False,
-                include_q_values_in_attention_keys=False,
-            )
+            # Match the unweighted heads in CDS and EMC. All six Qatten options
+            # come from qplex.yaml, just as they do for a command-line run.
+            options.update(mixer="qplex_qatten", use_mixer_state_weights=False)
         if images:
             case = AlgorithmCase(*image_rollout(name, **options))
             # Keep prediction rewards numerically comparable to the vector cases. These are

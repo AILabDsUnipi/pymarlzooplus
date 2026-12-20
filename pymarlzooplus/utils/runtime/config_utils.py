@@ -271,6 +271,24 @@ def validate_maser_reward_allocation(mode: str) -> None:
     )
 
 
+def validate_simple_advantage_depth(depth: int) -> None:
+    """Check Qatten's non-attention advantage network before constructing its layers.
+
+    Args:
+        depth: Number of layers in each state-action weight network.
+
+    Returns:
+        None. The simple branch supports a linear map or one hidden layer.
+
+    Raises:
+        AssertionError: The requested depth is not the integer 1 or 2.
+    """
+    _require(
+        type(depth) is int and depth in (1, 2),
+        "qplex_qatten with use_advantage_attention=False requires adv_hypernet_layers=1 or 2",
+    )
+
+
 def validate_algorithm_config(args: SimpleNamespace) -> None:
     """Check component contracts before constructing environments or networks.
 
@@ -498,6 +516,14 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
                     "their value branch does not receive actions"
                 ),
             )
+            _require(
+                type(args.use_advantage_attention) is bool,
+                "qplex_qatten requires use_advantage_attention to be True or False",
+            )
+            # Only the simple advantage branch lacks the three-layer option.
+            # Plain QPLEX always uses its attention-based advantage weights.
+            if not args.use_advantage_attention:
+                validate_simple_advantage_depth(args.adv_hypernet_layers)
     elif args.learner == "q_learner":
         _require(
             args.mixer in (None, "vdn", "qmix"),

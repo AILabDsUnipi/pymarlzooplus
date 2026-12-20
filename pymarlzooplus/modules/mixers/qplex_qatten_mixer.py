@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pickle as pkl
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple, Union
 
@@ -12,6 +11,7 @@ import torch.nn.functional as F
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexAdvantageWeights
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_simple_advantage_depth
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -446,20 +446,18 @@ class qplexSimpleAdvantageWeights(nn.Module):
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Alternative state/action hypernetwork for QPLEX advantage weights without attention.
+        """Build the simple state-action networks for Qatten advantage weights.
 
         Args:
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
+            args: Merged settings with agent, action and state dimensions.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Creates separate key and gating networks at the selected depth.
+
+        Raises:
+            AssertionError: The simple networks require one or two layers.
         """
-        assert args.adv_hypernet_layers in (1, 2), (
-            "qplexSimpleAdvantageWeights requires adv_hypernet_layers in (1, 2)"
-        )
+        validate_simple_advantage_depth(args.adv_hypernet_layers)
         super(qplexSimpleAdvantageWeights, self).__init__()
 
         self.args = args

@@ -527,6 +527,12 @@ attribute, so older Python jobs also exercise the fallback. The real public entr
 point runs plain QMIX and EOI with the same deterministic two-agent fixture. The
 API selects QMIX with reward shaping and the CLI selects QMIX with exploration.
 Both check that task returns are unchanged and only exploration saves IVF weights.
+
+A separate CLI run selects QPLEX with `mixer=qplex_qatten`. It reads all six
+attention options from the QPLEX preset and checks finite losses for two updates.
+The launcher tests also reject the three-layer advantage network when advantage
+attention is disabled, before any grid worker starts.
+
 Sacred uses its native capture mode (Python streams on Windows, file descriptors
 on POSIX). The short independent experiment waits for Sacred to capture both
 streams before returning. Assertions check the saved output, finite metrics,

@@ -35,17 +35,37 @@ optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
 optim_eps: 0.00001  # RMSProp numerical-stability epsilon
 
 # --- Returns, normalization, and target networks ---
-double_q: True                        # Select target actions with the online network and evaluate them with the target network; must be true with mixer=qplex_qatten. Options: true, false
+# Select actions online and evaluate them with the target network. Qatten requires this.
+double_q: True                        # Options: true, false
 standardise_rewards: True             # Normalize sampled rewards using running mean and variance. Options: true, false
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
-mixer: "qplex"                              # Joint-value mixer; qplex uses hypernetworks and qplex_qatten adds Qatten value attention; qplex_qatten also requires use_advantage_attention and the Mixer attention settings from cds.yaml. Options: qplex, qplex_qatten, null (no mixer)
-# Only qplex_qatten uses mixing_embed_dim. For qplex, tune hypernet_hidden_dim.
-mixing_embed_dim: 32                       # Qatten attention width
-hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
-adv_hypernet_layers: 3                     # Number of layers in advantage-weight hypernetworks; qplex_qatten with use_advantage_attention=false supports only 1 or 2. Options: 1, 2, 3
-advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks
-advantage_attention_heads: 10              # Number of state-action weighting heads for advantage mixing
-subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages. Options: true, false
-use_mixer_state_weights: True              # Learn state-dependent weights for the mixer outputs. Options: true, false
+# "qplex" uses hypernetworks, "qplex_qatten" uses value attention, and null disables mixing.
+# Enable Qatten on the bundled Foraging task with the default 50-step horizon.
+# python pymarlzooplus/main.py --config=qplex with mixer=qplex_qatten
+# When using --env-config=gymma explicitly for this task, add env_args.time_limit=50 after with.
+mixer: "qplex"
+hypernet_hidden_dim: 64            # Width of the mixer hypernetworks in both variants
+adv_hypernet_layers: 3             # Advantage network depth (1, 2 or 3 with advantage attention)
+advantage_hypernet_hidden_dim: 64  # Hidden width of the advantage networks
+advantage_attention_heads: 10      # State-action heads for advantage weights
+
+# Subtract one so that the advantage branch adjusts the value branch's contribution.
+subtract_one_from_advantage_weights: True  # Options: true, false
+# Learn weights for agents in qplex and for value attention heads in qplex_qatten.
+use_mixer_state_weights: True              # Options: true, false
+
+# --- Qatten only (mixer=qplex_qatten) ---
+# Sacred needs these keys in the QPLEX preset to accept command-line overrides.
+# Setting use_advantage_attention=False selects the simpler advantage network and
+# requires adv_hypernet_layers=1 or 2. Value attention remains active in either case.
+use_advantage_attention: True     # Use state-action attention for the advantage branch
+mixing_embed_dim: 32             # Query and key width for each value attention head
+mixer_attention_heads: 4         # Value attention heads, separate from advantage_attention_heads
+attention_logit_reg_coef: 0.001  # Coefficient of the squared attention-logit penalty
+use_mixer_state_bias: True       # Add a learned state-dependent bias to the joint value
+
+# The value branch receives no actions to identify inactive agents. Keep this false.
+mask_inactive_agents_in_attention: False
+include_q_values_in_attention_keys: False  # Add each agent's Q-value to its key projection input

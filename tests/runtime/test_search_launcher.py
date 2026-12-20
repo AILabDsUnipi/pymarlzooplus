@@ -132,6 +132,14 @@ class TestSearchPreflight(unittest.TestCase):
         """
         cases = (
             ({"--config": "updet", "obs_last_action": [False, True]}, "obs_last_action"),
+            (
+                {
+                    "--config": "qplex",
+                    "mixer": "qplex_qatten",
+                    "use_advantage_attention": [True, False],
+                },
+                "adv_hypernet_layers",
+            ),
             ({"--config": "qmix", "env_args": {"typo": 1}}, "env_args.typo"),
             ({"--config": "iql", "wandb.typo": 1}, "wandb.typo"),
             ({"--config": "unknown_algorithm"}, "unknown_algorithm"),

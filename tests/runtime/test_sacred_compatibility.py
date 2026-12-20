@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import importlib.machinery
 import json
+import math
 import os
 import pkgutil
 import subprocess
@@ -218,6 +219,67 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
                     ).strip()
                     repositories = record["experiment"]["repositories"]
                     self.assertIn(revision, [repo["commit"] for repo in repositories])
+
+    def test_qplex_qatten_cli_trains_from_preset(self) -> None:
+        """Select Qatten through Sacred with only the mixer override for QPLEX.
+
+        Returns:
+            None. The real CLI must resolve every attention option from the preset,
+            train on two deterministic episodes and save finite loss measurements.
+        """
+        # Replace only the simulator. The production entry point parses sys.argv,
+        # validates the resolved settings and builds the real QPLEX learner.
+        child = """
+import runpy
+from unittest.mock import Mock
+
+from pymarlzooplus.envs import REGISTRY
+from tests.helpers.contract_environment import ContractEnvironment
+
+REGISTRY["gymma"] = Mock(return_value=ContractEnvironment(seed=19))
+runpy.run_module("pymarlzooplus.main", run_name="__main__", alter_sys=True)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    child,
+                    "--config=qplex",
+                    "with",
+                    "mixer=qplex_qatten",
+                    "seed=19",
+                    "t_max=8",
+                    "batch_size=1",
+                    "buffer_size=4",
+                    "test_nepisode=1",
+                    "test_interval=4",
+                    "learner_log_interval=1",
+                    "use_cuda=False",
+                    "use_cuda_cnn_modules=False",
+                    f"local_results_path={directory}",
+                ],
+                capture_output=True,
+                encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            (record,) = Path(directory).rglob("run.json")
+            self.assertEqual(json.loads(record.read_bytes())["status"], "COMPLETED")
+            config = json.loads((record.parent / "config.json").read_bytes())
+            self.assertEqual(config["mixer"], "qplex_qatten")
+            self.assertTrue(config["use_advantage_attention"])
+            self.assertEqual(config["adv_hypernet_layers"], 3)
+            self.assertEqual(config["mixer_attention_heads"], 4)
+            self.assertEqual(config["attention_logit_reg_coef"], 0.001)
+            self.assertTrue(config["use_mixer_state_bias"])
+            self.assertFalse(config["mask_inactive_agents_in_attention"])
+            self.assertFalse(config["include_q_values_in_attention_keys"])
+            loss = json.loads((record.parent / "metrics.json").read_bytes())["loss"]
+            self.assertEqual(loss["steps"], [4, 8])
+            self.assertEqual(len(loss["values"]), 2)
+            self.assertTrue(all(math.isfinite(value) for value in loss["values"]))
 
     def test_invalid_environment_fails_the_experiment_process(self) -> None:
         """Check that Sacred records the invalid backend even across Windows drives.
