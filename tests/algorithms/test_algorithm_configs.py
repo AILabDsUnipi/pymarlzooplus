@@ -285,6 +285,26 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "actor_teammate_actions"):
                         make_learner(args, scheme, groups)
 
+    def test_maser_reward_allocation(self) -> None:
+        """Check the released default and both entry points for the allocation rule.
+
+        Returns:
+            None. Invalid values must fail before any training or sampling.
+        """
+        self.assertEqual(configured_args("maser").maser_reward_allocation, "original")
+        for mode in ("original", "paper", "unknown", None, True):
+            with self.subTest(mode=mode):
+                args = configured_args("maser", batch_size_run=1, maser_reward_allocation=mode)
+                scheme, groups, _, _ = make_data(args)
+                if mode in ("original", "paper"):
+                    validate_algorithm_config(args)
+                    make_learner(args, scheme, groups)
+                    continue
+                with self.assertRaisesRegex(AssertionError, "maser_reward_allocation"):
+                    validate_algorithm_config(args)
+                with self.assertRaisesRegex(AssertionError, "maser_reward_allocation"):
+                    make_learner(args, scheme, groups)
+
     def test_value_normalization_modes(self) -> None:
         """Validate all three presets and reject ambiguous or misspelled overrides.
 

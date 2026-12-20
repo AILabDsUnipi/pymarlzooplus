@@ -40,6 +40,17 @@ mixing_embed_dim: 32  # Hidden embedding width of the value mixer
 hypernet_layers: 1  # Number of layers in mixer weight-generating hypernetworks. Options: 1, 2
 hypernet_hidden_dim: 64  # Hypernetwork hidden width when hypernet_layers=2
 
+# --- MASER individual reward allocation ---
+# Each agent receives its share of the shaped team reward plus its own intrinsic term.
+# The shares are a softmax across agents. Only the scores for this split change.
+# "original" (default) follows the released MASER learner. At t+1 the online network
+# picks each agent's best legal action and the target network scores it. These scores
+# determine the shares even on the last transition of a truly terminated episode.
+# "paper" follows Eq. 4 in Jeon et al. (2022). Each score is the largest legal
+# online Q-value at t, before the action. The final observation cannot change this split.
+# Both modes keep the same subgoals, intrinsic rewards and next-step Double Q bootstrap.
+maser_reward_allocation: "original"  # Options: original, paper
+
 # --- MASER subgoals and auxiliary losses ---
 distance_embed_dim: 128                 # Hidden width of the MASER observation-distance network
 maser_intrinsic_reward_coef: 0.03       # Coefficient of distance-based intrinsic rewards in team and individual targets

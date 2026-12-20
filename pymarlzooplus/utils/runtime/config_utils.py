@@ -256,6 +256,21 @@ def validate_ices_kl_mode(mode: str) -> None:
     )
 
 
+def validate_maser_reward_allocation(mode: str) -> None:
+    """Check how MASER divides the shaped team reward among agents.
+
+    Args:
+        mode: Allocation rule shared by the launcher and standalone learner.
+
+    Raises:
+        AssertionError: The mode selects neither the released code nor Equation 4.
+    """
+    _require(
+        mode in ("original", "paper"),
+        "maser_reward_allocation must be 'original' or 'paper'",
+    )
+
+
 def validate_algorithm_config(args: SimpleNamespace) -> None:
     """Check component contracts before constructing environments or networks.
 
@@ -490,6 +505,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         )
     elif args.learner == "maser_learner":
         _require(args.mixer in ("vdn", "qmix"), "MASER mixer must be vdn or qmix")
+        validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")
     elif args.learner == "ices_learner":

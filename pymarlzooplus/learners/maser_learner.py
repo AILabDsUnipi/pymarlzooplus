@@ -29,6 +29,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_maser_reward_allocation
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -48,10 +49,8 @@ class maserLearner:
     Args:
         mac (Union[basicController, nonSharedController, maddpgController]): Controller
             providing the policy network and recurrent-state/action-selection interface.
-        scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-            shape, dtype, optional agent group, and whether it is constant within an
-            episode. Accepted for interface compatibility; this implementation does not read
-            it directly.
+        scheme: Episode schema supplying the observation width or image shape
+            for the distance encoder.
         logger (Logger): Experiment logger receiving scalar training statistics and console
             messages.
         args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -67,26 +66,24 @@ class maserLearner:
         logger: Logger,
         args: SimpleNamespace,
     ) -> None:
-        """Connect the controller, batch scheme, logger, and algorithm-specific training state.
-
-        Construct the required value networks, target copies, optimizers, and counters from the
-        merged arguments. The runner and learner share the live controller.
+        """Validate reward allocation and build the live and target networks.
 
         Args:
             mac (Union[basicController, nonSharedController, maddpgController]): Controller
                 providing the policy network and recurrent-state/action-selection interface.
-            scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
-                shape, dtype, optional agent group, and whether it is constant within an
-                episode. Accepted for interface compatibility; this implementation does not read
-                it directly.
+            scheme: Observation dimensions for the distance encoder.
             logger (Logger): Experiment logger receiving scalar training statistics and console
                 messages.
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
+            args: Merged settings including the MASER reward allocation rule.
 
         Returns:
-            None: Initializes the instance in place.
+            None. The runner and learner share the live controller.
+
+        Raises:
+            AssertionError: The reward allocation rule is invalid or the mixer is missing.
         """
+        validate_maser_reward_allocation(args.maser_reward_allocation)
+        self.reward_allocation: str = args.maser_reward_allocation
         self.args = args
         self.mac = mac
 
@@ -134,6 +131,68 @@ class maserLearner:
 
         self.log_stats_t = -self.args.learner_log_interval - 1
 
+    @th.no_grad()
+    def _reward_weights(
+        self,
+        current_q: Tensor,
+        available: Tensor,
+        next_q: Tensor,
+        valid_steps: Tensor,
+    ) -> Tensor:
+        r"""Divide the shaped team reward among agents for the individual TD loss.
+
+        Let I_t^i be agent i's negative distance to its subgoal. Equations 2-4 of
+        Jeon et al. (2022), https://proceedings.mlr.press/v162/jeon22a.html, give
+
+        .. math::
+            R_t = r_t^{ex} + \frac{\lambda}{N}\sum_j I_t^j,\qquad
+            w_t^i = \frac{\exp(s_t^i)}{\sum_j \exp(s_t^j)},\qquad
+            r_t^i = w_t^i R_t + \lambda I_t^i.
+
+        The modes differ only in the score s used in the softmax across agents.
+        Both restrict the maximization to actions available at the corresponding step.
+
+        * "original" follows maser_q_learner.py in the authors' release. Reuse
+          the next observation's Double Q utility, before mixing or termination masking.
+
+          .. math::
+              a_*^i = \arg\max_a Q_\theta^i(o_{t+1}^i,a),\qquad
+              s_t^i = Q_{\theta^-}^i(o_{t+1}^i,a_*^i).
+
+        * "paper" follows Eq. 4. Use the best current online utility, independent
+          of the recorded action and the target network used to select subgoals.
+
+          .. math::
+              s_t^i = \max_a Q_\theta^i(o_t^i,a).
+
+        In either mode the local TD target is
+
+        .. math::
+            y_t^i = r_t^i + \gamma (1 - d_t) Q_{\theta^-}^i(o_{t+1}^i, a_*^i).
+
+        True termination removes only the bootstrap, so the final observation can
+        still affect the original split. Time limits retain the bootstrap in both modes.
+
+        Args:
+            current_q: Live utilities at t of shape (batch, time, agents, actions).
+            available: Matching legal-action mask at t on the same device.
+            next_q: Target evaluations at t+1 of shape (batch, time, agents).
+            valid_steps: Boolean (batch, time) mask excluding padding and final slots.
+
+        Returns:
+            Detached (batch, time, agents) weights summing to one on each real
+            transition. The regression trains executed utilities through the prediction
+            only. No gradient flows through these reward weights.
+        """
+        if self.reward_allocation == "original":
+            scores = next_q
+        else:
+            scores = current_q.masked_fill(available == 0, -th.inf).amax(dim=-1)
+            # Padding can have no legal actions. Avoid softmax over all -inf
+            # before the transition mask removes these rows from the TD loss.
+            scores = scores.masked_fill(~valid_steps.unsqueeze(-1), 0.0)
+        return F.softmax(scores, dim=-1)
+
     def train(
         self,
         batch: EpisodeBatch,
@@ -145,9 +204,9 @@ class maserLearner:
         learned-distance losses.
 
         Transition losses require filled current and next observations, excluding the final
-        observation-only slot. True-terminal rewards remain valid; truncations retain their
-        final bootstrap value. t_env drives logging/schedules and episode_num drives
-        episode-based target synchronization where used.
+        observation-only slot. True terminals retain the immediate reward. Truncations
+        also retain their bootstrap. The allocation rule affects only the share of the
+        shaped team reward in each agent's TD target. See _reward_weights for both formulas.
 
         Subgoals and distance losses use only valid transition observations. Exploration
         losses average over valid transitions at or after the selected subgoal, including
@@ -155,15 +214,16 @@ class maserLearner:
         minimizes KL from the live policy's softmax Q-values to a uniform distribution over
         available actions, training the live controller and its observation encoder. Target
         Q-values select fixed subgoals and supervise distance regression without receiving
-        gradients; distance-network gradients come from valid embeddings and their subgoals.
+        gradients. Distance-network gradients come from valid embeddings and their subgoals.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
-        enabled, return one detached TD-error priority per episode; priorities exclude padding
-        and are independent of importance weights.
+        enabled, return one detached team TD-error priority per episode. Priorities
+        exclude padding and are independent of importance weights and the allocation rule
+        for a fixed set of model parameters.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
-                axes; the final observation is reserved for bootstrapping.
+                axes. The final observation supplies successor utilities.
             t_env (int): Total environment interactions collected so far; used for schedules and
                 logging rather than gradient-update counts.
             episode_num (int): Number of completed episodes, used for episode-based progress or
@@ -220,7 +280,8 @@ class maserLearner:
                 target_agent_outs = self.target_mac.forward(batch, t=t)
                 target_mac_out.append(target_agent_outs)
 
-        # We don't need the first timesteps Q-Value estimate for calculating targets
+        # Keep t for subgoals and t+1 for the Double Q bootstrap. The original
+        # reward split also uses t+1, while Eq. 4 takes its scores from the live network.
         target_ind_q = th.stack(target_mac_out[:-1], dim=1)  # Q-values
         target_mac_out = th.stack(
             target_mac_out[1:], dim=1
@@ -387,13 +448,16 @@ class maserLearner:
         # Normal L2 loss, take mean over actual data
         loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
 
-        # MASER final loss
-        # Softmax here is across N agents, allocating the shared reward by their
-        # next-state utilities. Individual errors are summed over agents and
-        # normalized by valid environment transitions, not by N times that count.
-        y = F.softmax(target_individual_qvals, dim=-1)
+        # The (B, T, 1) proxy reward broadcasts across the N agent shares.
+        # Keep the separate intrinsic term and the Double Q bootstrap unchanged.
+        weights = self._reward_weights(
+            mac_out[:, :-1],
+            avail_actions[:, :-1],
+            target_individual_qvals,
+            valid_steps,
+        )
         individual_targets = (
-            y * rewards
+            weights * rewards
             + self.lam * intrinsic_rewards_ind
             + self.args.gamma
             * (1 - terminated.repeat(1, 1, target_individual_qvals.shape[-1]))
@@ -402,6 +466,7 @@ class maserLearner:
         td_individual_error = ind_qvals - individual_targets.detach()
         ind_mask = mask.expand_as(td_individual_error)
         masked_td_individual_error = td_individual_error * ind_mask
+        # Sum over agents and normalize by the number of valid transitions.
         individual_loss = (
             weight_episodes(masked_td_individual_error**2, per_weights).sum()
             / th.mean(ind_mask, dim=-1).sum()

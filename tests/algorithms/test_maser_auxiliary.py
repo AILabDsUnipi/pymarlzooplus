@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import unittest
 from dataclasses import dataclass
+from itertools import product
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 from unittest import mock
 
@@ -396,19 +397,74 @@ class TestMaserAuxiliary(unittest.TestCase):
                         case.batch = case.batch[[1, 0], :]
                     self._update(case, case.batch)
 
+    def test_individual_reward_allocation_and_bootstrap(self) -> None:
+        """Separate agent credit from the Double Q bootstrap in a real TD update.
+
+        Returns:
+            None. A terminal and a truncated transition have identical rewards
+            and utilities. Only the truncated row should include future values.
+            The gradient on the executed action identifies each individual target.
+        """
+        for mode, scores in (("original", [1.0, 3.0]), ("paper", [3.0, 1.0])):
+            with self.subTest(mode=mode):
+                seed_everything()
+                case = make_case(
+                    "maser",
+                    mixer="vdn",
+                    episode_limit=1,
+                    gamma=0.5,
+                    maser_reward_allocation=mode,
+                    maser_auxiliary_loss_coef=0.0,
+                )
+                learner, batch = case.learner, case.batch
+                self._set_endings(batch, (1, 1), (True, False))
+                batch["reward"][:, 0] = 10.0
+                batch["actions"][:, 0] = 1
+                batch["avail_actions"][:, 0] = torch.tensor([1, 1, 0])
+                batch["avail_actions"][:, 1] = torch.tensor([0, 1, 1])
+
+                # The executed utilities are zero. Current online maxima are (3, 1),
+                # current target values are (2, 2), and action 2 is illegal at t.
+                current = torch.tensor([[3.0, 0.0, 99.0], [1.0, 0.0, 99.0]]).repeat(2, 1, 1)
+                current.requires_grad_()
+                target = torch.tensor([2.0, 0.0, 99.0]).repeat(2, 2, 1)
+                # At t+1 the live network chooses action 2. Its target values are
+                # (1, 3), even though action 1 maximizes the target network itself.
+                successor = torch.tensor([99.0, 0.0, 2.0]).repeat(2, 2, 1)
+                future = torch.tensor([[99.0, 5.0, 1.0], [99.0, 5.0, 3.0]]).repeat(2, 1, 1)
+                with mock.patch.object(
+                    case.mac,
+                    "forward",
+                    side_effect=[current, successor],
+                ), mock.patch.object(
+                    learner.target_mac,
+                    "forward",
+                    side_effect=[target, future],
+                ):
+                    learner.train(batch, t_env=10, episode_num=0)
+
+                # Each agent's only observation is its subgoal, so intrinsic rewards vanish.
+                # With two transitions, d(mean squared error)/dQ at Q=0 is -target.
+                shares = torch.tensor(scores).softmax(dim=0) * 10.0
+                individual = torch.stack([shares, shares + torch.tensor([0.5, 1.5])])
+                team = torch.tensor([[10.0], [12.0]])
+                expected = torch.zeros_like(current)
+                expected[:, :, 1] = -team - 0.001 * learner.ind * individual
+                torch.testing.assert_close(current.grad, expected)
+
     def test_final_observation_stays_outside_auxiliaries(self) -> None:
         """Keep final observations available to TD targets but outside auxiliary objectives.
 
         Returns:
             None: Subgoals and distance/exploration losses stay fixed when the final observation
             changes. Truncated team TD targets change; true-terminal team targets stay fixed.
-            MASER's separate individual reward allocation still uses next-state utilities,
-            including at true termination, so complete terminal updates need not be identical.
+            Paper allocation also leaves the entire true-terminal update unchanged.
+            Original allocation still uses next-state utilities at true termination.
         """
-        for terminal in (False, True):
-            with self.subTest(terminal=terminal):
+        for mode, terminal in product(("original", "paper"), (False, True)):
+            with self.subTest(mode=mode, terminal=terminal):
                 seed_everything()
-                case = make_case("maser", episode_limit=4)
+                case = make_case("maser", episode_limit=4, maser_reward_allocation=mode)
                 self._set_endings(case.batch, (2, 4), (terminal, terminal))
                 batch = case.batch[0:1, :]
                 changed = copy.deepcopy(batch)
@@ -421,6 +477,8 @@ class TestMaserAuxiliary(unittest.TestCase):
                 if terminal:
                     self.assertEqual(actual.stats["target_mean"], baseline.stats["target_mean"])
                     self.assertEqual(actual.stats["td_error_abs"], baseline.stats["td_error_abs"])
+                    if mode == "paper":
+                        self._assert_same_update(baseline, actual)
                 else:
                     self.assertNotAlmostEqual(
                         actual.stats["target_mean"], baseline.stats["target_mean"], places=5
@@ -434,11 +492,15 @@ class TestMaserAuxiliary(unittest.TestCase):
             Trimming uses float64 to keep convolution reduction-rounding differences below
             the same strict tolerances when tensor sizes change. Global dtype is restored.
         """
-        for terminals in ((False, True), (True, False)):
-            with self.subTest(terminals=terminals):
+        for mode, terminals in product(("original", "paper"), ((False, True), (True, False))):
+            with self.subTest(mode=mode, terminals=terminals):
                 seed_everything()
-                case = AlgorithmCase(*image_rollout("maser", episode_limit=4))
+                rollout = image_rollout("maser", episode_limit=4, maser_reward_allocation=mode)
+                case = AlgorithmCase(*rollout)
                 self._set_endings(case.batch, (2, 4), terminals)
+                if mode == "paper":
+                    # Check the masked maximum when padding has no legal actions.
+                    case.batch["avail_actions"][0, 3:] = 0
                 baseline = self._update(case, case.batch, (0.25, 0.75))
                 changed = self._update(case, self._change_padding(case.batch), (0.25, 0.75))
                 self._assert_same_update(baseline, changed)

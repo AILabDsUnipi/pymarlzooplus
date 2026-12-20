@@ -334,9 +334,14 @@ must preserve subgoals, losses, gradients, optimizer parameters/state and PER pr
 with all MASER coefficients enabled. Coverage includes real parallel rollouts, QMIX/VDN,
 one-step and unequal-length episodes, mixed endings, unequal replay weights, raw-image
 distance encoders and rejection of empty episodes before optimization. Final observations
-remain available to truncated TD targets but cannot enter subgoal selection or auxiliary
-losses. Exploration uses live Q-values and a uniform target over available actions;
-target Q-values remain detached for subgoals and distance supervision.
+stay outside subgoal selection, exploration and distance regression.
+
+The individual TD test uses different legal actions and Q-value rankings at consecutive
+steps. With `maser_reward_allocation=original` (default), the released learner assigns
+shares of the shaped team reward using next-step Double Q values, even at true termination.
+With `maser_reward_allocation=paper`, Eq. 4 uses each agent's largest legal online Q-value
+at the current step. The test checks the resulting gradients against both analytical
+targets. Both rules bootstrap at time limits and suppress the bootstrap at true termination.
 
 `test_maser_exploration` checks exploration's direct Q-gradients against an independent
 entropy derivative, including unavailable actions, inclusive subgoal suffixes, unequal
@@ -1004,7 +1009,7 @@ a fixed action set or full trajectories.
 | [ICES](https://proceedings.mlr.press/v235/li24aw.html) | [LXXXXR/ICES](https://github.com/LXXXXR/ICES/blob/2fcc47385b840a444e7f54c1b0fadfc9729b7d31/ICES_SMAC/src/learners/ices_nq_learner.py) | Learn global and masked-action state differences on the same valid pairs. Sample and score the intrinsic policy on the same legal support. |
 | [EOI](https://proceedings.mlr.press/v139/jiang21g/jiang21g.pdf) | [EOI on SMAC](https://github.com/jiechuanjiang/EOI_on_SMAC/blob/ff0340688c0ad6bce923369ee83b37ff8fd4eedb/main.py) and [EOI PyMARL](https://github.com/jiechuanjiang/eoi_pymarl/blob/846dcd7a1726a19b388fe9360b1e753424d7f8a3/eoi_pymarl/src/runners/episode_runner.py) | Adapt the paper's MAAC reward to MAA2C. Check QMIX exploration against the authors' later code. Team-average shaping for QMIX is a PyMARLzooplus extension. |
 | [EMC](https://proceedings.neurips.cc/paper/2021/file/1e8ca836c962598551882e689265c1c5-Paper.pdf) | [kikojay/EMC](https://github.com/kikojay/EMC/blob/ff0b6d0b3247eea8853b28ce692b0d82c9b5fdb6/pymarl/src/learners/qplex_curiosity_vdn_learner.py) | Keep the best observed raw return. For Eq. 7, transform its entire suffix with current reward moments before adding the immediate reward. |
-| [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py) | Use cosine dissimilarity of utility vectors. Zero unavailable coordinates so the action-selection penalty cannot determine distance. |
+| [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py#L234) | Compare reward allocation in the released code and Eq. 4. Use cosine dissimilarity of utility vectors with unavailable coordinates zeroed. |
 | [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |
 | [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | In decentralized bilevel training, each fifth PPO epoch trains edge scores through the attention mask. Other epochs update the model. |
 | [HAPPO](https://arxiv.org/pdf/2109.11251) | [PKU-MARL/TRPO-PPO-in-MARL](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. |
