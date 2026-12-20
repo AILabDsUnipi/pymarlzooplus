@@ -13,6 +13,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
+from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
@@ -373,7 +374,7 @@ class qtranLearner:
                 to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+        """Save model settings, weights and optimizer state in the checkpoint directory.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -382,6 +383,7 @@ class qtranLearner:
         Returns:
             None: Saves model weights, optimizer state and the target refresh schedule.
         """
+        checkpoint_metadata.save(path, self.args)
         self.mac.save_models(path)
         if self.mixer is not None:
             th.save(self.mixer.state_dict(), "{}/mixer.th".format(path))
@@ -394,7 +396,7 @@ class qtranLearner:
         )
 
     def load_models(self, path: str) -> None:
-        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+        """Check model settings before restoring the saved network and optimizer states.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -405,8 +407,9 @@ class qtranLearner:
 
         Raises:
             FileNotFoundError: A required checkpoint component is missing.
-            ValueError: The checkpoint layout or update counters are incompatible.
+            ValueError: Model settings, checkpoint layout or update counters are incompatible.
         """
+        checkpoint_metadata.validate(path, self.args)
         self.mac.load_models(path)
         if self.mixer is not None:
             self.mixer.load_state_dict(

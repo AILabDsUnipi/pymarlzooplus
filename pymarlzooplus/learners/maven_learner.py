@@ -21,6 +21,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.modules.auxiliary import maven_models
 from pymarlzooplus.modules.mixers import maven_mixer
+from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
@@ -341,7 +342,7 @@ class mavenLearner:
                 to_cuda(self.target_mixer)
 
     def save_models(self, path: str) -> None:
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+        """Save model settings, weights and optimizer state in the checkpoint directory.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -350,6 +351,7 @@ class mavenLearner:
         Returns:
             None: Saves model weights, optimizer state and the target refresh schedule.
         """
+        checkpoint_metadata.save(path, self.args)
         self.mac.save_models(path)
         save_states(path, {"target_agent.th": self.target_mac.agent})
         if self.mixer is not None:
@@ -361,7 +363,7 @@ class mavenLearner:
         save_delayed_state(path, {"last_target_update_episode": self.last_target_update_episode})
 
     def load_models(self, path: str) -> None:
-        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+        """Check model settings before restoring the saved network and optimizer states.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -372,8 +374,9 @@ class mavenLearner:
 
         Raises:
             FileNotFoundError: A required checkpoint component is missing.
-            ValueError: The checkpoint layout or update counters are incompatible.
+            ValueError: Model settings, checkpoint layout or update counters are incompatible.
         """
+        checkpoint_metadata.validate(path, self.args)
         self.mac.load_models(path)
         load_states(path, {"target_agent.th": self.target_mac.agent})
         if self.mixer is not None:

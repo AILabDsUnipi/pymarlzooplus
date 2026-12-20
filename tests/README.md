@@ -235,8 +235,19 @@ optimizer files stop loading. Resuming training requires `episodes.txt` and, wit
 checks the policy flag, storage layout, sampler and EMC memory index. Evaluation
 skips both training-only files.
 
-`test_checkpoint_evaluation` loads trained QMIX checkpoint files through production
-orchestration and collects complete episodes with the episode and parallel runners.
+Each learner writes `checkpoint_metadata.json` in the same step directory as its
+weights. The algorithm matrix checks the metadata for all presets and QTRAN.
+`test_checkpoint_regressions` swaps two equally wide one-hot inputs in QMIX and
+checks that both incompatible flags are reported before any tensor is loaded.
+It also covers critic inputs, normalization, malformed metadata and changes to
+execution settings. For older checkpoints under `models/<step>`, the loader
+compares available settings in the original run's `config.json` and warns about
+incomplete verification. Standalone legacy weights remain usable with a warning.
+
+`test_checkpoint_evaluation` checks that incompatible inputs stop model-only and
+replay resumes, evaluation and recording before collection. It also loads trained
+QMIX checkpoints through production orchestration and collects complete episodes
+with the episode and parallel runners.
 Four parallel environments with an eight-episode budget must collect two batches,
 emit one evaluation summary at the checkpoint step, and leave the loaded weights
 and training step counter unchanged. Replay-only evaluation requests replay saving

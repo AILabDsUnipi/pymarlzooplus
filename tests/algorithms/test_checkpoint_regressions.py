@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 import torch
 
-from tests.components.test_prioritized_replay import config, make_data, make_learner
 from tests.algorithms.test_training_regressions import rollout
+from tests.components.test_prioritized_replay import config, make_data, make_learner
 
 if TYPE_CHECKING:
     from torch.optim import Optimizer
@@ -68,6 +70,158 @@ class TestCheckpointRegressions(unittest.TestCase):
                 parameter.grad = torch.full_like(parameter, 0.1)
         optimizer.step()
         optimizer.zero_grad()
+
+    def test_equal_width_agent_inputs_rejected_before_loading(self) -> None:
+        """Swap identity and previous action when both have two input columns.
+
+        Returns:
+            None. Both differences must be reported before even the first running
+            statistic or model tensor is read, despite identical weight shapes.
+        """
+        _, mac, source, batch = rollout(
+            "qmix",
+            n_actions=2,
+            obs_agent_id=True,
+            obs_last_action=False,
+        )
+        source.train(batch, 10, 0)
+        _, other_mac, restored, _ = rollout(
+            "qmix",
+            n_actions=2,
+            obs_agent_id=False,
+            obs_last_action=True,
+        )
+        self.assertEqual(
+            [p.shape for p in mac.parameters()],
+            [p.shape for p in other_mac.parameters()],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                with self.assertRaisesRegex(ValueError, "obs_agent_id") as failure:
+                    restored.load_models(directory)
+                read.assert_not_called()
+            message = str(failure.exception)
+            self.assertIn("obs_agent_id: saved=True, current=False", message)
+            self.assertIn("obs_last_action: saved=False, current=True", message)
+
+    def test_checkpoint_allows_execution_changes(self) -> None:
+        """Keep run budgets, logging, storage and hardware independent of model settings.
+
+        Returns:
+            None. A CPU receiver with different execution choices loads identical weights.
+        """
+        _, mac, source, _ = rollout("qmix")
+        _, other_mac, restored, _ = rollout(
+            "qmix",
+            t_max=99,
+            test_interval=34,
+            log_interval=12,
+            save_replay_buffer=True,
+            buffer_cpu_only=False,
+            replay_storage="disk",
+            cnn_microbatch_size=2,
+            cnn_features_dim=16,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            data = json.loads((Path(directory) / "checkpoint_metadata.json").read_text())
+            for key in ("device", "device_cnn_modules", "use_cuda", "use_cuda_cnn_modules"):
+                self.assertNotIn(key, data)
+            restored.load_models(directory)
+        self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
+
+    def test_checkpoint_rejects_critic_and_normalization_changes(self) -> None:
+        """Catch settings that change value inputs or the units of saved predictions.
+
+        Returns:
+            None. Loading stops before weights or running statistics can be applied.
+        """
+        for name, key, saved, current in (
+            ("mappo", "obs_individual_obs", False, True),
+            ("mappo_ns", "standardise_rewards", True, False),
+            ("qmix", "standardise_returns", True, False),
+            ("mat_dec", "value_normalization", "popart", "none"),
+            ("happo", "use_feature_normalization_critic", True, False),
+        ):
+            with self.subTest(name=name, key=key), tempfile.TemporaryDirectory() as directory:
+                _, _, source, _ = rollout(name, **{key: saved})
+                _, _, restored, _ = rollout(name, **{key: current})
+                source.save_models(directory)
+                with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                    with self.assertRaisesRegex(ValueError, key):
+                        restored.load_models(directory)
+                    read.assert_not_called()
+
+    def test_frozen_encoder_identity_matters_even_at_equal_feature_width(self) -> None:
+        """Check frozen feature provenance independently of device and rendering.
+
+        Returns:
+            None. Identical vector shapes from different encoders cannot be interchanged.
+        """
+        options = dict(trainable_cnn=False, image_encoder="ResNet18", image_encoder_use_cuda=True)
+        _, _, source, _ = rollout("qmix", env_args=options)
+        other = dict(options, image_encoder_use_cuda=False, render_mode="rgb_array")
+        _, _, restored, _ = rollout("qmix", env_args=other)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            restored.load_models(directory)
+            _, _, different, _ = rollout("qmix", env_args=dict(other, image_encoder="CLIP"))
+            with self.assertRaisesRegex(ValueError, "env_args.image_encoder"):
+                different.load_models(directory)
+
+    def test_invalid_metadata_never_falls_back_to_legacy_loading(self) -> None:
+        """Distinguish damaged or unsupported metadata from an older checkpoint.
+
+        Returns:
+            None. Missing fields, wrong JSON types and invalid versions are rejected.
+        """
+        _, _, learner, _ = rollout("qmix")
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], 1)
+            for content, problem in (
+                ("{", "Invalid checkpoint"),
+                ("[]", "JSON object"),
+                ("{}", "version"),
+                (json.dumps(dict(data, version=2)), "version"),
+                (json.dumps(dict(data, version=True)), "version"),
+                (json.dumps(dict(data, obs_agent_id=1)), "obs_agent_id"),
+                (json.dumps({"version": 1}), "obs_last_action"),
+            ):
+                with self.subTest(problem=problem):
+                    path.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, problem):
+                        learner.load_models(directory)
+
+    def test_legacy_checkpoint_uses_original_sacred_settings_when_available(self) -> None:
+        """Keep older weights usable while rejecting known feature conflicts.
+
+        Returns:
+            None. Exact available settings or an absent config allow a warned restore.
+            Conflicting settings in the source run prevent loading.
+        """
+        _, mac, source, _ = rollout("qmix", obs_agent_id=True)
+        _, other_mac, restored, _ = rollout("qmix", obs_agent_id=True)
+        with tempfile.TemporaryDirectory() as directory:
+            step = Path(directory) / "models" / "0002"
+            step.mkdir(parents=True)
+            source.save_models(str(step))
+            metadata = step / "checkpoint_metadata.json"
+            metadata.unlink()
+            with self.assertWarnsRegex(UserWarning, "No saved settings"):
+                restored.load_models(str(step))
+            self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
+            config_file = Path(directory) / "config.json"
+            config_file.write_text('{"name": "qmix", "obs_agent_id": true}', encoding="utf-8")
+            with self.assertWarnsRegex(UserWarning, "Sacred"):
+                restored.load_models(str(step))
+            config_file.write_text('{"name": "qmix", "obs_agent_id": false}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "obs_agent_id"):
+                restored.load_models(str(step))
+            self.assertFalse(metadata.exists())
 
     def test_transformer_checkpoints_restore_models_and_training_state(self) -> None:
         """MAT and CommFormer implement the save/load interface used by run.py.

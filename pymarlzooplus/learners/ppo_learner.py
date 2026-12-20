@@ -12,6 +12,7 @@ from torch.optim import Adam
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
@@ -455,7 +456,7 @@ class ppoLearner:
             to_cuda(self.target_critic)
 
     def save_models(self, path: str) -> None:
-        """Save models, optimizers and each enabled normalizer's complete running history.
+        """Save model settings, weights, optimizers and enabled normalization histories.
 
         Args:
             path: Existing checkpoint directory created and owned by the caller.
@@ -468,6 +469,7 @@ class ppoLearner:
         Raises:
             OSError: A checkpoint file cannot be created or written.
         """
+        checkpoint_metadata.save(path, self.args)
         self.mac.save_models(path)
         save_states(
             path,
@@ -492,7 +494,7 @@ class ppoLearner:
         )
 
     def load_models(self, path: str) -> None:
-        """Restore the actor, PPO reference, critic, optimizers and required running moments.
+        """Check settings before restoring the actor, PPO reference, critic and training state.
 
         Args:
             path: Checkpoint directory matching this learner's enabled normalization profile.
@@ -505,9 +507,10 @@ class ppoLearner:
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
                 is absent. Missing running statistics never fall back to fresh moments.
-            ValueError: Normalization state is malformed or has incompatible feature dimensions.
+            ValueError: Model metadata or normalization state is invalid or incompatible.
             RuntimeError: Model or optimizer state is incompatible with the learner.
         """
+        checkpoint_metadata.validate(path, self.args)
         if self.args.standardise_rewards:
             load_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:

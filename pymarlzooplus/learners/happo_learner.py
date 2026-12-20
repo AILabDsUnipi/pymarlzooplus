@@ -15,6 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import huber_loss, preserve_optimizer_bindings, to_cuda
@@ -270,7 +271,7 @@ class happoLearner:
         [to_cuda(learner) for learner in self.learners]
 
     def save_models(self, path: str) -> None:
-        """Save the learner's model and optimizer state dictionaries in the checkpoint directory.
+        """Save model settings, weights and optimizer state in the checkpoint directory.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -279,10 +280,11 @@ class happoLearner:
         Returns:
             None: Updates checkpoint files or the existing instance's restored state.
         """
+        checkpoint_metadata.save(path, self.args)
         [learner.save_models(path) for learner in self.learners]
 
     def load_models(self, path: str) -> None:
-        """Restore the learner's saved model and optimizer states from the checkpoint directory.
+        """Check model settings before restoring the saved network and optimizer states.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -290,7 +292,11 @@ class happoLearner:
 
         Returns:
             None: Updates checkpoint files or the existing instance's restored state.
+
+        Raises:
+            ValueError: Checkpoint metadata is invalid or conflicts with the model.
         """
+        checkpoint_metadata.validate(path, self.args)
         [learner.load_models(path) for learner in self.learners]
 
 

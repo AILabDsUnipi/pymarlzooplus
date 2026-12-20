@@ -5,8 +5,10 @@ Each algorithm has its own unittest class so CI can select it without skipping c
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -74,7 +76,13 @@ class AlgorithmContract:
                         all(p.grad is None for p in vars(unit)[name].parameters()), name
                     )
 
-    def test_checkpoint_restores_all_optimizer_weights_and_resumes_learning(self):
+    def test_checkpoint_restores_all_optimizer_weights_and_resumes_learning(self) -> None:
+        """Check model compatibility and continue training with the saved optimizers.
+
+        Returns:
+            None. Every registered learner must validate the shared metadata,
+            restore a compatible checkpoint and make a finite parameter update.
+        """
         case = self.case
         collect_actions(case)
         train_case(case)
@@ -82,6 +90,16 @@ class AlgorithmContract:
         restored = make_case(self.algorithm)
         with tempfile.TemporaryDirectory() as directory:
             case.learner.save_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(metadata["algorithm"], self.algorithm)
+            self.assertEqual(metadata["n_agents"], case.args.n_agents)
+            metadata["n_agents"] += 1
+            path.write_text(json.dumps(metadata), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "n_agents"):
+                restored.learner.load_models(directory)
+            metadata["n_agents"] = case.args.n_agents
+            path.write_text(json.dumps(metadata), encoding="utf-8")
             restored.learner.load_models(directory)
         assert_nested_equal(self, optimizer_snapshot(restored), expected)
         collect_actions(restored)

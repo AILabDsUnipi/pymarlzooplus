@@ -14,6 +14,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
+from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
@@ -539,7 +540,7 @@ class matLearner:
             to_cuda(self.mac.agent)
 
     def save_models(self, path: str) -> None:
-        """Save the attached actor/critic, optimizer, and optional value-normalization state.
+        """Save model settings, actor/critic weights, optimizer and optional value statistics.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -548,6 +549,7 @@ class matLearner:
         Returns:
             None: Updates checkpoint files or the existing instance's restored state.
         """
+        checkpoint_metadata.save(path, self.args)
         self.mac.save_models(path)
         th.save(self.optimizer.state_dict(), str(Path(path) / "opt.th"))
         if self.value_normalizer is not None:
@@ -568,7 +570,7 @@ class matLearner:
         )
 
     def load_models(self, path: str) -> None:
-        """Restore actor/critic, optimizer and every enabled value-normalization statistic.
+        """Check model settings before restoring actor/critic, optimizer and value statistics.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -581,7 +583,9 @@ class matLearner:
             FileNotFoundError: A required checkpoint file is absent, including
                 value_normalizer.th when ValueNorm or PopArt is enabled.
             RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
+            ValueError: Checkpoint metadata is invalid or conflicts with the model.
         """
+        checkpoint_metadata.validate(path, self.args)
         self._load_actor_critic(path)
         normalizer_path = Path(path) / "value_normalizer.th"
         if self.value_normalizer is not None:

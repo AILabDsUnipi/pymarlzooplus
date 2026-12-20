@@ -405,6 +405,46 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     self.namespace["run_sequential"](args, mock.Mock())
             self.assertEqual(list(Path(parent).iterdir()), [])
 
+    def test_input_mismatch_stops_resume_evaluation_and_recording(self) -> None:
+        """Check model settings independently of episode replay in every load mode.
+
+        Returns:
+            None. No tensors, replay or episodes are consumed after an input mismatch.
+            The runner still closes on failure.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory) / "models"
+            step = models / "12"
+            step.mkdir(parents=True)
+            with runner_case("qmix", obs_agent_id=True) as (source, _):
+                train_case(source)
+                source.learner.save_models(str(step))
+            (step / "episodes.txt").write_text("6", encoding="ascii")
+
+            for mode in ("model", "replay", "evaluate", "save_replay", "save_video"):
+                with self.subTest(mode=mode), runner_case("qmix", obs_agent_id=False) as pair:
+                    case, runner = pair
+                    args = case.args
+                    args.results_path = directory
+                    args.checkpoint_path = str(models)
+                    args.save_replay_buffer = mode == "replay"
+                    args.evaluate = mode == "evaluate"
+                    args.save_replay = mode == "save_replay"
+                    args.save_video = mode == "save_video"
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        buffer_REGISTRY=buffer_REGISTRY,
+                    )
+                    with mock.patch.object(runner, "run") as collect:
+                        with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                            with self.assertRaisesRegex(ValueError, "obs_agent_id"):
+                                self.namespace["run_sequential"](args, mock.Mock())
+                            read.assert_not_called()
+                        collect.assert_not_called()
+                    self.assertTrue(runner._closed)
+
     def test_checkpoint_resumes_training_with_saved_episodes(self) -> None:
         """Train a real QMIX learner on the first new episode after a checkpoint.
 
@@ -436,6 +476,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         self.namespace["run_sequential"](args, mock.Mock())
                     self.assertEqual(train.call_count, int(step == 4))
                     checkpoint = Path(directory) / "models" / str(step)
+                    self.assertTrue((checkpoint / "checkpoint_metadata.json").is_file())
                     self.assertTrue((checkpoint / "replay_buffer.npz").is_file())
                     self.assertEqual((checkpoint / "episodes.txt").read_text(), str(step // 2))
 
