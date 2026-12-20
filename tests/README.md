@@ -269,6 +269,15 @@ The `none` mode saves and restores without this file. Tests also cover input gra
 float32/float64 conversions, meta-device buffers and CUDA when available. They run in
 the Python 3.8-3.14 core compatibility matrix.
 
+`test_data_components` checks that `soft_policies` masks illegal actions before
+sampling or selecting the most probable action. HAPPO returns the selected action's
+log probability under the masked policy in both cases. `test_policy_consistency`
+checks greedy evaluation for shared and non-shared COMA, IA2C, MAA2C, IPPO and
+MAPPO, plus HAPPO and EOI with MAA2C. Set `test_greedy=False` to reproduce the
+previous sampling rule during evaluation. Training still samples in both modes.
+Greedy evaluation consumes no action draws, which can change later seeded rollouts
+when training and evaluation share a random stream.
+
 `test_ppo_advantages` checks GAE against hand-calculated targets for true terminals
 and time limits. It checks all eight combinations of estimator, update frequency
 and advantage normalization with shared and non-shared MAPPO/IPPO. The actor and

@@ -218,54 +218,51 @@ class EpsilonGreedyActionSelector:
 
 
 class SoftPoliciesSelector:
-    """Sample controller-provided categorical policies and expose HAPPO behavior log probabilities.
+    """Sample a masked categorical policy during training and optionally during evaluation.
 
     Args:
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
+        args: Algorithm name and the test_greedy setting for controllers that
+            delegate evaluation to this selector.
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Store the algorithm name used to select the return-value contract.
+        """Keep the policy settings and identify HAPPO's extra log-probability output.
 
         Args:
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
+            args: Merged algorithm and environment settings.
 
         Returns:
-            None: Initializes the instance in place.
+            None. This selector has no exploration schedule.
         """
         self.args = args
-        self.algo_name = args.name
-        # Every selector exposes epsilon; policy sampling has no epsilon schedule.
+        self.algo_name: str = args.name
         self.epsilon: Optional[float] = None
 
     def select_action(
         self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
-    ) -> Tuple[Tensor, Tensor]:
-        """Sample [batch, agents] action indices from the supplied probabilities.
+    ) -> Union[Tensor, Tuple[Tensor, Tensor]]:
+        """Choose legal actions from the controller's categorical policy.
 
-        Reapply availability at the sampling boundary. HAPPO also records the log
-        probability under this same distribution for its importance ratio.
+        Training always samples. With test_greedy enabled, evaluation selects the
+        first most probable legal action without consuming a random draw.
 
         Args:
-            agent_inputs (Tensor): Per-action scores with the action axis last; controller
-                selection usually uses shape (batch, agents, actions).
-            avail_actions (Tensor): Legal-action indicator with the same leading axes and final
-                action axis as the policy scores. Zero marks an unavailable action.
-            t_env (int): Total environment interactions collected so far; used for schedules and
-                logging rather than gradient-update counts. Accepted for interface
-                compatibility; this implementation does not read it directly.
-            test_mode (bool): Whether to use the configured evaluation policy instead of
-                training-time exploration. Defaults to ``False``. Accepted for interface
-                compatibility; this implementation does not read it directly.
+            agent_inputs: Nonnegative policy weights of shape (batch, agents, actions).
+                Each active row must have positive mass on at least one legal action.
+            avail_actions: Matching mask on the same device. Zero excludes an action.
+            t_env: Environment steps, unused by this selector.
+            test_mode: Apply the configured evaluation rule when true.
 
         Returns:
-            Tuple[Tensor, Tensor]: Sampled actions and their categorical log probabilities, both
-                retaining the batch and agent axes.
+            Long action indices of shape (batch, agents) on the input device.
+            HAPPO returns a pair of indices and their log probabilities under
+            the masked policy, including when evaluation selects the mode.
         """
         m = Categorical(agent_inputs.masked_fill(avail_actions == 0, 0.0))
-        picked_actions = m.sample().long()
+        if test_mode and self.args.test_greedy:
+            picked_actions = m.probs.argmax(dim=-1)
+        else:
+            picked_actions = m.sample().long()
 
         if self.algo_name == "happo":
             log_probs = m.log_prob(picked_actions)

@@ -19,7 +19,8 @@ extra_in_buffer: ["log_probs", "values", "hidden_states", "hidden_states_critic"
 prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
 
 # --- Action selection and exploration ---
-action_selector: "soft_policies"  # Action selection required by the controller and its rollout-data contract. Options: soft_policies
+action_selector: "soft_policies"  # Required for the log probabilities recorded during training.
+test_greedy: True  # Evaluate with the most probable legal action. False samples the policy.
 
 # --- Observations ---
 obs_agent_id: False        # Append a one-hot agent identifier to network inputs. Options: true, false

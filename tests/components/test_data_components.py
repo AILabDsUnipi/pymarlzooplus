@@ -28,7 +28,13 @@ class TestSelection(unittest.TestCase):
     def setUp(self):
         seed_everything()
 
-    def test_all_selectors_masked_sampling_and_input_ownership(self):
+    def test_all_selectors_masked_sampling_and_input_ownership(self) -> None:
+        """Check legal actions and input ownership during training and evaluation.
+
+        Returns:
+            None. Greedy evaluation takes the highest legal score. HAPPO reports
+            the selected action's log probability under the masked policy in both modes.
+        """
         self.assertEqual(
             set(selectors.REGISTRY), {"epsilon_greedy", "multinomial", "soft_policies"}
         )
@@ -55,8 +61,40 @@ class TestSelection(unittest.TestCase):
                             -1, actions.unsqueeze(-1)
                         )
                         torch.testing.assert_close(result[1], expected.squeeze(-1).log())
-                    elif evaluation:
+                    if evaluation:
                         torch.testing.assert_close(actions, torch.full_like(actions, 2))
+
+    def test_soft_policies_use_the_masked_distribution_in_both_modes(self) -> None:
+        """Compare every selection mode with the same independent categorical policy.
+
+        Returns:
+            None. Sampling must preserve the action sequence for a fixed seed.
+            Greedy evaluation breaks ties by index and consumes no random draws.
+        """
+        scores = torch.tensor([[[9.0, 0.3, 0.3], [0.2, 0.6, 9.0]]]).expand(32, -1, -1)
+        available = torch.tensor([[[0, 1, 1], [1, 1, 0]]]).expand_as(scores)
+        probs = torch.tensor([[[0.0, 0.5, 0.5], [0.25, 0.75, 0.0]]]).expand_as(scores)
+        policy = torch.distributions.Categorical(probs)
+        for name in ("happo", "mappo"):
+            for greedy in (False, True):
+                selector = selectors.SoftPoliciesSelector(small_args(name, test_greedy=greedy))
+                for test_mode in (False, True):
+                    with self.subTest(algorithm=name, greedy=greedy, test_mode=test_mode):
+                        before = torch.get_rng_state()
+                        if test_mode and greedy:
+                            expected = torch.ones(32, 2, dtype=torch.long)
+                        else:
+                            expected = policy.sample()
+                        after = torch.get_rng_state()
+                        torch.set_rng_state(before)
+                        result = selector.select_action(scores, available, 0, test_mode=test_mode)
+                        self.assertTrue(torch.equal(torch.get_rng_state(), after))
+                        if name == "happo":
+                            actions, logs = result
+                            torch.testing.assert_close(logs, policy.log_prob(expected))
+                        else:
+                            actions = result
+                        torch.testing.assert_close(actions, expected)
 
     def test_ices_intrinsic_selection_and_evaluation_use_distinct_policies(self):
         args = small_args("ices", epsilon_start=0, epsilon_finish=0, evaluation_epsilon=0)

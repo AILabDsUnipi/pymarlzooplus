@@ -29,6 +29,36 @@ class TestPolicyConsistency(unittest.TestCase):
         """Fix all sampling streams before building each pair of models."""
         seed_everything(61)
 
+    def test_soft_policy_controllers_evaluate_greedily_by_default(self) -> None:
+        """Exercise the shipped shared, non-shared and per-agent action paths.
+
+        Returns:
+            None. Default evaluation preserves the random stream. With greedy
+            selection disabled, evaluation replays the seeded training actions.
+        """
+        shared = ("coma", "ia2c", "maa2c", "ippo", "mappo")
+        non_shared = tuple(name + "_ns" for name in shared)
+        for name in shared + non_shared + ("eoi", "happo"):
+            with self.subTest(algorithm=name):
+                case = make_case(name)
+                self.assertIs(case.args.test_greedy, True)
+                case.batch["avail_actions"][..., -1] = 0
+                before = torch.get_rng_state()
+                actions = collect_actions(case, test_mode=True)
+                self.assertTrue(torch.equal(before, torch.get_rng_state()))
+                self.assertTrue((actions != case.args.n_actions - 1).all())
+
+                sampling = make_case(name, test_greedy=False)
+                sampling.batch["avail_actions"][..., -1] = 0
+                before = torch.get_rng_state()
+                training = collect_actions(sampling)
+                after = torch.get_rng_state()
+                self.assertFalse(torch.equal(before, after))
+                torch.set_rng_state(before)
+                evaluation = collect_actions(sampling, test_mode=True)
+                self.assertTrue(torch.equal(evaluation, training))
+                self.assertTrue(torch.equal(torch.get_rng_state(), after))
+
     def test_updet_uses_only_private_history(self) -> None:
         """Perturb a teammate over a full recurrent sequence, keeping own inputs fixed."""
         case = make_case("updet")

@@ -18,12 +18,12 @@ batch_size: 16      # Number of episodes sampled for each learner update
 prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
 
 # --- Action selection and exploration ---
-action_selector: "multinomial"                       # Sample policy probabilities; multinomial requires epsilon_start/finish/anneal_time and supports test_greedy; soft_policies also samples during evaluation. Options: multinomial, soft_policies
+action_selector: "multinomial"  # Both multinomial and soft_policies sample during training.
 epsilon_start: 1.0                                   # Unused for MAGIC action probabilities; retained for the selector interface
 epsilon_finish: 0.05                                 # Unused for MAGIC action probabilities; retained for the selector interface
 epsilon_anneal_time: 50000                           # Unused for MAGIC action probabilities; retained for the selector interface
 evaluation_epsilon: 0.0                              # Unused for MAGIC action probabilities; retained for the selector interface
-test_greedy: True                                    # Use the highest-probability action during evaluation. Options: true, false
+test_greedy: True  # Evaluate with the most probable legal action. False samples the policy.
 
 # --- Observations ---
 obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false

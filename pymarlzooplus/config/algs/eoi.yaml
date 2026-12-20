@@ -59,7 +59,7 @@ ivf_intrinsic_reward_coef: 10  # Scale inside the IVF target only
 critic_type: "cv_critic"   # Options: cv_critic, cv_critic_ns, ac_critic, ac_critic_ns
 obs_individual_obs: False  # Append local observations to the centralized critic inputs
 mask_before_softmax: True  # Exclude unavailable actions before the policy softmax
-test_greedy: True          # Greedy evaluation for the multinomial selector
+test_greedy: True          # Both MAA2C selectors evaluate greedily. False samples the policy.
 q_nstep: 5                 # Reward steps in the bootstrapped return
 add_value_last_step: True  # Bootstrap at nonterminal episode cutoffs
 entropy_coef: 0.01         # Policy entropy bonus
