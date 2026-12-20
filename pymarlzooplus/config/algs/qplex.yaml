@@ -44,7 +44,6 @@ target_update_interval_episodes: 200  # Episodes between hard target-network cop
 # "qplex" uses hypernetworks, "qplex_qatten" uses value attention, and null disables mixing.
 # Enable Qatten on the bundled Foraging task with the default 50-step horizon.
 # python pymarlzooplus/main.py --config=qplex with mixer=qplex_qatten
-# When using --env-config=gymma explicitly for this task, add env_args.time_limit=50 after with.
 mixer: "qplex"
 hypernet_hidden_dim: 64            # Width of the mixer hypernetworks in both variants
 adv_hypernet_layers: 3             # Advantage network depth (1, 2 or 3 with advantage attention)

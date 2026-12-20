@@ -176,7 +176,12 @@ class TestConfigEncoding(unittest.TestCase):
                     self.assertEqual(result, expected)
 
     def test_default_lbf_and_environment_override(self) -> None:
-        """Use the bundled LBF task unless a separate environment preset is selected."""
+        """Check the default Foraging task and an explicit environment replacement.
+
+        Returns:
+            None. Both API and CLI paths give Gymma the same 50-step LBF horizon
+            with or without the explicit preset. PettingZoo keeps its own arguments.
+        """
         self.namespace.update(
             prepare_sacred_import=mock.Mock(),
             get_caller_path=mock.Mock(return_value=str(self.root)),
@@ -191,6 +196,7 @@ class TestConfigEncoding(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"sacred": sacred, "sacred.observers": observers}):
             for args in (
                 {"config": "qmix", "env_args": {"seed": 0}},
+                {"config": "qmix", "env-config": "gymma", "env_args": {"seed": 0}},
                 ["main.py", "--config=qmix", "with", "env_args.seed=0"],
                 ["main.py", "--config=qmix", "--env-config=gymma", "with", "env_args.seed=0"],
             ):
@@ -202,6 +208,7 @@ class TestConfigEncoding(unittest.TestCase):
                 self.assertEqual(
                     cfg["env_args"]["key"], "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2"
                 )
+                self.assertEqual(cfg["env_args"]["time_limit"], 50)
                 self.assertEqual(cfg["env_args"]["seed"], 0)
                 self.assertEqual(cfg["image_memory_limit_mib"], 8192)
 

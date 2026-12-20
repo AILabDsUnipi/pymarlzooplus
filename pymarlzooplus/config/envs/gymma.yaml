@@ -2,7 +2,7 @@ env: "gymma"  # Environment wrapper selected by this configuration; select other
 
 env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Override for other LBF, RWARE or MPE tasks.
-  time_limit: 100  # Episode horizon
+  time_limit: 50  # LBF allows at most 50 steps. Override for RWARE or MPE as shown below.
   render: False  # Render the environment. Options: true, false
 
 test_nepisode: 100
