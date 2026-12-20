@@ -10,6 +10,7 @@ from unittest import mock
 
 import torch
 
+from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
 from tests.algorithms.test_training_regressions import rollout
 from tests.components.test_prioritized_replay import config, make_data, make_learner
 
@@ -104,6 +105,78 @@ class TestCheckpointRegressions(unittest.TestCase):
             message = str(failure.exception)
             self.assertIn("obs_agent_id: saved=True, current=False", message)
             self.assertIn("obs_last_action: saved=False, current=True", message)
+
+    def test_qmix_resume_uses_new_rate_on_first_update_and_resave(self) -> None:
+        """Compare a changed-rate resume against an uninterrupted Adam update.
+
+        Returns:
+            None. The same batch and live moments give the same parameter change
+            as setting the learning rate on the uninterrupted optimizer by hand.
+        """
+        _, _, source, batch = rollout("qmix", lr=0.0005)
+        source.train(batch, 10, 0)
+        source.train(batch, 20, 1)
+        _, _, resumed, _ = rollout("qmix", lr=0.00005)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                resumed.load_models(directory)
+            message = " ".join(logs.output)
+            self.assertIn("opt.th", message)
+            self.assertIn("0.0005", message)
+            self.assertIn("5e-05", message)
+            source.optimiser.param_groups[0]["lr"] = 0.00005
+            self.assert_state_equal(resumed.optimiser.state_dict(), source.optimiser.state_dict())
+            before = [p.detach().clone() for p in resumed.params]
+            source.train(batch, 30, 2)
+            resumed.train(batch, 30, 2)
+            self.assertTrue(any(not torch.equal(p, q) for p, q in zip(resumed.params, before)))
+            for actual, expected in zip(resumed.params, source.params):
+                torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            resumed.save_models(directory)
+            saved = torch.load(Path(directory) / "opt.th", weights_only=True)
+            self.assert_state_equal(saved, source.optimiser.state_dict())
+
+    def test_optimizer_overrides_are_per_group_and_only_changes_are_logged(self) -> None:
+        """Restore Adam with one unchanged group and one independently configured group.
+
+        Returns:
+            None. History transfers to live parameters, the input state stays
+            intact, and only the four changed settings are reported.
+        """
+        source = torch.optim.Adam(
+            [
+                {"params": [torch.nn.Parameter(torch.ones(2))], "lr": 0.003},
+                {"params": [torch.nn.Parameter(torch.ones(3))], "lr": 0.007},
+            ]
+        )
+        self.populate_optimizer(source)
+        saved = copy.deepcopy(source.state_dict())
+        first = torch.nn.Parameter(torch.zeros(2))
+        second = torch.nn.Parameter(torch.zeros(3))
+        resumed = torch.optim.Adam(
+            [
+                {"params": [first], "lr": 0.003},
+                {
+                    "params": [second],
+                    "lr": 0.0007,
+                    "betas": (0.8, 0.95),
+                    "eps": 0.00001,
+                    "weight_decay": 0.002,
+                },
+            ]
+        )
+        requested = copy.deepcopy(resumed.state_dict()["param_groups"])
+        with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+            load_optimizer_state(resumed, saved, "policy")
+        self.assertEqual(len(logs.output), 1)
+        for token in ("policy group 1", "lr", "betas", "eps", "weight_decay"):
+            self.assertIn(token, logs.output[0])
+        self.assert_state_equal(saved, source.state_dict())
+        self.assert_state_equal(resumed.state_dict()["param_groups"], requested)
+        self.assert_state_equal(resumed.state_dict()["state"], saved["state"])
+        self.assertIs(resumed.param_groups[0]["params"][0], first)
+        self.assertIs(resumed.param_groups[1]["params"][0], second)
 
     def test_checkpoint_allows_execution_changes(self) -> None:
         """Keep run budgets, logging, storage and hardware independent of model settings.

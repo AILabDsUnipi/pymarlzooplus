@@ -16,6 +16,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
+from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import huber_loss, preserve_optimizer_bindings, to_cuda
@@ -920,40 +921,31 @@ class happoAgentLearner:
             )
 
     def load_models(self, path: str) -> None:
-        """Restore this agent's models, optimizers and any enabled value statistics.
+        """Restore this agent's weights, optimizer history and enabled value statistics.
 
         Args:
             path (str): Parent checkpoint directory containing this agent's subdirectory.
 
         Returns:
-            None: Updates the owned models, optimizers and normalizer in place.
+            None: Updates the owned state in place while keeping both configured rates.
 
         Raises:
             FileNotFoundError: A required file is absent. Both ValueNorm and PopArt
                 require value_normalizer.th for each agent.
             RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
         """
-        self.mac.load_models(path + "/agent_" + str(self.agent_id))
-        self.critic.load_state_dict(
-            th.load(
-                "{}/agent_{}/critic.th".format(path, str(self.agent_id)),
-                map_location=lambda storage, loc: storage,
-            )
-        )
-        self.agent_optimiser.load_state_dict(
-            th.load(
-                "{}/agent_{}/agent_opt.th".format(path, str(self.agent_id)),
-                map_location=lambda storage, loc: storage,
-            )
-        )
-        self.critic_optimiser.load_state_dict(
-            th.load(
-                "{}/agent_{}/critic_opt.th".format(path, str(self.agent_id)),
-                map_location=lambda storage, loc: storage,
-            )
+        agent_path = os.path.join(path, f"agent_{self.agent_id}")
+        self.mac.load_models(agent_path)
+        load_states(
+            agent_path,
+            {
+                "critic.th": self.critic,
+                "agent_opt.th": self.agent_optimiser,
+                "critic_opt.th": self.critic_optimiser,
+            },
         )
         if self.value_normalizer is not None:
-            normalizer_path = "{}/agent_{}/value_normalizer.th".format(path, self.agent_id)
+            normalizer_path = os.path.join(agent_path, "value_normalizer.th")
             self.value_normalizer.load_state_dict(
                 th.load(normalizer_path, map_location=self.device),
                 strict=True,

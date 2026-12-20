@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Dict, Iterator, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Mapping, Optional, Tuple, Union
 
 import torch as th
 
@@ -68,6 +69,68 @@ def save_states(
         th.save(component.state_dict(), os.path.join(path, filename))
 
 
+def apply_optimizer_settings(
+    group: Dict[str, Any],
+    settings: Mapping[str, Any],
+) -> List[str]:
+    """Set effective hyperparameters without touching parameter IDs or moments.
+
+    Args:
+        group: Restored PyTorch group or a deferred Pyro group awaiting first use.
+        settings: Active scalar settings and optional Adam beta pair for this group.
+
+    Returns:
+        Descriptions of changed values for logging. Callers with many per-parameter
+        optimizers can report each distinct change once.
+    """
+    changes = [
+        f"{key} from {group[key]} to {value}"
+        for key, value in settings.items()
+        if group[key] != value
+    ]
+    group.update(settings)
+    return changes
+
+
+def load_optimizer_state(optimizer: Optimizer, state: Dict[str, Any], name: str) -> None:
+    """Restore optimizer history while retaining each group's configured hyperparameters.
+
+    The receiving Adam or RMSprop optimizer already has the correct settings for
+    its role. A single run can have separate rates for the actor, critic, graph
+    and auxiliary models. Scheduled ICES world optimizers resume separately.
+
+    Args:
+        optimizer: Live optimizer bound to the receiving model's parameters.
+        state: PyTorch state dictionary with per-parameter tensors, step counters
+            and the checkpoint's parameter groups in model traversal order.
+        name: Checkpoint filename or component name identifying changes in the log.
+
+    Returns:
+        None. Restores moments and counters on the live parameters and logs any
+        differences between saved and configured settings.
+
+    Raises:
+        ValueError: PyTorch rejects the number or size of the saved parameter groups.
+    """
+    # load_state_dict replaces the groups as well as the moments. Capture the
+    # settings per group before PyTorch maps saved IDs to live parameter objects.
+    fixed = ("lr", "weight_decay", "eps", "betas", "alpha")
+    requested = [
+        {key: group[key] for key in fixed if key in group}
+        for group in optimizer.param_groups
+    ]
+    optimizer.load_state_dict(state)
+    for index, (group, settings) in enumerate(zip(optimizer.param_groups, requested)):
+        changes = apply_optimizer_settings(group, settings)
+        if changes:
+            logging.getLogger(__name__).warning(
+                "Restored %s group %d with configured overrides (%s)",
+                name,
+                index,
+                ", ".join(changes),
+            )
+
+
 def load_states(
     path: Union[str, os.PathLike],
     components: Mapping[str, Union[Module, Optimizer, RunningMeanStd]],
@@ -80,18 +143,21 @@ def load_states(
             normalizers with matching layouts. Missing normalization files have no fallback.
 
     Returns:
-        None: Mutates the supplied components. Files are deserialized onto CPU,
-        then each component's ``load_state_dict`` restores its own state/device
-        behavior. Controller/explorer-specific loading remains with their callers.
+        None: Files are deserialized onto CPU before restoration on the live device.
+        Optimizers retain the current run's fixed hyperparameters while restoring
+        the saved per-parameter history.
 
     Raises:
         OSError: A required file is missing or unreadable.
         RuntimeError: A component rejects an incompatible checkpoint state.
-        ValueError: Running moments are malformed or have incompatible feature dimensions.
+        ValueError: Running moments or optimizer parameter groups are incompatible.
     """
     for filename, component in components.items():
         state = th.load(os.path.join(path, filename), map_location="cpu")
-        component.load_state_dict(state)
+        if isinstance(component, th.optim.Optimizer):
+            load_optimizer_state(component, state, f"{Path(path).name}/{filename}")
+        else:
+            component.load_state_dict(state)
 
 
 def save_delayed_state(

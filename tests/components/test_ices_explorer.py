@@ -706,6 +706,70 @@ class TestICESExplorer(unittest.TestCase):
                         resumed.world_model.state_dict(), restored.world_model.state_dict()
                     )
 
+    def test_resume_applies_world_settings_after_unequal_branch_updates(self) -> None:
+        """Check effective rates for live and deferred global and local Pyro slots.
+
+        Returns:
+            None. Immediate resaves retain moments, clipping and the new schedule.
+            Each branch then advances independently from its completed horizons.
+        """
+        args = config(world_train_steps=1, world_prediction_horizon=2)
+        scheme, groups, _, buffer = sample_data(args)
+        trained = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+        for step in (10, 20, 30):
+            trained.train(buffer, step)
+        settings = config(
+            world_train_steps=1,
+            world_prediction_horizon=2,
+            world_baseline_lr=0.0007,
+            optim_eps=0.00003,
+            weight_decay=0.004,
+            world_lr=0.0008,
+            world_lr_decay_factor=0.1,
+            world_grad_clip=0.21,
+        )
+        horizons = settings.t_max // settings.episode_limit * settings.world_prediction_horizon
+        decay = settings.world_lr_decay_factor ** (1 / horizons)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ices_explorer.th"
+            trained.save_models(directory)
+            saved = torch.load(path, weights_only=True)
+            restored = icesExplorer(scheme, groups, settings, settings.episode_limit, Logger())
+            with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                restored.load_models(directory)
+            self.assertIn("clip_norm", " ".join(logs.output))
+            self.assertIn("lrd", " ".join(logs.output))
+            restored.save_models(directory)
+            immediate = torch.load(path, weights_only=True)
+            for branch, count in (("global", 4), ("local", 2)):
+                baseline = "world_bl_optimizer_" + branch
+                torch.testing.assert_close(immediate[baseline]["state"], saved[baseline]["state"])
+                group = immediate[baseline]["param_groups"][0]
+                self.assertEqual(group["lr"], settings.world_baseline_lr)
+                self.assertEqual(group["eps"], settings.optim_eps)
+                self.assertEqual(group["weight_decay"], settings.weight_decay)
+                key = "world_optimizer_" + branch
+                self.assertEqual(immediate[key].keys(), saved[key].keys())
+                for name, state in immediate[key].items():
+                    torch.testing.assert_close(state["state"], saved[key][name]["state"])
+                    group = state["param_groups"][0]
+                    self.assertAlmostEqual(group["lr"], settings.world_lr * decay**count, places=14)
+                    self.assertEqual(group["clip_norm"], settings.world_grad_clip)
+                    self.assertEqual(group["lrd"], decay)
+
+            # The next call trains the local branch only. The global entries
+            # must survive a second load and resave without a second decay.
+            restored.load_models(directory)
+            restored.train(buffer, 40)
+            restored.save_models(directory)
+            updated = torch.load(path, weights_only=True)
+            torch.testing.assert_close(
+                updated["world_optimizer_global"], immediate["world_optimizer_global"]
+            )
+            for state in updated["world_optimizer_local"].values():
+                rate = state["param_groups"][0]["lr"]
+                self.assertAlmostEqual(rate, settings.world_lr * decay**4, places=14)
+
     def test_checkpoint_round_trip_and_resumed_updates(self) -> None:
         """Verify checkpoint round trip and resumed updates.
 

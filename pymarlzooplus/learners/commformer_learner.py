@@ -13,6 +13,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     transition_mask,
 )
 from pymarlzooplus.learners.mat_learner import matLearner
+from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
 from pymarlzooplus.utils.torch_utils import get_grad_norm, preserve_optimizer_bindings
 
 if TYPE_CHECKING:
@@ -286,7 +287,8 @@ class commformerLearner(matLearner):
             path: Checkpoint directory containing the model metadata and state files.
 
         Returns:
-            None. The next rollout starts at epoch one.
+            None. The model and graph retain their separately configured rates.
+            The next rollout starts at epoch one.
 
         Raises:
             FileNotFoundError: Required metadata or a state file is missing.
@@ -295,4 +297,4 @@ class commformerLearner(matLearner):
         """
         super().load_models(path)
         graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
-        self.edge_optimizer.load_state_dict(graph["optimizer"])
+        load_optimizer_state(self.edge_optimizer, graph["optimizer"], "edge_opt.th")

@@ -60,6 +60,9 @@ world_latent_dim: 16         # Latent-variable width of the conditional variatio
 world_prediction_horizon: 1  # Maximum future-state offset; train prediction offsets 1 through this value
 world_train_steps: 2         # World-model updates per policy update, alternating global and local models
 world_baseline_lr: 0.0001    # Adam learning rate for deterministic world-model baselines
+# On resume, global and local models keep their own completed horizon counts.
+# Changing world_lr, the decay factor or the planned number of steps applies the new
+# schedule at those counts. The next update continues decay from there.
 world_lr: 0.0001             # Initial ClippedAdam learning rate for variational world models
 world_grad_clip: 0.1         # Gradient clipping threshold for variational world-model optimizers
 world_lr_decay_factor: 0.01  # Total decay factor used to derive per-step world-model learning-rate decay

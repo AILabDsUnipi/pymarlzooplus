@@ -15,6 +15,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
+from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
@@ -556,7 +557,7 @@ class matLearner:
             th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
 
     def load_models(self, path: str) -> None:
-        """Check model settings before restoring actor/critic, optimizer and value statistics.
+        """Restore actor/critic weights and Adam history with current optimizer settings.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -573,9 +574,7 @@ class matLearner:
         """
         checkpoint_metadata.validate(path, self.args)
         self.mac.load_models(path)
-        self.optimizer.load_state_dict(
-            th.load(str(Path(path) / "opt.th"), map_location=self.device)
-        )
+        load_states(path, {"opt.th": self.optimizer})
         normalizer_path = Path(path) / "value_normalizer.th"
         if self.value_normalizer is not None:
             self.value_normalizer.load_state_dict(

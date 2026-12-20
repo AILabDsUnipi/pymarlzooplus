@@ -12,6 +12,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
+from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     restore_image_border,
@@ -261,6 +262,7 @@ class eoiExplorer(object):
 
         Returns:
             None: Restores the existing objects, including the delayed IVF if active.
+            The classifier and IVF retain their separate configured rates.
 
         Raises:
             FileNotFoundError: A file required by this mode is absent.
@@ -270,15 +272,18 @@ class eoiExplorer(object):
         if self.ivf is None and (Path(path) / "ivf.th").is_file():
             raise ValueError("This checkpoint requires eoi_mode='exploration'")
         trainer = self.trainer.eoi_trainer
-        self.eoi_net.load_state_dict(torch.load(f"{path}/eoi_net.th", map_location="cpu"))
-        trainer.optimizer_eoi.load_state_dict(
-            torch.load(f"{path}/eoi_optimizer.th", map_location="cpu")
+        load_states(
+            path,
+            {"eoi_net.th": self.eoi_net, "eoi_optimizer.th": trainer.optimizer_eoi},
         )
         if self.ivf is not None:
-            self.ivf.load_state_dict(torch.load(f"{path}/ivf.th", map_location="cpu"))
-            self.ivf_tar.load_state_dict(torch.load(f"{path}/ivf_tar.th", map_location="cpu"))
-            trainer.optimizer_ivf.load_state_dict(
-                torch.load(f"{path}/ivf_optimizer.th", map_location="cpu")
+            load_states(
+                path,
+                {
+                    "ivf.th": self.ivf,
+                    "ivf_tar.th": self.ivf_tar,
+                    "ivf_optimizer.th": trainer.optimizer_ivf,
+                },
             )
 
 

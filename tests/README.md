@@ -244,6 +244,15 @@ execution settings. All learners require `checkpoint_metadata.json` in the
 selected checkpoint directory. A missing file raises `FileNotFoundError` before
 any tensor is read, even when Sacred saved a matching `config.json`.
 
+The algorithm matrix restores trained optimizers with changed settings and checks
+each parameter group against the new run while matching moments and step counters
+to the saved run. `test_checkpoint_regressions` compares the next QMIX update and
+resave with uninterrupted Adam after a deliberate learning rate change. It also
+checks distinct groups and override logs. `test_exploration_components` covers the
+EOI and MAVEN optimizers. `test_ices_explorer` checks the global and local learning
+rate schedules after unequal numbers of updates, including a resave before Pyro
+consumes the restored optimizer states.
+
 `test_checkpoint_evaluation` checks that incompatible inputs stop model-only and
 replay resumes, evaluation and recording before collection. It also loads trained
 QMIX checkpoints through production orchestration and collects complete episodes

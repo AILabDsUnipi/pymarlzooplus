@@ -76,6 +76,40 @@ class AlgorithmContract:
                         all(p.grad is None for p in vars(unit)[name].parameters()), name
                     )
 
+    def test_resume_uses_current_optimizer_settings_and_saved_history(self) -> None:
+        """Restore a trained learner with different main and auxiliary optimizer settings.
+
+        Returns:
+            None. Every group keeps the receiving optimizer's own settings. The
+            checkpoint supplies the parameters, moments and update counters.
+        """
+        source = self.case
+        collect_actions(source)
+        train_case(source)
+        saved = optimizer_snapshot(source)
+        resumed = make_case(
+            self.algorithm,
+            lr=0.000037,
+            weight_decay=0.0017,
+            optim_eps=0.000023,
+            optim_alpha=0.91,
+            edge_lr=0.000063,
+            intrinsic_actor_lr=0.000071,
+            intrinsic_critic_lr=0.000082,
+        )
+        requested = optimizer_snapshot(resumed)
+        with tempfile.TemporaryDirectory() as directory:
+            source.learner.save_models(directory)
+            with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                resumed.learner.load_models(directory)
+        self.assertIn("lr", " ".join(logs.output))
+        actual = optimizer_snapshot(resumed)
+        for key, snapshot in saved.items():
+            with self.subTest(optimizer=key):
+                expected = snapshot["optimizer"]
+                expected["param_groups"] = requested[key]["optimizer"]["param_groups"]
+                assert_nested_equal(self, actual[key], snapshot)
+
     def test_checkpoint_restores_all_optimizer_weights_and_resumes_learning(self) -> None:
         """Check model compatibility and continue training with the saved optimizers.
 

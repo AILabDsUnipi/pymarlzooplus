@@ -15,6 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
 
+from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
@@ -212,22 +213,16 @@ class mavenExplorer:
                 image, or result data.
 
         Returns:
-            None: Restores the policy and optimizer. Evaluation and model-only
+            None: Restores policy and Adam history at the current rate. Evaluation and model-only
             loads leave no historical training samples in the selector.
 
         Raises:
             ValueError: The saved bandit capacity or sample layout is incompatible.
             FileNotFoundError: A full training resume lacks the bandit checkpoint.
         """
-        self.policy.load_state_dict(
-            torch.load(
-                "{}/explorer_policy.th".format(path), map_location=lambda storage, loc: storage
-            )
-        )
-        self.optimizer.load_state_dict(
-            torch.load(
-                "{}/explorer_optim.th".format(path), map_location=lambda storage, loc: storage
-            )
+        load_states(
+            path,
+            {"explorer_policy.th": self.policy, "explorer_optim.th": self.optimizer},
         )
 
         self.buffer.clear()

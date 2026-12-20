@@ -39,6 +39,10 @@ save_replay_buffer: False # Save replay_buffer.npz with the model and restore it
 # Checkpoints without this file are rejected even if the run has a Sacred config.json.
 # Keep the model, observation flags and normalization settings used during training.
 # Devices, logging and evaluation intervals can change.
+# Resume keeps optimizer moments and step counts. The current preset and overrides set
+# each optimizer's fixed learning rate, weight decay, epsilon, betas or RMSprop alpha.
+# Changes are logged. Repeat the original settings for an exact optimizer continuation.
+# ICES resumes its scheduled world learning rates as described in algs/ices.yaml.
 # Start a fresh run if simulator changes reorder observations or redefine actions.
 checkpoint_path: "" # Directory containing numeric timestep folders
 evaluate: False # Evaluate checkpoint_path for test_nepisode episodes and quit. Options: true, false

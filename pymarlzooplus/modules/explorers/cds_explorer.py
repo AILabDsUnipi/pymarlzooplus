@@ -14,7 +14,11 @@ from torch import nn as nn
 from torch.nn import functional as F
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.utils.learning.checkpoint_utils import load_delayed_state, save_delayed_state
+from pymarlzooplus.utils.learning.checkpoint_utils import (
+    load_delayed_state,
+    load_optimizer_state,
+    save_delayed_state,
+)
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
@@ -132,7 +136,8 @@ class cdsExplorer:
                 image, or result data.
 
         Returns:
-            None: Restores the saved networks, optimizers and delayed state.
+            None: Restores both predictors and delayed state. The live predictors
+            keep their own rates while receiving the saved Adam moments.
 
         Raises:
             FileNotFoundError: A required checkpoint component is missing.
@@ -146,8 +151,16 @@ class cdsExplorer:
         )
         optimizer_path = Path(path) / "cds_predictor_optimizers.th"
         optimizers = th.load(optimizer_path, map_location=self.args.device)
-        self.eval_predict_with_id.optimizer.load_state_dict(optimizers["with_id"])
-        self.eval_predict_without_id.optimizer.load_state_dict(optimizers["without_id"])
+        load_optimizer_state(
+            self.eval_predict_with_id.optimizer,
+            optimizers["with_id"],
+            "CDS predictor with identity",
+        )
+        load_optimizer_state(
+            self.eval_predict_without_id.optimizer,
+            optimizers["without_id"],
+            "CDS predictor without identity",
+        )
         load_delayed_state(
             path,
             counter_names=(),

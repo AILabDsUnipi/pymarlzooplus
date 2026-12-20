@@ -136,6 +136,52 @@ class TestExplorationComponents(unittest.TestCase):
             self.assertTrue(before["state"])
             assert_nested_equal(self, vars(restored.trainer.eoi_trainer)[name].state_dict(), before)
 
+    def test_eoi_and_maven_resume_their_own_rates_and_adam_moments(self) -> None:
+        """Check separate EOI classifier, IVF and MAVEN bandit rates on real updates.
+
+        Returns:
+            None. Both EOI rates differ from the main learner rate. The MAVEN
+            selector inherits the new main rate and retains its bandit moments.
+        """
+        eoi = make_case("eoi", eoi_mode="exploration")
+        eoi.explorer.train(eoi.batch)
+        resumed = make_case(
+            "eoi",
+            eoi_mode="exploration",
+            lr=0.001,
+            eoi_lr=0.0002,
+            ivf_lr=0.0003,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            eoi.explorer.save_models(directory)
+            with self.assertLogs("pymarlzooplus", level="WARNING"):
+                resumed.explorer.load_models(directory)
+        before = eoi.explorer.trainer.eoi_trainer
+        after = resumed.explorer.trainer.eoi_trainer
+        for original, loaded, expected in (
+            (before.optimizer_eoi, after.optimizer_eoi, 0.0002),
+            (before.optimizer_ivf, after.optimizer_ivf, 0.0003),
+        ):
+            self.assertTrue(original.state)
+            self.assertEqual(loaded.param_groups[0]["lr"], expected)
+            assert_nested_equal(self, loaded.state_dict()["state"], original.state_dict()["state"])
+
+        maven = make_case("maven", bandit_batch_size=2, bandit_update_epochs=1)
+        states = maven.batch["state"][:, 0]
+        maven.explorer.train(states, maven.explorer.sample(states), [1.0, -1.0], 10)
+        bandit = make_case("maven", lr=0.000073).explorer
+        with tempfile.TemporaryDirectory() as directory:
+            maven.explorer.save_models(directory)
+            with self.assertLogs("pymarlzooplus", level="WARNING"):
+                bandit.load_models(directory)
+        self.assertEqual(bandit.optimizer.param_groups[0]["lr"], 0.000073)
+        self.assertTrue(bandit.optimizer.state)
+        assert_nested_equal(
+            self,
+            bandit.optimizer.state_dict()["state"],
+            maven.explorer.optimizer.state_dict()["state"],
+        )
+
     def test_maven_retains_only_independent_initial_features(self) -> None:
         """Fill the deque twice and release the rollout storage and its gradients."""
         case = make_case("maven", bandit_buffer_size=2, bandit_update_epochs=1)

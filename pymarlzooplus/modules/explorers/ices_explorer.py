@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import math
+import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Union
 
@@ -12,6 +15,10 @@ from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.modules.auxiliary import ices_models
+from pymarlzooplus.utils.learning.checkpoint_utils import (
+    apply_optimizer_settings,
+    load_optimizer_state,
+)
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
@@ -147,22 +154,14 @@ class icesExplorer:
         num_steps = max(1, args.t_max // self.episode_limit) * self.pred_s_len
         lrd = args.world_lr_decay_factor ** (1 / num_steps)
 
-        self.world_optimizer_global = pyro.optim.ClippedAdam(
-            {
-                "lr": args.world_lr,
-                "betas": (0.95, 0.999),
-                "lrd": lrd,
-                "clip_norm": args.world_grad_clip,
-            }
-        )
-        self.world_optimizer_local = pyro.optim.ClippedAdam(
-            {
-                "lr": args.world_lr,
-                "betas": (0.95, 0.999),
-                "lrd": lrd,
-                "clip_norm": args.world_grad_clip,
-            }
-        )
+        self._world_settings: Dict[str, Any] = {
+            "lr": args.world_lr,
+            "betas": (0.95, 0.999),
+            "lrd": lrd,
+            "clip_norm": args.world_grad_clip,
+        }
+        self.world_optimizer_global = pyro.optim.ClippedAdam(self._world_settings.copy())
+        self.world_optimizer_local = pyro.optim.ClippedAdam(self._world_settings.copy())
 
         self.world_svi_global = SVI(
             self.world_model.model_global,
@@ -470,6 +469,54 @@ class icesExplorer:
                 f"{path}/ices_explorer.th",
             )
 
+    def _restore_world_optimizers(
+        self,
+        branch: str,
+        baseline: torch.optim.Adam,
+        checkpoint: Dict[str, Any],
+    ) -> None:
+        """Resume one baseline and prepare its deferred Pyro optimizer groups.
+
+        Args:
+            branch: Global or local branch selected by the alternating training loop.
+            baseline: Live fixed-rate Adam optimizer for this branch.
+            checkpoint: Loaded world-model file containing the two baseline state
+                dictionaries and the per-parameter ClippedAdam states.
+
+        Returns:
+            None. Restores baseline history and updates the pending groups in memory
+            before either a resave or the first variational step.
+        """
+        load_optimizer_state(
+            baseline,
+            checkpoint["world_bl_optimizer_" + branch],
+            f"ICES {branch} baseline",
+        )
+        pending = checkpoint["world_optimizer_" + branch]
+        # Each valid horizon pairs one baseline fit with one SVI step. ClippedAdam
+        # decays even when a particular parameter has no gradient, so individual
+        # Pyro moment counters can be absent or smaller than the branch's count.
+        steps = max((int(slot["step"]) for slot in baseline.state.values()), default=0)
+        settings = self._world_settings.copy()
+        settings["lr"] *= settings["lrd"] ** steps
+        changes = set()
+        for state in pending.values():
+            for group in state["param_groups"]:
+                # Preserve the exact saved rate on an unchanged schedule. Repeated
+                # multiplication can differ from exponentiation by rounding alone.
+                active = settings.copy()
+                if math.isclose(group["lr"], active["lr"], rel_tol=steps * sys.float_info.epsilon):
+                    active["lr"] = group["lr"]
+                changes.update(apply_optimizer_settings(group, active))
+        if changes:
+            logging.getLogger(__name__).warning(
+                "Restored ICES %s world optimizers after %d updates (%s)",
+                branch,
+                steps,
+                ", ".join(sorted(changes)),
+            )
+        self._pending_optimizers[branch] = pending
+
     def load_models(self, path: str) -> None:
         """Restore both world models and their alternating update schedule.
 
@@ -477,8 +524,9 @@ class icesExplorer:
             path: Directory containing the explorer checkpoint.
 
         Returns:
-            None. Baseline optimizers load immediately. The global and local Pyro
-            optimizers consume their saved entries independently on first use.
+            None. Baselines use current fixed settings. The global and local Pyro
+            optimizers resume the configured schedule at their own completed
+            horizon counts and consume the restored moments on first use.
         """
         checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
         self.world_model.load_state_dict(checkpoint["world_model"])
@@ -488,10 +536,8 @@ class icesExplorer:
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
                 to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
-        self.world_bl_optimizer_global.load_state_dict(checkpoint["world_bl_optimizer_global"])
-        self.world_bl_optimizer_local.load_state_dict(checkpoint["world_bl_optimizer_local"])
-        self._pending_optimizers["global"] = checkpoint["world_optimizer_global"]
-        self._pending_optimizers["local"] = checkpoint["world_optimizer_local"]
+        self._restore_world_optimizers("global", self.world_bl_optimizer_global, checkpoint)
+        self._restore_world_optimizers("local", self.world_bl_optimizer_local, checkpoint)
         self.world_optimizer_global.set_state(self._pending_optimizers["global"])
         self.world_optimizer_local.set_state(self._pending_optimizers["local"])
         self.world_flag = checkpoint["world_flag"]

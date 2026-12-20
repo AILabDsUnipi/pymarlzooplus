@@ -18,6 +18,7 @@ from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
+    load_optimizer_state,
     load_states,
     save_delayed_state,
     save_states,
@@ -427,7 +428,8 @@ class icesLearner:
                 image, or result data.
 
         Returns:
-            None: Restores the saved networks, optimizers and delayed state.
+            None: Restores the networks, optimizer moments and delayed state.
+            Each of the three optimizers retains its own configured settings.
 
         Raises:
             FileNotFoundError: A required checkpoint component is missing.
@@ -446,8 +448,16 @@ class icesLearner:
         intrinsic_path = Path(path) / "intrinsic.th"
         intrinsic = th.load(intrinsic_path, map_location=self.args.device)
         self.int_critic.load_state_dict(intrinsic["critic"])
-        self.int_optimiser.load_state_dict(intrinsic["actor_optimizer"])
-        self.int_c_optimiser.load_state_dict(intrinsic["critic_optimizer"])
+        load_optimizer_state(
+            self.int_optimiser,
+            intrinsic["actor_optimizer"],
+            "ICES intrinsic actor",
+        )
+        load_optimizer_state(
+            self.int_c_optimiser,
+            intrinsic["critic_optimizer"],
+            "ICES intrinsic critic",
+        )
         counters = load_delayed_state(
             path,
             counter_names=("last_target_update_episode",),
