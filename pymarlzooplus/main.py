@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import collections
 import inspect
 import logging
 import os
@@ -12,11 +11,11 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch as th
-import yaml
 
 from pymarlzooplus.run import resolve_devices, run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component
+from pymarlzooplus.utils.runtime.presets import load_presets, recursive_dict_update
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.torch_utils import validate_torch_num_threads
 
@@ -97,76 +96,6 @@ def get_caller_path() -> str:
     """
     frame = inspect.stack()
     return dirname(abspath(frame[-1].filename))
-
-
-def _get_config(params: List[str], arg_name: str, subfolder: str) -> Optional[Dict[str, Any]]:
-    """Remove a named selector from params and load its UTF-8 YAML preset.
-
-    Args:
-        params (List[str]): Mutable command-line argument list; the matched selector is
-            removed.
-        arg_name (str): Selector such as ``--config`` or ``--env-config``.
-        subfolder (str): Configuration subdirectory, normally ``algs`` or ``envs``.
-
-    Returns:
-        Optional[Dict[str, Any]]: Loaded YAML mapping, or None when the named selector is
-            absent.
-
-    Raises:
-        ValueError: A preset is malformed or an explicit seed is invalid.
-    """
-    config_name = None
-    for _i, _v in enumerate(params):
-        if _v.split("=")[0] == arg_name:
-            config_name = _v.split("=")[1]
-            del params[_i]
-            break
-
-    if config_name is not None:
-        with open(
-            os.path.join(
-                os.path.dirname(__file__), "config", subfolder, "{}.yaml".format(config_name)
-            ),
-            "r",
-            encoding="utf-8",
-        ) as f:
-            try:
-                config_dict = yaml.load(f, Loader=yaml.FullLoader)
-            except yaml.YAMLError as exc:
-                raise ValueError(f"{config_name}.yaml error: {exc}") from exc
-
-        if arg_name == "--env-config":
-            for param in params:
-                key, separator, value = param.replace(" ", "=", 1).partition("=")
-                if key == "env_args.seed" and separator:
-                    # format_params serializes an explicit null as the Python literal None.
-                    config_dict["env_args"]["seed"] = None if value == "None" else int(value)
-                    break
-
-        return config_dict
-
-
-def recursive_dict_update(d: Dict[str, Any], u: Dict[str, Any]) -> Dict[str, Any]:
-    """Merge mapping u into d recursively and return the mutated d.
-
-    Nested mappings retain keys omitted by the override. Other values, including
-    lists, replace the earlier value rather than being concatenated.
-
-    Args:
-        d (Dict[str, Any]): Nested configuration mapping; u overrides matching entries in
-            the destination d.
-        u (Dict[str, Any]): Nested configuration mapping; u overrides matching entries in
-            the destination d.
-
-    Returns:
-        Dict[str, Any]: Merge mapping u into d recursively and return the mutated d.
-    """
-    for k, v in u.items():
-        if isinstance(v, collections.abc.Mapping):
-            d[k] = recursive_dict_update(d.get(k, {}), v)
-        else:
-            d[k] = v
-    return d
 
 
 def config_copy(config: Dict[str, Any]) -> Any:
@@ -265,28 +194,7 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             params, algo_params = format_params(params)
             params = ["pymarlzooplus/main.py"] + params[:]
 
-        # Get the defaults from default.yaml
-        with open(
-            os.path.join(os.path.dirname(__file__), "config", "default.yaml"),
-            "r",
-            encoding="utf-8",
-        ) as f:
-            try:
-                config_dict = yaml.load(f, Loader=yaml.FullLoader)
-            except yaml.YAMLError as exc:
-                raise ValueError(f"default.yaml error: {exc}") from exc
-
-        # Load algorithm and env base configs
-        env_config = _get_config(params, "--env-config", "envs")
-        alg_config = _get_config(params, "--config", "algs")
-        # Omitted environment selectors use the bundled LBF defaults. Explicit
-        # presets own their argument schema, including any intentionally absent keys.
-        if env_config is not None:
-            config_dict.pop("env_args", None)
-            config_dict = recursive_dict_update(config_dict, env_config)
-        if alg_config is None:
-            raise ValueError("Select an algorithm with --config, for example --config=qmix")
-        config_dict = recursive_dict_update(config_dict, alg_config)
+        config_dict = load_presets(params)
         if algo_params is not None:
             # Apply explicit API algorithm settings after the two presets.
             config_dict = recursive_dict_update(config_dict, algo_params)

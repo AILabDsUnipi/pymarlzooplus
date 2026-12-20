@@ -8,7 +8,22 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, List, Sequence
+
+
+def load_child_presets(params: List[str]) -> Dict[str, Any]:
+    """Declare extra controls understood by the launcher test process.
+
+    Args:
+        params: Training selectors consumed by the production preset loader.
+
+    Returns:
+        The actual training configuration extended with the test child's output,
+        delay and status controls. Production grids still reject those keys.
+    """
+    from pymarlzooplus.utils.runtime.presets import load_presets
+
+    return dict(load_presets(params), output="", delay=0, exit_code=0)
 
 
 def write_record(path: Path, record: Dict[str, Any]) -> None:

@@ -7,10 +7,11 @@
 exclude: null
 grid-search:
 
-  "--config":  # Algorithm configurations included in the search. Options: cds, coma, coma_ns, commformer, emc, eoi, happo, ia2c, ia2c_ns, ices, ippo, ippo_ns, iql, iql_ns, maa2c, maa2c_ns, maddpg, maddpg_ns, magic, mappo, mappo_ns, maser, mat_dec, maven, qmix, qmix_ns, qplex, updet, vdn, vdn_ns
-    - "iql"
-    - "iql_ns"
-    - "updet"
+  # These settings apply to every architecture group below. Choose the environment
+  # from config/envs and keep only arguments supported by that preset.
+  "--env-config": gymma
+  env_args.key: lbforaging:Foraging-4s-11x11-3p-2f-coop-v2
+  env_args.time_limit: 25
 
   lr:
     - 0.0001
@@ -20,16 +21,9 @@ grid-search:
   standardise_rewards:  # Reward-normalization choices in the search. Options: true, false
     - True
 
-  use_rnn:  # Recurrent-policy choices in the search. Options: true, false
-    - False
-
   target_update_interval_or_tau:  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
     - 200
     - 0.01
-
-  hidden_dim:
-    - 64
-    - 128
 
   evaluation_epsilon:
     - 0.0
@@ -51,12 +45,37 @@ grid-search:
     - 50000
   save_model:  # Checkpoint-saving choices in the search. Options: true, false
     - false
-    
+
+# Each group pairs one preset from config/algs with its own architecture settings.
+# Both locally and single validate the entire grid before launching any experiments.
+# Six groups x 24 shared settings x 3 seeds = 432 runs.
 grid-search-groups:
-  env0:
-    - "--env-config": "gymma"  # Environment configuration used by this search group. Options: boxpushing, capturetarget, gymma, overcooked, pettingzoo, pressureplate
-    - env_args.key: lbforaging:Foraging-4s-11x11-3p-2f-coop-v2
-    - env_args.time_limit: 25
+  # Both IQL variants use feed-forward layers at the selected hidden width.
+  iql_64:
+    - "--config": iql
+      hidden_dim: 64
+      use_rnn: false
+  iql_128:
+    - "--config": iql
+      hidden_dim: 128
+      use_rnn: false
+  iql_ns_64:
+    - "--config": iql_ns
+      hidden_dim: 64
+      use_rnn: false
+  iql_ns_128:
+    - "--config": iql_ns
+      hidden_dim: 128
+      use_rnn: false
+
+  # UPDeT carries memory in a transformer token. Its embedding width controls both
+  # observation and memory tokens. Leave hidden_dim and use_rnn in the IQL groups.
+  updet_32:
+    - "--config": updet
+      transformer_embed_dim: 32  # UPDeT preset default
+  updet_64:
+    - "--config": updet
+      transformer_embed_dim: 64
 
 plotting:
   # With --plot, children write here and the plotter reads the same directory.

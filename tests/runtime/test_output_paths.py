@@ -287,6 +287,7 @@ class TestOutputPaths(unittest.TestCase):
                         caller = self.root / "caller{literal}"
                         namespace: Dict[str, Any] = {
                             "__file__": str(presets / "main.py"),
+                            "CONFIG_ROOT": presets / "config",
                             "collections": collections,
                             "os": os,
                             "yaml": SimpleNamespace(
@@ -301,13 +302,18 @@ class TestOutputPaths(unittest.TestCase):
                             "safe_path_component": safe_path_component,
                         }
                         load_functions(
-                            ROOT / "pymarlzooplus/main.py",
+                            ROOT / "pymarlzooplus/utils/runtime/presets.py",
                             (
+                                "_read_preset",
                                 "_get_config",
                                 "recursive_dict_update",
-                                "format_params",
-                                "pymarlzooplus",
+                                "load_presets",
                             ),
+                            namespace,
+                        )
+                        load_functions(
+                            ROOT / "pymarlzooplus/main.py",
+                            ("format_params", "pymarlzooplus"),
                             namespace,
                         )
                         params = (

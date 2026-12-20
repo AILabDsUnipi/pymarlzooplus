@@ -198,7 +198,13 @@ checkpoint filenames stay unchanged, and explicit checkpoint paths remain litera
 python -m unittest tests.runtime.test_output_paths -v
 ```
 
-`test_search_launcher` exercises both search CLI commands with real subprocesses.
+`test_search_launcher` checks the example's 144 settings across three seeds,
+including both widths for each IQL variant and UPDeT. It verifies the plot order
+after shuffling. Both `locally` and `single` check every distinct setting before
+launching any children. The tests cover unknown keys in flat and nested overrides,
+environment-specific arguments and incompatible algorithm settings.
+
+The launcher suite also exercises both search CLI commands with real subprocesses.
 It checks indexed selection, seed expansion, paths and values containing spaces,
 the active interpreter, concurrent-job limits, failure statuses, invalid arguments,
 confirmation, plotting after success, and cleanup after launch errors or interruption.

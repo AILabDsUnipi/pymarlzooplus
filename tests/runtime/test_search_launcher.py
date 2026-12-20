@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from types import ModuleType
@@ -21,7 +22,141 @@ from click import utils as click_utils
 from click.testing import CliRunner, Result
 
 from pymarlzooplus import search
-from tests.helpers.paths import TEST_ROOT
+from tests.helpers.paths import REPO_ROOT, TEST_ROOT
+from tests.helpers.search_launcher_child import load_child_presets
+
+
+class TestSearchPreflight(unittest.TestCase):
+    """Check the shipped grid and the real training presets at the launcher boundary."""
+
+    def test_example_pairs_each_algorithm_with_its_own_widths(self) -> None:
+        """Expand the example through Click and inspect every command before training.
+
+        Returns:
+            None. All six architecture choices share 24 settings and three seeds.
+            Shuffling the launches preserves the configured plot order.
+        """
+        example = REPO_ROOT / "pymarlzooplus" / "config" / "search.config.example.yaml"
+        plots = ModuleType("pymarlzooplus.utils.plotting.plot_utils")
+        plots.plot_multiple_experiment_results = mock.Mock()
+        settings = yaml.safe_load(example.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as output, mock.patch.dict(
+            sys.modules, {plots.__name__: plots}
+        ), mock.patch.object(search, "_run_commands", return_value=[0] * 432) as launch:
+            settings["plotting"]["base_save_path"] = output
+            result = CliRunner().invoke(
+                search.cli,
+                ["run", "--config", "-", "--yes", "--plot", "locally"],
+                input=yaml.safe_dump(settings, sort_keys=False),
+            )
+        self.assertEqual(result.exit_code, 0, result.output + repr(result.exception))
+        launch.assert_called_once()
+        commands = launch.call_args.args[0]
+        self.assertEqual(len(commands), 432)
+        seeds_by_group: Dict[str, List[int]] = {}
+        widths = Counter()
+        for command in commands:
+            values = dict(arg.split("=", 1) for arg in command[2:] if arg != "with")
+            self.assertEqual(values["--env-config"], "gymma")
+            self.assertEqual(values["env_args.key"], settings["plotting"]["env_name"])
+            self.assertEqual(values["env_args.time_limit"], "25")
+            algorithm = values["--config"]
+            if algorithm == "updet":
+                self.assertNotIn("hidden_dim", values)
+                self.assertNotIn("use_rnn", values)
+                width = values["transformer_embed_dim"]
+            else:
+                self.assertEqual(values["use_rnn"], "False")
+                self.assertNotIn("transformer_embed_dim", values)
+                width = values["hidden_dim"]
+            widths[algorithm, width] += 1
+            seeds_by_group.setdefault(values["hypergroup"], []).append(int(values["seed"]))
+        self.assertEqual(len(seeds_by_group), 144)
+        for seeds in seeds_by_group.values():
+            self.assertEqual(sorted(seeds), [0, 1, 2])
+        self.assertEqual(
+            widths,
+            {
+                ("iql", "64"): 72,
+                ("iql", "128"): 72,
+                ("iql_ns", "64"): 72,
+                ("iql_ns", "128"): 72,
+                ("updet", "32"): 72,
+                ("updet", "64"): 72,
+            },
+        )
+        plots.plot_multiple_experiment_results.assert_called_once()
+        self.assertEqual(
+            plots.plot_multiple_experiment_results.call_args.kwargs["algo_names"],
+            ["IQL", "IQL_ns", "UPDeT"],
+        )
+
+    def test_mixed_grid_reports_both_unsupported_keys_before_launch(self) -> None:
+        """Reproduce the original search with a valid IQL entry preceding UPDeT.
+
+        Returns:
+            None. Both CLI modes check the whole grid before launching a child, even
+            if the selected index belongs to the compatible IQL preset.
+        """
+        settings = {
+            "grid-search": {
+                "--config": ["iql", "iql_ns", "updet"],
+                "hidden_dim": [64, 128],
+                "use_rnn": False,
+            },
+            "grid-search-groups": {"environment": [{"--env-config": "gymma"}]},
+        }
+        with mock.patch.object(search, "work", return_value=0) as single, mock.patch.object(
+            search, "_run_commands", return_value=[]
+        ) as launch:
+            for command in (["locally"], ["single", "0"], ["single", "12"]):
+                with self.subTest(command=command):
+                    result = CliRunner().invoke(
+                        search.cli,
+                        ["run", "--config", "-", "--no-shuffle", "--yes", *command],
+                        input=yaml.safe_dump(settings),
+                    )
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    error = result.output.split("Error:")[-1]
+                    for item in ("updet", "hidden_dim", "use_rnn"):
+                        self.assertIn(item, error)
+            launch.assert_not_called()
+            single.assert_not_called()
+
+    def test_preflight_validates_environment_schema_and_algorithm_contracts(self) -> None:
+        """Reject unknown nested overrides and incompatible values on later settings.
+
+        Returns:
+            None. A selected environment replaces the default environment arguments.
+            A valid first setting cannot hide a later incompatible combination.
+        """
+        cases = (
+            ({"--config": "updet", "obs_last_action": [False, True]}, "obs_last_action"),
+            ({"--config": "qmix", "env_args": {"typo": 1}}, "env_args.typo"),
+            ({"--config": "iql", "wandb.typo": 1}, "wandb.typo"),
+            ({"--config": "unknown_algorithm"}, "unknown_algorithm"),
+            ({"lr": 0.0001}, "--config"),
+            (
+                {
+                    "--config": "iql",
+                    "--env-config": ["gymma", "pettingzoo"],
+                    "env_args.render": True,
+                },
+                "env_args.render",
+            ),
+        )
+        with mock.patch.object(search, "_run_commands", return_value=[]) as launch:
+            for grid, expected in cases:
+                with self.subTest(grid=grid):
+                    settings = {"grid-search": grid, "grid-search-groups": {}}
+                    result = CliRunner().invoke(
+                        search.cli,
+                        ["run", "--config", "-", "--no-shuffle", "--yes", "locally"],
+                        input=yaml.safe_dump(settings),
+                    )
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    self.assertIn(expected, result.output.split("Error:")[-1])
+            launch.assert_not_called()
 
 
 class TestSearchLauncher(unittest.TestCase):
@@ -50,6 +185,9 @@ class TestSearchLauncher(unittest.TestCase):
         patcher = mock.patch.object(search, "MAIN_PY_PATH", str(self.child))
         patcher.start()
         self.addCleanup(patcher.stop)
+        presets = mock.patch.object(search, "load_presets", load_child_presets)
+        presets.start()
+        self.addCleanup(presets.stop)
         self.write_config()
 
     def write_config(self, **grid: Any) -> Dict[str, Any]:

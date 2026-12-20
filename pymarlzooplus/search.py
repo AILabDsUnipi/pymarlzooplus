@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import os
 import random
 import shlex
@@ -9,9 +10,23 @@ import sys
 import time
 import uuid
 from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import dataclass
 from itertools import product
-from typing import IO, TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Sequence, Union
+from types import SimpleNamespace
+from typing import (
+    IO,
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 if os.name == "nt":
     import _winapi
@@ -21,6 +36,14 @@ if os.name == "nt":
 
 import click
 import yaml
+
+# Direct execution sets the import root to the package directory. Resolve the
+# shared preset loader and validators from the same checkout as this script.
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from pymarlzooplus.utils.runtime.config_utils import validate_algorithm_config
+from pymarlzooplus.utils.runtime.presets import load_presets
 
 if TYPE_CHECKING:
     from click import Context
@@ -195,6 +218,92 @@ def _compute_combinations(
         random.Random(1337).shuffle(configs)
 
     return configs
+
+
+def _apply_overrides(
+    config: Dict[str, Any],
+    overrides: Dict[str, Any],
+    prefix: str = "",
+) -> List[str]:
+    """Apply declared training settings and collect unsupported keys in a single pass.
+
+    Args:
+        config: Private copy of a merged preset or one of its nested mappings.
+        overrides: Parsed command values, including dotted paths and YAML mappings.
+        prefix: Parent path for reporting nested errors.
+
+    Returns:
+        Fully qualified unknown keys. Existing fields are updated in place so the
+        algorithm checks see the complete candidate configuration.
+    """
+    unknown = []
+    for key, value in overrides.items():
+        field, dot, child = key.partition(".")
+        if field not in config:
+            unknown.append(prefix + key)
+        elif dot or isinstance(value, dict):
+            if not isinstance(config[field], dict):
+                unknown.append(prefix + key)
+                continue
+            nested = {child: value} if dot else value
+            unknown.extend(_apply_overrides(config[field], nested, prefix + field + "."))
+        else:
+            config[field] = value
+    return unknown
+
+
+def _validate_combinations(combinations: Sequence[Sequence[str]]) -> None:
+    """Check each distinct setting before the launcher can start training processes.
+
+    Args:
+        combinations: Expanded grid with the generated hypergroup first and seed last.
+
+    Returns:
+        None. Presets are cached per invocation and copied before applying overrides.
+        Validation leaves the original command arguments and launch order unchanged.
+
+    Raises:
+        click.BadParameter: A selector, override path or algorithm contract is invalid.
+            The diagnostic identifies the first affected command and its presets.
+    """
+    presets: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+    checked = set()
+    for index, combination in enumerate(combinations):
+        # The launcher owns the hypergroup and seed. Repetitions have the same schema
+        # and component contracts, even when shuffling separates them in the grid.
+        setting = tuple(combination[1:-1])
+        if setting in checked:
+            continue
+        checked.add(setting)
+        selectors = tuple(arg for arg in setting if arg.startswith(("--config=", "--env-config=")))
+        try:
+            if selectors not in presets:
+                remaining = list(selectors)
+                presets[selectors] = load_presets(remaining)
+                if remaining:
+                    raise ValueError(f"Duplicate preset selector {remaining[0]}")
+            config = deepcopy(presets[selectors])
+            overrides = {}
+            for argument in setting:
+                if argument.startswith("--"):
+                    continue
+                key, _, value = argument.partition("=")
+                key, value = key.strip(), value.strip()
+                # Follow Sacred's literal parsing while keeping training dependencies
+                # out of the launcher. Only the first '=' separates the key and value.
+                try:
+                    overrides[key] = ast.literal_eval(value)
+                except (ValueError, SyntaxError):
+                    overrides[key] = value
+            unknown = _apply_overrides(config, overrides)
+            if unknown:
+                raise ValueError("Unsupported settings: " + ", ".join(sorted(unknown)))
+            validate_algorithm_config(SimpleNamespace(**config))
+        except (OSError, ValueError, AssertionError, AttributeError, TypeError) as error:
+            context = f"Combination {index}"
+            if selectors:
+                context += f" ({' '.join(selectors)})"
+            raise click.BadParameter(f"{context}: {error}", param_hint="--config") from error
 
 
 def _build_command(combination: Sequence[str]) -> List[str]:
@@ -589,8 +698,7 @@ def run(
     plot: bool,
     yes: bool,
 ) -> None:
-    """Load the search YAML and store combinations, plotting options, and confirmation settings in
-    Click context.
+    """Load the search YAML and validate the grid before dispatching either command.
 
     Args:
         ctx (Context): Click invocation context shared with the selected subcommand.
@@ -606,8 +714,8 @@ def run(
         None: Stores an explicitly typed SearchContext for the selected subcommand.
 
     Raises:
-        click.BadParameter: Invalid YAML, missing grid mappings, or conflicting or
-            invalid seed settings.
+        click.BadParameter: Invalid YAML, grid mappings, seeds, preset selectors or
+            incompatible training settings.
         click.ClickException: The grid produces no experiments.
     """
     try:
@@ -627,6 +735,7 @@ def run(
     combos = _compute_combinations(settings, shuffle, seeds)
     if len(combos) == 0:
         raise click.ClickException("No valid combinations. Aborted!")
+    _validate_combinations(combos)
     ctx.obj = SearchContext(combos, settings, plot, yes)
 
 
@@ -708,6 +817,13 @@ def locally(obj: SearchContext, cpus: int) -> None:
             # Keep the YAML algorithm order stable when launch order is shuffled.
             configured = config["grid-search"].get("--config", [])
             order = configured if isinstance(configured, list) else [configured]
+            if not order:
+                order = [
+                    options["--config"]
+                    for group in config["grid-search-groups"].values()
+                    for options in group
+                    if "--config" in options
+                ]
             for index, base_sacred_path in enumerate(sorted(plot_inputs), 1):
                 algorithms = plot_inputs[base_sacred_path]
                 if not algorithms:

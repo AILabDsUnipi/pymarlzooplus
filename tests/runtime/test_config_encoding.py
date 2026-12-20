@@ -21,6 +21,7 @@ from click.testing import CliRunner
 from pymarlzooplus import search
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component
 from tests.helpers.import_helpers import load_functions
+from tests.helpers.search_launcher_child import load_child_presets
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = ROOT / "pymarlzooplus" / "main.py"
@@ -100,16 +101,18 @@ class TestConfigEncoding(unittest.TestCase):
         self.root.mkdir()
         self.namespace: Dict[str, Any] = {
             "__file__": str(MAIN),
+            "CONFIG_ROOT": MAIN.parent / "config",
             "collections": collections,
             "os": os,
             "yaml": yaml,
             "safe_path_component": safe_path_component,
         }
         load_functions(
-            MAIN,
-            ("_get_config", "recursive_dict_update", "format_params", "pymarlzooplus"),
+            MAIN.parent / "utils" / "runtime" / "presets.py",
+            ("_read_preset", "_get_config", "recursive_dict_update", "load_presets"),
             self.namespace,
         )
+        load_functions(MAIN, ("format_params", "pymarlzooplus"), self.namespace)
 
     def write_yaml(self, path: Path, settings: Dict[str, Any]) -> str:
         """Write literal Unicode YAML rather than escaped ASCII test data.
@@ -159,7 +162,7 @@ class TestConfigEncoding(unittest.TestCase):
         Returns:
             None: Unicode values and nested collections must survive loading exactly.
         """
-        self.namespace["__file__"] = str(self.root / "main.py")
+        self.namespace["CONFIG_ROOT"] = self.root / "config"
         expected = {"label": UNICODE_VALUE, "env_args": {"key": [UNICODE_VALUE]}}
         for subfolder, selector in (("envs", "--env-config"), ("algs", "--config")):
             self.write_yaml(self.root / "config" / subfolder / "δοκιμή.yaml", expected)
@@ -218,7 +221,7 @@ class TestConfigEncoding(unittest.TestCase):
             None: Checks the exact merged mapping handed to Sacred without starting training.
         """
         self.namespace.update(
-            __file__=str(self.root / "main.py"),
+            CONFIG_ROOT=self.root / "config",
             prepare_sacred_import=mock.Mock(),
             get_caller_path=mock.Mock(return_value=str(self.root)),
             logger=mock.Mock(),
@@ -302,7 +305,11 @@ class TestConfigEncoding(unittest.TestCase):
                         text = self.write_yaml(
                             path,
                             {
-                                "grid-search": {"label": UNICODE_VALUE, "output": str(output)},
+                                "grid-search": {
+                                    "--config": "qmix",
+                                    "label": UNICODE_VALUE,
+                                    "output": str(output),
+                                },
                                 "grid-search-groups": {"environment": [{"--env-config": "gymma"}]},
                             },
                         )
@@ -310,7 +317,7 @@ class TestConfigEncoding(unittest.TestCase):
                             search,
                             "MAIN_PY_PATH",
                             str(child),
-                        ):
+                        ), mock.patch.object(search, "load_presets", load_child_presets):
                             result = CliRunner().invoke(
                                 search.cli,
                                 [
