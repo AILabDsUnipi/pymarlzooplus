@@ -35,10 +35,10 @@ save_model_interval: 50000 # Save models after this many timesteps
 # Replay archives (v2) require matching learner, EOI mode and environment settings.
 # Older archives lack these checks. Leave this off for a model-only resume.
 save_replay_buffer: False # Save replay_buffer.npz with the model and restore it on resume.
-# Training, evaluation and recording check checkpoint_metadata.json before loading weights.
+# Training, evaluation and recording require checkpoint_metadata.json in the selected step.
+# Checkpoints without this file are rejected even if the run has a Sacred config.json.
 # Keep the model, observation flags and normalization settings used during training.
-# Devices, logging and evaluation intervals can change. Older checkpoints use available
-# Sacred settings and warn when the full model configuration cannot be verified.
+# Devices, logging and evaluation intervals can change.
 # Start a fresh run if simulator changes reorder observations or redefine actions.
 checkpoint_path: "" # Directory containing numeric timestep folders
 evaluate: False # Evaluate checkpoint_path for test_nepisode episodes and quit. Options: true, false

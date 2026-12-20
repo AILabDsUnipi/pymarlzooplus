@@ -240,9 +240,9 @@ weights. The algorithm matrix checks the metadata for all presets and QTRAN.
 `test_checkpoint_regressions` swaps two equally wide one-hot inputs in QMIX and
 checks that both incompatible flags are reported before any tensor is loaded.
 It also covers critic inputs, normalization, malformed metadata and changes to
-execution settings. For older checkpoints under `models/<step>`, the loader
-compares available settings in the original run's `config.json` and warns about
-incomplete verification. Standalone legacy weights remain usable with a warning.
+execution settings. All learners require `checkpoint_metadata.json` in the
+selected checkpoint directory. A missing file raises `FileNotFoundError` before
+any tensor is read, even when Sacred saved a matching `config.json`.
 
 `test_checkpoint_evaluation` checks that incompatible inputs stop model-only and
 replay resumes, evaluation and recording before collection. It also loads trained
@@ -1044,10 +1044,10 @@ as in the released trainer. Section 3.3.1 describes different rollouts. Per-agen
 and clipped value regression follow the release, while Eqs. 4–5 describe a target critic
 and a joint advantage. The paper does not prescribe a warmup duration or edge learning rate.
 
-Legacy CommFormer learner checkpoints restore the shared encoder, decoder weights,
-value statistics and matching Adam moments. Loading warns about discarding the removed
-actor CNN and local observation projection. Policy probabilities can change. Every
-rollout starts at epoch one, including after a restore.
+CommFormer restores the shared encoder, decoder weights, value statistics and
+matching Adam moments. The checkpoint tests cover both vector and image policies
+and reject obsolete decoder layers. Every rollout starts at epoch one, including
+after a restore.
 
 ICES clamps log scales before exponentiation and omits invalid rows from the variational
 likelihood. The independent logging intervals report both predictors' current gradients.

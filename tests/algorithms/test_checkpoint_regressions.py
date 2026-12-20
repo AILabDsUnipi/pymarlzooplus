@@ -170,8 +170,8 @@ class TestCheckpointRegressions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "env_args.image_encoder"):
                 different.load_models(directory)
 
-    def test_invalid_metadata_never_falls_back_to_legacy_loading(self) -> None:
-        """Distinguish damaged or unsupported metadata from an older checkpoint.
+    def test_invalid_checkpoint_metadata_is_rejected(self) -> None:
+        """Require complete metadata in the supported format.
 
         Returns:
             None. Missing fields, wrong JSON types and invalid versions are rejected.
@@ -196,32 +196,30 @@ class TestCheckpointRegressions(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, problem):
                         learner.load_models(directory)
 
-    def test_legacy_checkpoint_uses_original_sacred_settings_when_available(self) -> None:
-        """Keep older weights usable while rejecting known feature conflicts.
+    def test_missing_metadata_stops_loading_even_with_matching_sacred_config(self) -> None:
+        """Reject a checkpoint missing its own metadata before reading tensors.
 
         Returns:
-            None. Exact available settings or an absent config allow a warned restore.
-            Conflicting settings in the source run prevent loading.
+            None. A missing, matching or unreadable Sacred configuration has no
+            effect on the required file in the selected step directory.
         """
-        _, mac, source, _ = rollout("qmix", obs_agent_id=True)
-        _, other_mac, restored, _ = rollout("qmix", obs_agent_id=True)
+        args, _, source, _ = rollout("qmix")
+        _, _, restored, _ = rollout("qmix")
         with tempfile.TemporaryDirectory() as directory:
             step = Path(directory) / "models" / "0002"
             step.mkdir(parents=True)
             source.save_models(str(step))
             metadata = step / "checkpoint_metadata.json"
             metadata.unlink()
-            with self.assertWarnsRegex(UserWarning, "No saved settings"):
-                restored.load_models(str(step))
-            self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
-            config_file = Path(directory) / "config.json"
-            config_file.write_text('{"name": "qmix", "obs_agent_id": true}', encoding="utf-8")
-            with self.assertWarnsRegex(UserWarning, "Sacred"):
-                restored.load_models(str(step))
-            config_file.write_text('{"name": "qmix", "obs_agent_id": false}', encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "obs_agent_id"):
-                restored.load_models(str(step))
-            self.assertFalse(metadata.exists())
+            for config in (None, json.dumps(vars(args)), "{"):
+                with self.subTest(config_present=config is not None):
+                    if config is not None:
+                        (Path(directory) / "config.json").write_text(config, encoding="utf-8")
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(FileNotFoundError, "checkpoint_metadata.json"):
+                            restored.load_models(str(step))
+                        read.assert_not_called()
+                    self.assertFalse(metadata.exists())
 
     def test_transformer_checkpoints_restore_models_and_training_state(self) -> None:
         """MAT and CommFormer implement the save/load interface used by run.py.

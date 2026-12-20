@@ -94,6 +94,9 @@ class AlgorithmContract:
             metadata = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(metadata["algorithm"], self.algorithm)
             self.assertEqual(metadata["n_agents"], case.args.n_agents)
+            path.unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "checkpoint_metadata.json"):
+                restored.learner.load_models(directory)
             metadata["n_agents"] += 1
             path.write_text(json.dumps(metadata), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "n_agents"):

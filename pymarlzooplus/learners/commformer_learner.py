@@ -279,68 +279,19 @@ class commformerLearner(matLearner):
         # Each new rollout starts at epoch zero. Only the Adam moments persist.
         th.save({"optimizer": self.edge_optimizer.state_dict()}, str(Path(path) / "edge_opt.th"))
 
-    def _load_actor_critic(self, path: str) -> None:
-        """Migrate the former decoder input and its Adam slots together.
+    def load_models(self, path: str) -> None:
+        """Restore the shared model and both optimizers at a rollout boundary.
 
         Args:
-            path: Checkpoint directory containing agent.th and opt.th. Both old
-                and current layouts store a single ordered model parameter group.
+            path: Checkpoint directory containing the model metadata and state files.
 
         Returns:
-            None. Restore the retained weights and moments, including the graph
-            encoder's CNN. Old policies can produce different actions because
-            the decoder no longer adds a second local observation embedding.
+            None. The next rollout starts at epoch one.
 
         Raises:
-            RuntimeError: Legacy slots cannot be aligned or model keys are incompatible.
-        """
-        weights = th.load(str(Path(path) / "agent.th"), map_location="cpu")
-        optimizer = th.load(str(Path(path) / "opt.th"), map_location=self.device)
-        if "decoder.obs_encoder.0.weight" in weights:
-            # Adam identifies parameters by position. The saved module traversal
-            # also includes attention buffers and the separately optimized edges.
-            # Reconstruct the old parameter order, excluding those other tensors.
-            obsolete = {
-                name for name in weights if name.startswith(("cnn.", "decoder.obs_encoder."))
-            }
-            names = [
-                name for name, _ in self.mac.agent.named_parameters() if name != "critic.edges"
-            ]
-            parameters = set(names) | obsolete
-            old_names = [name for name in weights if name in parameters]
-            groups = optimizer["param_groups"]
-            if (
-                len(groups) != 1
-                or len(groups[0]["params"]) != len(old_names)
-                or [name for name in old_names if name not in obsolete] != names
-            ):
-                raise RuntimeError("Cannot align legacy CommFormer weights with Adam slots")
-            slots = dict(zip(old_names, groups[0]["params"]))
-            groups[0]["params"] = [slots[name] for name in names]
-            for name in obsolete:
-                del weights[name]
-                optimizer["state"].pop(slots[name], None)
-            warnings.warn(
-                "Restored a legacy CommFormer checkpoint without the removed decoder "
-                "observation branch. Action probabilities may change.",
-                UserWarning,
-                stacklevel=2,
-            )
-        self.mac.agent.load_state_dict(weights)
-        self.optimizer.load_state_dict(optimizer)
-
-    def load_models(self, path: str) -> None:
-        """Restore model and edge optimizer state at a rollout boundary.
-
-        Ignore the retired minibatch count in older checkpoints. The schedule now
-        restarts with each new rollout, regardless of the previous batch split.
-
-        Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
-
-        Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            FileNotFoundError: Required metadata or a state file is missing.
+            ValueError: Checkpoint settings or optimizer parameters are incompatible.
+            RuntimeError: Model keys or tensor shapes do not match this learner.
         """
         super().load_models(path)
         graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)

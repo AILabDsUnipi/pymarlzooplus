@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -230,57 +229,42 @@ class TestCommFormerGraphs(unittest.TestCase):
         torch.testing.assert_close(critic.edges, initial)
         self.assertFalse(case.learner.edge_optimizer.state)
 
-    def test_legacy_observation_layers_do_not_shift_restored_adam_slots(self) -> None:
-        """Restore checkpoints whose removed modules preceded surviving weights.
+    def test_checkpoint_preserves_adam_slots_and_rejects_obsolete_layers(self) -> None:
+        """Restore current weights and Adam moments for vector and image policies.
 
         Returns:
-            None. Every retained model tensor and Adam moment must match its
-            original name. Both vector and raw-image learners resume training.
+            None. Current checkpoints resume training. Unexpected decoder layers
+            must fail strict loading even if the directory has valid metadata.
         """
         for image in (False, True):
             with self.subTest(image=image), tempfile.TemporaryDirectory() as directory:
                 case = self.make_graph_case(image)
                 agent = case.mac.agent
-                legacy = nn.Module()
-                if image:
-                    legacy.cnn = copy.deepcopy(agent.critic.cnn)
-                legacy.decoder = nn.Module()
-                for name, layer in agent.decoder.named_children():
-                    legacy.decoder.add_module(name, layer)
-                    if name == "action_encoder":
-                        legacy.decoder.obs_encoder = nn.Sequential(
-                            nn.LayerNorm(agent.input_shape),
-                            nn.Linear(agent.input_shape, agent.n_embd),
-                            nn.GELU(),
-                        )
-                legacy.critic = agent.critic
-                parameters = {
-                    name: p for name, p in legacy.named_parameters() if name != "critic.edges"
-                }
-                adam = torch.optim.Adam(parameters.values())
+                parameters = dict(agent.named_parameters())
+                adam = case.learner.optimizer
                 # Distinct gradients catch silent swaps even between same-shaped layers.
-                for index, parameter in enumerate(parameters.values(), start=1):
+                for index, parameter in enumerate(case.learner.actor_critic_params, start=1):
                     parameter.grad = torch.full_like(parameter, index / 100)
                 adam.step()
-                root = Path(directory)
-                torch.save(legacy.state_dict(), root / "agent.th")
-                torch.save(adam.state_dict(), root / "opt.th")
-                graph = {"optimizer": case.learner.edge_optimizer.state_dict(), "minibatches": 4}
-                torch.save(graph, root / "edge_opt.th")
+                case.learner.save_models(directory)
                 restored = self.make_graph_case(image)
-                with self.assertWarnsRegex(UserWarning, "legacy CommFormer checkpoint"):
-                    restored.learner.load_models(directory)
+                restored.learner.load_models(directory)
                 for name, new in restored.mac.agent.named_parameters():
-                    if name == "critic.edges":
-                        continue
                     old = parameters[name]
                     torch.testing.assert_close(new, old)
-                    torch.testing.assert_close(
-                        restored.learner.optimizer.state[new], adam.state[old]
-                    )
+                    if name != "critic.edges":
+                        torch.testing.assert_close(
+                            restored.learner.optimizer.state[new], adam.state[old]
+                        )
                 collect_actions(restored)
                 restored.learner.train(restored.batch, t_env=21, episode_num=0)
                 self.assertTrue(all(torch.isfinite(p).all() for p in restored.mac.parameters()))
+
+                weights = agent.state_dict()
+                weights["decoder.obs_encoder.0.weight"] = torch.ones(agent.input_shape)
+                torch.save(weights, Path(directory) / "agent.th")
+                with self.assertRaisesRegex(RuntimeError, "decoder.obs_encoder"):
+                    restored.learner.load_models(directory)
 
     def test_collection_and_bootstrap_use_exact_topk(self) -> None:
         """Keep rollout graphs exact across RNG seeds, action modes and schedule phases.

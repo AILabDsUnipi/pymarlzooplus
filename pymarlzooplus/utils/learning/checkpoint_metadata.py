@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Dict, Sequence, Union
@@ -157,102 +156,38 @@ def save(path: str, args: SimpleNamespace) -> None:
     (Path(path) / _FILENAME).write_text(data + "\n", encoding="utf-8")
 
 
-def _read(source: Path) -> Dict[str, object]:
-    """Read an explicit metadata file or a legacy Sacred configuration.
-
-    Args:
-        source: JSON file associated with the selected checkpoint.
-
-    Returns:
-        Saved settings keyed by name, without loading model tensors.
-
-    Raises:
-        OSError: The file is absent or unreadable.
-        ValueError: The file is malformed or lacks a JSON object at the root.
-    """
-    try:
-        data = json.loads(source.read_text(encoding="utf-8"))
-    except ValueError as error:
-        raise ValueError(f"Invalid checkpoint configuration in {source}: {error}") from error
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected a JSON object in {source}")
-    return data
-
-
-def _legacy_fields(directory: Path, current: Dict[str, object]) -> Dict[str, object]:
-    """Recover comparable fields from a pre-metadata Sacred run when available.
-
-    Args:
-        directory: Selected model directory, possibly a standalone learner export.
-        current: Fields meaningful to the current architecture.
-
-    Returns:
-        Only fields actually recorded by the old run. Sacred usually wrote the
-        configuration before the environment supplied the agent count and shapes.
-
-    Raises:
-        ValueError: A legacy run's configuration is malformed.
-        OSError: An existing configuration cannot be read.
-    """
-    config = directory.parent.parent / "config.json"
-    if directory.parent.name != "models" or not directory.name.isdecimal():
-        return {}
-    try:
-        saved = _read(config)
-    except FileNotFoundError:
-        return {}
-    options = saved.get("env_args", {})
-    if not isinstance(options, dict):
-        raise ValueError(f"Invalid env_args in {config}")
-    fields = {}
-    for key in current:
-        if key == "version":
-            continue
-        if key.startswith("env_args."):
-            name = key.split(".", 1)[1]
-            if name in options:
-                fields[key] = options[name]
-        else:
-            name = {"algorithm": "name", "obs_shape": "unit_dim"}.get(key, key)
-            if name in saved:
-                fields[key] = saved[name]
-    return fields
-
-
 def validate(path: str, args: SimpleNamespace) -> None:
-    """Reject incompatible inputs or model settings before reading any state.
+    """Require matching checkpoint metadata before reading any state tensors.
 
     Args:
         path: Selected learner checkpoint for training, evaluation or recording.
         args: Resolved configuration used to construct the receiving learner.
 
     Returns:
-        None. A legacy checkpoint without metadata emits a warning after any
-        available Sacred settings have been checked. No files are modified.
+        None. Validation reads only the metadata saved in this step directory.
 
     Raises:
+        FileNotFoundError: The checkpoint has no checkpoint_metadata.json.
         ValueError: Invalid metadata, unknown version or conflicting settings.
-        OSError: A present file cannot be read.
+        OSError: The metadata file cannot be read.
     """
     directory = Path(path)
     source = directory / _FILENAME
-    current = _metadata(args)
     try:
-        saved = _read(source)
-    except FileNotFoundError:
-        saved = _legacy_fields(directory, current)
-        legacy = True
-    else:
-        legacy = False
-        version = saved.get("version")
-        if type(version) is not int or version != _VERSION:
-            raise ValueError(f"Unsupported checkpoint metadata version {version!r} in {source}")
+        saved = json.loads(source.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(f"Invalid checkpoint configuration in {source}: {error}") from error
+    if not isinstance(saved, dict):
+        raise ValueError(f"Expected a JSON object in {source}")
+    version = saved.get("version")
+    if type(version) is not int or version != _VERSION:
+        raise ValueError(f"Unsupported checkpoint metadata version {version!r} in {source}")
 
-    # New files require an exact set of fields. Compare JSON values so True and
-    # 1 cannot pass as equal, even inside a shape. Report both sides of a swap.
-    keys = set(saved) if legacy else set(saved) | set(current)
+    # Compare every field in both directions. JSON values distinguish True from
+    # 1 even inside a shape. Report both sides of an equal-width input swap.
+    current = _metadata(args)
     differences = []
-    for key in sorted(keys):
+    for key in sorted(saved.keys() | current.keys()):
         if key in saved and key in current and json.dumps(saved[key]) == json.dumps(current[key]):
             continue
         before = repr(saved[key]) if key in saved else "<missing>"
@@ -261,11 +196,3 @@ def validate(path: str, args: SimpleNamespace) -> None:
     if differences:
         details = "\n".join(differences)
         raise ValueError(f"Incompatible checkpoint configuration in {directory}:\n{details}")
-    if legacy:
-        checked = "Checked available Sacred settings." if saved else "No saved settings found."
-        warnings.warn(
-            f"Legacy checkpoint {directory} has no {_FILENAME}. {checked} "
-            "Cannot fully verify the model input layout. Use the original training settings.",
-            UserWarning,
-            stacklevel=3,
-        )

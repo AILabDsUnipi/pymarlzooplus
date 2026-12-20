@@ -555,20 +555,6 @@ class matLearner:
         if self.value_normalizer is not None:
             th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
 
-    def _load_actor_critic(self, path: str) -> None:
-        """Restore the controller and the optimizer whose parameter order it defines.
-
-        Args:
-            path: Directory containing the policy and its Adam state.
-
-        Returns:
-            None. CommFormer overrides this pair together for older model layouts.
-        """
-        self.mac.load_models(path)
-        self.optimizer.load_state_dict(
-            th.load(str(Path(path) / "opt.th"), map_location=self.device)
-        )
-
     def load_models(self, path: str) -> None:
         """Check model settings before restoring actor/critic, optimizer and value statistics.
 
@@ -586,7 +572,10 @@ class matLearner:
             ValueError: Checkpoint metadata is invalid or conflicts with the model.
         """
         checkpoint_metadata.validate(path, self.args)
-        self._load_actor_critic(path)
+        self.mac.load_models(path)
+        self.optimizer.load_state_dict(
+            th.load(str(Path(path) / "opt.th"), map_location=self.device)
+        )
         normalizer_path = Path(path) / "value_normalizer.th"
         if self.value_normalizer is not None:
             self.value_normalizer.load_state_dict(
