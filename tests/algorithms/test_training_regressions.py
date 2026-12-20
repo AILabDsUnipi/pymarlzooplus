@@ -451,11 +451,15 @@ class TestTrainingRegressions(unittest.TestCase):
         Returns:
             None: Assertions raise if the expected behavior is violated.
         """
-        _, mac, _, batch = rollout("commformer")
+        _, mac, _, batch = rollout("commformer", ppo_epochs=5)
         inputs = mac._build_inputs(batch, 0).reshape(batch.batch_size, mac.n_agents, -1)
+        # Training now samples a sparse graph from the first update. Replay the
+        # same graph draw to isolate the controller's output order and reshaping.
+        rng = torch.get_rng_state()
         expected_log, expected_value, expected_entropy = mac.agent.evaluate_actions(
             batch, 0, inputs, batch["actions"][:, 0], batch["avail_actions"][:, 0], steps=10
         )
+        torch.set_rng_state(rng)
         value, log_prob, entropy = mac.evaluate_actions(batch, 0, steps=10)
         torch.testing.assert_close(value, expected_value.reshape(-1, 1))
         torch.testing.assert_close(log_prob, expected_log.reshape(-1, 1))
@@ -613,12 +617,12 @@ class TestTrainingRegressions(unittest.TestCase):
                     self.assertCountEqual(observed, [0, 10, 11, 12, 13])
 
     def test_commformer_graph_optimizer_is_separate(self) -> None:
-        """Model updates must not update graph scores; scheduled graph updates must not update the model.
+        """Check that the model and graph optimizers update disjoint parameter groups.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
         """
-        _, mac, learner, batch = rollout("commformer", communication_graph_warmup_steps=0)
+        _, mac, learner, batch = rollout("commformer", ppo_epochs=5)
         model_ids = {id(p) for g in learner.optimizer.param_groups for p in g["params"]}
         edge_ids = {id(p) for g in learner.edge_optimizer.param_groups for p in g["params"]}
         self.assertFalse(model_ids & edge_ids)

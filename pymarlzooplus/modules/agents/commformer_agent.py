@@ -4,16 +4,12 @@ import math
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
-from pymarlzooplus.utils.media.image_encoder_utils import (
-    TrainableImageEncoder,
-    encode_image_inputs,
-)
+from pymarlzooplus.utils.media.image_encoder_utils import encode_image_inputs
 from pymarlzooplus.utils.runtime.config_utils import validate_commformer_ppo_graph_mode
 from pymarlzooplus.utils.torch_utils import init_orthogonal, to_cuda
 
@@ -21,6 +17,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.modules.critics.commformer_critic import commformerCritic
 
 
 class commformerAgent(nn.Module):
@@ -35,10 +32,13 @@ class commformerAgent(nn.Module):
     Attributes:
         ppo_graph_mode: Selects the graph used to score recorded actions. The learner
             attaches its critic to supply the encoder and learned edge scores in both modes.
+        critic: Shared observation encoder and value head attached by the learner.
     """
 
+    critic: commformerCritic
+
     def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
-        """Validate PPO graph selection and construct the observation and action networks.
+        """Validate PPO graph selection and construct the autoregressive decoder.
 
         Args:
             input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -60,14 +60,10 @@ class commformerAgent(nn.Module):
         self.args = args
         self.n_agent = args.n_agents
 
-        # Use CNN to encode image observations
-        self.is_image = False
-        if isinstance(input_shape, tuple):  # image input
-            self.cnn = TrainableImageEncoder(input_shape, args)
-            input_shape = self.cnn.features_dim + input_shape[1]
-            self.is_image = True
-
-        self.input_shape = input_shape
+        # The controller disallows identity and previous-action features. The
+        # critic owns the single CNN used by both the policy and the value loss.
+        self.is_image: bool = isinstance(input_shape, tuple)
+        self.input_shape: int = args.cnn_features_dim if self.is_image else input_shape
 
         self.action_dim = args.n_actions
         self.n_embd = args.transformer_embed_dim
@@ -77,7 +73,6 @@ class commformerAgent(nn.Module):
         self.share_actor = args.share_actor
         self.dec_agent = args.use_decentralized_actor
         self.decoder = commformerDecoder(
-            input_shape,
             self.action_dim,
             self.n_block,
             self.n_embd,
@@ -87,21 +82,20 @@ class commformerAgent(nn.Module):
             share_actor=self.share_actor,
         )
 
-        self.critic = None
         self.device = None
 
     def encode_inputs(self, inputs: Union[Tensor, List[Any]]) -> Tensor:
         """Prepare observation features before the controller restores the agent axis.
 
         Args:
-            inputs (Union[Tensor, List[Any]]): Controller inputs: a vector tensor or a
-                pair of channel-first images and optional action/identity features.
+            inputs: Flattened batch of agent vectors or a pair containing channel-first
+                images and an empty auxiliary-feature list.
 
         Returns:
-            Tensor: Features with final width ``input_shape``. In image mode, gradients
-                update this policy's NatureCNN through the policy loss.
+            Tensor: Features of shape (batch * agents, input_shape) with the gradient
+            path through the shared CNN intact for image observations.
         """
-        return encode_image_inputs(self.cnn, inputs) if self.is_image else inputs
+        return encode_image_inputs(self.critic.cnn, inputs) if self.is_image else inputs
 
     def model_parameters(self) -> List[Tensor]:
         """Return model parameters for the policy/value optimizer.
@@ -115,7 +109,6 @@ class commformerAgent(nn.Module):
     def discrete_autoregreesive_act(
         self,
         obs_rep: Tensor,
-        obs: Tensor,
         relations_embed: Tensor,
         relations: Tensor,
         batch_size: int,
@@ -130,8 +123,6 @@ class commformerAgent(nn.Module):
         Args:
             obs_rep (Tensor): Encoded observation features with an agent/token axis and a final
                 embedding axis.
-            obs (Tensor): Agent observations with an agent axis and final observation-feature
-                axis.
             relations_embed (Tensor): Communication adjacency, pairwise relation features, or
                 visibility mask aligned with sender and receiver agent axes.
             relations (Tensor): Communication adjacency, pairwise relation features, or
@@ -157,9 +148,7 @@ class commformerAgent(nn.Module):
         )
         output_action_log = torch.zeros_like(output_action, dtype=torch.float32)
         for i in range(self.n_agent):
-            logit = self.decoder(
-                shifted_action, obs_rep, obs, relations_embed, attn_mask=relations
-            )[:, i, :]
+            logit = self.decoder(shifted_action, obs_rep, relations_embed, relations)[:, i, :]
             if available_actions is not None:
                 logit[available_actions[:, i, :] == 0] = -1e10
             distri = Categorical(logits=logit)
@@ -174,7 +163,6 @@ class commformerAgent(nn.Module):
     def discrete_parallel_act(
         self,
         obs_rep: Tensor,
-        obs: Tensor,
         action: Tensor,
         relation_embed: Tensor,
         relations: Tensor,
@@ -188,8 +176,6 @@ class commformerAgent(nn.Module):
         Args:
             obs_rep (Tensor): Encoded observation features with an agent/token axis and a final
                 embedding axis.
-            obs (Tensor): Agent observations with an agent axis and final observation-feature
-                axis.
             action (Tensor): Recorded action indices or shifted one-hot action features, in the
                 representation expected by this decoder.
             relation_embed (Tensor): Communication adjacency, pairwise relation features, or
@@ -212,7 +198,7 @@ class commformerAgent(nn.Module):
         )
         shifted_action[:, 0, 0] = 1
         shifted_action[:, 1:, 1:] = one_hot_action[:, :-1, :]
-        logit = self.decoder(shifted_action, obs_rep, obs, relation_embed, attn_mask=relations)
+        logit = self.decoder(shifted_action, obs_rep, relation_embed, relations)
         if available_actions is not None:
             logit[available_actions == 0] = -1e10
         distri = Categorical(logits=logit)
@@ -234,8 +220,8 @@ class commformerAgent(nn.Module):
         Args:
             obs_rep (Tensor): Encoded observation features with an agent/token axis and a final
                 embedding axis.
-            obs (Tensor): Agent observations with an agent axis and final observation-feature
-                axis.
+            obs: Retained for callers of the agent interface. Only the graph encoder's
+                representation enters the decoder, as in CommFormer Algorithm 1.
             action (Tensor): Recorded action indices or shifted one-hot action features, in the
                 representation expected by this decoder.
             available_actions (Tensor): Legal-action indicator with the same leading axes and
@@ -249,10 +235,9 @@ class commformerAgent(nn.Module):
             Tuple[Tensor, Tensor]: Recorded-action log probabilities and policy entropy, each
                 retaining batch and agent axes.
         """
-        action_log, entropy = self.discrete_parallel_act(
-            obs_rep, obs, action, relations_embed, relations, obs.size(0), available_actions
+        return self.discrete_parallel_act(
+            obs_rep, action, relations_embed, relations, obs_rep.size(0), available_actions
         )
-        return action_log, entropy
 
     def get_actions(
         self,
@@ -273,8 +258,7 @@ class commformerAgent(nn.Module):
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
                 on-policy minibatch with matching tensor fields and batch-size/time metadata.
             t (int): Zero-based timestep within the episode.
-            obs (Tensor): Agent observations with an agent axis and final observation-feature
-                axis.
+            obs: Controller features (batch, agents, width) for the shared graph encoder.
             available_actions (Optional[Tensor]): Legal-action indicator with the same leading
                 axes and final action axis as the policy scores; zero marks an unavailable
                 action. Defaults to ``None``.
@@ -286,12 +270,13 @@ class commformerAgent(nn.Module):
                 centralized values, each shaped (batch, agents, 1). The controller reorders
                 these into its rollout interface.
         """
-        batch_size = np.shape(obs)[0]
         # Exact graph selection is independent of stochastic rollout action sampling.
-        v_loc, obs_rep, relations, relations_embed = self.critic(ep_batch, t, deterministic=True)
+        v_loc, obs_rep, relations, relations_embed = self.critic(
+            ep_batch, t, deterministic=True, inputs=obs
+        )
 
         output_action, output_action_log = self.discrete_autoregreesive_act(
-            obs_rep, obs, relations_embed, relations, batch_size, available_actions, deterministic
+            obs_rep, relations_embed, relations, obs_rep.size(0), available_actions, deterministic
         )
 
         return output_action, output_action_log, v_loc
@@ -341,8 +326,8 @@ class commformerAgent(nn.Module):
         from the current edge scores. With unchanged parameters the initial ratio is
         one up to rounding. Later updates can change which edges rank highest. A
         separate value pass keeps the critic's training schedule until freezing.
-        Both passes share parameters and retain gradients through the encoder and
-        straight-through top-k selection.
+        Both passes reuse the same input features and retain encoder gradients.
+        Decentralized attention also differentiates through the floating graph mask.
 
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
@@ -371,13 +356,13 @@ class commformerAgent(nn.Module):
             if match_rollout:
                 # Omit the schedule counters so dense warmup cannot override exact top-k.
                 values, obs_rep, relations, relations_embed = self.critic(
-                    ep_batch, t, deterministic=True
+                    ep_batch, t, deterministic=True, inputs=agent_inputs
                 )
             else:
                 # Reuse this exact draw for the decoder. Sampling again would give
                 # the policy and value losses different communication graphs.
                 values, obs_rep, relations, relations_embed = self.critic(
-                    ep_batch, t, steps=steps, total_step=total_step
+                    ep_batch, t, steps=steps, total_step=total_step, inputs=agent_inputs
                 )
             action_log, entropy = self.forward(
                 obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
@@ -388,13 +373,10 @@ class commformerAgent(nn.Module):
 
         # Only the rollout-consistent policy needs a separate value pass. Once
         # frozen, both objectives can reuse the same deterministic encoder output.
-        frozen = (
-            steps > self.critic.warmup
-            and self.critic.post_stable
-            and steps > int(self.critic.post_ratio * total_step)
-        )
-        if match_rollout and not frozen:
-            values = self.critic(ep_batch, t, steps=steps, total_step=total_step)[0]
+        if match_rollout and not self.critic.graph_frozen(steps, total_step):
+            values = self.critic(
+                ep_batch, t, steps=steps, total_step=total_step, inputs=agent_inputs
+            )[0]
         return action_log, values, entropy
 
 
@@ -870,7 +852,13 @@ class commformerDecoderBlock(nn.Module):
         self.attn2 = commformerRelationAttention(
             n_embd, n_head, n_agent, masked=True, self_loop_add=self_loop_add
         )
-        self.mlp = nn.Sequential(nn.Linear(n_embd, n_embd), nn.GELU(), nn.Linear(n_embd, n_embd))
+        # Match the reference DecodeBlock: ReLU gain before GELU and a small
+        # (0.01) output gain on the residual branch, both with zero bias.
+        self.mlp = nn.Sequential(
+            init_orthogonal(nn.Linear(n_embd, n_embd), activate=True),
+            nn.GELU(),
+            init_orthogonal(nn.Linear(n_embd, n_embd)),
+        )
 
     def forward(
         self, x: Tensor, rep_enc: Tensor, relation_embed: Tensor, attn_mask: Tensor, dec_agent: bool
@@ -927,7 +915,6 @@ class commformerDecoder(nn.Module):
     """Action decoder combining shifted action tokens, observations, and graph-aware attention.
 
     Args:
-        obs_dim (int): Number of scalar features in one agent observation.
         action_dim (int): Number of discrete actions available to each agent.
         n_block (int): Number of stacked transformation or attention blocks.
         n_embd (int): Width of the hidden or embedding feature dimension.
@@ -944,7 +931,6 @@ class commformerDecoder(nn.Module):
 
     def __init__(
         self,
-        obs_dim: int,
         action_dim: int,
         n_block: int,
         n_embd: int,
@@ -956,10 +942,10 @@ class commformerDecoder(nn.Module):
     ) -> None:
         """Construct the layers and configuration for this network.
 
-        Action decoder combining shifted action tokens, observations, and graph-aware attention.
+        The first attention sees shifted action tokens. Cross-attention and its
+        residual connection bring in the encoded observations.
 
         Args:
-            obs_dim (int): Number of scalar features in one agent observation.
             action_dim (int): Number of discrete actions available to each agent.
             n_block (int): Number of stacked transformation or attention blocks.
             n_embd (int): Width of the hidden or embedding feature dimension.
@@ -987,12 +973,6 @@ class commformerDecoder(nn.Module):
 
         self.action_encoder = nn.Sequential(
             init_orthogonal(nn.Linear(action_dim + 1, n_embd, bias=False), activate=True), nn.GELU()
-        )
-
-        self.obs_encoder = nn.Sequential(
-            nn.LayerNorm(obs_dim),
-            init_orthogonal(nn.Linear(obs_dim, n_embd), activate=True),
-            nn.GELU(),
         )
 
         self.ln = nn.LayerNorm(n_embd)
@@ -1040,20 +1020,16 @@ class commformerDecoder(nn.Module):
         self,
         action: Tensor,
         obs_rep: Tensor,
-        obs: Tensor,
         relation_embed: Tensor,
         attn_mask: Tensor,
     ) -> Tensor:
-        """Encode shifted actions and observations, apply decoder blocks, and return per-agent
-        action logits.
+        """Decode shifted action tokens conditioned on graph-encoded observations.
 
         Args:
-            action (Tensor): Recorded action indices or shifted one-hot action features, in the
-                representation expected by this decoder.
+            action: Start token and previous agents' one-hot actions with shape
+                (batch, agents, action_dim + 1), shifted in agent order.
             obs_rep (Tensor): Encoded observation features with an agent/token axis and a final
                 embedding axis.
-            obs (Tensor): Agent observations with an agent axis and final observation-feature
-                axis.
             relation_embed (Tensor): Communication adjacency, pairwise relation features, or
                 visibility mask aligned with sender and receiver agent axes.
             attn_mask (Tensor): Communication adjacency, pairwise relation features, or
@@ -1063,9 +1039,9 @@ class commformerDecoder(nn.Module):
             Tensor: Transformed features or action logits with the same leading sample/token
                 axes and the output feature dimension last.
         """
-        action_embeddings = self.action_encoder(action)
-        obs_embeddings = self.obs_encoder(obs)
-        x = self.ln(action_embeddings + obs_embeddings)
+        # Both collection and parallel PPO scoring follow the same causal shift.
+        # Local observations have already passed through the graph encoder.
+        x = self.ln(self.action_encoder(action))
 
         for block in self.blocks:
             x = block(x, obs_rep, relation_embed, attn_mask, self.dec_agent)

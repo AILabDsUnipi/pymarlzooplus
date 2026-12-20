@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Union
@@ -22,7 +23,11 @@ if TYPE_CHECKING:
 
 
 class commformerLearner(matLearner):
-    """CommFormer PPO updates with separate optimization of communication-edge parameters.
+    """Alternate model and communication-edge optimization within each PPO rollout.
+
+    All minibatches in every fifth epoch optimize the sparse graph. Other epochs
+    train the encoder, decoder and value head. The edge optimizer owns only the
+    score matrix, whose gradients come from the decentralized attention mask.
 
     Args:
         mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -37,6 +42,7 @@ class commformerLearner(matLearner):
     """
 
     supports_per = False
+    EDGE_UPDATE_INTERVAL = 5
 
     def __init__(
         self,
@@ -47,8 +53,9 @@ class commformerLearner(matLearner):
     ) -> None:
         """Connect the controller, batch scheme, logger, and algorithm-specific training state.
 
-        Construct the required value networks, target copies, optimizers, and counters from the
-        merged arguments. The runner and learner share the live controller.
+        The attached graph encoder is shared by the value head and decoder. Full
+        attention has no differentiable dependence on the edge scores, so every
+        epoch trains the model in that case.
 
         Args:
             mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -71,11 +78,15 @@ class commformerLearner(matLearner):
         self.edge_params = list(self.critic.edge_parameters())
         self.edge_optimizer = th.optim.Adam(self.edge_params, lr=self.edge_lr)
 
-        # Hyperparameters
-        self.use_bilevel = args.use_bilevel
-        self.graph_minibatches: int = 0
-        self.post_stable = args.freeze_communication_graph
-        self.post_ratio = args.communication_graph_freeze_fraction
+        self.use_bilevel: bool = args.use_bilevel and self.critic.dec_agent
+        if self.use_bilevel and self.epochs < self.EDGE_UPDATE_INTERVAL:
+            warnings.warn(
+                "CommFormer needs at least 5 ppo_epochs to update edge scores. "
+                "Each rollout restarts the epoch count. Set use_bilevel=False "
+                "to train with fixed scores.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     def ppo_update(
         self,
@@ -110,7 +121,9 @@ class commformerLearner(matLearner):
 
         Stored behavior values anchor optional value clipping. The combined policy,
         entropy and value losses update either the learned edges or the model weights
-        according to the bilevel schedule.
+        according to the bilevel schedule. We follow the released trainer, which
+        reuses one rollout for both groups. Section 3.3.1 describes separate
+        training and validation rollouts for the two optimization levels.
 
         Args:
             sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
@@ -119,8 +132,8 @@ class commformerLearner(matLearner):
                 later averaging and logging.
             steps (int): Current or total environment-step budget used to schedule
                 communication-graph learning. Defaults to ``0``.
-            index (int): Zero-based minibatch count across calls after dense warmup.
-                Defaults to ``0``.
+            index: Zero-based PPO epoch within this rollout. All minibatches in
+                the same epoch use the same optimizer. Defaults to zero.
             total_step (int): Current or total environment-step budget used to schedule
                 communication-graph learning. Defaults to ``0``.
 
@@ -159,14 +172,13 @@ class commformerLearner(matLearner):
 
         loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
 
-        # The communication graph and actor/critic use separate parameter groups.
-        # Bilevel training updates edges every fifth minibatch, subject to the
-        # configured stabilization window; the other steps update actor/critic weights.
+        # As in the authors' MATTrainer, warmup changes which graph enters
+        # attention, but the dense scores can still learn through the mask.
+        # Frozen graphs and unmasked attention keep training the model.
         update_edges = (
             self.use_bilevel
-            and steps > self.critic.warmup
-            and (index + 1) % 5 == 0
-            and (not self.post_stable or steps <= int(self.post_ratio * total_step))
+            and (index + 1) % self.EDGE_UPDATE_INTERVAL == 0
+            and not self.critic.graph_frozen(steps, total_step)
         )
         # Backpropagation reaches both groups. Clear both so an inactive group's
         # old gradients cannot affect later gradient clipping or optimization.
@@ -195,8 +207,9 @@ class commformerLearner(matLearner):
         """Run PPO minibatch epochs with the configured alternating policy/value and
         communication-graph updates.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
-        episode_num drives episode-based target synchronization where used.
+        The last observation supplies the bootstrap. Compute per-agent GAE once
+        from the rollout values, as in the released buffer and PPO trainer.
+        Schedule edge steps by epoch within this call, regardless of batch splits.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -219,7 +232,7 @@ class commformerLearner(matLearner):
         self.prep_training()
 
         prepared_data = self.prepare_training_data(batch, returns, advantages)
-        for _ in range(self.epochs):
+        for epoch in range(self.epochs):
             for indices in self.minibatch_indices(len(prepared_data["obs"])):
                 mini_batch = self.create_mini_batch(
                     prepared_data, indices, len(indices), 1, batch["device"]
@@ -228,12 +241,10 @@ class commformerLearner(matLearner):
                     mini_batch,
                     train_stats,
                     steps=t_env,
-                    index=self.graph_minibatches,
+                    index=epoch,
                     total_step=self.args.t_max,
                 )
                 del mini_batch
-                if t_env > self.critic.warmup:
-                    self.graph_minibatches += 1
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             ts_logged = len(train_stats["value_loss"])
@@ -265,16 +276,64 @@ class commformerLearner(matLearner):
             None: Updates checkpoint files or the existing instance's restored state.
         """
         super().save_models(path)
-        th.save(
-            {
-                "optimizer": self.edge_optimizer.state_dict(),
-                "minibatches": self.graph_minibatches,
-            },
-            str(Path(path) / "edge_opt.th"),
-        )
+        # Each new rollout starts at epoch zero. Only the Adam moments persist.
+        th.save({"optimizer": self.edge_optimizer.state_dict()}, str(Path(path) / "edge_opt.th"))
+
+    def _load_actor_critic(self, path: str) -> None:
+        """Migrate the former decoder input and its Adam slots together.
+
+        Args:
+            path: Checkpoint directory containing agent.th and opt.th. Both old
+                and current layouts store a single ordered model parameter group.
+
+        Returns:
+            None. Restore the retained weights and moments, including the graph
+            encoder's CNN. Old policies can produce different actions because
+            the decoder no longer adds a second local observation embedding.
+
+        Raises:
+            RuntimeError: Legacy slots cannot be aligned or model keys are incompatible.
+        """
+        weights = th.load(str(Path(path) / "agent.th"), map_location="cpu")
+        optimizer = th.load(str(Path(path) / "opt.th"), map_location=self.device)
+        if "decoder.obs_encoder.0.weight" in weights:
+            # Adam identifies parameters by position. The saved module traversal
+            # also includes attention buffers and the separately optimized edges.
+            # Reconstruct the old parameter order, excluding those other tensors.
+            obsolete = {
+                name for name in weights if name.startswith(("cnn.", "decoder.obs_encoder."))
+            }
+            names = [
+                name for name, _ in self.mac.agent.named_parameters() if name != "critic.edges"
+            ]
+            parameters = set(names) | obsolete
+            old_names = [name for name in weights if name in parameters]
+            groups = optimizer["param_groups"]
+            if (
+                len(groups) != 1
+                or len(groups[0]["params"]) != len(old_names)
+                or [name for name in old_names if name not in obsolete] != names
+            ):
+                raise RuntimeError("Cannot align legacy CommFormer weights with Adam slots")
+            slots = dict(zip(old_names, groups[0]["params"]))
+            groups[0]["params"] = [slots[name] for name in names]
+            for name in obsolete:
+                del weights[name]
+                optimizer["state"].pop(slots[name], None)
+            warnings.warn(
+                "Restored a legacy CommFormer checkpoint without the removed decoder "
+                "observation branch. Action probabilities may change.",
+                UserWarning,
+                stacklevel=2,
+            )
+        self.mac.agent.load_state_dict(weights)
+        self.optimizer.load_state_dict(optimizer)
 
     def load_models(self, path: str) -> None:
-        """Restore the policy/value checkpoint and the separately optimized communication graph.
+        """Restore model and edge optimizer state at a rollout boundary.
+
+        Ignore the retired minibatch count in older checkpoints. The schedule now
+        restarts with each new rollout, regardless of the previous batch split.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,
@@ -286,4 +345,3 @@ class commformerLearner(matLearner):
         super().load_models(path)
         graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
         self.edge_optimizer.load_state_dict(graph["optimizer"])
-        self.graph_minibatches = graph["minibatches"]

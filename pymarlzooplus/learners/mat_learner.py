@@ -553,6 +553,20 @@ class matLearner:
         if self.value_normalizer is not None:
             th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
 
+    def _load_actor_critic(self, path: str) -> None:
+        """Restore the controller and the optimizer whose parameter order it defines.
+
+        Args:
+            path: Directory containing the policy and its Adam state.
+
+        Returns:
+            None. CommFormer overrides this pair together for older model layouts.
+        """
+        self.mac.load_models(path)
+        self.optimizer.load_state_dict(
+            th.load(str(Path(path) / "opt.th"), map_location=self.device)
+        )
+
     def load_models(self, path: str) -> None:
         """Restore actor/critic, optimizer and every enabled value-normalization statistic.
 
@@ -568,10 +582,7 @@ class matLearner:
                 value_normalizer.th when ValueNorm or PopArt is enabled.
             RuntimeError: Saved model or normalizer keys/shapes do not match this learner.
         """
-        self.mac.load_models(path)
-        self.optimizer.load_state_dict(
-            th.load(str(Path(path) / "opt.th"), map_location=self.device)
-        )
+        self._load_actor_critic(path)
         normalizer_path = Path(path) / "value_normalizer.th"
         if self.value_normalizer is not None:
             self.value_normalizer.load_state_dict(

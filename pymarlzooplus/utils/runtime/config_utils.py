@@ -116,6 +116,41 @@ def validate_coma_returns(args: SimpleNamespace) -> None:
         )
 
 
+def validate_commformer_graph(args: SimpleNamespace) -> None:
+    """Validate graph density and the environment-step schedule before sampling.
+
+    Args:
+        args: CommFormer options shared by the launcher and the graph encoder.
+
+    Returns:
+        None. Fractions are dimensionless and warmup uses environment steps.
+
+    Raises:
+        AssertionError: A graph fraction, training flag or step count is invalid.
+    """
+    fraction = args.communication_graph_sparsity
+    _require(
+        type(fraction) in (int, float) and 0 < fraction <= 1,
+        "communication_graph_sparsity must be a number in (0, 1]",
+    )
+    warmup = args.communication_graph_warmup_steps
+    _require(
+        type(warmup) is int and warmup >= 0,
+        "communication_graph_warmup_steps must be a nonnegative integer",
+    )
+    _require(type(args.use_bilevel) is bool, "use_bilevel must be a boolean")
+    _require(
+        type(args.freeze_communication_graph) is bool,
+        "freeze_communication_graph must be a boolean",
+    )
+    if args.freeze_communication_graph:
+        freeze = args.communication_graph_freeze_fraction
+        _require(
+            type(freeze) in (int, float) and 0 < freeze <= 1,
+            "communication_graph_freeze_fraction must be a number in (0, 1]",
+        )
+
+
 def validate_commformer_ppo_graph_mode(mode: str) -> None:
     """Validate how CommFormer scores stored actions during PPO training.
 
@@ -362,6 +397,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             "CommFormer requires commformer_mac, commformer_agent, and commformer_critic",
         )
         _require(not args.obs_agent_id, "CommFormer requires obs_agent_id=False")
+        validate_commformer_graph(args)
         validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
     elif args.learner == "magic_learner":
         validate_magic_graph_reuse_mode(args.graph_reuse_mode)

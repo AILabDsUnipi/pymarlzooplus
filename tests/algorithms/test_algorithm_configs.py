@@ -359,6 +359,33 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(args, scheme, groups)
 
+    def test_commformer_graph_configuration(self) -> None:
+        """Reject invalid graph budgets in the launcher and in direct construction.
+
+        Returns:
+            None. Assert the shipped sparsity and warmup and validate type and
+            range boundaries before any graph sampling can occur.
+        """
+        defaults = configured_args("commformer")
+        self.assertEqual(defaults.communication_graph_sparsity, 0.4)
+        self.assertEqual(defaults.communication_graph_warmup_steps, 0)
+        self.assertTrue(defaults.use_bilevel)
+        for key, invalid_values in (
+            ("communication_graph_sparsity", (False, 0, -0.5, 1.1, float("nan"), "0.5")),
+            ("communication_graph_warmup_steps", (True, -1, 0.5, "1")),
+            ("communication_graph_freeze_fraction", (False, 0, 1.01, float("inf"))),
+            ("use_bilevel", (1, "False")),
+        ):
+            for invalid in invalid_values:
+                with self.subTest(key=key, invalid=invalid):
+                    args = configured_args("commformer", freeze_communication_graph=True)
+                    setattr(args, key, invalid)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(args, scheme, groups)
+
     def test_ppo_epochs_must_be_positive_integers(self) -> None:
         """Reject empty or ill-typed optimization loops for every PPO-based preset."""
         for name in ("ippo", "ippo_ns", "mappo", "mappo_ns", "happo", "mat_dec", "commformer"):

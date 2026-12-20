@@ -28,7 +28,9 @@ obs_individual_obs: True   # The graph critic always encodes local observations 
 
 # --- Policy and critic networks ---
 use_rnn: False                 # Keep False: this configuration uses a feed-forward transformer policy. Options: false
-use_decentralized_actor: True  # Use decentralized actor heads and the corresponding attention mask. Options: true, false
+# True uses the sparse attention mask and per-agent or shared heads (commformer_dec).
+# False uses full attention. There is no gradient to edge scores in that architecture.
+use_decentralized_actor: True  # Options: true, false
 share_actor: False             # Share the decentralized actor head across agents. Options: true, false
 
 # --- Transformer architecture ---
@@ -67,18 +69,25 @@ ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
 ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 
 # --- CommFormer communication graph ---
-# Rollouts and bootstrap values always use deterministic top-k. The critic trains on a
-# dense graph during warmup, then sampled top-k and optionally frozen top-k.
+# Keep max(1, floor(sparsity * n_agents)) entries per row before adding self-loops.
+# Both sampled training graphs and deterministic rollout/bootstrap graphs use this k.
+communication_graph_sparsity: 0.4  # Fraction retained in (0, 1].
+
+# Rollouts and bootstrap values always use deterministic top-k. Training uses
+# sampled top-k from the start unless a positive dense warmup is requested.
 # "original" (default) follows the authors' code. PPO uses the critic's training graph
 # for action probabilities and entropy, so the ratio can differ from 1 before any update.
 # "rollout_consistent" uses deterministic top-k with dropout off for the policy, keeping
 # the initial PPO ratio at 1. The critic still follows the training schedule below.
 ppo_graph_mode: "original"  # Options: original, rollout_consistent
 
-communication_graph_warmup_steps: 1000000  # Environment steps of dense-graph training
+# Positive warmup uses dense scores through this environment step. Scores still
+# learn during warmup. Freezing takes precedence if the two windows overlap.
+communication_graph_warmup_steps: 0  # Nonnegative environment step count
 freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction. Options: true, false
 communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled
 edge_lr: 5e-4                              # Adam learning rate for learned communication-edge scores
-# After warmup, count minibatches across learner calls. Checkpoints retain this count.
-# Update edges every fifth minibatch while graph learning is enabled.
-use_bilevel: True  # Keep edges fixed when false. Options: true, false
+# With decentralized attention, all minibatches of PPO epochs 5, 10, ... train
+# edge scores. Other epochs update the model. The count restarts on each rollout.
+# Use at least five PPO epochs for graph learning. Both groups use the same rollout.
+use_bilevel: True  # False or full attention trains the model every epoch.

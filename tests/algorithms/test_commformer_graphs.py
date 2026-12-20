@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import copy
+import tempfile
 import unittest
 from contextlib import contextmanager
 from itertools import product
+from pathlib import Path
 from typing import Any, Iterator, List, Optional, Tuple
+from unittest import mock
 
 import torch
 from torch import Tensor, nn
@@ -107,6 +111,176 @@ class TestCommFormerGraphs(unittest.TestCase):
         case.batch["avail_actions"][..., -1] = 0
         case.learner.prep_rollout()
         return case
+
+    def test_sparsity_controls_training_rollout_and_bootstrap(self) -> None:
+        """Check floor rounding, the single-edge minimum and the full graph.
+
+        Returns:
+            None. Raw row budgets precede attention's additional self-loops.
+            The shipped zero warmup samples a graph even at environment step zero.
+        """
+        seed_everything(17)
+        for sparsity, k in ((0.01, 1), (0.4, 2), (0.79, 3), (1.0, 5)):
+            with self.subTest(sparsity=sparsity):
+                case = make_case("commformer", n_agents=5, communication_graph_sparsity=sparsity)
+                critic = case.learner.critic
+                with torch.no_grad():
+                    critic.edges.copy_(torch.arange(5.0).expand(5, 5))
+                    expected = (critic.edges >= 5 - k).float()
+                    rng = torch.get_rng_state()
+                    with traced_graphs(critic) as graphs:
+                        case.mac.select_actions(case.batch, 0, 0, test_mode=True)
+                        case.mac.get_values(case.batch, 0)
+                        self.assertEqual(len(graphs), 2)
+                        for graph in graphs:
+                            torch.testing.assert_close(graph, expected, rtol=0, atol=0)
+                        self.assertTrue(torch.equal(rng, torch.get_rng_state()))
+                        case.mac.evaluate_actions(case.batch, 0, steps=0, total_step=100)
+                        self.assertFalse(torch.equal(rng, torch.get_rng_state()))
+                        torch.testing.assert_close(graphs[-1].sum(-1), torch.full((5,), float(k)))
+                with self.assertRaisesRegex(ValueError, "topk"):
+                    critic.edge_return(topk=6)
+
+    def test_decoder_uses_only_encoded_observations(self) -> None:
+        """Hold the graph representation fixed while poisoning the local observation.
+
+        Returns:
+            None. The logits depend on shifted actions and encoded features only.
+            Both residual projections have the reference gains and zero biases.
+        """
+        for decentralized in (True, False):
+            case = self.make_graph_case(False, decentralized)
+            agent = case.mac.agent
+            batch = case.batch
+            _, features, graph, embeddings = agent.critic(batch, 0, deterministic=True)
+            args = (batch["actions"][:, 0], batch["avail_actions"][:, 0], graph, embeddings)
+            obs = batch["obs"][:, 0]
+            logs, entropy = agent(features, obs, *args)
+            poisoned = torch.full_like(obs, float("nan"))
+            actual = agent(features, poisoned, *args)
+            torch.testing.assert_close(actual, (logs, entropy), rtol=0, atol=0)
+            gradient = torch.autograd.grad(logs.sum(), features)[0]
+            self.assertTrue(torch.isfinite(gradient).all())
+            self.assertGreater(gradient.abs().sum().item(), 0)
+            for block in agent.decoder.blocks:
+                for layer, gain in ((block.mlp[0], 2.0**0.5), (block.mlp[2], 0.01)):
+                    weight = layer.weight.detach() / gain
+                    torch.testing.assert_close(weight @ weight.t(), torch.eye(weight.size(0)))
+                    torch.testing.assert_close(layer.bias, torch.zeros_like(layer.bias))
+
+    def test_policy_gradient_reaches_the_single_image_encoder(self) -> None:
+        """Isolate the policy loss from value regression for both graph modes.
+
+        Returns:
+            None. The policy and value paths reuse one CNN call and the policy
+            alone can train its weights, even when two graph passes are required.
+        """
+        for mode in ("original", "rollout_consistent"):
+            with self.subTest(mode=mode):
+                case = self.make_graph_case(True, ppo_graph_mode=mode)
+                collect_actions(case)
+                case.learner.prep_training()
+                cnn = case.learner.critic.cnn
+                with mock.patch.object(cnn, "forward", wraps=cnn.forward) as encode:
+                    _, logs, _ = case.mac.evaluate_actions(case.batch, 0, steps=30, total_step=100)
+                encode.assert_called_once()
+                gradients = torch.autograd.grad(-logs.mean(), tuple(cnn.parameters()))
+                self.assertTrue(all(torch.isfinite(grad).all() for grad in gradients))
+                self.assertTrue(any(torch.count_nonzero(grad) for grad in gradients))
+                self.assertFalse(any(k.startswith("cnn.") for k in case.mac.agent.state_dict()))
+
+    def test_binary_lookup_and_attention_have_distinct_gradients(self) -> None:
+        """Keep relation-table learning separate from the graph mask gradient.
+
+        Returns:
+            None. The table lookup cannot differentiate through its indices.
+            The actual attention computation still updates the score matrix.
+        """
+        case = self.make_graph_case(False)
+        critic = case.learner.critic
+        values, _, graph, embeddings = critic(case.batch, 0, steps=21, total_step=100)
+        table = critic.edges_embed.weight
+        expected = table[graph.long()].expand_as(embeddings)
+        torch.testing.assert_close(embeddings, expected, rtol=0, atol=0)
+        scores_grad, table_grad = torch.autograd.grad(
+            embeddings.sum(), (critic.edges, table), allow_unused=True, retain_graph=True
+        )
+        self.assertIsNone(scores_grad)
+        self.assertTrue((table_grad > 0).all())
+        gradient = torch.autograd.grad(values.square().mean(), critic.edges)[0]
+        self.assertTrue(torch.isfinite(gradient).all())
+        self.assertGreater(gradient.abs().sum().item(), 0)
+
+    def test_freezing_takes_precedence_over_dense_warmup(self) -> None:
+        """Test the overlapping windows of a short training run.
+
+        Returns:
+            None. Both PPO scoring and the edge optimizer honor the freeze point.
+        """
+        case = self.make_graph_case(False)
+        critic = case.learner.critic
+        critic.warmup = 100
+        collect_actions(case)
+        initial = critic.edges.detach().clone()
+        with traced_graphs(critic) as graphs:
+            case.learner.train(case.batch, t_env=61, episode_num=0)
+        self.assertEqual(len(graphs), case.args.ppo_epochs)
+        for graph in graphs:
+            torch.testing.assert_close(graph, torch.eye(2))
+        torch.testing.assert_close(critic.edges, initial)
+        self.assertFalse(case.learner.edge_optimizer.state)
+
+    def test_legacy_observation_layers_do_not_shift_restored_adam_slots(self) -> None:
+        """Restore checkpoints whose removed modules preceded surviving weights.
+
+        Returns:
+            None. Every retained model tensor and Adam moment must match its
+            original name. Both vector and raw-image learners resume training.
+        """
+        for image in (False, True):
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as directory:
+                case = self.make_graph_case(image)
+                agent = case.mac.agent
+                legacy = nn.Module()
+                if image:
+                    legacy.cnn = copy.deepcopy(agent.critic.cnn)
+                legacy.decoder = nn.Module()
+                for name, layer in agent.decoder.named_children():
+                    legacy.decoder.add_module(name, layer)
+                    if name == "action_encoder":
+                        legacy.decoder.obs_encoder = nn.Sequential(
+                            nn.LayerNorm(agent.input_shape),
+                            nn.Linear(agent.input_shape, agent.n_embd),
+                            nn.GELU(),
+                        )
+                legacy.critic = agent.critic
+                parameters = {
+                    name: p for name, p in legacy.named_parameters() if name != "critic.edges"
+                }
+                adam = torch.optim.Adam(parameters.values())
+                # Distinct gradients catch silent swaps even between same-shaped layers.
+                for index, parameter in enumerate(parameters.values(), start=1):
+                    parameter.grad = torch.full_like(parameter, index / 100)
+                adam.step()
+                root = Path(directory)
+                torch.save(legacy.state_dict(), root / "agent.th")
+                torch.save(adam.state_dict(), root / "opt.th")
+                graph = {"optimizer": case.learner.edge_optimizer.state_dict(), "minibatches": 4}
+                torch.save(graph, root / "edge_opt.th")
+                restored = self.make_graph_case(image)
+                with self.assertWarnsRegex(UserWarning, "legacy CommFormer checkpoint"):
+                    restored.learner.load_models(directory)
+                for name, new in restored.mac.agent.named_parameters():
+                    if name == "critic.edges":
+                        continue
+                    old = parameters[name]
+                    torch.testing.assert_close(new, old)
+                    torch.testing.assert_close(
+                        restored.learner.optimizer.state[new], adam.state[old]
+                    )
+                collect_actions(restored)
+                restored.learner.train(restored.batch, t_env=21, episode_num=0)
+                self.assertTrue(all(torch.isfinite(p).all() for p in restored.mac.parameters()))
 
     def test_collection_and_bootstrap_use_exact_topk(self) -> None:
         """Keep rollout graphs exact across RNG seeds, action modes and schedule phases.
@@ -311,9 +485,8 @@ class TestCommFormerGraphs(unittest.TestCase):
         """Train terminal/truncated batches through real PPO optimizers in both modes.
 
         Returns:
-            None: Actor/critic and image CNNs receive finite gradients and change
-            parameters in all three phases. Only the sampled phase updates edge scores
-            on the fifth minibatch. The truncated episode keeps its final observation.
+            None: The model and shared image CNN update in all phases. Dense
+            and sampled graphs learn in epoch five. Frozen scores remain fixed.
         """
         for image, mode in product((False, True), ("original", "rollout_consistent")):
             for step in (20, 21, 61):
@@ -328,15 +501,14 @@ class TestCommFormerGraphs(unittest.TestCase):
                         "critic": list(case.learner.critic.encoder.parameters()),
                     }
                     if image:
-                        groups["actor_cnn"] = list(case.mac.agent.cnn.parameters())
-                        groups["critic_cnn"] = list(case.learner.critic.cnn.parameters())
+                        groups["shared_cnn"] = list(case.learner.critic.cnn.parameters())
                     before = {
                         name: [parameter.detach().clone() for parameter in parameters]
                         for name, parameters in groups.items()
                     }
                     case.learner.train(case.batch, t_env=step, episode_num=0)
                     self.assertTrue(torch.isfinite(edges).all())
-                    self.assertEqual(not torch.equal(initial_edges, edges), step == 21)
+                    self.assertEqual(not torch.equal(initial_edges, edges), step <= 60)
                     for name, parameters in groups.items():
                         self.assertTrue(
                             any(

@@ -146,10 +146,13 @@ These regressions run in the Python 3.8-3.14 core compatibility matrix.
 independently of stochastic training actions, with vector/raw-image observations and
 both decentralized heads and autoregressive attention. Independent categorical draws
 verify actions, log probabilities, availability masks and RNG consumption. Training
-retains dense warmup, sampled sparse graphs and optional deterministic stabilization,
-including schedule boundaries. Real terminal/truncated PPO updates check finite
-losses, gradients, optimizer moments and actor/critic/CNN parameter changes in each
-phase. These regressions run in the Python 3.8-3.14 core compatibility matrix.
+uses sampled sparse graphs by default. Optional dense warmup allows score updates
+and deterministic freezing takes priority over warmup. Tests cover sparsity rounding,
+integer relation lookup, shifted actions, orthogonal initialization and policy gradients
+through the single shared CNN. Terminal/truncated PPO updates check finite losses,
+gradients, optimizer moments and parameter changes. `test_learning_boundaries` traces
+both optimizers across minibatches, rollouts and restores. These checks run in the
+Python 3.8-3.14 CPU matrix.
 
 `test_package_metadata` executes the complete production setup script with real
 setuptools and checks generated `PKG-INFO` and `requires.txt` in temporary source trees.
@@ -994,7 +997,7 @@ a fixed action set or full trajectories.
 | [EMC](https://proceedings.neurips.cc/paper/2021/file/1e8ca836c962598551882e689265c1c5-Paper.pdf) | [kikojay/EMC](https://github.com/kikojay/EMC/blob/ff0b6d0b3247eea8853b28ce692b0d82c9b5fdb6/pymarl/src/learners/qplex_curiosity_vdn_learner.py) | Keep the best observed raw return. For Eq. 7, transform its entire suffix with current reward moments before adding the immediate reward. |
 | [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py) | Use cosine dissimilarity of utility vectors. Zero unavailable coordinates so the action-selection penalty cannot determine distance. |
 | [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |
-| [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | Alternate graph and policy optimization. Carry the five-minibatch cycle across calls after warmup and preserve the graph gradient through binary embeddings. |
+| [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | In decentralized bilevel training, each fifth PPO epoch trains edge scores through the attention mask. Other epochs update the model. |
 | [HAPPO](https://arxiv.org/pdf/2109.11251) | [PKU-MARL/TRPO-PPO-in-MARL](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. |
 | [MAPPO](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract.html) | [marlbenchmark/on-policy](https://github.com/marlbenchmark/on-policy/blob/de66d7a4b23fac2513f56f96f73b3f5cb96695ac/onpolicy/algorithms/r_mappo/r_mappo.py) | Use one fixed set of behavior log probabilities for all optimization epochs. |
 | [MADDPG](https://arxiv.org/pdf/1706.02275) | [openai/maddpg](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/trainer/maddpg.py) | Build the target critic input from the target actors. The discrete PyMARL adaptation chooses exactly one legal action per agent. |
@@ -1009,7 +1012,17 @@ does not invent a zero memory entry. The original [memory update](https://github
 operates on raw rewards. Setting `standardise_rewards=False` selects that scale.
 
 The [CommFormer attention code](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/algorithm/cformer.py)
-uses binary relation embeddings. Interpolating the two entries with a straight-through
-binary graph preserves the forward selection and gives the shared actor a gradient path.
+uses integer relation embeddings. Decentralized attention multiplies probabilities by
+the floating graph mask so edge gradients survive the integer conversion. Full attention
+has no such path and uses every epoch for the model. One rollout supplies both updates,
+as in the released trainer. Section 3.3.1 describes different rollouts. Per-agent GAE
+and clipped value regression follow the release, while Eqs. 4–5 describe a target critic
+and a joint advantage. The paper does not prescribe a warmup duration or edge learning rate.
+
+Legacy CommFormer learner checkpoints restore the shared encoder, decoder weights,
+value statistics and matching Adam moments. Loading warns about discarding the removed
+actor CNN and local observation projection. Policy probabilities can change. Every
+rollout starts at epoch one, including after a restore.
+
 ICES clamps log scales before exponentiation and omits invalid rows from the variational
 likelihood. The independent logging intervals report both predictors' current gradients.

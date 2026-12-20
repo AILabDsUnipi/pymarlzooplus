@@ -222,34 +222,62 @@ class TestLearningBoundaries(unittest.TestCase):
             reward = case.learner._cds_policy_divergence(values, coefficient, legal)
             self.assertTrue(torch.equal(reward, torch.zeros_like(reward)))
 
-    def test_commformer_edge_cycle_survives_short_calls_and_reload(self) -> None:
-        """Only the fifth eligible minibatch updates edges, in either actor mode."""
+    def test_commformer_edge_epochs_restart_on_each_rollout_and_reload(self) -> None:
+        """Trace actual optimizer calls across rollout and checkpoint boundaries.
+
+        Returns:
+            None. With two minibatches, only positions nine and ten train the
+            graph. The sixth epoch must not shift the next rollout's schedule.
+            Full attention uses every minibatch for ordinary model updates.
+        """
         for decentralized in (True, False):
             with self.subTest(decentralized=decentralized):
                 options = dict(
                     use_decentralized_actor=decentralized,
-                    ppo_epochs=1,
-                    ppo_num_minibatches=1,
-                    communication_graph_warmup_steps=1,
-                    use_bilevel=True,
+                    ppo_epochs=6,
+                    ppo_num_minibatches=2,
                 )
                 case = make_case("commformer", **options)
-                initial = case.learner.critic.edges.detach().clone()
-                for step in range(1, 6):
+                for rollout in range(3):
+                    if rollout == 2:
+                        with tempfile.TemporaryDirectory() as path:
+                            case.learner.save_models(path)
+                            case = make_case("commformer", **options)
+                            case.learner.load_models(path)
                     collect_actions(case)
-                    train_case(case, step)
-                self.assertFalse(case.learner.edge_optimizer.state)
-                torch.testing.assert_close(initial, case.learner.critic.edges)
-                with tempfile.TemporaryDirectory() as path:
-                    case.learner.save_models(path)
-                    restored = make_case("commformer", **options)
-                    restored.learner.load_models(path)
-                collect_actions(restored)
-                train_case(restored, 6)
-                self.assertTrue(restored.learner.edge_optimizer.state)
-                edges = restored.learner.critic.edges
-                self.assertTrue(torch.isfinite(edges).all())
-                self.assertFalse(torch.equal(initial, edges))
+                    learner = case.learner
+                    initial = learner.critic.edges.detach().clone()
+                    calls = mock.Mock()
+                    model = mock.Mock(wraps=learner.optimizer.step)
+                    edges = mock.Mock(wraps=learner.edge_optimizer.step)
+                    calls.attach_mock(model, "model")
+                    calls.attach_mock(edges, "edges")
+                    with mock.patch.object(learner.optimizer, "step", model), mock.patch.object(
+                        learner.edge_optimizer, "step", edges
+                    ):
+                        train_case(case, 10 * (rollout + 1))
+                    expected = ["model"] * 12
+                    if decentralized:
+                        expected[8:10] = ["edges", "edges"]
+                    self.assertEqual([call[0] for call in calls.mock_calls], expected)
+                    self.assertTrue(torch.isfinite(learner.critic.edges).all())
+                    self.assertEqual(not torch.equal(initial, learner.critic.edges), decentralized)
+
+    def test_commformer_short_rollouts_do_not_accumulate_epochs(self) -> None:
+        """Warn about a short epoch budget and ensure it never triggers a graph step.
+
+        Returns:
+            None. Two three-epoch rollouts each stay below the fifth epoch.
+        """
+        with self.assertWarnsRegex(UserWarning, "5 ppo_epochs"):
+            case = make_case("commformer", ppo_epochs=3)
+        initial = case.learner.critic.edges.detach().clone()
+        for step in (10, 20):
+            collect_actions(case)
+            train_case(case, step)
+        self.assertFalse(case.learner.edge_optimizer.state)
+        torch.testing.assert_close(initial, case.learner.critic.edges)
+        self.assertTrue(case.learner.optimizer.state)
 
     def test_maser_distance_ignores_a_zero_unavailable_coordinate(self) -> None:
         """Compare learned distance parameters with and without a shared unavailable zero."""
