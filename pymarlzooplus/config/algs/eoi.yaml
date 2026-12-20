@@ -48,6 +48,11 @@ eoi_intrinsic_reward_coef: 0.1  # Nonnegative alpha. Set to 0 for task rewards a
 # --- Exploration only ---
 # The intrinsic value function (IVF) selects a legal action for one random agent.
 # QMIX learns from all executed actions. MAA2C keeps them for critic and IVF training.
+# Overrides apply only during training with eoi_mode=exploration.
+# In jiechuanjiang/eoi_pymarl (846dcd7), the authors' eoi.yaml sets episode_ratio=0.4
+# and explore_ratio=0.05. Their README example sets explore_ratio=0.2, our default below.
+# The README reports 0.2 for 2c_vs_64zg and 5m_vs_6m, and 0.8 for 3s_vs_5z.
+# To match 3s_vs_5z, set eoi_action_override_prob=0.8 explicitly. Maps do not change it.
 eoi_exploration_episode_prob: 0.4  # Chance of enabling overrides for a training episode
 eoi_action_override_prob: 0.2      # Chance of an override per step in an enabled episode
 ivf_gamma: 0.92                # Intrinsic discount
