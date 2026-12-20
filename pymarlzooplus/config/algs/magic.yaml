@@ -19,10 +19,6 @@ prioritized_buffer: False  # Keep False: this on-policy algorithm does not suppo
 
 # --- Action selection and exploration ---
 action_selector: "multinomial"  # Both multinomial and soft_policies sample during training.
-epsilon_start: 1.0                                   # Unused for MAGIC action probabilities; retained for the selector interface
-epsilon_finish: 0.05                                 # Unused for MAGIC action probabilities; retained for the selector interface
-epsilon_anneal_time: 50000                           # Unused for MAGIC action probabilities; retained for the selector interface
-evaluation_epsilon: 0.0                              # Unused for MAGIC action probabilities; retained for the selector interface
 test_greedy: True  # Evaluate with the most probable legal action. False samples the policy.
 
 # --- Observations ---

@@ -80,7 +80,7 @@ prioritized_buffer_alpha: 0.6        # Priority exponent
 prioritized_buffer_beta: 0.4         # Initial importance-sampling correction
 prioritized_buffer_beta_finish: 1.0  # Final correction at t_max
 
-# --- Epsilon schedule (QMIX or the MAA2C multinomial selector) ---
+# --- Epsilon schedule (QMIX only) ---
 epsilon_start: 1.0   # Initial probability of a random legal action for QMIX
 epsilon_finish: 0.05 # Final probability during QMIX training
 epsilon_anneal_time: 50000  # Environment steps

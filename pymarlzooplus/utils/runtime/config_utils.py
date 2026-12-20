@@ -84,6 +84,24 @@ def validate_value_normalization(args: SimpleNamespace) -> None:
     )
 
 
+def validate_coma_epsilon_schedule(mode: str) -> None:
+    """Check which clock and endpoints define COMA's linear exploration schedule.
+
+    Args:
+        mode: The paper uses training episodes. PyMARL uses environment steps.
+
+    Returns:
+        None. The selected schedule is shared by both COMA architectures.
+
+    Raises:
+        AssertionError: The configured schedule is unknown.
+    """
+    _require(
+        mode in ("paper", "pymarl"),
+        "COMA coma_epsilon_schedule must be 'paper' or 'pymarl'",
+    )
+
+
 def validate_coma_returns(args: SimpleNamespace) -> None:
     """Validate the return estimator used by both COMA critic architectures.
 
@@ -470,6 +488,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_eoi_config(args)
 
     if args.learner == "coma_learner":
+        validate_coma_epsilon_schedule(args.coma_epsilon_schedule)
         validate_coma_returns(args)
 
     if args.name == "cds":

@@ -38,75 +38,68 @@ def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -
     return weights / weights.sum(dim=-1, keepdim=True).clamp_min(1.0)
 
 
-
-class MultinomialActionSelector:
-    """Sample available actions from policy probabilities, with optional greedy evaluation.
+def _categorical_action(
+    policy: Tensor, available: Tensor, greedy: bool
+) -> Tuple[Tensor, Categorical]:
+    """Sample or take the mode of the same legal distribution for both policy selectors.
 
     Args:
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
+        policy: Nonnegative weights shaped (batch, agents, actions). Each live
+            row must have positive mass on at least one available action.
+        available: Same-shaped indicator on the policy device. Zero excludes an action.
+        greedy: Choose the first maximum without advancing the random stream.
+
+    Returns:
+        Long indices shaped (batch, agents) and the masked distribution used
+        for HAPPO's log probabilities. Neither input is modified.
+    """
+    distribution = Categorical(policy.masked_fill(available == 0, 0.0))
+    actions = distribution.probs.argmax(dim=-1) if greedy else distribution.sample()
+    return actions, distribution
+
+
+class MultinomialActionSelector:
+    """Select from the controller's categorical policy with optional greedy evaluation.
+
+    Args:
+        args: Algorithm identity and evaluation rule. The controller owns any
+            exploration that changes the probabilities used for policy gradients.
+
+    Attributes:
+        epsilon: Optional runner diagnostic set by COMA when collecting a batch.
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the logged exploration schedule and categorical-selection settings.
+        """Store the evaluation rule without creating an epsilon-greedy schedule.
 
         Args:
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
+            args: Merged settings including the required test_greedy flag.
 
         Returns:
-            None: Initializes the instance in place.
+            None. The selector has no independent exploration state.
         """
         self.args = args
-        self.algo_name = args.name
-
-        self.schedule = DecayThenFlatSchedule(
-            args.epsilon_start, args.epsilon_finish, args.epsilon_anneal_time, decay="linear"
-        )
-        self.epsilon = self.schedule.eval(0)
-        self.test_greedy = args.test_greedy
+        self.algo_name: str = args.name
+        self.test_greedy: bool = args.test_greedy
+        self.epsilon: Optional[float] = None
 
     def select_action(
         self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
     ) -> Tensor:
-        """Return [batch, agents] action indices from masked policy probabilities.
-
-        Unavailable actions receive zero probability. Evaluation uses the maximum
-        when ``test_greedy`` is enabled; otherwise sampling remains categorical.
-        The epsilon schedule is updated for reporting, but is not mixed into this
-        categorical policy by this selector.
+        """Draw from the masked policy or take its mode during greedy evaluation.
 
         Args:
-            agent_inputs (Tensor): Per-action scores with the action axis last; controller
-                selection usually uses shape (batch, agents, actions).
-            avail_actions (Tensor): Legal-action indicator with the same leading axes and final
-                action axis as the policy scores; zero marks an unavailable action.
-            t_env (int): Total environment interactions collected so far; used for schedules and
-                logging rather than gradient-update counts.
-            test_mode (bool): Whether to use the configured evaluation policy instead of
-                training-time exploration. Defaults to ``False``.
+            agent_inputs: Policy weights shaped (batch, agents, actions).
+            avail_actions: Matching mask of available actions on the same device.
+            t_env: Environment steps, unused by categorical sampling.
+            test_mode: Apply the configured evaluation rule when true.
 
         Returns:
-            Tensor: [batch, agents] action indices from masked policy probabilities.
+            Long action indices shaped (batch, agents) on the policy device.
         """
-        masked_policies = agent_inputs.clone()
-        masked_policies[avail_actions == 0.0] = 0.0
-
-        self.epsilon = self.schedule.eval(t_env)
-
-        if test_mode and self.test_greedy:
-            picked_actions = masked_policies.max(dim=2)[1]
-        else:
-            picked_actions = Categorical(masked_policies).sample().long()
-
-        # MASER retains its extra availability check before accepting a joint action.
-        if self.algo_name == "maser":
-            if not (
-                th.gather(avail_actions, dim=2, index=picked_actions.unsqueeze(2)) > 0.99
-            ).all():
-                return self.select_action(agent_inputs, avail_actions, t_env, test_mode)
-
-        return picked_actions
+        greedy = test_mode and self.test_greedy
+        actions, _ = _categorical_action(agent_inputs, avail_actions, greedy)
+        return actions
 
 
 class EpsilonGreedyActionSelector:
@@ -236,6 +229,7 @@ class SoftPoliciesSelector:
         """
         self.args = args
         self.algo_name: str = args.name
+        # The runner logs a value only when COMA actually mixes its policy.
         self.epsilon: Optional[float] = None
 
     def select_action(
@@ -258,15 +252,11 @@ class SoftPoliciesSelector:
             HAPPO returns a pair of indices and their log probabilities under
             the masked policy, including when evaluation selects the mode.
         """
-        m = Categorical(agent_inputs.masked_fill(avail_actions == 0, 0.0))
-        if test_mode and self.args.test_greedy:
-            picked_actions = m.probs.argmax(dim=-1)
-        else:
-            picked_actions = m.sample().long()
-
+        picked_actions, policy = _categorical_action(
+            agent_inputs, avail_actions, test_mode and self.args.test_greedy
+        )
         if self.algo_name == "happo":
-            log_probs = m.log_prob(picked_actions)
-            return picked_actions, log_probs
+            return picked_actions, policy.log_prob(picked_actions)
 
         return picked_actions
 

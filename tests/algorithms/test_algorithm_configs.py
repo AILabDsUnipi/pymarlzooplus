@@ -236,6 +236,52 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
 
+    def test_categorical_selectors_need_no_epsilon_greedy_options(self) -> None:
+        """Build both categorical selectors with exactly the shipped policy settings.
+
+        Returns:
+            None. Every advertised selector works without an epsilon-greedy
+            schedule. EOI retains those fields for its separate QMIX mode.
+        """
+        shared = ("coma", "ia2c", "maa2c", "ippo", "mappo")
+        presets = shared + tuple(name + "_ns" for name in shared) + ("magic", "eoi")
+        for name in presets:
+            for selector in ("soft_policies", "multinomial"):
+                with self.subTest(name=name, selector=selector):
+                    args = configured_args(name, action_selector=selector)
+                    validate_algorithm_config(args)
+                    if name != "eoi":
+                        for key in (
+                            "epsilon_start",
+                            "epsilon_finish",
+                            "epsilon_anneal_time",
+                            "evaluation_epsilon",
+                        ):
+                            self.assertNotIn(key, vars(args))
+                    policy = selectors.REGISTRY[selector](args)
+                    self.assertIsNone(policy.epsilon)
+
+    def test_coma_exploration_schedule_validation(self) -> None:
+        """Exercise both COMA schedules before launch and during direct construction.
+
+        Returns:
+            None. Both presets default to the paper and reject unknown schedules.
+        """
+        for name in ("coma", "coma_ns"):
+            self.assertEqual(configured_args(name).coma_epsilon_schedule, "paper")
+            for mode in ("paper", "pymarl", "bad", None, True):
+                with self.subTest(name=name, mode=mode):
+                    args = configured_args(name, coma_epsilon_schedule=mode)
+                    scheme, groups, _, _ = make_data(args)
+                    if mode in ("paper", "pymarl"):
+                        validate_algorithm_config(args)
+                        make_learner(args, scheme, groups)
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "coma_epsilon_schedule"):
+                            validate_algorithm_config(args)
+                        with self.assertRaisesRegex(AssertionError, "coma_epsilon_schedule"):
+                            make_learner(args, scheme, groups)
+
     def test_coma_return_estimators(self) -> None:
         """Check paper defaults and validate each active estimator at both entry points.
 

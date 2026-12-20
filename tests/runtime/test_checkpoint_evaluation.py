@@ -385,6 +385,62 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, params)))
                 self.assertTrue(all(torch.isfinite(p).all() for p in params))
 
+    def test_coma_resume_preserves_partial_replay_and_schedule_clocks(self) -> None:
+        """Save before an update and combine restored episodes with a new collection.
+
+        Returns:
+            None. The episode and environment-step schedules continue from their
+            own counters. Periodic evaluation contributes to neither clock.
+        """
+        for name, parallel in (("coma", False), ("coma_ns", True)):
+            for mode in ("paper", "pymarl"):
+                with self.subTest(name=name, mode=mode), tempfile.TemporaryDirectory() as root:
+                    width = 2 if parallel else 1
+                    # The parallel contract workers finish at steps two and four.
+                    steps = 6 if parallel else 2
+                    for resume in (False, True):
+                        with runner_case(
+                            name,
+                            parallel=parallel,
+                            coma_epsilon_schedule=mode,
+                            batch_size=2 * width,
+                            buffer_size=2 * width,
+                            save_model=True,
+                            save_replay_buffer=True,
+                        ) as (case, runner):
+                            args = case.args
+                            args.runner = "parallel" if parallel else "episode"
+                            args.results_path = root
+                            args.t_max = steps + 1 if resume else 1
+                            if resume:
+                                args.checkpoint_path = str(Path(root) / "models")
+                            self.namespace.update(
+                                r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                                mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                                le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                                buffer_REGISTRY=buffer_REGISTRY,
+                            )
+                            with mock.patch.object(
+                                case.learner, "train", wraps=case.learner.train
+                            ) as train:
+                                self.namespace["run_sequential"](args, mock.Mock())
+                            count = 2 * width if resume else width
+                            self.assertEqual(case.mac.coma_exploration.episodes, count)
+                            if not resume:
+                                train.assert_not_called()
+                                continue
+                            train.assert_called_once()
+                            sample, t_env, episode_num = train.call_args.args
+                            self.assertEqual((t_env, episode_num), (2 * steps, width))
+                            if mode == "paper":
+                                expected = [0.5 - 0.48 * i / 750 for i in range(count)]
+                            else:
+                                expected = [0.5] * width + [0.5 - 0.49 * steps / 100000] * width
+                            torch.testing.assert_close(
+                                sample["coma_epsilon"][:, 0], torch.tensor(expected)
+                            )
+                            self.assertTrue(np.isfinite(case.learner.logger.stats["coma_loss"]))
+
     def test_disk_replay_cleanup_on_failed_update(self) -> None:
         """Tear down disk files and stop read-ahead even when the learner raises."""
         with tempfile.TemporaryDirectory() as parent, runner_case("qmix") as (case, runner):

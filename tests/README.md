@@ -304,6 +304,14 @@ previous sampling rule during evaluation. Training still samples in both modes.
 Greedy evaluation consumes no action draws, which can change later seeded rollouts
 when training and evaluation share a random stream.
 
+`test_policy_consistency` also compares `soft_policies` and `multinomial` through
+an optimizer update in all twelve presets supporting both selectors. For COMA and
+COMA_NS it checks the paper's episode schedule and PyMARL's environment-step
+schedule, including the floor, unequal legal action counts and unmixed evaluation.
+It recomputes the counterfactual baseline, actor loss and gradients after reordering
+episodes with different exploration weights. `test_checkpoint_evaluation` resumes a
+partial COMA replay buffer and checks both clocks across the first learner update.
+
 `test_ppo_advantages` checks GAE against hand-calculated targets for true terminals
 and time limits. It checks all eight combinations of estimator, update frequency
 and advantage normalization with shared and non-shared MAPPO/IPPO. The actor and

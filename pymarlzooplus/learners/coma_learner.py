@@ -109,25 +109,24 @@ class comaLearner:
         r"""Train counterfactual action values and optimize the policy against its
         action-marginalized baseline.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
-        episode_num drives episode-based target synchronization where used.
+        The batch includes a final state for bootstrapping. The controller reads the
+        recorded epsilon of each episode when reconstructing its policy. The current
+        training counters may already be ahead of some or all of these episodes.
 
         .. math::
 
             A^a(s,\mathbf{u})=Q(s,\mathbf{u})-\sum_{u^a}\pi^a(u^a\mid\tau^a)Q(s,(\mathbf{u}^{-a},u^a))
 
-        The counterfactual baseline marginalizes only the selected agent action, holding the
-        other agents actions fixed. The resulting detached advantage weights that agent
-        taken-action log probability.
+        The counterfactual baseline averages over one agent's actions under its
+        bounded policy, holding the other agents' actions fixed. The detached
+        advantage weights the log probability of the chosen action.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            t_env (int): Total environment interactions collected so far; used for schedules and
-                logging rather than gradient-update counts.
-            episode_num (int): Number of completed episodes, used for episode-based progress or
-                target-update schedules. Accepted for interface compatibility; this
-                implementation does not read it directly.
+            t_env (int): Total environment interactions used for logging.
+            episode_num (int): Completed episodes supplied by the runner. This
+                update uses stored exploration weights and its own critic counter.
 
         Returns:
             None: No value is returned.
@@ -159,6 +158,8 @@ class comaLearner:
 
         actions = actions[:, :-1]
 
+        # Forward reproduces the bounded policy used at collection. Its gradient
+        # includes the (1 - epsilon) factor on the learned action probabilities.
         mac_out = []
         self.mac.init_hidden(batch.batch_size)
         for t in range(batch.max_seq_length - 1):

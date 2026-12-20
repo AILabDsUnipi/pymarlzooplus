@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import torch as th
 
+from pymarlzooplus.components.action_selection.coma import ComaExploration
 from pymarlzooplus.components.action_selection.selectors import (
     REGISTRY as action_REGISTRY,
     legal_policy,
@@ -63,7 +64,10 @@ class nonSharedController:
                 and environment-provided dimensions.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Initializes the controller and any COMA exploration clock.
+
+        Raises:
+            AssertionError: The output type, selector or COMA schedule is incompatible.
         """
         assert args.agent_output_type in ("q", "pi_logits"), (
             "agent_output_type must be q or pi_logits"
@@ -83,6 +87,9 @@ class nonSharedController:
         self._build_agents(input_shape)
         self.agent_output_type = args.agent_output_type
         self.action_selector = action_REGISTRY[args.action_selector](args)
+        self.coma_exploration: Optional[ComaExploration] = (
+            ComaExploration(args.coma_epsilon_schedule) if args.learner == "coma_learner" else None
+        )
 
         self.hidden_states = None
 
@@ -96,9 +103,9 @@ class nonSharedController:
     ) -> Tuple[Tensor, Dict[str, Any]]:
         """Select available actions for batch indices bs at episode timestep t_ep.
 
-        The selector uses t_env for exploration scheduling. Return (actions, extra_returns); the
-        empty metadata dictionary preserves the runner interface when no behavior-policy
-        statistics are needed.
+        COMA records each episode's mixing weight before the first training action.
+        Evaluation leaves the schedule and any stored training weights unchanged.
+        Other selectors use t_env for their own exploration schedules.
 
         Args:
             ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
@@ -124,6 +131,10 @@ class nonSharedController:
 
         avail_actions = ep_batch["avail_actions"][:, t_ep]
 
+        if self.coma_exploration is not None and not test_mode and t_ep == 0:
+            self.action_selector.epsilon = self.coma_exploration.record(
+                ep_batch["coma_epsilon"], t_env
+            )
         agent_outputs = self.forward(ep_batch, t_ep, test_mode=test_mode)
 
         # Only select actions for the selected batch elements in bs
@@ -144,9 +155,8 @@ class nonSharedController:
                 including the final observation used for bootstrapping.
             t (int): Timestep within the episode or step counter used by the containing
                 operation; None selects the complete sequence where supported.
-            test_mode (bool): Whether to use the configured evaluation policy instead of
-                training-time exploration. Defaults to ``False``. Accepted for interface
-                compatibility; this implementation does not read it directly.
+            test_mode (bool): Skip COMA's training mixture during evaluation.
+                Training and learner unrolls use the recorded episode weights.
 
         Returns:
             Tensor: Per-agent action outputs of shape (batch, agents, actions), with an
@@ -161,6 +171,10 @@ class nonSharedController:
         # Softmax the agent outputs if they're policy logits
         if self.agent_output_type == "pi_logits":
             agent_outs = legal_policy(agent_outs, avail_actions, self.args.mask_before_softmax)
+            if self.coma_exploration is not None and not test_mode:
+                agent_outs = self.coma_exploration.mix(
+                    agent_outs, avail_actions, ep_batch["coma_epsilon"]
+                )
         return agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
 
     def init_hidden(self, batch_size: int) -> None:

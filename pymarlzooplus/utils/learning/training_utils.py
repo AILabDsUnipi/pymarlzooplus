@@ -111,13 +111,17 @@ def add_policy_fields(scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) 
 
     Args:
         scheme: Mutable episode schema shared by collection and replay.
-        args: Algorithm preset, agent count and MAGIC graph reuse mode when applicable.
+        args: Learner, algorithm preset, agent count and any algorithm-specific mode.
 
     Returns:
-        None: Adds MAGIC's Gumbel draws and optional live output indices, or EOI's
-            per-agent override flags. Other schemas stay unchanged.
+        None. Adds COMA's per-episode exploration probability, MAGIC's Gumbel
+        draws and optional live output indices, or EOI's per-agent override flags.
     """
-    if args.name == "magic":
+    if args.learner == "coma_learner":
+        # A learning batch can span several collections. Keep the actual mixing
+        # weight with each row through replay sampling, trimming and checkpoints.
+        scheme["coma_epsilon"] = {"vshape": (1,), "episode_const": True}
+    elif args.name == "magic":
         # Noise also makes partially collected replay checkpoints portable. A live
         # autograd graph belongs to the collecting process and cannot be serialized.
         scheme["magic_noise"] = {"vshape": (2, args.n_agents, args.n_agents, 2)}

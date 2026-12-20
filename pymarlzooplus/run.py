@@ -347,6 +347,11 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 logger.console_logger.info("Finished Evaluation")
                 return
 
+            # Resume the episode clock independently of the interaction count.
+            # Restored replay rows already carry their original mixing weights.
+            if args.learner == "coma_learner":
+                mac.coma_exploration.episodes = episode
+
             if args.save_replay_buffer:
                 from pymarlzooplus.components.buffers import replay_checkpoint
 

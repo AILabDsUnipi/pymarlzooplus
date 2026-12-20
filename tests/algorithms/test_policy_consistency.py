@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from itertools import product
 from typing import Tuple
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ from tests.helpers.component_helpers import (
     buffers,
     collect_actions,
     make_case,
+    optimizer_snapshot,
     seed_everything,
     train_case,
 )
@@ -34,7 +36,7 @@ class TestPolicyConsistency(unittest.TestCase):
 
         Returns:
             None. Default evaluation preserves the random stream. With greedy
-            selection disabled, evaluation replays the seeded training actions.
+            selection disabled, evaluation samples the unmodified legal policy.
         """
         shared = ("coma", "ia2c", "maa2c", "ippo", "mappo")
         non_shared = tuple(name + "_ns" for name in shared)
@@ -51,13 +53,156 @@ class TestPolicyConsistency(unittest.TestCase):
                 sampling = make_case(name, test_greedy=False)
                 sampling.batch["avail_actions"][..., -1] = 0
                 before = torch.get_rng_state()
-                training = collect_actions(sampling)
+                # COMA explores only during training. Check its evaluation against
+                # independently sampled actor probabilities, including action history.
+                if name in ("coma", "coma_ns"):
+                    sampling.mac.init_hidden(sampling.batch.batch_size)
+                    expected = []
+                    with torch.no_grad():
+                        for t in range(sampling.batch.max_seq_length):
+                            policy = sampling.mac.forward(sampling.batch, t, test_mode=True)
+                            action = torch.distributions.Categorical(policy).sample()
+                            expected.append(action)
+                            sampling.batch["actions_onehot"][:, t].copy_(
+                                torch.nn.functional.one_hot(action, sampling.args.n_actions)
+                            )
+                    reference = torch.stack(expected, dim=1)
+                else:
+                    reference = collect_actions(sampling)
                 after = torch.get_rng_state()
                 self.assertFalse(torch.equal(before, after))
                 torch.set_rng_state(before)
                 evaluation = collect_actions(sampling, test_mode=True)
-                self.assertTrue(torch.equal(evaluation, training))
+                self.assertTrue(torch.equal(evaluation, reference))
                 self.assertTrue(torch.equal(torch.get_rng_state(), after))
+
+    def test_multinomial_matches_soft_policies_through_an_update(self) -> None:
+        """Compare masked samples, gradients via optimizer state and evaluation draws.
+
+        Returns:
+            None. Either selector produces identical results at a fixed seed in every
+            preset advertising both options, including the two COMA architectures.
+        """
+        shared = ("coma", "ia2c", "maa2c", "ippo", "mappo")
+        for name in shared + tuple(n + "_ns" for n in shared) + ("magic", "eoi"):
+            with self.subTest(algorithm=name):
+                results = []
+                for selector in ("soft_policies", "multinomial"):
+                    seed_everything(41)
+                    case = make_case(name, action_selector=selector, test_greedy=False)
+                    case.batch["avail_actions"][..., -1] = 0
+                    actions = collect_actions(case)
+                    self.assertTrue((actions != case.args.n_actions - 1).all())
+                    train_case(case)
+                    results.append(
+                        (
+                            actions,
+                            optimizer_snapshot(case),
+                            collect_actions(case, test_mode=True),
+                            torch.get_rng_state(),
+                        )
+                    )
+                assert_nested_equal(self, results[0], results[1])
+
+    def test_coma_records_each_episode_and_only_mixes_legal_actions(self) -> None:
+        """Check paper and PyMARL timing, action masks, gradients and evaluation.
+
+        Returns:
+            None. The first collection uses the start value. Each parallel row
+            keeps its own episode ordinal. The PyMARL clock uses environment steps.
+        """
+        variants = product(("coma", "coma_ns"), ("paper", "pymarl"), (True, False))
+        for name, mode, mask_first in variants:
+            with self.subTest(algorithm=name, mode=mode, mask_first=mask_first):
+                case = make_case(
+                    name,
+                    action_selector="multinomial",
+                    coma_epsilon_schedule=mode,
+                    mask_before_softmax=mask_first,
+                )
+                mac, batch = case.mac, case.batch
+                batch["avail_actions"][0, :, 0, 0] = 0
+                batch["avail_actions"][1, :, 1, 1:] = 0
+                for episode, step in ((0, 0), (375, 50000), (749, 100000), (900, 110000)):
+                    mac.coma_exploration.episodes = episode
+                    mac.init_hidden(batch.batch_size)
+                    with patch.object(
+                        mac.action_selector,
+                        "select_action",
+                        wraps=mac.action_selector.select_action,
+                    ) as choose:
+                        mac.select_actions(batch, 0, step)
+                        sampled = choose.call_args.args[0]
+                        mac.select_actions(batch, 1, step + 1, bs=[1])
+                    if mode == "paper":
+                        values = [max(0.02, 0.5 - 0.48 * i / 750) for i in (episode, episode + 1)]
+                    else:
+                        values = [max(0.01, 0.5 - 0.49 * step / 100000)] * 2
+                    epsilon = torch.tensor(values).view(2, 1, 1)
+                    torch.testing.assert_close(batch["coma_epsilon"], epsilon[:, 0])
+                    self.assertAlmostEqual(mac.action_selector.epsilon, values[0])
+                    mac.init_hidden(batch.batch_size)
+                    raw = mac.forward(batch, 0, test_mode=True)
+                    legal = batch["avail_actions"][:, 0].float()
+                    uniform = legal / legal.sum(-1, keepdim=True)
+                    expected = (1 - epsilon) * raw + epsilon * uniform
+                    torch.testing.assert_close(sampled, expected)
+                    mac.init_hidden(batch.batch_size)
+                    rescored = mac.forward(batch, 0)
+                    torch.testing.assert_close(rescored, expected)
+                    self.assertTrue(rescored.requires_grad)
+                    self.assertFalse(batch["coma_epsilon"].requires_grad)
+                    mac.init_hidden(batch.batch_size)
+                    with patch.object(
+                        mac.action_selector,
+                        "select_action",
+                        wraps=mac.action_selector.select_action,
+                    ) as choose:
+                        mac.select_actions(batch, 0, step, test_mode=True)
+                    torch.testing.assert_close(choose.call_args.args[0], raw)
+                    self.assertEqual(mac.coma_exploration.episodes, episode + 2)
+                    torch.testing.assert_close(batch["coma_epsilon"], epsilon[:, 0])
+
+    def test_coma_update_uses_the_collected_mixture_and_its_gradient(self) -> None:
+        """Independently derive the baseline, loss and policy gradients after reordering.
+
+        Returns:
+            None. Both critics train on real data. Actor scores use the recorded
+            mixture for each row even after the exploration clock has advanced.
+        """
+        for name in ("coma", "coma_ns"):
+            with self.subTest(algorithm=name):
+                case = make_case(name, entropy_coef=0.1, grad_norm_clip=1000)
+                mac, batch = case.mac, case.batch
+                batch["avail_actions"][0, :, 0, 0] = 0
+                mac.coma_exploration.episodes = 749
+                collect_actions(case)
+                # Reuse a first-episode sample and a late one in reverse order.
+                case.batch = batch[0:1, :]
+                mac.coma_exploration.episodes = 0
+                collect_actions(case)
+                sample = batch[[1, 0], :]
+                mac.coma_exploration.episodes = 900
+                mac.init_hidden(2)
+                timesteps = range(sample.max_seq_length - 1)
+                raw = torch.stack([mac.forward(sample, t, test_mode=True) for t in timesteps], 1)
+                legal = sample["avail_actions"][:, :-1].float()
+                weight = torch.tensor([0.02, 0.5]).view(2, 1, 1, 1)
+                pi = (1 - weight) * raw + weight * legal / legal.sum(-1, keepdim=True)
+                actions = sample["actions"][:, :-1]
+                with torch.no_grad():
+                    q = case.learner.critic(sample)[:, :-1]
+                    advantage = q.gather(-1, actions).squeeze(-1) - (pi * q).sum(-1)
+                log_prob = pi.gather(-1, actions).squeeze(-1).log()
+                entropy = -(pi * (pi + 1e-10).log()).sum(-1)
+                loss = -(advantage * log_prob + 0.1 * entropy).mean()
+                expected = torch.autograd.grad(loss, case.learner.agent_params)
+                case.learner.train(sample, t_env=123456, episode_num=900)
+                stats = case.learner.logger.stats
+                self.assertAlmostEqual(stats["coma_loss"], loss.item(), places=6)
+                self.assertAlmostEqual(stats["advantage_mean"], advantage.mean().item(), places=6)
+                for parameter, gradient in zip(case.learner.agent_params, expected):
+                    torch.testing.assert_close(parameter.grad, gradient, rtol=1e-5, atol=1e-7)
 
     def test_updet_uses_only_private_history(self) -> None:
         """Perturb a teammate over a full recurrent sequence, keeping own inputs fixed."""
