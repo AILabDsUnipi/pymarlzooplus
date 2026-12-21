@@ -7,6 +7,7 @@ from unittest import mock
 import torch
 
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
+from pymarlzooplus.utils.learning.learner_utils import optimize_value_critic
 from pymarlzooplus.utils.runtime.config_utils import validate_algorithm_config
 from tests.helpers.component_helpers import collect_actions, make_case, seed_everything, train_case
 
@@ -109,6 +110,94 @@ class TestPPOAdvantages(unittest.TestCase):
                         if parameter.grad is not None:
                             self.assertTrue(torch.isfinite(parameter.grad).all())
                 self.assertTrue(all(p.grad is None for p in delayed.parameters()))
+
+    def test_value_loss_and_gradients(self) -> None:
+        """Check each clipping branch with ordinary MSE and a small Huber threshold.
+
+        Returns:
+            None. A large improvement stops contributing a gradient when clipped,
+            a large error retains its corrective gradient, and a small change stays
+            inside the window. Padding and both reference tensors receive no gradient.
+        """
+        # Two agents move in opposite directions from 2.0 toward a target of 3.0.
+        # Taking max after reduction would choose the wrong branch for one of them.
+        for clip, delta, losses, gradients in (
+            (False, None, [0.16, 2.56, 0.81], [-0.8, -3.2, -1.8]),
+            (True, None, [0.64, 2.56, 0.81], [0.0, -3.2, -1.8]),
+            (False, 0.5, [0.08, 0.675, 0.325], [-0.4, -0.5, -0.5]),
+            (True, 0.5, [0.275, 0.675, 0.325], [0.0, -0.5, -0.5]),
+        ):
+            with self.subTest(clip=clip, delta=delta):
+                values = torch.nn.Parameter(torch.tensor([[[2.6, 1.4], [2.1, 99.0]]]))
+                before = values.detach().clone()
+                mask = torch.tensor([[[1.0, 1.0], [1.0, 0.0]]])
+                old = torch.full_like(mask, 2.0)
+                targets = torch.full_like(mask, 3.0)
+                old[mask == 0] = targets[mask == 0] = float("nan")
+                old.requires_grad_()
+                targets.requires_grad_()
+                errors, stats = optimize_value_critic(
+                    values,
+                    targets,
+                    mask,
+                    optimizer=torch.optim.SGD([values], lr=0.1),
+                    parameters=[values],
+                    grad_norm_clip=10.0,
+                    value_clip=(old, 0.2) if clip else None,
+                    huber_delta=delta,
+                )
+                expected = torch.tensor(gradients + [0.0]).reshape_as(values) / 3
+                self.assertAlmostEqual(stats["critic_loss"][0], sum(losses) / 3, places=6)
+                torch.testing.assert_close(errors, (3.0 - before) * mask)
+                torch.testing.assert_close(values.grad, expected)
+                torch.testing.assert_close(values, before - 0.1 * expected)
+                self.assertIsNone(old.grad)
+                self.assertIsNone(targets.grad)
+
+    def test_value_reference_lasts_one_rollout(self) -> None:
+        """Check the clipping window across epochs, then start a second rollout.
+
+        Returns:
+            None. Both advantage schedules use the original live predictions for
+            each rollout. The last epoch reports the configured loss and raw predictions.
+        """
+        for name, frequency, clip in itertools.product(
+            PRESETS, ("per_rollout", "per_epoch"), (False, True)
+        ):
+            with self.subTest(name=name, frequency=frequency, clip=clip):
+                seed_everything()
+                case = make_case(
+                    name,
+                    ppo_epochs=3,
+                    ppo_clip_epsilon=0.02,
+                    use_clipped_value_loss=clip,
+                    advantage_update=frequency,
+                    standardise_rewards=False,
+                    standardise_returns=False,
+                    gamma=0.0,
+                    lr=0.1,
+                    learner_log_interval=1,
+                )
+                # Only the output biases can move from zero. The first Adam step
+                # crosses the clipping boundary and gamma=0 keeps all targets at one.
+                case.batch["reward"].fill_(1.0)
+                with torch.no_grad():
+                    for parameter in case.learner.critic.parameters():
+                        parameter.zero_()
+                for t_env in (10, 11):
+                    collect_actions(case)
+                    with torch.no_grad():
+                        old = case.learner.critic(case.batch)[:, :-1].mean().item()
+                    train_case(case, t_env=t_env)
+                    stats = case.learner.logger.stats
+                    boundary = old + case.args.ppo_clip_epsilon
+                    self.assertGreater(stats["q_taken_mean"], boundary)
+                    self.assertLess(stats["q_taken_mean"], 1.0)
+                    # MAPPO's Huber loss is half the squared error in this range.
+                    scale = 0.5 if name in ("mappo", "mappo_ns") else 1.0
+                    prediction = boundary if clip else stats["q_taken_mean"]
+                    expected = scale * (1.0 - prediction) ** 2
+                    self.assertAlmostEqual(stats["critic_loss"], expected, places=5)
 
     def test_fixed_targets_update_return_statistics_once_per_collection(self) -> None:
         """Count only real transitions while training each rollout three times.

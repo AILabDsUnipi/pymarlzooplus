@@ -182,11 +182,13 @@ class TestNstepLearners(unittest.TestCase):
                 target_update_interval_or_tau=200,
             )
         if name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
-            # Exercise the EPyMARL profile explicitly now that PPO defaults to GAE.
+            # EPyMARL pairs per-epoch n-step estimates with plain squared error.
             options.update(
                 advantage_estimator="nstep",
                 advantage_update="per_epoch",
                 standardise_advantages=False,
+                use_clipped_value_loss=False,
+                use_huber_loss=False,
             )
         case = make_case(
             name,

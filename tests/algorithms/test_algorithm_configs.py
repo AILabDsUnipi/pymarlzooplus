@@ -547,6 +547,36 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(args, scheme, groups)
 
+    def test_ippo_mappo_value_loss_settings(self) -> None:
+        """Check clipping and regression defaults before launching any PPO update.
+
+        Returns:
+            None. Both validation and direct construction reject ambiguous switches
+            and invalid thresholds for shared and separate critics.
+        """
+        for name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
+            defaults = configured_args(name)
+            self.assertIs(defaults.use_clipped_value_loss, True)
+            self.assertIs(defaults.use_huber_loss, name in ("mappo", "mappo_ns"))
+            self.assertEqual(defaults.huber_delta, 10.0)
+            self.assertEqual(defaults.ppo_clip_epsilon, 0.2)
+            for key, invalid in (
+                ("use_clipped_value_loss", "false"),
+                ("use_huber_loss", 1),
+                ("huber_delta", True),
+                ("huber_delta", 0),
+                ("huber_delta", float("nan")),
+                ("ppo_clip_epsilon", -0.1),
+                ("ppo_clip_epsilon", float("inf")),
+            ):
+                with self.subTest(name=name, key=key, invalid=invalid):
+                    args = configured_args(name, **{key: invalid})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(args, scheme, groups)
+
     def test_commformer_graph_configuration(self) -> None:
         """Reject invalid graph budgets in the launcher and in direct construction.
 

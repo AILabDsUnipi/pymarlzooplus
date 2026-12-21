@@ -34,7 +34,7 @@ lr: 0.0005  # Learning rate for the main policy/learner optimizer
 
 # --- Advantage estimation ---
 # Paper defaults use GAE once per rollout and normalize over valid agent transitions.
-# For the previous EPyMARL behavior, set the three options to nstep, per_epoch and False.
+# EPyMARL uses nstep, per_epoch and False here, plus unclipped MSE below.
 advantage_estimator: "gae"       # gae (lambda 0.95) or nstep (q_nstep rewards)
 advantage_update: "per_rollout"  # per_rollout reuses estimates, per_epoch refreshes them
 standardise_advantages: True     # Normalize actor advantages only. Options: true, false
@@ -50,8 +50,15 @@ q_nstep: 5  # Number of rewards before bootstrapping from the delayed critic.
 target_update_interval_or_tau: 200
 
 # --- Policy and value losses ---
-entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration
+# The clipping window stays centered on the pre-update prediction across PPO epochs.
+# Use the larger of the original and clipped losses, even with per_epoch advantages.
+# MAPPO uses Huber loss in its experiments (Table 4) and squared error in Appendix A.
+# Set both switches to False for the previous unclipped MSE objective.
+use_clipped_value_loss: True  # Apply critic clipping with ppo_clip_epsilon. Options: true, false
+use_huber_loss: True          # Use Huber loss for both errors. Options: true, false
+huber_delta: 10.0             # Positive Huber threshold in critic output units
+entropy_coef: 0.01            # Entropy bonus coefficient encouraging policy exploration
 
 # --- PPO updates ---
 ppo_epochs: 4          # Number of PPO optimization passes over each sampled episode batch
-ppo_clip_epsilon: 0.2  # PPO policy-ratio clipping epsilon
+ppo_clip_epsilon: 0.2  # Clip ratio changes and, when enabled, absolute value changes

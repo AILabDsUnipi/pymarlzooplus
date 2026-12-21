@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Tupl
 import torch as th
 
 from pymarlzooplus.utils.runtime.config_utils import validate_target_update
+from pymarlzooplus.utils.torch_utils import huber_loss
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -186,36 +187,72 @@ def optimize_value_critic(
     optimizer: Optimizer,
     parameters: Iterable[Parameter],
     grad_norm_clip: float,
+    value_clip: Optional[Tuple[Tensor, float]] = None,
+    huber_delta: Optional[float] = None,
 ) -> Tuple[Tensor, Dict[str, List[float]]]:
     """Fit fresh predictions to prepared returns for one value update.
 
-    Keeping the fit separate lets PPO reuse detached rollout targets across
-    epochs while computing a new critic gradient at every optimizer step.
+    Defaults preserve ordinary masked MSE for the other actor-critic learners.
+    With PPO clipping, compare the two losses per agent and timestep before
+    averaging. This prevents one agent's improvement from cancelling another
+    agent's regression in the choice of which branch supplies the gradient.
 
     Args:
         values: Live predictions shaped (batch, transitions, agents).
         target_returns: Matching targets in the critic's output units.
-        mask: Valid agent transitions, excluding padding and the final observation.
+        mask: Binary validity mask excluding padding and the final observation.
+            All tensors share a device and at least one transition must be valid.
         optimizer: Optimizer for the live critic.
         parameters: Live critic parameters to clip.
         grad_norm_clip: Maximum total gradient norm.
+        value_clip: Optional pair of pre-update predictions with the same shape
+            as values and an absolute clipping radius in critic output units.
+        huber_delta: Positive Huber threshold, or None for full squared error.
 
     Returns:
-        Masked pre-update errors and diagnostics for the completed critic step.
+        Masked, unclipped TD errors and diagnostics for the completed critic step.
+        Only live predictions receive gradients. The logged loss includes clipping.
+
+    Raises:
+        ValueError: A supplied Huber threshold is nonpositive.
     """
-    # Only the online critic receives gradients, regardless of the return builder.
-    masked_td_error = (target_returns.detach() - values) * mask
-    loss = (masked_td_error**2).sum() / mask.sum()
+    # Zero invalid rows before the nonlinear losses so NaN padding cannot enter
+    # their backward passes or diagnostics. Keep the actual residual for logging.
+    invalid = mask == 0
+    values = values.masked_fill(invalid, 0.0)
+    target_returns = target_returns.detach().masked_fill(invalid, 0.0)
+    masked_td_error = target_returns - values
+    losses = (
+        masked_td_error.square()
+        if huber_delta is None
+        else huber_loss(masked_td_error, huber_delta)
+    )
+    if value_clip is not None:
+        old_values, epsilon = value_clip
+        reference = old_values.detach().masked_fill(invalid, 0.0)
+        clipped = reference + (values - reference).clamp(-epsilon, epsilon)
+        clipped_error = target_returns - clipped
+        clipped_losses = (
+            clipped_error.square()
+            if huber_delta is None
+            else huber_loss(clipped_error, huber_delta)
+        )
+        # MAPPO Appendix A and IPPO's rl_games implementation both take max.
+        # The min printed in IPPO Eq. 6 would remove the corrective gradient
+        # when moving too far away from the target makes the original loss larger.
+        losses = th.maximum(losses, clipped_losses)
+    count = mask.sum()
+    loss = losses.sum() / count
     optimizer.zero_grad()
     loss.backward()
     grad_norm = th.nn.utils.clip_grad_norm_(parameters, grad_norm_clip)
     optimizer.step()
-    mask_elems = mask.sum().item()
+    mask_elems = count.item()
     statistics = {
         "critic_loss": [loss.item()],
         "critic_grad_norm": [grad_norm.item()],
         "td_error_abs": [masked_td_error.abs().sum().item() / mask_elems],
-        "target_mean": [(target_returns * mask).sum().item() / mask_elems],
-        "q_taken_mean": [(values * mask).sum().item() / mask_elems],
+        "target_mean": [target_returns.sum().item() / mask_elems],
+        "q_taken_mean": [values.sum().item() / mask_elems],
     }
     return masked_td_error, statistics

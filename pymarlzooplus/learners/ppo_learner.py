@@ -22,7 +22,11 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import optimize_value_critic
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, nstep_returns, standardize_advantages
-from pymarlzooplus.utils.runtime.config_utils import validate_ppo_advantages, validate_ppo_epochs
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_ppo_advantages,
+    validate_ppo_epochs,
+    validate_ppo_value_loss,
+)
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -96,10 +100,11 @@ class ppoLearner:
 
         Raises:
             ValueError: The number of PPO optimization epochs is not a positive integer.
-            AssertionError: An advantage setting is invalid.
+            AssertionError: An advantage or critic loss setting is invalid.
         """
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_advantages(args)
+        validate_ppo_value_loss(args)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -127,13 +132,13 @@ class ppoLearner:
             self.rew_ms = RunningMeanStd(shape=(1,), device=device)
 
     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int) -> None:
-        """Run clipped policy-ratio updates and value-baseline fitting for the configured PPO
-        epochs.
+        """Update IPPO or MAPPO policies and their critics over one rollout.
 
-        The old action probabilities stay fixed throughout the update. In per_rollout
-        mode, take one snapshot of the value function before either optimizer steps.
-        In per_epoch mode, refresh estimates from the latest critic at the start of
-        every pass. Both modes fit the live critic and update the actor on each pass.
+        Policy ratios and value clipping use fixed pre-update references for all
+        epochs. The advantage_update setting controls only the returns and advantages.
+        With per_rollout they are fixed before either optimizer steps. With per_epoch
+        they are recomputed from the latest critic on each pass. The value reference
+        belongs to this rollout only and is never saved in a checkpoint.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -169,13 +174,18 @@ class ppoLearner:
             old_pi_taken = th.gather(old_pi, dim=3, index=actions).squeeze(3)
             old_log_pi_taken = th.log(old_pi_taken + 1e-10)
 
-            # The rollout belongs to this call only. A later collection or resume
-            # must use its own observations, reference policy and value estimates.
+            # The live critic still represents the collected policy. The delayed
+            # critic only bootstraps n-step targets and may be several rollouts old.
+            # Keep the clipping reference in network output units, even if return
+            # normalization later changes the statistics used to build targets.
             fixed = None
-            if self.args.advantage_update == "per_rollout":
-                fixed = self._estimate(
-                    self.critic(batch).squeeze(3), self.target_critic, batch, rewards, mask
-                )
+            old_values = None
+            if self.args.advantage_update == "per_rollout" or self.args.use_clipped_value_loss:
+                rollout_values = self.critic(batch).squeeze(3)
+                if self.args.use_clipped_value_loss:
+                    old_values = rollout_values[:, :-1].detach().clone()
+                if self.args.advantage_update == "per_rollout":
+                    fixed = self._estimate(rollout_values, self.target_critic, batch, rewards, mask)
         # -------------- End Rollout preparation -------------- #
 
         # ---------------- PPO optimization ---------------- #
@@ -189,7 +199,13 @@ class ppoLearner:
 
             pi = mac_out
             advantages, critic_train_stats = self.train_critic_sequential(
-                self.critic, self.target_critic, batch, rewards, mask, fixed=fixed
+                self.critic,
+                self.target_critic,
+                batch,
+                rewards,
+                mask,
+                fixed=fixed,
+                old_values=old_values,
             )
 
             # Calculate policy grad with mask
@@ -338,6 +354,7 @@ class ppoLearner:
         mask: Tensor,
         *,
         fixed: Optional[_Estimates] = None,
+        old_values: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Dict[str, List[float]]]:
         """Fit one critic epoch and supply the corresponding detached policy weights.
 
@@ -349,10 +366,21 @@ class ppoLearner:
             mask: Valid transition weights shaped (batch, time, agents).
             fixed: Rollout estimates to reuse. If absent, recompute from this epoch's
                 pre-update predictions as in EPyMARL.
+            old_values: Frozen live critic predictions from before the first PPO step.
+                Shape (batch, transitions, agents) excludes the final bootstrap slot.
+                Required for value clipping even when estimates change every epoch.
 
         Returns:
             Actor advantages and diagnostics from this critic optimizer step.
+
+        Raises:
+            ValueError: Clipping is enabled without a rollout reference.
         """
+        value_clip = None
+        if self.args.use_clipped_value_loss:
+            if old_values is None:
+                raise ValueError("PPO value clipping requires pre-update rollout values")
+            value_clip = (old_values, self.args.ppo_clip_epsilon)
         values = critic(batch).squeeze(3)
         if fixed is None:
             fixed = self._estimate(values, target_critic, batch, rewards, mask)
@@ -365,6 +393,8 @@ class ppoLearner:
             optimizer=self.critic_optimiser,
             parameters=self.critic_params,
             grad_norm_clip=self.args.grad_norm_clip,
+            value_clip=value_clip,
+            huber_delta=self.args.huber_delta if self.args.use_huber_loss else None,
         )
         return fixed.advantages, statistics
 

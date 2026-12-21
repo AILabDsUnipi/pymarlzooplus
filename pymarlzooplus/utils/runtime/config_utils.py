@@ -63,6 +63,33 @@ def validate_ppo_advantages(args: SimpleNamespace) -> None:
     )
 
 
+def validate_ppo_value_loss(args: SimpleNamespace) -> None:
+    """Check critic regression settings for IPPO, MAPPO and their non-shared variants.
+
+    Args:
+        args: Merged settings, including the epsilon shared with the actor.
+
+    Returns:
+        None. Clipping and Huber regression can each be enabled independently.
+
+    Raises:
+        AssertionError: A switch is ambiguous or a threshold is nonpositive or nonfinite.
+    """
+    _require(
+        type(args.use_clipped_value_loss) is bool,
+        "use_clipped_value_loss must be a boolean",
+    )
+    _require(type(args.use_huber_loss) is bool, "use_huber_loss must be a boolean")
+    for name, value in (
+        ("ppo_clip_epsilon", args.ppo_clip_epsilon),
+        ("huber_delta", args.huber_delta),
+    ):
+        _require(
+            type(value) in (float, int) and math.isfinite(value) and value > 0,
+            f"{name} must be a finite positive number",
+        )
+
+
 def validate_value_normalization(args: SimpleNamespace) -> None:
     """Check the critic target convention used by HAPPO, MAT-Dec and CommFormer.
 
@@ -461,6 +488,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_ppo_epochs(args.ppo_epochs)
     if args.learner == "ppo_learner":
         validate_ppo_advantages(args)
+        validate_ppo_value_loss(args)
 
     # Only these controllers provide behavior log probabilities and values.
     expected_fields = set()
