@@ -124,9 +124,12 @@ class vdnLearner:
         rewards.
 
         Prediction targets come from a detached slowly updated network. Rewards use prediction
-        error, or masked joint TD error when configured; optional episode weights affect
+        error, or masked joint TD error when configured. Optional episode weights affect
         optimization. Both losses and reward moments exclude padding and observation-only
         slots, including the final observation of a shorter truncated episode.
+
+        This batch uses the current curiosity scale. At the end of a cycle, the
+        bounded scale takes effect on the next update, even at the same t_env.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -282,24 +285,19 @@ class vdnLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
         self.optimiser.step()
 
-        if self.args.curiosity_decay:
-            if t_env - self.decay_stats_t >= self.args.curiosity_decay_cycle:
-                if self.args.curiosity_decay_rate <= 1.0:
-                    if self.args.curiosity_scale > self.args.curiosity_decay_stop:
-                        self.args.curiosity_scale = (
-                            self.args.curiosity_scale * self.args.curiosity_decay_rate
-                        )
-                    else:
-                        self.args.curiosity_scale = self.args.curiosity_decay_stop
-                else:
-                    if self.args.curiosity_scale < self.args.curiosity_decay_stop:
-                        self.args.curiosity_scale = (
-                            self.args.curiosity_scale * self.args.curiosity_decay_rate
-                        )
-                    else:
-                        self.args.curiosity_scale = self.args.curiosity_decay_stop
-
-                self.decay_stats_t = t_env
+        if (
+            self.args.curiosity_decay
+            and t_env - self.decay_stats_t >= self.args.curiosity_decay_cycle
+        ):
+            # Bound the product immediately. Testing the old scale would let the
+            # next cycle use a value below the floor or above the ceiling.
+            rate = self.args.curiosity_decay_rate
+            stop = self.args.curiosity_decay_stop
+            next_scale = self.args.curiosity_scale * rate
+            self.args.curiosity_scale = (
+                max(next_scale, stop) if rate <= 1.0 else min(next_scale, stop)
+            )
+            self.decay_stats_t = t_env
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             self.logger.log_stat("vdn loss", loss.item(), t_env)

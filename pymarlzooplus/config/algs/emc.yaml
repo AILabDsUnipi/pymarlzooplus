@@ -58,14 +58,26 @@ mask_inactive_agents_in_attention: False   # Keep false: this learner does not s
 include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys. Options: true, false
 
 # --- EMC curiosity ---
-# The checkpoint includes the current multiplier and last decay step in
-# curiosity/curiosity_schedule.th. Both are required when loading EMC.
-curiosity_scale: 0.001           # Multiplier applied to the curiosity intrinsic reward
+# The defaults follow EMC_sc2.yaml in the authors' kikojay/EMC repository (pymarl/src/config/algs).
+# PyMARLzoo+ does not switch schedules by map. To use an alternative for a new run,
+# keep curiosity_decay enabled and set the four values below. Cycles count environment steps.
+#
+# SMAC schedule                            Scale     Rate     Cycle    Stop
+# Paper, Appendix A.3, other maps          0.0001    0.90    200000    unspecified
+# Paper, Appendix A.3, three maps below    0.05      0.90    200000    unspecified
+# EMC_sc2_corridor.yaml                    0.1       0.80    200000    0.01
+# EMC_sc2_3s5z_vs_3s6z.yaml                0.08      0.95    100000    0.01
+# EMC_sc2_6h_vs_8z.yaml                    0.2       0.90    200000    0.01
+#
+# For either paper schedule, keep curiosity_decay_stop at 0.0 to allow decay toward zero.
+# On resume, EMC restores the current scale and last decay step from the required
+# curiosity/curiosity_schedule.th checkpoint file.
+curiosity_scale: 0.001           # Initial multiplier for the intrinsic reward
 mask_other_agents: False  # Compute curiosity from agent 0 only instead of averaging all agents. Options: true, false
 curiosity_decay: True            # Enable periodic multiplicative updates of the curiosity scale. Options: true, false
 curiosity_decay_rate: 0.9        # Multiplier applied at each curiosity-scale update
 curiosity_decay_cycle: 100000    # Environment steps between curiosity-scale updates
-curiosity_decay_stop: 0.0        # Stopping threshold for updates of the curiosity scale
+curiosity_decay_stop: 0.0        # Floor for rates <= 1, ceiling for rates > 1, after each update
 use_qtotal_td: False             # Compute curiosity from joint TD error instead of prediction mismatch. Options: true, false
 soft_update_tau: 0.005           # Online-network weight in the curiosity predictor target update
 use_individual_q_outputs: False  # Keep false: the bundled EMC agent does not return separate individual-Q outputs. Options: false

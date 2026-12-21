@@ -383,6 +383,35 @@ class TestPolicyConsistency(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "graph_reuse_mode"):
             make_case("magic", graph_reuse_mode="unknown")
 
+    def test_emc_curiosity_scale_stops_at_the_first_crossing(self) -> None:
+        """Exercise a decreasing and an increasing schedule through real EMC updates.
+
+        Returns:
+            None. The first cycle multiplies normally. The second reaches the
+            configured bound immediately and later updates keep it there.
+        """
+        for rate, first, stop in ((0.9, 0.0009, 0.00085), (1.2, 0.0012, 0.0013)):
+            with self.subTest(rate=rate):
+                case = make_case(
+                    "emc",
+                    curiosity_scale=0.001,
+                    curiosity_decay_rate=rate,
+                    curiosity_decay_cycle=10,
+                    curiosity_decay_stop=stop,
+                    learner_log_interval=1,
+                )
+                collect_actions(case)
+                curiosity = case.learner.vdn_learner
+                # Several replay updates can share one collection's environment step.
+                for step in (10, 10, 19):
+                    train_case(case, t_env=step)
+                    self.assertAlmostEqual(curiosity.args.curiosity_scale, first, places=12)
+                    self.assertEqual(curiosity.decay_stats_t, 10)
+                for step in (20, 21, 30):
+                    train_case(case, t_env=step)
+                    self.assertEqual(curiosity.args.curiosity_scale, stop)
+                    self.assertEqual(curiosity.logger.stats["curiosity_scale"], stop)
+
     def test_emc_resume_matches_next_update_and_next_decay(self) -> None:
         """Match reward scaling, decay timing and policy updates across a save boundary."""
         live = make_case("emc")
