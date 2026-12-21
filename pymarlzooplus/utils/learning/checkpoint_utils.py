@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Mapping, Optional, 
 
 import torch as th
 
+from pymarlzooplus.components.optimizers import REGISTRY as OPTIMIZERS
+
 if TYPE_CHECKING:
     from torch.nn import Module
     from torch.optim import Optimizer
@@ -93,6 +95,25 @@ def apply_optimizer_settings(
     return changes
 
 
+def _optimizer_name(group: Mapping[str, Any], name: str) -> str:
+    """Identify a saved or receiving optimizer before PyTorch replaces its groups.
+
+    Args:
+        group: PyTorch parameter group containing fixed options and parameter IDs.
+        name: Component name or checkpoint filename for diagnostics.
+
+    Returns:
+        The registered optimizer key, even for checkpoints with no accumulated state.
+
+    Raises:
+        ValueError: The group has no recognizable or unique optimizer signature.
+    """
+    matches = [key for key, spec in OPTIMIZERS.items() if spec.group_key in group]
+    if len(matches) != 1:
+        raise ValueError(f"Cannot identify a unique optimizer for {name}.")
+    return matches[0]
+
+
 def load_optimizer_state(optimizer: Optimizer, state: Dict[str, Any], name: str) -> None:
     """Restore optimizer history while retaining each group's configured hyperparameters.
 
@@ -111,8 +132,21 @@ def load_optimizer_state(optimizer: Optimizer, state: Dict[str, Any], name: str)
         differences between saved and configured settings.
 
     Raises:
-        ValueError: PyTorch rejects the number or size of the saved parameter groups.
+        ValueError: The optimizer family or parameter groups are incompatible.
     """
+    # Adam stores two moments, RMSprop a squared-gradient average. Restoring
+    # one into the other can succeed in load_state_dict and fail only at step().
+    # Check every group before modifying the receiving optimizer. A freshly
+    # saved optimizer has no moments yet but still records its group options.
+    current = _optimizer_name(optimizer.param_groups[0], name)
+    for group in state["param_groups"]:
+        saved = _optimizer_name(group, name)
+        if saved != current:
+            raise ValueError(
+                f"Incompatible optimizer for {name}: saved={saved}, current={current}. "
+                f"Select {saved} to restore this optimizer's history."
+            )
+
     # load_state_dict replaces the groups as well as the moments. Capture the
     # settings per group before PyTorch maps saved IDs to live parameter objects.
     fixed = ("lr", "weight_decay", "eps", "betas", "alpha")

@@ -9,9 +9,9 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import torch.optim as optim
 
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
+from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
@@ -118,6 +118,7 @@ class eoiExplorer(object):
             args.eoi_lr,
             args.eoi_entropy_coef,
             self.device,
+            optimizer=args.aux_optimizer,
         )
         self.trainer = eoiBatchTrainer(eoi_trainer, self.n_agents, args.eoi_batch_size)
         self.ivf_flag = [False]
@@ -419,6 +420,7 @@ class eoiTrainer(object):
         eoi_lr: Identity classifier learning rate.
         eoi_b2_reg: Identity distribution entropy penalty.
         device: Learner device for features, labels and targets.
+        optimizer: Registry key shared by the independent classifier and IVF fits.
     """
 
     def __init__(
@@ -435,6 +437,7 @@ class eoiTrainer(object):
         eoi_lr: float,
         eoi_b2_reg: float,
         device: Union[str, device],
+        optimizer: str = "adam",
     ) -> None:
         """Create an optimizer for each trainable network.
 
@@ -451,6 +454,7 @@ class eoiTrainer(object):
             eoi_lr: Classifier learning rate.
             eoi_b2_reg: Classifier entropy penalty.
             device: Device for learner-side tensors.
+            optimizer: Registry key for the auxiliary networks.
 
         Returns:
             None: The delayed network never receives an optimizer.
@@ -468,8 +472,18 @@ class eoiTrainer(object):
         self.ivf_tar = ivf_tar
 
         # Optimizers
-        self.optimizer_eoi = optim.Adam(self.eoi_net.parameters(), lr=eoi_lr)
-        self.optimizer_ivf = None if ivf is None else optim.Adam(ivf.parameters(), lr=ivf_lr)
+        self.optimizer_eoi = build_optimizer(
+            optimizer,
+            self.eoi_net.parameters(),
+            OptimizerSettings(lr=eoi_lr),
+        )
+        self.optimizer_ivf = None
+        if ivf is not None:
+            self.optimizer_ivf = build_optimizer(
+                optimizer,
+                ivf.parameters(),
+                OptimizerSettings(lr=ivf_lr),
+            )
 
         # Specifications
         self.n_agent = n_agent

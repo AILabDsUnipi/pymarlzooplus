@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import copy
+import tempfile
+import unittest
+from typing import Tuple
+
+import torch
+from torch.optim import Adam, Optimizer, RMSprop
+
+from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
+from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
+from tests.algorithm_catalog import ALGORITHMS
+from tests.algorithms.test_algorithm_configs import validate_algorithm_config
+from tests.helpers.component_helpers import (
+    AlgorithmCase,
+    assert_nested_equal,
+    collect_actions,
+    learner_units,
+    make_case,
+    policy_parameters,
+    seed_everything,
+    small_args,
+    train_case,
+)
+
+
+def auxiliary_optimizers(case: AlgorithmCase) -> Tuple[Optimizer, ...]:
+    """Collect independently configurable models outside the main policy and value fit.
+
+    Args:
+        case: A real learner with its external or learner-owned explorer attached.
+
+    Returns:
+        Optimizers whose defaults are independent of the primary learner's family.
+    """
+    if case.args.name == "cds":
+        explorer = case.learner.explorer
+        return explorer.eval_predict_without_id.optimizer, explorer.eval_predict_with_id.optimizer
+    if case.args.name == "commformer":
+        return (case.learner.edge_optimizer,)
+    if case.args.name == "emc":
+        return (case.learner.vdn_learner.predict_optimiser,)
+    if case.args.name == "eoi":
+        trainer = case.explorer.trainer.eoi_trainer
+        return trainer.optimizer_eoi, trainer.optimizer_ivf
+    if case.args.name == "ices":
+        return case.explorer.world_bl_optimizer_global, case.explorer.world_bl_optimizer_local
+    if case.args.name == "maven":
+        return (case.explorer.optimizer,)
+    return ()
+
+
+class TestOptimizers(unittest.TestCase):
+    """Check optimizer selection, parameter ownership and checkpoint compatibility."""
+
+    def test_defaults_and_alternative_update_every_algorithm(self) -> None:
+        """Check each preset against its intended family, then train with the other one.
+
+        Returns:
+            None. All live policy groups are checked, including HAPPO agents, the
+            EMC curiosity learner and the ICES intrinsic actor and critic.
+        """
+        rmsprop = {"cds", "coma", "coma_ns", "emc", "magic", "maser", "maven", "qplex", "qtran"}
+        for name in ALGORITHMS:
+            for alternate in (False, True):
+                with self.subTest(algorithm=name, alternate=alternate):
+                    seed_everything()
+                    use_rmsprop = (name in rmsprop) != alternate
+                    options = {}
+                    if name == "eoi":
+                        options["eoi_mode"] = "exploration"
+                    if alternate:
+                        options["optimizer"] = "rmsprop" if use_rmsprop else "adam"
+                    case = make_case(name, **options)
+                    aux = auxiliary_optimizers(case)
+                    for optimizer in aux:
+                        self.assertIsInstance(optimizer, Adam)
+                        eps = 1e-5 if name == "ices" else 1e-8
+                        self.assertEqual(optimizer.defaults["eps"], eps)
+                    main = [
+                        opt
+                        for unit in learner_units(case)
+                        for opt in vars(unit).values()
+                        if isinstance(opt, Optimizer) and opt not in aux
+                    ]
+                    self.assertTrue(main)
+                    eps = 1e-5 if name in rmsprop or name in {"mat_dec", "commformer"} else 1e-8
+                    if name == "magic":
+                        eps = 1e-6
+                    for optimizer in main:
+                        self.assertIsInstance(optimizer, RMSprop if use_rmsprop else Adam)
+                        self.assertEqual(optimizer.defaults["eps"], eps)
+                    if alternate:
+                        collect_actions(case)
+                        parameters = policy_parameters(case)
+                        before = [p.detach().clone() for p in parameters]
+                        train_case(case)
+                        changed = any(not torch.equal(p, q) for p, q in zip(parameters, before))
+                        self.assertTrue(changed)
+                        self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
+
+    def test_auxiliary_selection_is_independent(self) -> None:
+        """Take a real RMSprop step on each auxiliary model without changing its rate.
+
+        Returns:
+            None. The selected optimizers own live, independently updated tensors.
+        """
+        for name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
+            with self.subTest(algorithm=name):
+                seed_everything()
+                options = {"eoi_mode": "exploration"} if name == "eoi" else {}
+                default = make_case(name, **options)
+                case = make_case(name, aux_optimizer="rmsprop", **options)
+                self.assertEqual(default.args.optimizer, case.args.optimizer)
+                auxiliary = auxiliary_optimizers(case)
+                self.assertTrue(auxiliary)
+                for opt, original in zip(auxiliary, auxiliary_optimizers(default)):
+                    self.assertIsInstance(opt, RMSprop)
+                    for key in ("lr", "eps", "weight_decay"):
+                        self.assertEqual(opt.defaults[key], original.defaults[key])
+                    param = opt.param_groups[0]["params"][0]
+                    before = param.detach().clone()
+                    param.grad = torch.ones_like(param)
+                    opt.step()
+                    self.assertTrue(torch.isfinite(param).all())
+                    self.assertFalse(torch.equal(before, param))
+
+    def test_coma_rates_and_resume(self) -> None:
+        """Restore different rates for the actor and critic while retaining their moments.
+
+        Returns:
+            None. Both COMA variants use the paper's defaults and can run the
+            EPyMARL optimizer profile independently of the critic update sequence.
+        """
+        for name, old_lr in (("coma", 0.0003), ("coma_ns", 0.0005)):
+            with self.subTest(algorithm=name), tempfile.TemporaryDirectory() as path:
+                seed_everything()
+                source = make_case(name)
+                actor = source.learner.agent_optimiser
+                critic = source.learner.critic_optimiser
+                for opt in (actor, critic):
+                    self.assertIsInstance(opt, RMSprop)
+                    self.assertEqual(opt.defaults["lr"], 0.0005)
+                    self.assertEqual(opt.defaults["alpha"], 0.99)
+                    self.assertEqual(opt.defaults["eps"], 1e-5)
+                    self.assertEqual(opt.defaults["weight_decay"], 0)
+                collect_actions(source)
+                train_case(source)
+                source.learner.save_models(path)
+                resumed = make_case(name, lr=0.0, critic_lr=0.0007)
+                with self.assertLogs("pymarlzooplus", level="WARNING"):
+                    resumed.learner.load_models(path)
+                for saved, live, rate in (
+                    (actor, resumed.learner.agent_optimiser, 0.0),
+                    (critic, resumed.learner.critic_optimiser, 0.0007),
+                ):
+                    self.assertEqual(live.param_groups[0]["lr"], rate)
+                    expected = saved.state_dict()["state"]
+                    assert_nested_equal(self, live.state_dict()["state"], expected)
+                previous = make_case(
+                    name,
+                    optimizer="adam",
+                    lr=old_lr,
+                    critic_lr=old_lr,
+                    optim_eps=1e-8,
+                )
+                for opt in (previous.learner.agent_optimiser, previous.learner.critic_optimiser):
+                    self.assertIsInstance(opt, Adam)
+                    self.assertEqual(opt.defaults["lr"], old_lr)
+                    self.assertEqual(opt.defaults["eps"], 1e-8)
+                with self.assertRaisesRegex(ValueError, "saved=rmsprop, current=adam"):
+                    previous.learner.load_models(path)
+
+    def test_coma_evaluation_accepts_adam_policies(self) -> None:
+        """Evaluate previously trained policies under either COMA preset's new defaults.
+
+        Returns:
+            None. Standalone inference restores the policy without importing Adam
+            history into RMSprop. Training with that mismatch fails explicitly.
+        """
+        for name in ("coma", "coma_ns"):
+            with self.subTest(algorithm=name), tempfile.TemporaryDirectory() as path:
+                seed_everything()
+                source = make_case(name, optimizer="adam", optim_eps=1e-8)
+                collect_actions(source)
+                train_case(source)
+                source.learner.save_models(path)
+                expected = source.mac.agent.state_dict()
+                with self.assertRaisesRegex(ValueError, "saved=adam, current=rmsprop"):
+                    make_case(name).learner.load_models(path)
+                for flag in ("evaluate", "save_replay", "save_video"):
+                    case = make_case(name, **{flag: True})
+                    case.learner.load_models(path)
+                    assert_nested_equal(self, case.mac.agent.state_dict(), expected)
+                    self.assertFalse(case.learner.agent_optimiser.state)
+                    self.assertFalse(case.learner.critic_optimiser.state)
+
+    def test_incompatible_history_is_rejected_before_restore(self) -> None:
+        """Reject cross-family loads before and after the first update in either direction.
+
+        Returns:
+            None. A failed restore leaves the receiving optimizer untouched.
+        """
+        for source, target in ((Adam, RMSprop), (RMSprop, Adam)):
+            parameter = torch.nn.Parameter(torch.ones(2))
+            saved = source([parameter])
+            receiving = target([parameter])
+            for trained in (False, True):
+                with self.subTest(source=source.__name__, trained=trained):
+                    if trained:
+                        parameter.grad = torch.ones_like(parameter)
+                        saved.step()
+                        receiving.step()
+                    original = copy.deepcopy(receiving.state_dict())
+                    with self.assertRaisesRegex(ValueError, "Incompatible optimizer for policy"):
+                        load_optimizer_state(receiving, saved.state_dict(), "policy")
+                    assert_nested_equal(self, receiving.state_dict(), original)
+
+    def test_invalid_settings(self) -> None:
+        """Reject misspelled keys and invalid COMA rates before training.
+
+        Returns:
+            None. Errors identify the setting before any parameters are consumed.
+        """
+        with self.assertRaisesRegex(ValueError, "optimizer"):
+            validate_algorithm_config(small_args("coma", optimizer="adma"))
+        with self.assertRaisesRegex(ValueError, "aux_optimizer"):
+            validate_algorithm_config(small_args("maven", aux_optimizer="rms"))
+        with self.assertRaisesRegex(ValueError, "optimizer"):
+            build_optimizer("missing", [], OptimizerSettings(lr=0.001))
+        for rate in (None, True, -0.1, float("nan"), float("inf")):
+            with self.subTest(critic_lr=rate), self.assertRaisesRegex(AssertionError, "critic_lr"):
+                validate_algorithm_config(small_args("coma", critic_lr=rate))

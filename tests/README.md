@@ -69,6 +69,7 @@ mixer is added without a behavioral case.
 | Parts | Main tests and assertions |
 | --- | --- |
 | All algorithms | `test_algorithm_matrix`: masked train/evaluation actions, finite policy gradients and logged losses, real parameter updates, all core optimizer weights/state restored, resumed learning |
+| Optimizers | `test_optimizers` covers Adam and RMSprop on every learner and auxiliary model. |
 | Controllers and agents | Algorithm matrix covers all 12 controller and 10 agent registrations; `test_network_components` additionally checks recurrence and independent non-shared parameters/gradients |
 | Critics | All 13 registered critics update from real losses; full-sequence versus timestep evaluation, COMA counterfactual action exclusion, intrinsic-critic gradients |
 | Mixers | All 6 mixer modules, supported hypernetwork depths, VDN additivity, QMIX/MAVEN monotonicity, QPLEX value/advantage contracts, Qatten masking and diagnostics, both QTRAN architectures and sizes |
@@ -265,6 +266,12 @@ It also covers critic inputs, normalization, malformed metadata and changes to
 execution settings. All learners require `checkpoint_metadata.json` in the
 selected checkpoint directory. A missing file raises `FileNotFoundError` before
 any tensor is read, even when Sacred saved a matching `config.json`.
+
+`test_optimizers` checks the preset defaults and performs a real update with the
+other optimizer on each learner. It also checks independently selected auxiliary
+optimizers and the two COMA rates. Switching families on resume must fail even
+before the first update. Standalone COMA evaluation, replay and video capture
+can load Adam-trained policies under the RMSprop defaults.
 
 The algorithm matrix restores trained optimizers with changed settings and checks
 each parameter group against the new run while matching moments and step counters

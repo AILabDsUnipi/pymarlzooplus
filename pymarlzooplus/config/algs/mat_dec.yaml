@@ -36,9 +36,9 @@ transformer_num_heads: 1   # Number of attention heads in each transformer block
 transformer_num_blocks: 1  # Number of stacked transformer blocks
 
 # --- Optimization ---
-lr: 5e-4                  # Learning rate for the main policy/learner optimizer
-optim_eps: 0.00001        # Adam numerical-stability epsilon
-weight_decay: 0           # L2 weight decay used by the Adam optimizers
+lr: 0.0005                # Learning rate for the main policy/learner optimizer
+optim_eps: 0.00001        # Numerical stability for either optimizer
+weight_decay: 0.0         # L2 penalty for the joint policy and critic
 use_grad_norm_clip: True  # Enable gradient clipping with the grad_norm_clip threshold. Options: true, false
 grad_norm_clip: 10.0      # Maximum gradient L2 norm when gradient clipping is enabled
 

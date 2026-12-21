@@ -31,8 +31,10 @@ hidden_dim: 64  # Hidden width of policy and critic networks using this setting
 use_rnn: True   # Keep true: the EMC agent requires recurrent sequence processing. Options: true
 
 # --- Optimization ---
+optimizer: "rmsprop"   # Main and curiosity value networks. Options: rmsprop, adam
+aux_optimizer: "adam"  # Curiosity predictor. Options: adam, rmsprop
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.00001  # RMSProp numerical-stability epsilon
+optim_eps: 0.00001  # Numerical stability for either optimizer
 
 # --- Returns, normalization, and target networks ---
 double_q: True                        # Keep true: the EMC learner requires its sequence-based double-Q target path. Options: true

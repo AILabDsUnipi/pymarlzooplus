@@ -39,9 +39,9 @@ transformer_num_heads: 1   # Number of attention heads in each transformer block
 transformer_num_blocks: 1  # Number of stacked transformer blocks
 
 # --- Optimization ---
-lr: 5e-4                  # Learning rate for the main policy/learner optimizer
-optim_eps: 0.00001        # Adam numerical-stability epsilon
-weight_decay: 0           # L2 weight decay used by the Adam optimizers
+lr: 0.0005                # Learning rate for the main policy/learner optimizer
+optim_eps: 0.00001        # Numerical stability for either optimizer
+weight_decay: 0.0         # L2 penalty for the joint policy and critic
 use_grad_norm_clip: True  # Enable gradient clipping with the grad_norm_clip threshold. Options: true, false
 grad_norm_clip: 10.0      # Maximum gradient L2 norm when gradient clipping is enabled
 
@@ -86,7 +86,8 @@ ppo_graph_mode: "original"  # Options: original, rollout_consistent
 communication_graph_warmup_steps: 0  # Nonnegative environment step count
 freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction. Options: true, false
 communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled
-edge_lr: 5e-4                              # Adam learning rate for learned communication-edge scores
+aux_optimizer: "adam"  # Graph edge scores. Options: adam, rmsprop
+edge_lr: 0.0005        # Learning rate for edge scores
 # With decentralized attention, all minibatches of PPO epochs 5, 10, ... train
 # edge scores. Other epochs update the model. The count restarts on each rollout.
 # Use at least five PPO epochs for graph learning. Both groups use the same rollout.

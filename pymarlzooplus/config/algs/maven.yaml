@@ -28,8 +28,9 @@ evaluation_epsilon: 0.0                              # Random-action probability
 hidden_dim: 64  # Hidden width of policy and critic networks using this setting
 
 # --- Optimization ---
+optimizer: "rmsprop"  # Options: rmsprop, adam
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.00001  # RMSProp numerical-stability epsilon
+optim_eps: 0.00001  # Numerical stability for either optimizer
 
 # --- Returns, normalization, and target networks ---
 double_q: True                        # Select target actions with the online network and evaluate them with the target network. Options: true, false
@@ -40,6 +41,7 @@ mixer: "maven"        # Required latent-skill-conditioned joint-value mixer.
 mixing_embed_dim: 32  # Hidden embedding width of the value mixer
 
 # --- Explorer component ---
+aux_optimizer: "adam"  # Skill bandit. Options: adam, rmsprop
 has_explorer: True  # Enable the registered auxiliary exploration component; required by this algorithm. Options: true
 explorer: "maven"   # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: maven
 

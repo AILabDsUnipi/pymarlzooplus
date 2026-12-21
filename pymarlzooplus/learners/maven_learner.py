@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
 import numpy as np
 import torch as th
-from torch.optim import RMSprop
 
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
@@ -19,6 +18,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.auxiliary import maven_models
 from pymarlzooplus.modules.mixers import maven_mixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -113,9 +113,7 @@ class mavenLearner:
         self.params += list(self.rnn_agg.parameters())
 
         self.discrim_loss = th.nn.CrossEntropyLoss(reduction="none")
-        self.optimiser = RMSprop(
-            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
-        )
+        self.optimiser = learner_optimizer(args, self.params)
 
         self.log_stats_t = -self.args.learner_log_interval - 1
         self.last_target_update_episode = 0

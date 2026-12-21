@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 
+from pymarlzooplus.components.optimizers import optimizer_spec
+
 # These learners consume data from one behavior policy per update. MADDPG also
 # outputs policy logits, but its critic and actors explicitly train off-policy.
 PPO_LEARNERS = frozenset({"ppo_learner", "happo_learner", "mat_learner", "commformer_learner"})
@@ -420,8 +422,13 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     Raises:
         AssertionError: A setting violates a supported component contract.
         AttributeError: A required configuration field is missing.
-        ValueError: PPO epochs are invalid or repeated calls replace the behavior policy.
+        ValueError: An optimizer, PPO epoch count or policy update schedule is invalid.
     """
+    # Grid search and training validate the same keys before opening environments.
+    optimizer_spec(args.optimizer)
+    if args.name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
+        optimizer_spec(args.aux_optimizer, "aux_optimizer")
+
     _require(args.runner in ("episode", "parallel"), "runner must be episode or parallel")
     _require(args.batch_size_run > 0, "batch_size_run must be positive")
     if args.runner == "episode":
@@ -589,6 +596,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.learner == "coma_learner":
         validate_coma_exploration(args)
         validate_coma_returns(args)
+        _require(
+            type(args.critic_lr) in (float, int)
+            and math.isfinite(args.critic_lr)
+            and args.critic_lr >= 0,
+            "COMA critic_lr must be a finite nonnegative number",
+        )
 
     if args.name == "cds":
         _require(

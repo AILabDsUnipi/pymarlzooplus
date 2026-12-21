@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.optim import RMSprop
 
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
@@ -20,6 +19,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
@@ -123,9 +123,7 @@ class maserLearner:
                 TrainableImageEncoder((scheme["obs"]["vshape"], 0), args), self.distance
             )
         self.params += list(self.distance.parameters())
-        self.optimiser = RMSprop(
-            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
-        )
+        self.optimiser = learner_optimizer(args, self.params)
 
         # a little wasteful to deepcopy (e.g., duplicates action selector), but should work for any MAC
         self.target_mac = copy.deepcopy(mac)

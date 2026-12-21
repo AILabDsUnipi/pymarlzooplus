@@ -13,8 +13,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import torch.optim as optim
 
+from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
@@ -75,7 +75,11 @@ class mavenExplorer:
         self.lr = args.lr
 
         self.policy = mavenLatentPolicy(args)
-        self.optimizer = optim.Adam(self.policy.parameters(), lr=self.lr)
+        self.optimizer = build_optimizer(
+            args.aux_optimizer,
+            self.policy.parameters(),
+            OptimizerSettings(lr=self.lr),
+        )
 
         # Scaling factor for entropy, it would roughly be similar to MI scaling
         self.entropy_scaling = args.bandit_entropy_coef
@@ -213,8 +217,8 @@ class mavenExplorer:
                 image, or result data.
 
         Returns:
-            None: Restores policy and Adam history at the current rate. Evaluation and model-only
-            loads leave no historical training samples in the selector.
+            None: Restores policy and optimizer history at the current rate. Evaluation
+            and model-only loads leave no historical training samples in the selector.
 
         Raises:
             ValueError: The saved bandit capacity or sample layout is incompatible.

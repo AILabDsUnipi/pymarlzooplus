@@ -8,11 +8,15 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
 import torch as th
 import torch.nn.functional as func
-from torch.optim import Adam, RMSprop
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.components.optimizers import (
+    OptimizerSettings,
+    build_optimizer,
+    learner_optimizer,
+)
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.modules.mixers.vdn_mixer import vdnMixer
 from pymarlzooplus.utils.learning.checkpoint_utils import (
@@ -100,10 +104,12 @@ class vdnLearner:
         self.decay_stats_t = 0
         self.state_shape = scheme["state"]["vshape"]
 
-        self.optimiser = RMSprop(
-            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
+        self.optimiser = learner_optimizer(args, self.params)
+        self.predict_optimiser = build_optimizer(
+            args.aux_optimizer,
+            self.predict_params,
+            OptimizerSettings(lr=args.lr),
         )
-        self.predict_optimiser = Adam(params=self.predict_params, lr=args.lr)
 
         self.log_stats_t = -self.args.learner_log_interval - 1
         self._device = "cuda" if args.use_cuda and th.cuda.is_available() else "cpu"

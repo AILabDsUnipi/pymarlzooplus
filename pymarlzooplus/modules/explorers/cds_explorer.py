@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch as th
-import torch.optim as optim
 from torch import nn as nn
 from torch.nn import functional as F
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
+from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     load_delayed_state,
     load_optimizer_state,
@@ -70,7 +70,12 @@ class cdsExplorer:
         input_shape_with_id = args.hidden_dim + self.obs_shape + args.n_actions + args.n_agents
 
         self.eval_predict_without_id = cdsObservationPredictor(
-            input_shape_without_id, hidden_dim, num_outputs, image_shape=image_shape, args=args
+            input_shape_without_id,
+            hidden_dim,
+            num_outputs,
+            image_shape=image_shape,
+            args=args,
+            optimizer=args.aux_optimizer,
         )
         self.target_predict_without_id = copy.deepcopy(self.eval_predict_without_id)
 
@@ -81,6 +86,7 @@ class cdsExplorer:
             args.n_agents,
             image_shape=image_shape,
             args=args,
+            optimizer=args.aux_optimizer,
         )
         self.target_predict_with_id = copy.deepcopy(self.eval_predict_with_id)
 
@@ -137,7 +143,7 @@ class cdsExplorer:
 
         Returns:
             None: Restores both predictors and delayed state. The live predictors
-            keep their own rates while receiving the saved Adam moments.
+            keep their own rates while receiving the saved optimizer history.
 
         Raises:
             FileNotFoundError: A required checkpoint component is missing.
@@ -206,11 +212,12 @@ class cdsObservationPredictor(nn.Module):
         num_inputs (int): Width of concatenated recurrent, observation, action, and ID inputs.
         hidden_dim (int): Hidden width of the observation-prediction network.
         num_outputs (int): Flattened observation width, including all pixels in image mode.
-        lr (float): Predictor Adam learning rate. Defaults to 0.001.
+        lr (float): Predictor learning rate. Defaults to 0.001.
         image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
             ``None`` retains the vector predictor.
         args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
             Required when ``image_shape`` is supplied.
+        optimizer: Registry key for this predictor, independent of the value learner.
     """
 
     def __init__(
@@ -221,6 +228,7 @@ class cdsObservationPredictor(nn.Module):
         lr: float = 0.001,
         image_shape: Optional[Tuple[int, int, int]] = None,
         args: Optional[SimpleNamespace] = None,
+        optimizer: str = "adam",
     ) -> None:
         """Build the next-observation predictor with optional pixel reconstruction.
 
@@ -228,11 +236,12 @@ class cdsObservationPredictor(nn.Module):
             num_inputs (int): Width of concatenated recurrent, observation, action, and ID inputs.
             hidden_dim (int): Hidden width of the observation-prediction network.
             num_outputs (int): Flattened observation width, including all pixels in image mode.
-            lr (float): Predictor Adam learning rate. Defaults to 0.001.
+            lr (float): Predictor learning rate. Defaults to 0.001.
             image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
                 ``None`` retains the vector predictor.
             args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
                 Required when ``image_shape`` is supplied.
+            optimizer: Registry key for this predictor, independent of the value learner.
 
         Returns:
             None: Initializes the predictor and an optimizer covering its encoder and decoder.
@@ -253,7 +262,7 @@ class cdsObservationPredictor(nn.Module):
         )
         self.apply(weights_init_)
         self.lr = lr
-        self.optimizer = optim.Adam(self.parameters(), lr=self.lr)
+        self.optimizer = build_optimizer(optimizer, self.parameters(), OptimizerSettings(lr=lr))
 
     def forward(self, inputs: Tensor) -> Tensor:
         """Predict the next observation in its original vector or pixel space.
@@ -362,11 +371,12 @@ class cdsAgentIdObservationPredictor(nn.Module):
         hidden_dim (int): Hidden width of the observation-prediction network.
         num_outputs (int): Flattened observation width, including all pixels in image mode.
         n_agents (int): Width of the agent identity supplied to the second layer.
-        lr (float): Predictor Adam learning rate. Defaults to 0.001.
+        lr (float): Predictor learning rate. Defaults to 0.001.
         image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
             ``None`` retains the vector predictor.
         args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
             Required when ``image_shape`` is supplied.
+        optimizer: Registry key for this predictor, independent of the value learner.
     """
 
     def __init__(
@@ -378,6 +388,7 @@ class cdsAgentIdObservationPredictor(nn.Module):
         lr: float = 0.001,
         image_shape: Optional[Tuple[int, int, int]] = None,
         args: Optional[SimpleNamespace] = None,
+        optimizer: str = "adam",
     ) -> None:
         """Build the next-observation predictor with optional pixel reconstruction.
 
@@ -386,11 +397,12 @@ class cdsAgentIdObservationPredictor(nn.Module):
             hidden_dim (int): Hidden width of the observation-prediction network.
             num_outputs (int): Flattened observation width, including all pixels in image mode.
             n_agents (int): Width of the agent identity supplied to the second layer.
-            lr (float): Predictor Adam learning rate. Defaults to 0.001.
+            lr (float): Predictor learning rate. Defaults to 0.001.
             image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
                 ``None`` retains the vector predictor.
             args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
                 Required when ``image_shape`` is supplied.
+            optimizer: Registry key for this predictor, independent of the value learner.
 
         Returns:
             None: Initializes the predictor and an optimizer covering its encoder and decoder.
@@ -411,7 +423,7 @@ class cdsAgentIdObservationPredictor(nn.Module):
         )
         self.apply(weights_init_)
         self.lr = lr
-        self.optimizer = optim.Adam(self.parameters(), lr=self.lr)
+        self.optimizer = build_optimizer(optimizer, self.parameters(), OptimizerSettings(lr=lr))
 
     def forward(self, input: Tensor, add_id: Tensor) -> Tensor:
         """Predict the next observation conditioned additionally on the agent's identity.

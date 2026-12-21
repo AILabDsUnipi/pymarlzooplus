@@ -5,10 +5,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
 
 import torch as th
-from torch.optim import Adam
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
@@ -98,8 +98,16 @@ class comaLearner:
         self.agent_params = list(mac.parameters())
         self.critic_params = list(self.critic.parameters())
 
-        self.agent_optimiser = Adam(params=self.agent_params, lr=args.lr)
-        self.critic_optimiser = Adam(params=self.critic_params, lr=args.lr)
+        # Foerster et al. (Appendix B) use RMSprop for both networks at
+        # 0.0005 with alpha 0.99 and no weight decay. PyMARL specifies eps=1e-5
+        # and exposes the two rates independently. EPyMARL uses two Adam
+        # instances at a single rate. Equal rates reproduce that coupling
+        # while each optimizer retains its own moments and step counter.
+        # The reverse sweep advances the critic once per valid timestep and
+        # the policy once per batch. Changing either update order or return
+        # estimation must leave the optimizer choice and both rates intact.
+        self.agent_optimiser = learner_optimizer(args, self.agent_params)
+        self.critic_optimiser = learner_optimizer(args, self.critic_params, lr=args.critic_lr)
 
         device = "cuda" if args.use_cuda else "cpu"
         if self.args.standardise_returns:
@@ -512,12 +520,14 @@ class comaLearner:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
             Restores delayed networks and the hard-copy counter in its saved unit.
+            Only a training resume restores the actor and critic optimizer histories.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
                 is absent. Missing running statistics never fall back to fresh moments.
-            ValueError: Model settings, normalization state or target clock are incompatible.
-            RuntimeError: Model or optimizer state is incompatible with the learner.
+            ValueError: Model settings, normalization, optimizer family or target clock
+                are incompatible.
+            RuntimeError: Model parameters are incompatible with the learner.
         """
         checkpoint_metadata.validate(path, self.args)
         if self.args.standardise_rewards:
@@ -526,9 +536,14 @@ class comaLearner:
             load_states(path, {"return_normalization.th": self.ret_ms})
         self.mac.load_models(path)
         load_states(path, {"critic.th": self.critic})
-        load_states(
-            path, {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser}
-        )
+        # Standalone evaluation also covers replay and video capture. Existing
+        # Adam-trained policies can run under the new RMSprop default because
+        # these paths never step or resave an optimizer.
+        if not (self.args.evaluate or self.args.save_replay or self.args.save_video):
+            load_states(
+                path,
+                {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser},
+            )
         names = ("critic_training_steps",)
         if self.critic_update_mode != "batch":
             names += ("learner_updates",)

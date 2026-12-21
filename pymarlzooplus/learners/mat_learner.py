@@ -13,6 +13,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     transition_mask,
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
@@ -101,12 +102,7 @@ class matLearner:
         # CommFormer reserves graph scores for its separate edge optimizer.
         # Both MAT and CommFormer expose their policy/value optimization group.
         self.actor_critic_params = list(self.mac.agent.model_parameters())
-        self.optimizer = th.optim.Adam(
-            params=self.actor_critic_params,
-            lr=self.lr,
-            eps=self.optim_eps,
-            weight_decay=self.weight_decay,
-        )
+        self.optimizer = learner_optimizer(args, self.actor_critic_params)
         self.prep_rollout()
 
         # Hyperparameters
@@ -557,7 +553,7 @@ class matLearner:
             th.save(self.value_normalizer.state_dict(), str(Path(path) / "value_normalizer.th"))
 
     def load_models(self, path: str) -> None:
-        """Restore actor/critic weights and Adam history with current optimizer settings.
+        """Restore actor/critic weights and optimizer history with current optimizer settings.
 
         Args:
             path (str): Filesystem path used to load or save the requested configuration, model,

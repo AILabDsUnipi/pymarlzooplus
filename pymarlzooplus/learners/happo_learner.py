@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 
 import numpy as np
 import torch as th
-from torch.optim import Adam
 
 from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
 from pymarlzooplus.components.data_processing.normalization import PopArt, make_value_normalizer
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
@@ -372,13 +372,13 @@ class happoAgentLearner:
         self.mac._build_agents(input_shape)
 
         self.agent_params = list(mac.parameters())
-        self.agent_optimiser = Adam(params=self.agent_params, lr=args.lr)
+        self.agent_optimiser = learner_optimizer(args, self.agent_params)
 
         self.critic = critic_registry[args.critic_type](scheme, args)
         self.mac.critic = self.critic
 
         self.critic_params = list(self.critic.parameters())
-        self.critic_optimiser = Adam(params=self.critic_params, lr=args.lr)
+        self.critic_optimiser = learner_optimizer(args, self.critic_params)
 
         self.training_steps = 0
         self.log_stats_t = -self.args.learner_log_interval - 1

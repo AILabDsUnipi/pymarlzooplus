@@ -35,9 +35,10 @@ hidden_dim: 64  # Shared hidden width for policies, intrinsic critic, world mode
 use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden layer. Options: true, false
 
 # --- Optimization ---
-lr: 0.001           # Learning rate for the main policy/learner optimizer
-optim_eps: 0.00001  # Adam numerical-stability epsilon for world-model baselines
-weight_decay: 0     # L2 weight decay used by the Adam optimizers
+lr: 0.001                      # Extrinsic learner rate
+learner_optim_eps: 0.00000001  # Extrinsic learner and intrinsic actor/critic
+optim_eps: 0.00001             # World-model baselines only
+weight_decay: 0.0              # L2 penalty for learner and baseline optimizers
 
 # --- Returns, normalization, and target networks ---
 td_lambda: 0.6                        # Trace-decay coefficient for multi-step TD targets
@@ -55,15 +56,16 @@ has_explorer: True  # Enable the registered auxiliary exploration component; req
 explorer: "ices"    # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: ices
 
 # --- ICES world models ---
+aux_optimizer: "adam"  # World-model baselines only. Options: adam, rmsprop
 world_action_embed_dim: 4    # Action-embedding width in the world models and their baselines
 world_latent_dim: 16         # Latent-variable width of the conditional variational world models
 world_prediction_horizon: 1  # Maximum future-state offset; train prediction offsets 1 through this value
 world_train_steps: 2         # World-model updates per policy update, alternating global and local models
-world_baseline_lr: 0.0001    # Adam learning rate for deterministic world-model baselines
+world_baseline_lr: 0.0001    # Learning rate for deterministic world-model baselines
 # On resume, global and local models keep their own completed horizon counts.
 # Changing world_lr, the decay factor or the planned number of steps applies the new
 # schedule at those counts. The next update continues decay from there.
-world_lr: 0.0001             # Initial ClippedAdam learning rate for variational world models
+world_lr: 0.0001             # Initial ClippedLearning rate for variational world models
 world_grad_clip: 0.1         # Gradient clipping threshold for variational world-model optimizers
 world_lr_decay_factor: 0.01  # Total decay factor used to derive per-step world-model learning-rate decay
 
@@ -73,8 +75,8 @@ world_lr_decay_factor: 0.01  # Total decay factor used to derive per-step world-
 # "standard" uses natural logs for the nonnegative Gaussian KL in nats.
 # Both average over latent dimensions, then compute the reward as 1 - exp(-mean_score).
 intrinsic_kl_mode: "original"      # Options: original, standard
-intrinsic_actor_lr: 0.01           # Adam learning rate for the intrinsic exploration policy
-intrinsic_critic_lr: 0.01          # Adam learning rate for the intrinsic value critic
+intrinsic_actor_lr: 0.01           # Learning rate for the intrinsic exploration policy
+intrinsic_critic_lr: 0.01          # Learning rate for the intrinsic value critic
 intrinsic_action_prob_start: 0.1   # Initial intrinsic-policy action probability before epsilon-random exploration
 intrinsic_action_prob_finish: 0.1  # Lower bound on the intrinsic-policy action probability during training
 intrinsic_entropy_coef: 0.1        # Entropy bonus coefficient for the intrinsic exploration policy

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
 import torch as th
-from torch.optim import RMSprop
 from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 
 from pymarlzooplus.components.buffers.per_buffer import (
@@ -19,6 +18,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.explorers.cds_explorer import cdsExplorer
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -106,9 +106,7 @@ class qplexLearner:
             assert self.args.obs_agent_id is False
             assert self.args.obs_last_action is True
 
-        self.optimiser = RMSprop(
-            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
-        )
+        self.optimiser = learner_optimizer(args, self.params)
 
         # a little wasteful to deepcopy (e.g., duplicates action selector), but should work for any MAC
         self.target_mac = copy.deepcopy(mac)

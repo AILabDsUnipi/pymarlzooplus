@@ -12,6 +12,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
 )
+from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.learners.mat_learner import matLearner
 from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
 from pymarlzooplus.utils.torch_utils import get_grad_norm, preserve_optimizer_bindings
@@ -77,7 +78,11 @@ class commformerLearner(matLearner):
 
         self.edge_lr = float(args.edge_lr)
         self.edge_params = list(self.critic.edge_parameters())
-        self.edge_optimizer = th.optim.Adam(self.edge_params, lr=self.edge_lr)
+        self.edge_optimizer = build_optimizer(
+            args.aux_optimizer,
+            self.edge_params,
+            OptimizerSettings(lr=self.edge_lr),
+        )
 
         self.use_bilevel: bool = args.use_bilevel and self.critic.dec_agent
         if self.use_bilevel and self.epochs < self.EDGE_UPDATE_INTERVAL:
@@ -277,7 +282,7 @@ class commformerLearner(matLearner):
             None: Updates checkpoint files or the existing instance's restored state.
         """
         super().save_models(path)
-        # Each new rollout starts at epoch zero. Only the Adam moments persist.
+        # Each new rollout starts at epoch zero. Optimizer history persists.
         th.save({"optimizer": self.edge_optimizer.state_dict()}, str(Path(path) / "edge_opt.th"))
 
     def load_models(self, path: str) -> None:

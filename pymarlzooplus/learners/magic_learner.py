@@ -4,10 +4,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Tuple
 
 import torch as th
-from torch.optim import RMSprop
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states, save_states
@@ -71,12 +71,7 @@ class magicLearner:
         self.mac.critic = self.critic
 
         self.params = list(mac.parameters()) + list(self.critic.parameters())
-        self.optimiser = RMSprop(
-            params=self.params,
-            lr=args.lr,
-            alpha=args.optim_alpha,
-            eps=args.optim_eps,
-        )
+        self.optimiser = learner_optimizer(args, self.params)
 
         self.log_stats_t = -self.args.learner_log_interval - 1
         self.value_loss_coef = args.value_loss_coef

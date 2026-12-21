@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
 import torch as th
-from torch.optim import RMSprop
 
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
@@ -14,6 +13,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.learners.vdn_learner import vdnLearner
 from pymarlzooplus.modules.mixers import build_mixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -97,9 +97,7 @@ class emcLearner:
             self.params += list(self.mixer.parameters())
             self.target_mixer = copy.deepcopy(self.mixer)
 
-        self.optimiser = RMSprop(
-            params=self.params, lr=args.lr, alpha=args.optim_alpha, eps=args.optim_eps
-        )
+        self.optimiser = learner_optimizer(args, self.params)
 
         # a little wasteful to deepcopy (e.g., duplicates action selector), but should work for any MAC
         self.target_mac = copy.deepcopy(mac)

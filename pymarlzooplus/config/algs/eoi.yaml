@@ -35,7 +35,8 @@ buffer_size: 10     # Replay capacity in episodes. For QMIX, try 5000 for vector
 batch_size: 10      # Episodes per learner update. For QMIX, try 32 with a larger buffer.
 
 # --- EOI classifier (both modes) ---
-eoi_lr: 0.0001         # Adam learning rate
+aux_optimizer: "adam"  # Identity classifier and optional IVF. Options: adam, rmsprop
+eoi_lr: 0.0001         # Learning rate
 eoi_batch_size: 256    # Maximum number of agent observations per classifier update
 eoi_entropy_coef: 0.1  # Entropy penalty on the predicted agent distribution
 
@@ -57,7 +58,7 @@ eoi_exploration_episode_prob: 0.4  # Chance of enabling overrides for a training
 eoi_action_override_prob: 0.2      # Chance of an override per step in an enabled episode
 ivf_gamma: 0.92                # Intrinsic discount
 ivf_target_update_coef: 0.995  # Online weight c in (1 - c) * old_target + c * online
-ivf_lr: 0.0001                 # Adam learning rate for the IVF
+ivf_lr: 0.0001                 # Learning rate for the IVF
 ivf_intrinsic_reward_coef: 10  # Scale inside the IVF target only
 
 # --- MAA2C only ---

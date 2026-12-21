@@ -77,7 +77,17 @@ gamma: 0.99
 batch_size: 32 # Number of episodes to train on
 buffer_size: 32 # Size of the replay buffer
 replay_burn_in_episodes: 0 # Minimum stored episodes before sampling; 0 adds no warm-up beyond batch_size
-lr: 0.0005 # Learning rate for agents
+# Shared optimizer registry. An algorithm preset can override any of these settings.
+# Changing the optimizer alone preserves the configured rate, epsilon and weight decay.
+# Resume training with the saved optimizer family, even before its first update.
+optimizer: "adam"       # Learner optimizer. Options: adam, rmsprop
+lr: 0.0005              # Learning rate unless a component specifies its own
+optim_eps: 0.00000001   # Denominator stabilizer. ICES reserves this for its world baselines.
+optim_alpha: 0.99       # RMSprop squared-gradient decay. Ignored by Adam.
+weight_decay: 0.0       # L2 penalty applied by the learner optimizer
+# Where present, aux_optimizer independently selects the auxiliary model's optimizer.
+# Auxiliary groups use their own rates, epsilon 1e-8, no weight decay and RMSprop
+# alpha 0.99. ICES baselines take optim_eps and weight_decay from their preset.
 grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
 # On-policy learners wait for a fresh batch after each update. Keep this at 1 for them.
 # PPO-based learners use ppo_epochs for repeated optimization within a single update.

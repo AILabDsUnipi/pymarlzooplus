@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.modules.auxiliary import ices_models
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     apply_optimizer_settings,
@@ -137,18 +138,23 @@ class icesExplorer:
         # Its public get_state() only exposes live optimizers, so retain deferred
         # entries by parameter name until the corresponding SVI step consumes them.
         self._pending_optimizers: Dict[str, Dict[str, Any]] = {"global": {}, "local": {}}
-        self.world_bl_optimizer_global = torch.optim.Adam(
+        baseline_settings = OptimizerSettings(
+            lr=args.world_baseline_lr,
+            eps=args.optim_eps,
+            weight_decay=args.weight_decay,
+        )
+        self.world_bl_optimizer_global = build_optimizer(
+            args.aux_optimizer,
             self.world_model.baseline_net_global.parameters(),
-            lr=args.world_baseline_lr,
-            eps=args.optim_eps,
-            weight_decay=args.weight_decay,
+            baseline_settings,
         )
-        self.world_bl_optimizer_local = torch.optim.Adam(
+        self.world_bl_optimizer_local = build_optimizer(
+            args.aux_optimizer,
             self.world_model.baseline_net_local.parameters(),
-            lr=args.world_baseline_lr,
-            eps=args.optim_eps,
-            weight_decay=args.weight_decay,
+            baseline_settings,
         )
+        # Pyro owns dynamic, per-parameter SVI optimizers and their decay schedule.
+        # These remain independent of both fixed-rate PyTorch optimizer selections.
         # Collection completes at least one episode, including when t_max is shorter
         # than the environment's limit. Keep the existing schedule for longer runs.
         num_steps = max(1, args.t_max // self.episode_limit) * self.pred_s_len
@@ -472,14 +478,14 @@ class icesExplorer:
     def _restore_world_optimizers(
         self,
         branch: str,
-        baseline: torch.optim.Adam,
+        baseline: torch.optim.Optimizer,
         checkpoint: Dict[str, Any],
     ) -> None:
         """Resume one baseline and prepare its deferred Pyro optimizer groups.
 
         Args:
             branch: Global or local branch selected by the alternating training loop.
-            baseline: Live fixed-rate Adam optimizer for this branch.
+            baseline: Live fixed-rate optimizer for this branch.
             checkpoint: Loaded world-model file containing the two baseline state
                 dictionaries and the per-parameter ClippedAdam states.
 

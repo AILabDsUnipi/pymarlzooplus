@@ -34,8 +34,9 @@ hidden_dim: 64  # Hidden width of policy and critic networks using this setting
 use_rnn: True   # Keep true: the CDS agent requires recurrent sequence processing. Options: true
 
 # --- Optimization ---
+optimizer: "rmsprop"  # Options: rmsprop, adam
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.00001  # RMSProp numerical-stability epsilon
+optim_eps: 0.00001  # Numerical stability for either optimizer
 
 # --- Returns, normalization, and target networks ---
 double_q: True                        # Keep true: the CDS learner requires its sequence-based double-Q target path. Options: true
@@ -61,6 +62,7 @@ mask_inactive_agents_in_attention: False   # Keep false: this learner does not s
 include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys. Options: true, false
 
 # --- CDS diversity and prediction ---
+aux_optimizer: "adam"  # Both observation predictors. Options: adam, rmsprop
 observation_predictor_hidden_dim: 128  # Hidden width of the CDS next-observation predictors
 cds_identity_coef: 0.5                 # Scale identity-conditioned log likelihood and Q-policy logits in the diversity reward
 cds_policy_diversity_coef: 1.0         # Coefficient for divergence from the mean agent policy in the diversity reward

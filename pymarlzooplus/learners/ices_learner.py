@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 import numpy as np
 import torch as th
 import torch.nn.functional as F
-from torch.optim import Adam
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -102,21 +102,21 @@ class icesLearner:
             intrinsic_input_shape += int(np.prod(self.args.state_shape))
         self.int_critic = icesCritic(intrinsic_input_shape, args)
 
-        # Optimisers
-        self.optimiser = Adam(
-            params=self.params,
-            lr=args.lr,
-            weight_decay=args.weight_decay,
-        )
-        self.int_optimiser = Adam(
-            params=self.int_params,
+        # ICES historically uses optim_eps for world-model baselines only.
+        # Its three learner optimizers have independent rates and a smaller epsilon.
+        eps = args.learner_optim_eps
+        self.optimiser = learner_optimizer(args, self.params, eps=eps)
+        self.int_optimiser = learner_optimizer(
+            args,
+            self.int_params,
             lr=args.intrinsic_actor_lr,
-            weight_decay=args.weight_decay,
+            eps=eps,
         )
-        self.int_c_optimiser = Adam(
-            params=self.int_critic.parameters(),
+        self.int_c_optimiser = learner_optimizer(
+            args,
+            self.int_critic.parameters(),
             lr=args.intrinsic_critic_lr,
-            weight_decay=args.weight_decay,
+            eps=eps,
         )
 
         # a little wasteful to deepcopy (e.g. duplicates action selector), but should work for any MAC
