@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Tuple
 from unittest import mock
 
@@ -78,6 +79,7 @@ class TestTrainingTime(unittest.TestCase):
             save_model_interval=1,
             results_path=directory.name,
         )
+        self.args.env_args["seed"] = 19
         self.elapsed = 0.0
         self.logger = mock.Mock()
         self.batch = mock.MagicMock(device="cpu")
@@ -97,6 +99,8 @@ class TestTrainingTime(unittest.TestCase):
         }
         self.runner.setup.side_effect = lambda **kwargs: self.advance_clock(1000.0)
         self.runner.run.side_effect = self.collect_episode
+        self.evaluation_runner = mock.Mock(batch_size=1)
+        self.evaluation_runner.run.side_effect = self.collect_episode
         self.runner.close_env.side_effect = lambda: self.advance_clock(10000.0)
         self.learner = mock.Mock()
         self.learner.train.side_effect = lambda *args, **kwargs: self.advance_clock(3.0)
@@ -118,7 +122,7 @@ class TestTrainingTime(unittest.TestCase):
             "validate_algorithm_config": mock.Mock(),
             "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
             "validate_replay_config": mock.Mock(),
-            "r_REGISTRY": {self.args.runner: mock.Mock(return_value=self.runner)},
+            "r_REGISTRY": {self.args.runner: mock.Mock(side_effect=self.create_runner)},
             "mac_REGISTRY": {self.args.mac: mock.Mock(return_value=mock.Mock())},
             "le_REGISTRY": {self.args.learner: mock.Mock(return_value=self.learner)},
             "EpisodeBatch": buffers.EpisodeBatch,
@@ -142,6 +146,20 @@ class TestTrainingTime(unittest.TestCase):
         self.run_sequential = namespace["run_sequential"]
         self.runner_factory = namespace["r_REGISTRY"][self.args.runner]
         namespace["le_REGISTRY"]["ppo_learner"] = mock.Mock(return_value=self.learner)
+
+    def create_runner(self, args: SimpleNamespace, logger: mock.Mock) -> mock.Mock:
+        """Return separate runners for the original and copied configurations.
+
+        Args:
+            args: Configuration passed to the production runner registry.
+            logger: Experiment logger shared by the two runners.
+
+        Returns:
+            The training fixture for the original configuration and the
+            evaluation fixture for its independently seeded copy.
+        """
+        self.assertIs(logger, self.logger)
+        return self.runner if args is self.args else self.evaluation_runner
 
     def advance_clock(self, seconds: float) -> None:
         """Advance simulated elapsed time without slowing down the regression suite.
@@ -326,6 +344,60 @@ class TestTrainingTime(unittest.TestCase):
         self.assertEqual(self.learner.save_models.call_count, 2)
         self.assertEqual(self.elapsed, 11034.0)
         self.runner.close_env.assert_called_once_with()
+
+    def test_evaluation_runner_lifetime_and_training_clock(self) -> None:
+        """Check independent environments, live policy reuse and evaluation timestamps.
+
+        Returns:
+            None. Two evaluations reuse a single runner. Both runners close and
+            only training collections advance the environment step counter.
+        """
+        self.args.test_nepisode = 2
+        steps = []
+
+        def observe(test_mode: bool) -> None:
+            """Record the training step supplied to this test episode.
+
+            Args:
+                test_mode: Whether evaluation action selection is active.
+
+            Returns:
+                None. This test double returns no rollout data.
+            """
+            self.assertTrue(test_mode)
+            steps.append(self.evaluation_runner.t_env)
+
+        self.evaluation_runner.run.side_effect = observe
+        self.run_sequential(self.args, self.logger)
+        self.assertEqual(self.runner_factory.call_count, 2)
+        evaluation = self.runner_factory.call_args.kwargs["args"]
+        self.assertEqual(self.args.env_args["seed"], 19)
+        self.assertNotEqual(evaluation.env_args["seed"], self.args.env_args["seed"])
+        self.assertIsNot(evaluation.env_args, self.args.env_args)
+        self.evaluation_runner.setup.assert_called_once_with(**self.runner.setup.call_args.kwargs)
+        self.assertEqual(steps, [1, 1, 2, 2])
+        self.assertEqual(self.runner.run.call_args_list, [mock.call(test_mode=False)] * 2)
+        self.evaluation_runner.close_env.assert_called_once_with()
+        self.runner.close_env.assert_called_once_with()
+
+    def test_evaluation_failure_releases_both_runners(self) -> None:
+        """Interrupt evaluation during setup or rollout.
+
+        Returns:
+            None. Both worker groups close exactly once and the interruption propagates.
+        """
+        for stage in ("setup", "run"):
+            with self.subTest(stage=stage):
+                self.runner.t_env = 0
+                self.runner.close_env.reset_mock()
+                self.evaluation_runner.reset_mock(side_effect=True)
+                runner = self.evaluation_runner
+                failing = runner.setup if stage == "setup" else runner.run
+                failing.side_effect = KeyboardInterrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_sequential(self.args, self.logger)
+                self.evaluation_runner.close_env.assert_called_once_with()
+                self.runner.close_env.assert_called_once_with()
 
     def test_resumed_run_measures_this_invocation(self) -> None:
         """Exclude checkpoint loading and record only the newly executed training loop.

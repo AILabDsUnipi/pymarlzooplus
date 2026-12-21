@@ -6,13 +6,14 @@ import random
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 from unittest import mock
 
 import numpy as np
 import torch
 import yaml
 
+from pymarlzooplus.utils.runtime.evaluation import EvaluationStreams
 from tests.helpers.import_helpers import load_functions
 from tests.components.test_proportional import Experience
 from tests.utilities.test_torch_utils import torch_utils
@@ -119,6 +120,55 @@ class TestStartupSeeding(unittest.TestCase):
             entropy.assert_called_once_with(16)
         records[0]["entropy_calls"] = entropy.call_count
         return records[0]
+
+    def test_periodic_evaluation_random_streams(self) -> None:
+        """Interleave training, two evaluations and an interrupt in the same process.
+
+        Returns:
+            None. Training continues from its exact next draw. Evaluation advances
+            across calls and a second run with the same seed reproduces both draws.
+        """
+        args = SimpleNamespace(env_args={"seed": 19})
+        if torch.cuda.is_available():
+            self.addCleanup(torch.cuda.set_rng_state_all, torch.cuda.get_rng_state_all())
+
+        def draw() -> Tuple[float, ...]:
+            """Read the process generators used by collection, exploration and replay.
+
+            Returns:
+                One sample per CPU generator and per initialized CUDA device.
+            """
+            samples = [random.random(), np.random.random(), torch.rand(()).item()]
+            if torch.cuda.is_initialized():
+                for device in range(torch.cuda.device_count()):
+                    samples.append(torch.rand((), device=f"cuda:{device}").item())
+            return tuple(samples)
+
+        seed = 19
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        expected = [draw() for _ in range(3)]
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        streams = EvaluationStreams(args)
+        with streams.activate():
+            first = draw()
+        self.assertEqual(draw(), expected[0])
+        with streams.activate():
+            second = draw()
+        self.assertEqual(draw(), expected[1])
+        with self.assertRaises(KeyboardInterrupt), streams.activate():
+            draw()
+            raise KeyboardInterrupt
+        self.assertEqual(draw(), expected[2])
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, expected[0])
+        repeated = EvaluationStreams(args)
+        self.assertEqual(repeated.args.env_args["seed"], streams.args.env_args["seed"])
+        with repeated.activate():
+            self.assertEqual((draw(), draw()), (first, second))
 
     def test_presets_inherit_the_search_seed(self) -> None:
         """Use actual preset data to detect null overrides of a top-level seed."""

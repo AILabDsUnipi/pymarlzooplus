@@ -546,6 +546,7 @@ class TestICESExplorer(unittest.TestCase):
                 batch["avail_actions"][:, 0, :, 0] = 0
                 for test_mode in [False, True]:
                     mac.init_hidden(batch.batch_size)
+                    modes = mac.agent.training, mac.int_agent.training
                     with torch.no_grad():
                         actions, logs = mac.select_actions(
                             batch, 0, 20, bs=slice(0, 2), test_mode=test_mode
@@ -561,6 +562,7 @@ class TestICESExplorer(unittest.TestCase):
                     )
                     available = batch["avail_actions"][:2, 0].gather(-1, actions.unsqueeze(-1))
                     self.assertTrue(available.all())
+                    self.assertEqual((mac.agent.training, mac.int_agent.training), modes)
                     if test_mode:
                         self.assertEqual(logs, {})
                     else:

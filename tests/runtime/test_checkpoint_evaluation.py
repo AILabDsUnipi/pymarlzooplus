@@ -9,6 +9,7 @@ import time
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from unittest import mock
 
@@ -22,11 +23,19 @@ from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS, validat
 from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
 from tests.components.test_prioritized_replay import buffers, per_buffers
-from tests.helpers.component_helpers import ROOT, policy_parameters, seed_everything, train_case
+from tests.helpers.component_helpers import (
+    ROOT,
+    assert_nested_equal,
+    optimizer_snapshot,
+    policy_parameters,
+    seed_everything,
+    train_case,
+)
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.utils.media.recording import FrameSink
 
 
@@ -303,6 +312,83 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     ),
                     expected,
                 )
+
+    def test_evaluation_schedule_preserves_training_actions_and_updates(self) -> None:
+        """Train with frequent and sparse tests using real episode runners.
+
+        Returns:
+            None. Greedy Q selection, Gumbel actions and sampled communication
+            graphs all produce the same training actions, weights and optimizer
+            histories across schedules. The two environments have separate seeds.
+        """
+        for name in ("qmix", "maddpg", "magic"):
+            histories = []
+            for interval, count in ((1, 3), (100, 1)):
+                seed_everything(19)
+                with runner_case(name) as (case, runner):
+                    args = case.args
+                    args.test_interval = interval
+                    args.test_nepisode = count
+                    args.t_max = 8
+                    args.batch_size = 2
+                    args.buffer_size = 4
+                    runners = []
+                    actions = []
+                    collect = runner.run
+
+                    def create(args: SimpleNamespace, logger: mock.Mock) -> EpisodeRunner:
+                        """Construct the evaluation environment from its actual seed.
+
+                        Args:
+                            args: Settings supplied to the runner factory.
+                            logger: Shared logger recording test metrics.
+
+                        Returns:
+                            The existing training runner or a fresh evaluation runner.
+                        """
+                        result = runner if not runners else type(runner)(args, logger)
+                        runners.append(result)
+                        return result
+
+                    def record(test_mode: bool) -> Tuple[EpisodeBatch, List[float]]:
+                        """Keep the executed actions before the next collection.
+
+                        Args:
+                            test_mode: Whether the training runner was asked to evaluate.
+
+                        Returns:
+                            The original batch and returns for real optimization.
+                        """
+                        self.assertFalse(test_mode)
+                        batch, returns = collect(test_mode=test_mode)
+                        # One episode per batch. Exclude its bootstrap action and padding.
+                        length = int(batch["filled"].sum().item()) - 1
+                        actions.append(batch["actions"][:, :length].clone())
+                        return batch, returns
+
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: create},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        buffer_REGISTRY=buffer_REGISTRY,
+                    )
+                    logger = mock.Mock()
+                    with mock.patch.object(runner, "run", side_effect=record):
+                        self.namespace["run_sequential"](args, logger)
+                    self.assertEqual(len(runners), 2)
+                    self.assertIsNot(runners[0].env, runners[1].env)
+                    self.assertNotEqual(runners[0].worker_seeds, runners[1].worker_seeds)
+                    steps = [
+                        call.args[2]
+                        for call in logger.log_stat.call_args_list
+                        if call.args[0] == "test_return_mean"
+                    ]
+                    self.assertEqual(steps, [2, 4, 6, 8] if interval == 1 else [2])
+                    self.assertEqual(len(actions), 4)
+                    snapshot = optimizer_snapshot(case)
+                    self.assertTrue(any(item["optimizer"]["state"] for item in snapshot.values()))
+                    histories.append((actions, snapshot, torch.get_rng_state()))
+            assert_nested_equal(self, histories[0], histories[1])
 
     def test_aligned_on_policy_rollout_bypasses_replay(self) -> None:
         """Use a real MAPPO collection directly, while retaining one update per collection."""

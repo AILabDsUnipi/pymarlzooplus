@@ -92,6 +92,11 @@ weights when the resolved seed matches. Only OS entropy and the training-launch
 boundary are substituted; these tests do not start Sacred observers or simulators.
 They run in every Python 3.8-3.14 core compatibility job.
 
+Periodic evaluation tests check that Python, NumPy and PyTorch random streams resume
+after both normal and interrupted evaluation. `test_checkpoint_evaluation` compares
+sparse and frequent testing for QMIX, MADDPG and MAGIC. The training actions,
+learned parameters and optimizer states must match exactly across schedules.
+
 `test_cds_numerical_stability` checks CDS policy-diversity rewards against an independent
 double-precision probability-space reference, including large finite Q-values that
 underflow float32 probabilities. Real vector/image learner updates cover ordinary and

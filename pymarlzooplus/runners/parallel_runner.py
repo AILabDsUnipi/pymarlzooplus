@@ -88,9 +88,17 @@ class ParallelRunner:
             and environment-provided dimensions.
         logger (Logger): Experiment logger receiving scalar training statistics and console
             messages.
+        shared_encoder: Optional frozen PettingZoo encoder from the training runner.
+            Both runners retain it until their own workers have stopped.
     """
 
-    def __init__(self, args: SimpleNamespace, logger: Logger) -> None:
+    def __init__(
+        self,
+        args: SimpleNamespace,
+        logger: Logger,
+        *,
+        shared_encoder: Optional[ImageEncoder] = None,
+    ) -> None:
         """Create environment workers, communication pipes, and optional shared image encoding.
 
         Args:
@@ -98,6 +106,8 @@ class ParallelRunner:
                 and environment-provided dimensions.
             logger (Logger): Experiment logger receiving scalar training statistics and console
                 messages.
+            shared_encoder: Already shared, frozen encoder for periodic evaluation.
+                Training and evaluation have the same preprocessing settings.
 
         Returns:
             None: Initializes the instance in place.
@@ -170,18 +180,22 @@ class ParallelRunner:
                     "Using CPU for the shared image encoder on Windows. "
                     "Disable centralized_image_encoding for per-worker CUDA encoders."
                 )
-            image_encoder_args = [
-                "parallel_runner",
-                self.args.env_args["centralized_image_encoding"],
-                self.args.env_args["trainable_cnn"],
-                self.args.env_args["image_encoder"],
-                self.args.env_args["image_encoder_batch_size"],
-                self.args.env_args["image_encoder_use_cuda"],
-            ]
-            self.image_encoder = ImageEncoder(*image_encoder_args)
-            self.image_encoder.share_memory()
+            # Both pools read the same frozen weights. Keep the environment
+            # instances separate without allocating a second model on the GPU.
+            self.image_encoder = shared_encoder
+            if self.image_encoder is None:
+                image_encoder_args = [
+                    "parallel_runner",
+                    self.args.env_args["centralized_image_encoding"],
+                    self.args.env_args["trainable_cnn"],
+                    self.args.env_args["image_encoder"],
+                    self.args.env_args["image_encoder_batch_size"],
+                    self.args.env_args["image_encoder_use_cuda"],
+                ]
+                self.image_encoder = ImageEncoder(*image_encoder_args)
+                self.image_encoder.share_memory()
+                self.logger.console_logger.info(self.image_encoder.print_info)
             self.args.env_args["given_observation_space"] = self.image_encoder.observation_space
-            self.logger.console_logger.info(self.image_encoder.print_info)
 
         # ---------------- Worker creation and readiness ---------------- #
         try:
@@ -766,7 +780,9 @@ class ParallelRunner:
         n_test_runs = max(1, self.args.test_nepisode // self.batch_size) * self.batch_size
         if test_mode and (len(self.test_returns) >= n_test_runs):
             self._log(cur_returns, cur_stats, log_prefix)
-        elif self.t_env - self.log_train_stats_t >= self.args.runner_log_interval:
+        elif (
+            not test_mode and self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
+        ):
             self._log(cur_returns, cur_stats, log_prefix)
             if (
                 self.mac.action_selector is not None

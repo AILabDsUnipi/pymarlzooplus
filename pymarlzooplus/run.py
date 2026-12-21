@@ -187,7 +187,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             the training loop.
 
     Returns:
-        None: The runner is closed on every exit path.
+        None: Every runner created by this invocation is closed on exit.
 
     Raises:
         FileNotFoundError: A model component or a required training file is missing.
@@ -240,6 +240,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     # -------------- End Checkpoint selection -------------- #
 
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
+    evaluation_runner = None
     buffer = None
 
     try:
@@ -359,6 +360,12 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
+        from pymarlzooplus.utils.runtime.evaluation import EvaluationStreams
+
+        # Periodic tests use the current policy but own their environment and
+        # random streams. Checkpoint-only evaluation has already returned above.
+        evaluation = EvaluationStreams(args)
+
         # Training-loop counters and clocks exclude setup and checkpoint restoration.
         last_test_T = -args.test_interval - 1
         last_log_T = 0
@@ -441,6 +448,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             # Release the last collection before evaluation or the next rollout.
             # Keeping it here overlaps training and evaluation image storage.
             del episode_batch
+            runner.batch = None
 
             # ----------------- End Replay sampling and learner/explorer updates ----------------- #
 
@@ -457,8 +465,28 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 )
                 last_time = time.time()
                 last_test_T = runner.t_env
-                for _ in range(n_test_runs):
-                    runner.run(test_mode=True)
+                # Construction can also consume random numbers. Reuse this runner
+                # so its workers and environment generators advance across tests.
+                with evaluation.activate():
+                    if evaluation_runner is None:
+                        options = {}
+                        if args.runner == "parallel" and args.env == "pettingzoo":
+                            options["shared_encoder"] = runner.image_encoder
+                        evaluation_runner = r_REGISTRY[args.runner](
+                            args=evaluation.args, logger=logger, **options
+                        )
+                        evaluation_runner.setup(
+                            scheme=scheme,
+                            groups=groups,
+                            preprocess=preprocess,
+                            mac=mac,
+                            explorer=explorer,
+                        )
+                    evaluation_runner.t_env = runner.t_env
+                    for _ in range(n_test_runs):
+                        evaluation_runner.run(test_mode=True)
+                    # Do not keep a second rollout on the learner device between tests.
+                    evaluation_runner.batch = None
 
             # ----------------------------- End Periodic evaluation ------------------------------ #
 
@@ -503,13 +531,18 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         logger.console_logger.info("Training time: {}".format(time_str(training_time_seconds)))
         logger.console_logger.info("Finished Training")
     finally:
-        # Setup can fail after subprocesses are started. Always release the runner,
-        # including checkpoint early returns and exceptions from model updates.
+        # A failed setup or interrupted rollout still owns its environments.
+        # Release both worker groups even if another cleanup step fails.
         try:
-            if buffer is not None:
-                buffer.close()
+            if evaluation_runner is not None:
+                with evaluation.activate():
+                    evaluation_runner.close_env()
         finally:
-            runner.close_env()
+            try:
+                if buffer is not None:
+                    buffer.close()
+            finally:
+                runner.close_env()
 
 
 def resolve_devices(config: Dict[str, Any], logger: logging.Logger) -> None:

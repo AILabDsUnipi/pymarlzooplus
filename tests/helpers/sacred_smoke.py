@@ -64,9 +64,9 @@ def verify_training(
         eoi_mode: Optional EOI integration to exercise with the QMIX learner.
 
     Returns:
-        bool: True after the runner has closed its deterministic environment, persisted
-        finite training metrics, captured the training log using Sacred's platform default,
-        and used the selected thread count before runner creation.
+        bool: True after both environments close, training and evaluation metrics
+        are persisted, Sacred captures the log using its platform default, and
+        both runners see the selected thread count during construction.
 
     Raises:
         AssertionError: Training, configuration, metrics, or saved weights are invalid.
@@ -93,7 +93,6 @@ def verify_training(
             AssertionError: The finalized thread limit was not applied before initialization.
         """
         assert torch.get_num_threads() == expected_threads
-        assert kwargs["seed"] == 19
         environment = ContractEnvironment(seed=kwargs["seed"])
         environments.append(environment)
         return environment
@@ -159,7 +158,10 @@ def verify_training(
         assert entropy.call_count == int(use_cli)
 
     assert torch.get_num_threads() == expected_threads
-    assert len(environments) == 1 and environments[0].closed
+    assert len(environments) == 2
+    training, evaluation = environments
+    assert training.seed == 19 and evaluation.seed != training.seed
+    assert training.closed and evaluation.closed
     saved = directory / "results" / "sacred" / preset / "sacred-smoke" / "1"
     config = json.loads((saved / "config.json").read_text())
     record = json.loads((saved / "run.json").read_text())
@@ -185,15 +187,16 @@ def verify_training(
         assert (checkpoints[-1] / "mixer.th").is_file()
         assert (checkpoints[-1] / "eoi_net.th").is_file()
         assert (checkpoints[-1] / "ivf.th").is_file() == (eoi_mode == "exploration")
-        # This fixture always produces four unit rewards. Only the TD targets
-        # may change with the classifier, never the reported episode returns.
-        for key in ("return_mean", "test_return_mean"):
-            assert metrics[key]["values"] and set(metrics[key]["values"]) == {4.0}
+    # Each step pays one unit. The two seeds can give different episode lengths.
+    # EOI may shape TD targets but must preserve both reported environment returns.
+    for key, env in (("return_mean", training), ("test_return_mean", evaluation)):
+        assert metrics[key]["values"] and set(metrics[key]["values"]) == {float(env.length)}
+    assert metrics["test_return_mean"]["steps"] == [4, 8]
     first = torch.load(checkpoints[0] / "agent.th", map_location="cpu", weights_only=True)
     last = torch.load(checkpoints[-1] / "agent.th", map_location="cpu", weights_only=True)
     assert all(torch.isfinite(value).all() for value in last.values())
     assert any(not torch.equal(first[key], last[key]) for key in first)
-    return environments[0].closed
+    return training.closed and evaluation.closed
 
 
 def verify_experiment(directory: Path) -> float:

@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 import torch
 
+from pymarlzooplus.utils.runtime.evaluation import EvaluationStreams
 from tests.components.test_prioritized_replay import OneHot
 from tests.helpers.component_helpers import (
     Logger,
@@ -347,6 +348,26 @@ class TestRunners(unittest.TestCase):
                 batch, _ = runner.run(test_mode=True)
                 self.assertGreater(batch["filled"].sum().item(), 2)
                 self.assertGreater(encoder.observation.call_count, 2)
+
+                streams = EvaluationStreams(case.args)
+                with streams.activate():
+                    evaluation = module.ParallelRunner(
+                        streams.args, logger, shared_encoder=runner.image_encoder
+                    )
+                    try:
+                        self.assertEqual(create.call_count, 1)
+                        self.assertIs(evaluation.image_encoder, encoder)
+                        self.assertTrue(
+                            set(runner.worker_seeds).isdisjoint(evaluation.worker_seeds)
+                        )
+                        evaluation.setup(
+                            scheme, runner.groups, runner.preprocess, case.mac, case.explorer
+                        )
+                        evaluation.run(test_mode=True)
+                    finally:
+                        evaluation.close_env()
+                    self.assertIsNone(evaluation.image_encoder)
+                    self.assertIs(runner.image_encoder, encoder)
             finally:
                 runner.close_env()
             self.assertTrue(all(not worker.is_alive() for worker in runner.ps))

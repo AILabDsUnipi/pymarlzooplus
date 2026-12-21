@@ -76,6 +76,9 @@ class EpsilonGreedyActionSelector:
     ) -> Union[Tensor, Tuple[Tensor, Tensor]]:
         """Choose actions from Q values, optionally mixing the ICES intrinsic policy.
 
+        Greedy decisions consume no random draws. ICES still reports the
+        intrinsic policy entropy even when its action probability is zero.
+
         Args:
             agent_inputs (Tensor): Extrinsic action scores shaped [batch, agents, actions].
             avail_actions (Tensor): Same-shaped indicator of legal actions.
@@ -105,6 +108,7 @@ class EpsilonGreedyActionSelector:
         masked_q_values = agent_inputs.clone()
         masked_q_values[avail_actions == 0.0] = -float("inf")  # should never be selected!
 
+        use_intrinsic = self.algo_name == "ices" and int_ratio > 0
         if self.algo_name == "ices":
             if int_agent_inputs is None:
                 raise ValueError("ICES requires intrinsic policy inputs.")
@@ -112,19 +116,21 @@ class EpsilonGreedyActionSelector:
             masked_int_q_values[avail_actions == 0.0] = -float("inf")
             masked_int_q_values = F.softmax(masked_int_q_values, dim=-1)
             int_policy = Categorical(masked_int_q_values)
-            int_actions = int_policy.sample().long()
+            if use_intrinsic:
+                int_actions = int_policy.sample()
 
-        random_numbers = th.rand_like(agent_inputs[:, :, 0])
-        pick_random = (random_numbers < self.epsilon).long()
-        random_actions = Categorical(avail_actions.float()).sample().long()
+        # Keep the existing draw order when both exploration policies are active.
+        # Sampling a discarded candidate still advances the generator.
+        if self.epsilon > 0:
+            pick_random = th.rand_like(agent_inputs[:, :, 0]) < self.epsilon
+            random_actions = Categorical(avail_actions.float()).sample()
 
-        behavior_actions = masked_q_values.max(dim=2)[1]
-        if self.algo_name == "ices":
-            random_numbers = th.rand_like(agent_inputs[:, :, 0])
-            pick_int = (random_numbers < int_ratio).long()
-            behavior_actions = pick_int * int_actions + (1 - pick_int) * behavior_actions
-
-        picked_actions = pick_random * random_actions + (1 - pick_random) * behavior_actions
+        picked_actions = masked_q_values.argmax(dim=2)
+        if use_intrinsic:
+            pick_int = th.rand_like(agent_inputs[:, :, 0]) < int_ratio
+            picked_actions = th.where(pick_int, int_actions, picked_actions)
+        if self.epsilon > 0:
+            picked_actions = th.where(pick_random, random_actions, picked_actions)
 
         # MASER retains its extra availability check before accepting a joint action.
         if self.algo_name == "maser":

@@ -63,6 +63,37 @@ class TestSelection(unittest.TestCase):
                     if evaluation:
                         torch.testing.assert_close(actions, torch.full_like(actions, 2))
 
+    def test_greedy_q_selection_leaves_the_random_stream_untouched(self) -> None:
+        """Check deterministic Q selection and ICES entropy without action sampling.
+
+        Returns:
+            None. Greedy evaluation leaves the next draw unchanged. Positive
+            evaluation epsilon samples only the ordinary exploration policy.
+        """
+        q = torch.tensor([[[9.0, 3.0, 4.0]]]).expand(32, 2, -1)
+        available = torch.tensor([[[0, 1, 1]]]).expand_as(q)
+        for name in ("qmix", "ices", "maser"):
+            with self.subTest(name=name):
+                args = small_args(name, evaluation_epsilon=0.0)
+                selector = selectors.EpsilonGreedyActionSelector(args)
+                before = torch.get_rng_state()
+                result = selector.select_action(
+                    q, available, 10, test_mode=True, int_agent_inputs=-q, int_ratio=1.0
+                )
+                if name == "ices":
+                    result, entropy = result
+                    self.assertTrue((entropy > 0).all())
+                self.assertTrue((result == 2).all())
+                self.assertTrue(torch.equal(before, torch.get_rng_state()))
+
+                args.evaluation_epsilon = 0.5
+                selector.select_action(q, available, 10, test_mode=True, int_agent_inputs=-q)
+                after = torch.get_rng_state()
+                torch.set_rng_state(before)
+                torch.rand_like(q[:, :, 0])
+                torch.distributions.Categorical(available.float()).sample()
+                self.assertTrue(torch.equal(after, torch.get_rng_state()))
+
     def test_soft_policies_use_the_masked_distribution_in_both_modes(self) -> None:
         """Compare every selection mode with the same independent categorical policy.
 

@@ -75,8 +75,9 @@ class icesController(basicController):
     ) -> Tuple[Tensor, Dict[str, Any]]:
         """Mix extrinsic action selection with the scheduled intrinsic exploration policy.
 
-        Evaluation sets the intrinsic mixing ratio to zero. Return actions and training
-        diagnostics, including intrinsic entropy and the current mixing ratio.
+        Evaluation sets the intrinsic mixing ratio to zero and restores both
+        networks' previous training modes before returning. Training diagnostics
+        include intrinsic entropy and the current mixing ratio.
 
         Args:
             ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
@@ -98,8 +99,17 @@ class icesController(basicController):
         """
         # Only select actions for the selected batch elements in bs
         avail_actions = ep_batch["avail_actions"][:, t_ep]
-        qvals = self.forward(ep_batch, t_ep, test_mode=test_mode)
-        int_qvals = self.int_forward(ep_batch, t_ep, test_mode=test_mode)
+        # The evaluation runner uses the live networks. Both forward methods
+        # switch to eval mode, even during replay warm-up before the first update.
+        if test_mode:
+            previous_modes = self.agent.training, self.int_agent.training
+        try:
+            qvals = self.forward(ep_batch, t_ep, test_mode=test_mode)
+            int_qvals = self.int_forward(ep_batch, t_ep, test_mode=test_mode)
+        finally:
+            if test_mode:
+                self.agent.train(previous_modes[0])
+                self.int_agent.train(previous_modes[1])
 
         if test_mode:
             # Evaluation disables the learned intrinsic exploration mixture; the

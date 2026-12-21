@@ -365,6 +365,7 @@ assert 'pymarlzooplus.main' not in sys.modules
                     events.append("test" if test_mode else "collect"),
                     fixture.collect_episode(test_mode),
                 )[1]
+                fixture.evaluation_runner.run.side_effect = fixture.runner.run.side_effect
                 fixture.learner.train.side_effect = lambda *a, **k: events.append("learn")
                 fixture.run_sequential(fixture.args, fixture.logger)
                 order = ["collect", "insert", "sample", "learn", "test"]
