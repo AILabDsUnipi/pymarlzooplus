@@ -52,7 +52,6 @@ def load_config_units() -> Tuple[Any, Any, Any, Any]:
 config_utils, selectors, qmix_module, qatten_module = load_config_units()
 validate_algorithm_config = config_utils.validate_algorithm_config
 EpsilonGreedyActionSelector = selectors.EpsilonGreedyActionSelector
-MultinomialActionSelector = selectors.MultinomialActionSelector
 SoftPoliciesSelector = selectors.SoftPoliciesSelector
 happoController = REGISTRIES["controllers"]["happo_mac"]
 qmixMixer = qmix_module.qmixMixer
@@ -183,6 +182,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("commformer", {"obs_agent_id": True}, "obs_agent_id"),
             ("commformer", {"ppo_graph_mode": "unknown"}, "ppo_graph_mode"),
             ("magic", {"graph_reuse_mode": "unknown"}, "graph_reuse_mode"),
+            ("magic", {"test_greedy": "False"}, "test_greedy"),
             ("maddpg", {"critic_type": "maddpg_critic_ns"}, "critic_type"),
             ("maddpg", {"runner": "parallel"}, "episode"),
             ("maddpg_ns", {"obs_agent_id": True}, "obs_agent_id"),
@@ -236,51 +236,81 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
 
-    def test_categorical_selectors_need_no_epsilon_greedy_options(self) -> None:
-        """Build both categorical selectors with exactly the shipped policy settings.
+    def test_policy_presets_use_one_categorical_selector(self) -> None:
+        """Check the policy presets and reject the retired selector at both entry points.
 
         Returns:
-            None. Every advertised selector works without an epsilon-greedy
-            schedule. EOI retains those fields for its separate QMIX mode.
+            None. Only COMA and EOI need epsilon fields for their separate
+            training rules. The policy selector owns no exploration schedule.
         """
         shared = ("coma", "ia2c", "maa2c", "ippo", "mappo")
         presets = shared + tuple(name + "_ns" for name in shared) + ("magic", "eoi")
         for name in presets:
-            for selector in ("soft_policies", "multinomial"):
-                with self.subTest(name=name, selector=selector):
-                    args = configured_args(name, action_selector=selector)
+            with self.subTest(name=name):
+                args = configured_args(name)
+                validate_algorithm_config(args)
+                self.assertEqual(args.action_selector, "soft_policies")
+                self.assertIsNone(SoftPoliciesSelector(args).epsilon)
+                if name not in ("coma", "coma_ns", "eoi"):
+                    for key in ("epsilon_start", "epsilon_finish", "epsilon_anneal_time"):
+                        self.assertNotIn(key, vars(args))
+                if name != "eoi":
+                    self.assertNotIn("evaluation_epsilon", vars(args))
+                args.action_selector = "multinomial"
+                with self.assertRaisesRegex(AssertionError, "soft_policies"):
                     validate_algorithm_config(args)
-                    if name != "eoi":
-                        for key in (
-                            "epsilon_start",
-                            "epsilon_finish",
-                            "epsilon_anneal_time",
-                            "evaluation_epsilon",
-                        ):
-                            self.assertNotIn(key, vars(args))
-                    policy = selectors.REGISTRY[selector](args)
-                    self.assertIsNone(policy.epsilon)
+                with self.assertRaisesRegex(AssertionError, "soft_policies"):
+                    REGISTRIES["controllers"][args.mac](None, None, args)
 
     def test_coma_exploration_schedule_validation(self) -> None:
-        """Exercise both COMA schedules before launch and during direct construction.
+        """Validate both COMA architectures before launch and during construction.
 
         Returns:
-            None. Both presets default to the paper and reject unknown schedules.
+            None. Both defaults match the paper. Custom endpoints include zero
+            and constant schedules. Invalid or retired settings fail explicitly.
         """
         for name in ("coma", "coma_ns"):
-            self.assertEqual(configured_args(name).coma_epsilon_schedule, "paper")
-            for mode in ("paper", "pymarl", "bad", None, True):
-                with self.subTest(name=name, mode=mode):
-                    args = configured_args(name, coma_epsilon_schedule=mode)
-                    scheme, groups, _, _ = make_data(args)
-                    if mode in ("paper", "pymarl"):
-                        validate_algorithm_config(args)
-                        make_learner(args, scheme, groups)
-                    else:
-                        with self.assertRaisesRegex(AssertionError, "coma_epsilon_schedule"):
-                            validate_algorithm_config(args)
-                        with self.assertRaisesRegex(AssertionError, "coma_epsilon_schedule"):
-                            make_learner(args, scheme, groups)
+            args = configured_args(name)
+            self.assertEqual(args.epsilon_start, 0.5)
+            self.assertEqual(args.epsilon_finish, 0.02)
+            self.assertEqual(args.epsilon_anneal_time, 750)
+            self.assertEqual(args.epsilon_anneal_unit, "episodes")
+            self.assertNotIn("coma_epsilon_schedule", vars(args))
+            scheme, groups, _, _ = make_data(args)
+            for start, finish in ((0, 0), (1, 1), (0.8, 0.3)):
+                custom = configured_args(
+                    name,
+                    epsilon_start=start,
+                    epsilon_finish=finish,
+                    epsilon_anneal_time=1,
+                    epsilon_anneal_unit="env_steps",
+                )
+                validate_algorithm_config(custom)
+                make_learner(custom, scheme, groups)
+            for key, invalid in (
+                ("epsilon_start", -0.1),
+                ("epsilon_start", 1.1),
+                ("epsilon_start", True),
+                ("epsilon_start", float("nan")),
+                ("epsilon_finish", -0.01),
+                ("epsilon_finish", 0.51),
+                ("epsilon_finish", False),
+                ("epsilon_finish", float("inf")),
+                ("epsilon_finish", "0.01"),
+                ("epsilon_anneal_time", 0),
+                ("epsilon_anneal_time", -1),
+                ("epsilon_anneal_time", 4.5),
+                ("epsilon_anneal_time", True),
+                ("epsilon_anneal_unit", "steps"),
+                ("epsilon_anneal_unit", None),
+                ("coma_epsilon_schedule", "pymarl"),
+            ):
+                with self.subTest(name=name, key=key, invalid=invalid):
+                    bad = configured_args(name, **{key: invalid})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(bad)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(bad, scheme, groups)
 
     def test_coma_return_estimators(self) -> None:
         """Check paper defaults and validate each active estimator at both entry points.
@@ -496,7 +526,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("ices", dict(intrinsic_kl_mode="standard")),
             ("qmix", dict(runner="parallel")),
             ("maser", dict(mixer="vdn")),
-            ("magic", dict(action_selector="soft_policies")),
+            ("magic", dict(test_greedy=False)),
             ("magic", dict(graph_reuse_mode="replay_noise")),
         ]
         for name, changes in variants:
@@ -560,7 +590,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args = configured_args("magic")
         del args.test_greedy
         with self.assertRaisesRegex(AttributeError, "test_greedy"):
-            MultinomialActionSelector(args)
+            validate_algorithm_config(args)
 
     def test_ices_uses_explicit_evaluation_epsilon(self) -> None:
         """Use the common evaluation setting while disabling intrinsic-policy selection.

@@ -26,7 +26,7 @@ explorer: "eoi"
 eoi_mode: "reward_shaping"  # Options: reward_shaping, exploration
 learner: "actor_critic_learner"  # MAA2C: actor_critic_learner. QMIX: q_learner
 agent_output_type: "pi_logits"   # MAA2C: pi_logits. QMIX: q
-action_selector: "soft_policies" # MAA2C: soft_policies or multinomial. QMIX: epsilon_greedy
+action_selector: "soft_policies" # MAA2C: soft_policies. QMIX: epsilon_greedy
 
 # --- Episode collection and replay ---
 runner: "parallel"  # Options: parallel, episode (requires batch_size_run=1)

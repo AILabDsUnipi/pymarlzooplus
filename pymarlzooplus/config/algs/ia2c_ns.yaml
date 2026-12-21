@@ -18,8 +18,7 @@ batch_size: 10      # Number of episodes sampled for each learner update
 prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
 
 # --- Action selection and exploration ---
-# Both selectors sample the same masked categorical policy during training.
-action_selector: "soft_policies"  # Options: soft_policies, multinomial
+action_selector: "soft_policies"  # Sample the masked categorical policy during training.
 test_greedy: True  # Evaluate with the most probable legal action. False samples the policy.
 
 # --- Observations ---

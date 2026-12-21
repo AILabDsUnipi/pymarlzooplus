@@ -84,21 +84,43 @@ def validate_value_normalization(args: SimpleNamespace) -> None:
     )
 
 
-def validate_coma_epsilon_schedule(mode: str) -> None:
-    """Check which clock and endpoints define COMA's linear exploration schedule.
+def validate_coma_exploration(args: SimpleNamespace) -> None:
+    """Check COMA's linear exploration schedule before launch or direct construction.
 
     Args:
-        mode: The paper uses training episodes. PyMARL uses environment steps.
+        args: Merged settings with probability endpoints, duration and clock unit.
 
     Returns:
-        None. The selected schedule is shared by both COMA architectures.
+        None. Equal endpoints define a constant schedule. Zero disables mixing
+        when both endpoints are zero.
 
     Raises:
-        AssertionError: The configured schedule is unknown.
+        AssertionError: A retired option, invalid probability, increasing
+            schedule, nonpositive or nonintegral duration, or unknown unit.
     """
+    # The API can merge extra keys before Sacred sees them. An obsolete override
+    # must not silently run with the new YAML defaults.
     _require(
-        mode in ("paper", "pymarl"),
-        "COMA coma_epsilon_schedule must be 'paper' or 'pymarl'",
+        not hasattr(args, "coma_epsilon_schedule"),
+        "coma_epsilon_schedule was removed. Set epsilon_start, epsilon_finish, "
+        "epsilon_anneal_time and epsilon_anneal_unit.",
+    )
+    _require(
+        type(args.epsilon_start) in (int, float) and 0 <= args.epsilon_start <= 1,
+        "COMA epsilon_start must be a number in [0, 1]",
+    )
+    _require(
+        type(args.epsilon_finish) in (int, float)
+        and 0 <= args.epsilon_finish <= args.epsilon_start,
+        "COMA epsilon_finish must be a number in [0, epsilon_start]",
+    )
+    _require(
+        type(args.epsilon_anneal_time) is int and args.epsilon_anneal_time > 0,
+        "COMA epsilon_anneal_time must be a positive integer",
+    )
+    _require(
+        args.epsilon_anneal_unit in ("episodes", "env_steps"),
+        "COMA epsilon_anneal_unit must be 'episodes' or 'env_steps'",
     )
 
 
@@ -379,9 +401,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         # MADDPG samples Gumbel-Softmax actions internally and has no selector.
         if args.learner != "maddpg_learner":
             _require(
-                args.action_selector in ("soft_policies", "multinomial"),
-                f"{args.learner} requires a policy action selector",
+                args.action_selector == "soft_policies",
+                f"{args.learner} requires action_selector='soft_policies'",
             )
+            # MAT-Dec and CommFormer choose actions inside the transformer.
+            if args.learner not in ("mat_learner", "commformer_learner"):
+                _require(type(args.test_greedy) is bool, "test_greedy must be a boolean")
 
     if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
@@ -393,10 +418,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
         validate_value_normalization(args)
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
-        _require(
-            args.action_selector == "soft_policies",
-            f"{args.learner} requires action_selector='soft_policies'",
-        )
         _require(not args.obs_last_action, f"{args.learner} requires obs_last_action=False")
         _require(
             not args.standardise_rewards,
@@ -488,7 +509,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_eoi_config(args)
 
     if args.learner == "coma_learner":
-        validate_coma_epsilon_schedule(args.coma_epsilon_schedule)
+        validate_coma_exploration(args)
         validate_coma_returns(args)
 
     if args.name == "cds":

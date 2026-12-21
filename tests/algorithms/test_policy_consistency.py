@@ -76,54 +76,67 @@ class TestPolicyConsistency(unittest.TestCase):
                 self.assertTrue(torch.equal(evaluation, reference))
                 self.assertTrue(torch.equal(torch.get_rng_state(), after))
 
-    def test_multinomial_matches_soft_policies_through_an_update(self) -> None:
-        """Compare masked samples, gradients via optimizer state and evaluation draws.
+    def test_zero_coma_epsilon_samples_the_unmixed_actor(self) -> None:
+        """Check that zero endpoints disable mixing while keeping training stochastic.
 
         Returns:
-            None. Either selector produces identical results at a fixed seed in every
-            preset advertising both options, including the two COMA architectures.
+            None. Training samples and RNG state match sampled evaluation exactly.
+            Both actor and critic parameters stay finite through a real update.
         """
-        shared = ("coma", "ia2c", "maa2c", "ippo", "mappo")
-        for name in shared + tuple(n + "_ns" for n in shared) + ("magic", "eoi"):
+        for name in ("coma", "coma_ns"):
             with self.subTest(algorithm=name):
-                results = []
-                for selector in ("soft_policies", "multinomial"):
-                    seed_everything(41)
-                    case = make_case(name, action_selector=selector, test_greedy=False)
-                    case.batch["avail_actions"][..., -1] = 0
-                    actions = collect_actions(case)
-                    self.assertTrue((actions != case.args.n_actions - 1).all())
-                    train_case(case)
-                    results.append(
-                        (
-                            actions,
-                            optimizer_snapshot(case),
-                            collect_actions(case, test_mode=True),
-                            torch.get_rng_state(),
-                        )
-                    )
-                assert_nested_equal(self, results[0], results[1])
+                case = make_case(name, epsilon_start=0, epsilon_finish=0, test_greedy=False)
+                case.batch["avail_actions"][..., -1] = 0
+                before = torch.get_rng_state()
+                actions = collect_actions(case)
+                after = torch.get_rng_state()
+                self.assertFalse(torch.equal(before, after))
+                self.assertFalse(case.batch["coma_epsilon"].any())
+                self.assertTrue((actions != case.args.n_actions - 1).all())
+                torch.set_rng_state(before)
+                torch.testing.assert_close(actions, collect_actions(case, test_mode=True))
+                self.assertTrue(torch.equal(torch.get_rng_state(), after))
+                train_case(case)
+                for state in optimizer_snapshot(case).values():
+                    self.assertTrue(all(torch.isfinite(p).all() for p in state["parameters"]))
 
     def test_coma_records_each_episode_and_only_mixes_legal_actions(self) -> None:
-        """Check paper and PyMARL timing, action masks, gradients and evaluation.
+        """Check reference and custom schedules, masks, gradients and evaluation.
 
         Returns:
             None. The first collection uses the start value. Each parallel row
             keeps its own episode ordinal. The PyMARL clock uses environment steps.
         """
-        variants = product(("coma", "coma_ns"), ("paper", "pymarl"), (True, False))
-        for name, mode, mask_first in variants:
-            with self.subTest(algorithm=name, mode=mode, mask_first=mask_first):
+        schedules = (
+            (0.5, 0.02, 750, "episodes"),
+            (0.5, 0.01, 100000, "env_steps"),
+            (0.83, 0.11, 5, "episodes"),
+            (0.75, 0.25, 12, "env_steps"),
+            (0.4, 0.4, 1, "episodes"),
+        )
+        variants = product(("coma", "coma_ns"), schedules, (True, False))
+        for name, schedule, mask_first in variants:
+            start, finish, duration, unit = schedule
+            with self.subTest(algorithm=name, schedule=schedule, mask_first=mask_first):
                 case = make_case(
                     name,
-                    action_selector="multinomial",
-                    coma_epsilon_schedule=mode,
+                    epsilon_start=start,
+                    epsilon_finish=finish,
+                    epsilon_anneal_time=duration,
+                    epsilon_anneal_unit=unit,
                     mask_before_softmax=mask_first,
                 )
                 mac, batch = case.mac, case.batch
                 batch["avail_actions"][0, :, 0, 0] = 0
                 batch["avail_actions"][1, :, 1, 1:] = 0
-                for episode, step in ((0, 0), (375, 50000), (749, 100000), (900, 110000)):
+                for episode, step in (
+                    (0, 0),
+                    (2, 6),
+                    (4, 12),
+                    (375, 50000),
+                    (749, 100000),
+                    (900, 110000),
+                ):
                     mac.coma_exploration.episodes = episode
                     mac.init_hidden(batch.batch_size)
                     with patch.object(
@@ -134,10 +147,11 @@ class TestPolicyConsistency(unittest.TestCase):
                         mac.select_actions(batch, 0, step)
                         sampled = choose.call_args.args[0]
                         mac.select_actions(batch, 1, step + 1, bs=[1])
-                    if mode == "paper":
-                        values = [max(0.02, 0.5 - 0.48 * i / 750) for i in (episode, episode + 1)]
-                    else:
-                        values = [max(0.01, 0.5 - 0.49 * step / 100000)] * 2
+                    counts = (episode, episode + 1) if unit == "episodes" else (step, step)
+                    values = [
+                        finish + (start - finish) * max(0, 1 - count / duration)
+                        for count in counts
+                    ]
                     epsilon = torch.tensor(values).view(2, 1, 1)
                     torch.testing.assert_close(batch["coma_epsilon"], epsilon[:, 0])
                     self.assertAlmostEqual(mac.action_selector.epsilon, values[0])

@@ -75,7 +75,7 @@ mixer is added without a behavioral case.
 | Target networks | Hard updates across all target-bearing learners, soft actor/critic/mixer updates, independent parameter storage, no target gradients |
 | Exploration and auxiliary models | EOI classifier, per-agent and team rewards, exploration overrides and intrinsic values, MAVEN skill policy; CDS predictors and optimizers; ICES divergence convention, world models, intrinsic rewards, Pyro isolation, and resumed updates |
 | Buffers and data | EpisodeBatch transforms/slices, replay wraparound/burn-in, PER distributions/weights/priorities, EMC memory lookup/eviction, terminal and padding masks |
-| Selectors and normalization | All 3 selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
+| Selectors and normalization | Both selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
 | Runners | Production episode/parallel loops, actual spawned-worker errors and bounded cleanup, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
 | Logging | `utilities/test_logger_utils`: scalar histories and timestamps, TensorBoard/Sacred routing, optional W&B configuration/errors/cleanup, real Rich rolling statistics; service transports stay in memory |
@@ -304,13 +304,14 @@ previous sampling rule during evaluation. Training still samples in both modes.
 Greedy evaluation consumes no action draws, which can change later seeded rollouts
 when training and evaluation share a random stream.
 
-`test_policy_consistency` also compares `soft_policies` and `multinomial` through
-an optimizer update in all twelve presets supporting both selectors. For COMA and
-COMA_NS it checks the paper's episode schedule and PyMARL's environment-step
-schedule, including the floor, unequal legal action counts and unmixed evaluation.
-It recomputes the counterfactual baseline, actor loss and gradients after reordering
-episodes with different exploration weights. `test_checkpoint_evaluation` resumes a
-partial COMA replay buffer and checks both clocks across the first learner update.
+`test_algorithm_configs` checks that policy presets require `soft_policies` and
+that both COMA variants validate their exploration settings before collection.
+`test_policy_consistency` checks the paper's episode schedule, PyMARL's environment-step
+schedule, custom endpoints and durations, constant and zero mixing, legal action masks
+and unmixed evaluation. It recomputes the counterfactual baseline, actor loss and
+gradients after reordering episodes with different exploration weights.
+`test_checkpoint_evaluation` changes the schedule on resume and checks that restored
+episodes retain their original weights while new episodes use the resumed clock.
 
 `test_ppo_advantages` checks GAE against hand-calculated targets for true terminals
 and time limits. It checks all eight combinations of estimator, update frequency

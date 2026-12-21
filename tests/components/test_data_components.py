@@ -35,9 +35,7 @@ class TestSelection(unittest.TestCase):
             None. Greedy evaluation takes the highest legal score. HAPPO reports
             the selected action's log probability under the masked policy in both modes.
         """
-        self.assertEqual(
-            set(selectors.REGISTRY), {"epsilon_greedy", "multinomial", "soft_policies"}
-        )
+        self.assertEqual(set(selectors.REGISTRY), {"epsilon_greedy", "soft_policies"})
         scores = torch.tensor([[[100.0, 0.1, 0.9], [0.2, 100.0, 0.8]]]).expand(100, -1, -1)
         available = torch.tensor([[[0, 1, 1], [1, 0, 1]]]).expand(100, -1, -1)
         for name in selectors.REGISTRY:
@@ -49,15 +47,16 @@ class TestSelection(unittest.TestCase):
                         test_greedy=True,
                     )
                     selector = selectors.REGISTRY[name](args)
-                    # SoftPoliciesSelector receives already-masked probabilities from its controller.
-                    inputs = scores * available if name == "soft_policies" else scores.clone()
+                    # Even a high-scoring unavailable action must receive no mass.
+                    inputs = scores.clone()
                     original = inputs.clone()
                     result = selector.select_action(inputs, available, 0, test_mode=evaluation)
                     actions = result[0] if name == "soft_policies" else result
                     self.assertTrue(available.gather(-1, actions.unsqueeze(-1)).all())
                     torch.testing.assert_close(inputs, original, rtol=0, atol=0)
                     if name == "soft_policies":
-                        expected = (inputs / inputs.sum(-1, keepdim=True)).gather(
+                        legal = inputs * available
+                        expected = (legal / legal.sum(-1, keepdim=True)).gather(
                             -1, actions.unsqueeze(-1)
                         )
                         torch.testing.assert_close(result[1], expected.squeeze(-1).log())

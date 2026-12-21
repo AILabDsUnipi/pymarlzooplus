@@ -63,10 +63,8 @@ class magicController(basicController):
         assert args.agent_output_type == "pi_logits", (
             "MAGIC requires agent_output_type='pi_logits'"
         )
-        assert args.action_selector in ("soft_policies", "multinomial"), (
-            "MAGIC requires a policy action selector"
-        )
         validate_magic_graph_reuse_mode(args.graph_reuse_mode)
+        # The shared controller enforces soft_policies for all policy logits.
         super().__init__(scheme, groups, args)
         self.graph_reuse_mode: str = args.graph_reuse_mode
         self._rollout_outputs: List[Tensor] = []

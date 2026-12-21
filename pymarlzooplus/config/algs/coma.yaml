@@ -16,17 +16,28 @@ batch_size: 10      # Number of episodes sampled for each learner update
 prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
 
 # --- Action selection and exploration ---
-# Both selectors sample the same masked categorical policy during training.
-action_selector: "soft_policies"  # Options: soft_policies, multinomial
+action_selector: "soft_policies"  # Sample the masked categorical policy during training.
 test_greedy: True  # Evaluate with the most probable legal action. False samples the policy.
+
+# --- COMA exploration ---
 # During training, mix the actor with a uniform distribution over legal actions.
 # The learner uses the same mixture for the baseline, log probability and entropy.
-# paper (default) decays linearly from 0.5 to 0.02 over 750 training episodes.
-# Parallel episodes count separately in batch order. Evaluation uses the unmixed actor.
-# pymarl decays from 0.5 to 0.01 over 100000 environment steps, fixed per collection.
-# The epsilon log shows the first episode's weight in each logged collection.
+# Evaluation uses the unmixed actor. Set both endpoints to zero to disable mixing.
+#
+# The COMA paper (defaults below) decays linearly from 0.5 to 0.02 in 750 episodes.
+# To reproduce PyMARL's schedule, use the following four values instead.
+#   epsilon_start: 0.5
+#   epsilon_finish: 0.01
+#   epsilon_anneal_time: 100000
+#   epsilon_anneal_unit: "env_steps"
+#
+# Parallel episodes count separately in batch order. With env_steps, all workers
+# use the training step count at collection start. The log shows the first weight.
 # Replay archives must include coma_epsilon. For older models use save_replay_buffer=False.
-coma_epsilon_schedule: "paper"  # Options: paper, pymarl
+epsilon_start: 0.5              # Initial uniform mixing probability in [0, 1]
+epsilon_finish: 0.02            # Final probability in [0, epsilon_start]
+epsilon_anneal_time: 750        # Positive integer in the selected unit
+epsilon_anneal_unit: "episodes" # Options: episodes, env_steps
 
 # --- Observations ---
 obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false

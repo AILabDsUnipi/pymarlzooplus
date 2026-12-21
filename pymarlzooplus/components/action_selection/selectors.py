@@ -38,70 +38,6 @@ def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -
     return weights / weights.sum(dim=-1, keepdim=True).clamp_min(1.0)
 
 
-def _categorical_action(
-    policy: Tensor, available: Tensor, greedy: bool
-) -> Tuple[Tensor, Categorical]:
-    """Sample or take the mode of the same legal distribution for both policy selectors.
-
-    Args:
-        policy: Nonnegative weights shaped (batch, agents, actions). Each live
-            row must have positive mass on at least one available action.
-        available: Same-shaped indicator on the policy device. Zero excludes an action.
-        greedy: Choose the first maximum without advancing the random stream.
-
-    Returns:
-        Long indices shaped (batch, agents) and the masked distribution used
-        for HAPPO's log probabilities. Neither input is modified.
-    """
-    distribution = Categorical(policy.masked_fill(available == 0, 0.0))
-    actions = distribution.probs.argmax(dim=-1) if greedy else distribution.sample()
-    return actions, distribution
-
-
-class MultinomialActionSelector:
-    """Select from the controller's categorical policy with optional greedy evaluation.
-
-    Args:
-        args: Algorithm identity and evaluation rule. The controller owns any
-            exploration that changes the probabilities used for policy gradients.
-
-    Attributes:
-        epsilon: Optional runner diagnostic set by COMA when collecting a batch.
-    """
-
-    def __init__(self, args: SimpleNamespace) -> None:
-        """Store the evaluation rule without creating an epsilon-greedy schedule.
-
-        Args:
-            args: Merged settings including the required test_greedy flag.
-
-        Returns:
-            None. The selector has no independent exploration state.
-        """
-        self.args = args
-        self.algo_name: str = args.name
-        self.test_greedy: bool = args.test_greedy
-        self.epsilon: Optional[float] = None
-
-    def select_action(
-        self, agent_inputs: Tensor, avail_actions: Tensor, t_env: int, test_mode: bool = False
-    ) -> Tensor:
-        """Draw from the masked policy or take its mode during greedy evaluation.
-
-        Args:
-            agent_inputs: Policy weights shaped (batch, agents, actions).
-            avail_actions: Matching mask of available actions on the same device.
-            t_env: Environment steps, unused by categorical sampling.
-            test_mode: Apply the configured evaluation rule when true.
-
-        Returns:
-            Long action indices shaped (batch, agents) on the policy device.
-        """
-        greedy = test_mode and self.test_greedy
-        actions, _ = _categorical_action(agent_inputs, avail_actions, greedy)
-        return actions
-
-
 class EpsilonGreedyActionSelector:
     """Combine available-action Q maximization with scheduled random exploration.
 
@@ -252,9 +188,13 @@ class SoftPoliciesSelector:
             HAPPO returns a pair of indices and their log probabilities under
             the masked policy, including when evaluation selects the mode.
         """
-        picked_actions, policy = _categorical_action(
-            agent_inputs, avail_actions, test_mode and self.args.test_greedy
-        )
+        # Mask without changing the controller's tensor. HAPPO also scores
+        # greedy evaluation actions under this same normalized distribution.
+        policy = Categorical(agent_inputs.masked_fill(avail_actions == 0, 0.0))
+        if test_mode and self.args.test_greedy:
+            picked_actions = policy.probs.argmax(dim=-1)
+        else:
+            picked_actions = policy.sample()
         if self.algo_name == "happo":
             return picked_actions, policy.log_prob(picked_actions)
 
@@ -263,6 +203,5 @@ class SoftPoliciesSelector:
 
 REGISTRY = {
     "epsilon_greedy": EpsilonGreedyActionSelector,
-    "multinomial": MultinomialActionSelector,
     "soft_policies": SoftPoliciesSelector,
 }

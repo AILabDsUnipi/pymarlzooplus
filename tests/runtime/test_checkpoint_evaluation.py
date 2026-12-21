@@ -393,8 +393,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
             own counters. Periodic evaluation contributes to neither clock.
         """
         for name, parallel in (("coma", False), ("coma_ns", True)):
-            for mode in ("paper", "pymarl"):
-                with self.subTest(name=name, mode=mode), tempfile.TemporaryDirectory() as root:
+            for unit in ("episodes", "env_steps"):
+                with self.subTest(name=name, unit=unit), tempfile.TemporaryDirectory() as root:
                     width = 2 if parallel else 1
                     # The parallel contract workers finish at steps two and four.
                     steps = 6 if parallel else 2
@@ -402,7 +402,10 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         with runner_case(
                             name,
                             parallel=parallel,
-                            coma_epsilon_schedule=mode,
+                            epsilon_start=0.8 if resume else 0.5,
+                            epsilon_finish=0.1,
+                            epsilon_anneal_time=20,
+                            epsilon_anneal_unit=unit,
                             batch_size=2 * width,
                             buffer_size=2 * width,
                             save_model=True,
@@ -432,10 +435,12 @@ class TestCheckpointEvaluation(unittest.TestCase):
                             train.assert_called_once()
                             sample, t_env, episode_num = train.call_args.args
                             self.assertEqual((t_env, episode_num), (2 * steps, width))
-                            if mode == "paper":
-                                expected = [0.5 - 0.48 * i / 750 for i in range(count)]
+                            # Changing the endpoints affects only new collections.
+                            if unit == "episodes":
+                                expected = [0.5 - 0.4 * i / 20 for i in range(width)]
+                                expected.extend(0.8 - 0.7 * i / 20 for i in range(width, count))
                             else:
-                                expected = [0.5] * width + [0.5 - 0.49 * steps / 100000] * width
+                                expected = [0.5] * width + [0.8 - 0.7 * steps / 20] * width
                             torch.testing.assert_close(
                                 sample["coma_epsilon"][:, 0], torch.tensor(expected)
                             )

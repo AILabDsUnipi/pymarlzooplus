@@ -77,8 +77,8 @@ class basicController:
                 "Q-values require action_selector='epsilon_greedy'"
             )
         else:
-            assert args.action_selector in ("soft_policies", "multinomial"), (
-                "Policy logits require a policy action selector"
+            assert args.action_selector == "soft_policies", (
+                "Policy logits require action_selector='soft_policies'"
             )
         self.n_agents = args.n_agents
         self.args = args
@@ -88,7 +88,7 @@ class basicController:
         self.agent_output_type = args.agent_output_type
         self.action_selector = action_REGISTRY[args.action_selector](args)
         self.coma_exploration: Optional[ComaExploration] = (
-            ComaExploration(args.coma_epsilon_schedule) if args.learner == "coma_learner" else None
+            ComaExploration(args) if args.learner == "coma_learner" else None
         )
         self.algo_name = args.name
         self.scheme = scheme
