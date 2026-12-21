@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import os
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch as th
@@ -533,6 +533,8 @@ class happoAgentLearner:
         GAE uses the statistics that decoded the collected predictions. PopArt then
         adjusts this agent's value head and clipping references once per rollout.
         ValueNorm updates only during critic fitting. Raw returns need no conversion.
+        The logged policy ratio averages all valid decisions across PPO epochs,
+        including each decision once per epoch in which it was evaluated.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -590,13 +592,22 @@ class happoAgentLearner:
             ts_logged = len(critic_train_stats["critic_loss"])
             for key in critic_train_stats.keys():
                 self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
-            ts_logged = len(actor_train_stats["pg_loss"])
-            for key in actor_train_stats.keys():
-                self.logger.log_stat(key, sum(actor_train_stats[key]) / ts_logged, t_env)
+            # A short recurrent chunk can have fewer decisions than a full one.
+            # Weight only the ratio by valid counts. Other metrics keep their
+            # existing per-update averages.
+            weights = actor_train_stats.pop("ratio_weight")
+            for key, values in actor_train_stats.items():
+                if key == "ratio":
+                    mean = float(np.average(values, weights=weights))
+                else:
+                    mean = sum(values) / len(values)
+                self.logger.log_stat(key, mean, t_env)
             self.log_stats_t = t_env
 
     def train_actor(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], running_log: Dict[str, List[float]]
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        running_log: Optional[Dict[str, List[float]]],
     ) -> Dict[str, List[float]]:
         r"""Apply the clipped, factor-corrected policy objective and entropy regularization to one
         actor minibatch.
@@ -614,12 +625,12 @@ class happoAgentLearner:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
                 time, agent, and feature axes; the final observation is reserved for
                 bootstrapping.
-            running_log (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
-                later averaging and logging.
+            running_log: Diagnostics from earlier actor minibatches, or None for the first.
 
         Returns:
-            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
-                and returned for subsequent averaging.
+            Updated diagnostics. Each ratio is the mean unclipped likelihood ratio
+            over valid decisions in this minibatch. Its weight is the number of
+            those decisions, used only to aggregate the logged ratio.
         """
 
         if running_log is None:
@@ -630,6 +641,7 @@ class happoAgentLearner:
                 "pi_max": [],
                 "entropy": [],
                 "ratio": [],
+                "ratio_weight": [],
             }
 
         mask = batch["mask"]
@@ -661,12 +673,19 @@ class happoAgentLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
         self.agent_optimiser.step()
 
-        running_log["advantage_mean"].append((adv_targ * mask).sum().item() / mask.sum().item())
+        valid_count = mask.sum().item()
+        running_log["advantage_mean"].append((adv_targ * mask).sum().item() / valid_count)
         running_log["pg_loss"].append(pg_loss.item())
         running_log["agent_grad_norm"].append(grad_norm.item())
-        running_log["pi_max"].append((pi.max(dim=-1)[0] * mask).sum().item() / mask.sum().item())
+        running_log["pi_max"].append((pi.max(dim=-1)[0] * mask).sum().item() / valid_count)
         running_log["entropy"].append(entropy.item())
-        running_log["ratio"].append(ratios.mean().item())
+
+        # The runner can store a log probability at the final observation.
+        # Re-evaluation uses log(1) there, so that ratio can differ from one
+        # even before training. Exclude it and padding using the loss mask.
+        valid_ratios = ratios.detach().masked_fill(mask == 0, 0)
+        running_log["ratio"].append(valid_ratios.sum().item() / valid_count)
+        running_log["ratio_weight"].append(valid_count)
 
         return running_log
 

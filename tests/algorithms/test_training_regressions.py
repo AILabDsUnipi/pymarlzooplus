@@ -759,6 +759,33 @@ class TestTrainingRegressions(unittest.TestCase):
             torch.testing.assert_close(log_prob, sample["log_probs"].squeeze(3))
             torch.testing.assert_close(values, sample["values"].reshape(-1, 1))
 
+    def test_happo_ratio_weights_minibatches_by_valid_decisions(self) -> None:
+        """Give two recurrent minibatches different sizes and known policy ratios.
+
+        Returns:
+            None. Each epoch contributes two ratios of 1.5 and four of 1.0.
+            Giving the two minibatch means equal weight would report 1.25.
+        """
+        _, _, learner, batch = rollout(
+            "happo",
+            data_chunk_length=4,
+            ppo_num_minibatches=2,
+            ppo_epochs=2,
+            lr=0.0,
+        )
+        agent = learner.learners[0]
+        batch["filled"][0, 3:] = 0
+        batch["terminated"][0].zero_()
+        batch["terminated"][0, 1] = 1
+        # Freeze the policy across epochs and lower only the recorded action
+        # probabilities of the shorter episode. Masked log probabilities stay zero.
+        with torch.no_grad():
+            current, _, _ = agent.evaluate_actions(batch)
+            batch["log_probs"][:, :-1, 0].copy_(current)
+            batch["log_probs"][0, :2, 0] -= np.log(1.5)
+        agent.train(batch, 10, torch.ones_like(current))
+        self.assertAlmostEqual(agent.logger.stats["ratio"], (2 * 1.5 + 4) / 6, places=6)
+
     def test_happo_padding_does_not_change_critic_update_or_normalization(self) -> None:
         """Changing only padded targets leaves real-transition losses, moments and updates equal.
 

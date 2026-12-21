@@ -594,6 +594,30 @@ class TestRunners(unittest.TestCase):
                 self.assert_rollout(evaluation, [2, 4])
                 self.assertEqual(runner.t_env, 6)
 
+    def test_happo_ratio_excludes_final_observations_and_padding(self) -> None:
+        """Re-score two staggered episodes before the first policy update.
+
+        Returns:
+            None. All six executed actions have unit likelihood ratios. The
+            shorter worker also stores a log probability at its final observation,
+            followed by padding in the same recurrent chunk.
+        """
+        seed_everything(11)
+        with runner_case(
+            "happo",
+            parallel=True,
+            ppo_epochs=1,
+            ppo_num_minibatches=1,
+            data_chunk_length=4,
+        ) as (case, runner):
+            batch, _ = runner.run()
+            self.assert_rollout(batch, [2, 4])
+            self.assertLess(batch["log_probs"][0, 2, 0].item(), 0)
+            agent = case.learner.learners[0]
+            factor = torch.ones_like(batch["reward"][:, :-1])
+            agent.train(batch, runner.t_env, factor)
+            self.assertAlmostEqual(agent.logger.stats["ratio"], 1.0, places=6)
+
     def test_parallel_on_policy_statistics_feed_real_updates(self) -> None:
         """Consume runner-recorded policy/value statistics in actual learner updates.
 
