@@ -332,6 +332,94 @@ class TestPlotRendering(unittest.TestCase):
             ):
                 self.assertEqual(names.count(key), 1, names)
 
+    def test_standalone_evaluation_draws_the_checkpoint_and_its_deviation(self) -> None:
+        """Render a single checkpoint with and without a logged deviation.
+
+        Returns:
+            None. Inspect the saved plots' markers, evaluation labels and error bar
+            bounds on both the episodic and per-step scales.
+        """
+        for with_std in (True, False):
+            with self.subTest(with_std=with_std), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                data = {
+                    "test_return_mean": [12.0],
+                    "test_return_mean_T": [50000],
+                    "test_ep_length_mean": [4.0],
+                    "test_ep_length_mean_T": [50000],
+                    "episode": [20],
+                    "episode_T": [50000],
+                }
+                if with_std:
+                    data.update(test_return_std=[2.0], test_return_std_T=[50000])
+                write_results(root, data, metrics_format=not with_std)
+                axes = {}
+                save = plot_utils.plt.savefig
+
+                def record(path: str) -> None:
+                    """Retain the axes before the renderer closes the figure.
+
+                    Args:
+                        path: Output filename supplied to Matplotlib.
+
+                    Returns:
+                        None. The original renderer still writes the PNG.
+                    """
+                    axes[Path(path).stem] = plot_utils.plt.gca()
+                    save(path)
+
+                with patch.object(plot_utils.plt, "savefig", side_effect=record):
+                    plot_utils.plot_single_experiment_results(tmp, "QMIX", "fixture")
+                self.assert_nonempty_files(
+                    root / "plots", ["return_mean.png", "normalized_return_mean.png"]
+                )
+                self.assertNotIn("test_return_mean", axes)
+                self.assertEqual(plot_utils.plt.get_fignums(), [])
+                for metric, mean, width in (
+                    ("return_mean", 12.0, 2.3),
+                    ("normalized_return_mean", 3.0, 0.575),
+                ):
+                    axis = axes[metric]
+                    self.assertEqual(axis.get_legend_handles_labels()[1], ["Test"])
+                    markers = [line for line in axis.lines if line.get_marker() == "o"]
+                    self.assertEqual(len(markers), 1)
+                    np.testing.assert_array_equal(markers[0].get_xdata(), [50000])
+                    np.testing.assert_allclose(markers[0].get_ydata(), [mean])
+                    self.assertEqual(len(axis.collections), int(with_std))
+                    if with_std:
+                        np.testing.assert_allclose(
+                            axis.collections[0].get_segments(),
+                            [[[50000, mean - width], [50000, mean + width]]],
+                        )
+
+    def test_training_only_plots_use_the_training_timeline(self) -> None:
+        """Plot a run without any evaluation episodes.
+
+        Returns:
+            None. Both return plots contain exactly the measured training series.
+            A comparison requiring evaluation still rejects this input.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = {k: v for k, v in make_results().items() if not k.startswith("test_")}
+            write_results(root, data, metrics_format=True)
+            with patch.object(plot_utils, "create_plot", wraps=plot_utils.create_plot) as draw:
+                plot_utils.plot_single_experiment_results(tmp, "QMIX", "fixture")
+            self.assert_nonempty_files(
+                root / "plots", ["return_mean.png", "normalized_return_mean.png", "loss.png"]
+            )
+            plots = {Path(call.args[3]).name: call for call in draw.call_args_list}
+            for metric, values in (
+                ("return_mean", [2.0, 4.0, 8.0]),
+                ("normalized_return_mean", [1.0, 2.0, 2.0]),
+            ):
+                call = plots[metric]
+                self.assertEqual(call.kwargs["legend_labels"], ["Train"])
+                np.testing.assert_array_equal(call.args[0], [[100, 200, 300]])
+                np.testing.assert_allclose(call.args[1], [values])
+            with self.assertRaisesRegex(ValueError, "evaluation"):
+                plot_utils.get_return_data(data)
+
     def test_single_experiment_log_formats(self) -> None:
         """Verify single experiment log formats.
 

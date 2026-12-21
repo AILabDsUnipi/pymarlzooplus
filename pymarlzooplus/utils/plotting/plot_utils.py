@@ -119,35 +119,35 @@ def read_json(json_path: str) -> Dict[str, Any]:
 def create_plot(
     x_data: Union[ndarray, Sequence[float], Sequence[ndarray]],
     y_data_mean: Union[ndarray, Sequence[float], Sequence[ndarray]],
-    y_data_std: Union[ndarray, Sequence[float], Sequence[ndarray]],
+    y_data_std: Union[ndarray, Sequence[Optional[Union[float, ndarray]]]],
     path_to_save: str,
     x_label: str,
     y_label: str,
     plot_title: str,
     legend_labels: Optional[Sequence[str]] = None,
 ) -> None:
-    """Write a metric plot with optional per-series uncertainty bands and legend labels.
+    """Plot each series on its own timeline and close the figure after saving.
+
+    Single checkpoints have no line segment or shaded area. Show a marker and,
+    when available, an error bar with the same half-width as the single-run bands
+    (1.15 times the logged standard deviation).
 
     Args:
-        x_data (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric samples
-            aligned with the corresponding environment-step coordinates.
-        y_data_mean (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
-            samples aligned with the corresponding environment-step coordinates.
-        y_data_std (Union[ndarray, Sequence[float], Sequence[ndarray]]): Numeric metric
-            samples aligned with the corresponding environment-step coordinates.
-        path_to_save (str): Filesystem path used to load or save the requested
-            configuration, model, image, or result data.
-        x_label (str): Text displayed on the corresponding plot axis, figure title, or
-            image-slider control.
-        y_label (str): Text displayed on the corresponding plot axis, figure title, or
-            image-slider control.
-        plot_title (str): Text displayed on the corresponding plot axis, figure title, or
-            image-slider control.
-        legend_labels (Optional[Sequence[str]]): Names to display or aggregate, in the same
-            order as the supplied result series. Defaults to ``None``.
+        x_data: Environment steps for each series.
+        y_data_mean: Mean values at the corresponding steps.
+        y_data_std: Matching standard deviations, or None for a series without them.
+        path_to_save: Output filename. Matplotlib supplies its default extension.
+        x_label: Horizontal axis label.
+        y_label: Vertical axis label.
+        plot_title: Figure title.
+        legend_labels: Names in series order. Omit to hide the legend.
 
     Returns:
-        None: No value is returned.
+        None. Writes one figure to disk.
+
+    Raises:
+        AssertionError: The numbers of timelines, means and deviations differ.
+        OSError: The figure cannot be written.
     """
 
     assert len(x_data) == len(y_data_mean), (
@@ -157,42 +157,45 @@ def create_plot(
         f"'len(y_data_std)': {len(y_data_std)}, 'len(y_data_mean)': {len(y_data_mean)}"
     )
 
-    # Create a new figure
-    plt.figure()
+    figure = plt.figure()
+    try:
+        for index, (steps, means, std) in enumerate(zip(x_data, y_data_mean, y_data_std)):
+            label = None if legend_labels is None else legend_labels[index]
+            single = np.size(steps) == 1
+            (line,) = plt.plot(steps, means, "o" if single else "-", label=label)
+            if std is None:
+                continue
 
-    for data_idx in range(len(x_data)):
-        # Plot the data
-        plt.plot(
-            x_data[data_idx],
-            y_data_mean[data_idx],
-            label=None if legend_labels is None else legend_labels[data_idx],
-        )
+            # Match the mean's color even if an earlier series had no deviation.
+            spread = 1.15 * np.asarray(std)
+            if single:
+                plt.errorbar(
+                    steps,
+                    means,
+                    yerr=spread,
+                    fmt="none",
+                    ecolor=line.get_color(),
+                    capsize=4,
+                )
+            else:
+                values = np.asarray(means)
+                plt.fill_between(
+                    steps,
+                    values - spread,
+                    values + spread,
+                    color=line.get_color(),
+                    alpha=0.2,
+                )
 
-        # Add std if available
-        if y_data_std[data_idx] is not None:
-            # Calculate the upper and lower bounds of the standard deviation
-            std_upper = np.array(y_data_mean[data_idx]) + 1.15 * np.array(
-                y_data_std[data_idx]
-            )  # 75%
-            std_lower = np.array(y_data_mean[data_idx]) - 1.15 * np.array(
-                y_data_std[data_idx]
-            )  # 75%
-            # Add a shaded area for the standard deviation
-            plt.fill_between(x_data[data_idx], std_lower, std_upper, alpha=0.2)
-
-    if legend_labels is not None:
-        # Adding legend
-        plt.legend()
-
-    # Add labels and title
-    plt.xlabel(x_label)
-    plt.ylabel(y_label)
-    plt.title(plot_title)
-    plt.tight_layout()
-
-    # Save and close
-    plt.savefig(path_to_save)
-    plt.close()
+        if legend_labels is not None:
+            plt.legend()
+        plt.xlabel(x_label)
+        plt.ylabel(y_label)
+        plt.title(plot_title)
+        plt.tight_layout()
+        plt.savefig(path_to_save)
+    finally:
+        plt.close(figure)
 
 
 def _extract_metric_values(metric_data: Dict[str, Any]) -> Optional[ndarray]:
@@ -319,7 +322,7 @@ def get_return_data(
 
     Args:
         results_data: Metric histories keyed by their Sacred names.
-        require_train: Require training data for single-run and combined plots.
+        require_train: Require training data in addition to the evaluation series.
             Evaluation-only comparisons still export training data when available.
 
     Returns:
@@ -335,20 +338,24 @@ def get_return_data(
 
 
 def plot_single_experiment_results(path_to_results: str, algo_name: str, env_name: str) -> None:
-    """path_to_results: str, a single path where inside there is the "info.json" file.
-    algo_name: str, name of the algorithm, e.g., "qmix"
-    env_name: str, name of the environment, e.g., "rware_v1:rware_v1-tiny-2ag-v1"
+    """Save raw and per-step returns for each available series in a single run.
+
+    Training and evaluation share a figure when both are present. A standalone
+    checkpoint has only evaluation statistics at the restored training step.
+    Other metrics are saved individually.
 
     Args:
-        path_to_results (str): Filesystem path used to load or save the requested
-            configuration, model, image, or result data.
-        algo_name (str): Identifier selecting the environment, algorithm, component, or
-            named resource used by this operation.
-        env_name (str): Identifier selecting the environment, algorithm, component, or named
-            resource used by this operation.
+        path_to_results: Run directory containing Sacred's info.json or metrics.json.
+        algo_name: Algorithm label for the plot titles.
+        env_name: Environment label for the plot titles.
 
     Returns:
-        None: No value is returned.
+        None. Writes figures to the run's plots directory.
+
+    Raises:
+        AssertionError: The run directory does not exist.
+        ValueError: The supplied histories are malformed or have inconsistent sizes.
+        OSError: The metrics cannot be read or a figure cannot be written.
     """
 
     assert os.path.exists(path_to_results), (
@@ -364,80 +371,54 @@ def plot_single_experiment_results(path_to_results: str, algo_name: str, env_nam
     if not os.path.exists(path_to_save_results):
         os.mkdir(path_to_save_results)
 
-    for results_type in results_data.keys():
-        # Ignore "timesteps" and "std".
-        # These are used only in combination with mean metric values.
-        # Also, completely ignore "episode", and "test_return" since it will be plotted with "return".
+    # Discover both histories before visiting auxiliary metrics. Neither the
+    # presence of a training key nor its position in the log should gate evaluation.
+    histories = {}
+    for prefix, label in (("", "Train"), ("test_", "Test")):
+        history = _return_history(results_data, prefix, required=False)
+        if history[0].size:
+            histories[label] = history
+
+    if histories:
+        steps, means, stds, per_step, per_step_stds = zip(*histories.values())
+        for name, ylabel, values, deviations in (
+            ("return_mean", "Episodic Reward", means, stds),
+            ("normalized_return_mean", "Per-Step Episodic Reward", per_step, per_step_stds),
+        ):
+            create_plot(
+                steps,
+                values,
+                deviations,
+                os.path.join(path_to_save_results, name),
+                "Steps",
+                ylabel,
+                plot_title,
+                legend_labels=list(histories),
+            )
+
+    for results_type in results_data:
+        # Keep unrelated learner metrics such as magic_target_return_mean separate.
         if (
             "_T" in results_type
             or "_std" in results_type
             or "episode" in results_type
-            or results_type == "test_return_mean"
+            or results_type in ("return_mean", "test_return_mean")
         ):
             continue
 
-        if results_type == "return_mean":
-            # Get "returns" and normalized "returns" data
-            (
-                x_return_data,
-                return_mean_data,
-                return_std_data,
-                x_test_return_data,
-                test_return_mean_data,
-                test_return_std_data,
-                normalized_return_mean_data,
-                normalized_return_std_data,
-                test_normalized_return_mean_data,
-                test_normalized_return_std_data,
-            ) = get_return_data(results_data)
-
-            # Create the plot for the unnormalized returns
-            path_to_save = os.path.join(path_to_save_results, "return_mean")
-            create_plot(
-                [x_return_data, x_test_return_data],
-                [return_mean_data, test_return_mean_data],
-                [return_std_data, test_return_std_data],
-                path_to_save,
-                "Steps",
-                "Episodic Reward",
-                plot_title,
-                legend_labels=["Train", "Test"],
-            )
-
-            # Create the plot for the normalized returns
-            path_to_save = os.path.join(path_to_save_results, "normalized_return_mean")
-            create_plot(
-                [x_return_data, x_test_return_data],
-                [normalized_return_mean_data, test_normalized_return_mean_data],
-                [normalized_return_std_data, test_normalized_return_std_data],
-                path_to_save,
-                "Steps",
-                "Per-Step Episodic Reward",
-                plot_title,
-                legend_labels=["Train", "Test"],
-            )
-
-        else:
-            # Get data for x and y axes
-            x_data, mean_data, std_data = get_mean_and_std_data(results_data, results_type)
-            if mean_data is None:  # No values found, skip it
-                continue
-            # Define y_label
-            results_type_for_y_axis_label = " ".join(
-                [elem for elem in results_type.split("_") if elem != "mean"]
-            )
-            # Define where to save the plot
-            path_to_save = os.path.join(path_to_save_results, results_type)
-            # Create the plot
-            create_plot(
-                [x_data],
-                [mean_data],
-                [std_data],
-                path_to_save,
-                "Steps",
-                results_type_for_y_axis_label,
-                plot_title,
-            )
+        x_data, mean_data, std_data = get_mean_and_std_data(results_data, results_type)
+        if mean_data is None:
+            continue
+        ylabel = " ".join(part for part in results_type.split("_") if part != "mean")
+        create_plot(
+            [x_data],
+            [mean_data],
+            [std_data],
+            os.path.join(path_to_save_results, results_type),
+            "Steps",
+            ylabel,
+            plot_title,
+        )
 
 
 def calculate_mean_and_std_of_multiple_exps(
