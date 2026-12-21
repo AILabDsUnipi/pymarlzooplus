@@ -236,7 +236,7 @@ python -m unittest tests.runtime.test_search_launcher -v
 `test_image_observations`, and `test_torch_utils` remain part of the full suite.
 
 The Q, actor-critic and COMA learners accept `target_update_unit` for hard
-copies. `test_network_components` checks both units and soft interpolation against
+copies. `test_network_components` checks episode and batch clocks and soft interpolation against
 the actual optimized weights. `test_checkpoint_evaluation` restores parallel QMIX
 between collections with two learner updates per collection. It checks when each
 copy occurs, including a parallel batch that crosses a threshold. The episode
@@ -348,6 +348,10 @@ Final observation-only slots are excluded from
 transition losses and reward/return moments; padded and unpadded episodes must
 produce the same targets, moments, and critic updates. These tests run in every
 core Python/NumPy compatibility job through `tests.run_core_tests`.
+
+`test_coma_critic` verifies the paper, PyMARL and EPyMARL critic updates for both
+COMA presets. It checks actor inputs, valid timestep order, target copies inside
+and after a sweep, and the separate optimizer and batch counts across a restart.
 
 `test_truncation_masks` collects unequal two- and four-step episodes through the real
 parallel runner. It checks exact IQL losses and PER priorities with zero Q-values,

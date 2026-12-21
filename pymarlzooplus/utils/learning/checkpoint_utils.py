@@ -225,6 +225,7 @@ def load_delayed_state(
             for saved, unit in (
                 ("last_target_update_step", "learner_updates"),
                 ("last_target_update_episode", "episodes"),
+                ("last_target_update_critic_step", "critic_updates"),
             ):
                 if saved in counters:
                     if target_schedule.interval_or_tau > 1:

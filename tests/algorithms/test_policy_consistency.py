@@ -186,7 +186,10 @@ class TestPolicyConsistency(unittest.TestCase):
         """
         for name in ("coma", "coma_ns"):
             with self.subTest(algorithm=name):
-                case = make_case(name, entropy_coef=0.1, grad_norm_clip=1000)
+                # The batch actor uses the pre-update critic evaluated below.
+                case = make_case(
+                    name, entropy_coef=0.1, grad_norm_clip=1000, critic_update_mode="batch"
+                )
                 mac, batch = case.mac, case.batch
                 batch["avail_actions"][0, :, 0, 0] = 0
                 mac.coma_exploration.episodes = 749

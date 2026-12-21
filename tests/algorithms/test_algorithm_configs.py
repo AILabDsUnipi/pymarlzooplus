@@ -244,7 +244,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             Direct learner construction enforces the same contract as the launcher.
         """
         by_episode = ("qmix", "vdn", "updet")
-        by_update = ("iql", "ia2c", "maa2c", "coma", "eoi")
+        by_update = ("iql", "ia2c", "maa2c", "eoi")
         for name in by_episode + by_update:
             unit = "episodes" if name in by_episode else "learner_updates"
             variants = (name,) if name in ("updet", "eoi") else (name, name + "_ns")
@@ -255,7 +255,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     interval = 0.01 if preset == "ia2c" else 200
                     self.assertEqual(args.target_update_interval_or_tau, interval)
                     validate_algorithm_config(args)
-        for name in ("qmix", "maa2c", "coma"):
+        for name in ("qmix", "maa2c"):
+            with self.assertRaisesRegex(AssertionError, "target_update_unit"):
+                args = configured_args(name, batch_size_run=1, target_update_unit="critic_updates")
+                validate_algorithm_config(args)
+        for name in ("qmix", "maa2c", "coma", "coma_ns"):
             args = configured_args(name, batch_size_run=1)
             scheme, groups, _, _ = make_data(args)
             for key, values in (
@@ -348,6 +352,32 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         validate_algorithm_config(bad)
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(bad, scheme, groups)
+
+    def test_coma_critic_modes(self) -> None:
+        """Check paper defaults and independently selectable critic and target schedules.
+
+        Returns:
+            None. Both entry points reject unknown modes before any training.
+        """
+        for name in ("coma", "coma_ns"):
+            args = configured_args(name)
+            self.assertEqual(args.critic_update_mode, "sequential")
+            self.assertEqual(args.target_update_unit, "critic_updates")
+            self.assertEqual(args.target_update_interval_or_tau, 150)
+            for mode in ("sequential", "pymarl_sequential", "batch"):
+                for unit in ("episodes", "learner_updates", "critic_updates"):
+                    with self.subTest(name=name, mode=mode, unit=unit):
+                        args = configured_args(
+                            name, critic_update_mode=mode, target_update_unit=unit
+                        )
+                        validate_algorithm_config(args)
+            for mode in ("seq", None, True):
+                args = configured_args(name, critic_update_mode=mode)
+                with self.assertRaisesRegex(AssertionError, "critic_update_mode"):
+                    validate_algorithm_config(args)
+                scheme, groups, _, _ = make_data(args)
+                with self.assertRaisesRegex(AssertionError, "critic_update_mode"):
+                    make_learner(args, scheme, groups)
 
     def test_coma_return_estimators(self) -> None:
         """Check paper defaults and validate each active estimator at both entry points.

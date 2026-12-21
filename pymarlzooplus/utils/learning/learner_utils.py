@@ -25,6 +25,7 @@ class TargetUpdateSchedule:
     Attributes:
         interval_or_tau: Hard copy interval or soft interpolation weight.
         by_episode: Whether hard copies use the runner's episode count.
+        by_critic: Whether COMA triggers hard copies from critic optimizer steps.
         counter_name: Checkpoint key identifying the unit of the last hard copy.
         last_update: Reading of the selected clock at the last hard copy.
     """
@@ -44,12 +45,16 @@ class TargetUpdateSchedule:
         validate_target_update(args)
         self.interval_or_tau: Union[int, float] = args.target_update_interval_or_tau
         self.by_episode: bool = self.interval_or_tau > 1 and args.target_update_unit == "episodes"
-        # Keep the existing step key for EPyMARL and for soft updates, which
-        # have no hard-copy clock. Distinct keys prevent a restored step count
-        # from silently being interpreted as an episode number or vice versa.
-        self.counter_name: str = (
-            "last_target_update_episode" if self.by_episode else "last_target_update_step"
+        self.by_critic: bool = (
+            self.interval_or_tau > 1 and args.target_update_unit == "critic_updates"
         )
+        # Store the unit in the key so a resume cannot reinterpret one clock
+        # as another. Soft updates keep the step key and ignore the marker.
+        self.counter_name: str = "last_target_update_step"
+        if self.by_episode:
+            self.counter_name = "last_target_update_episode"
+        elif self.by_critic:
+            self.counter_name = "last_target_update_critic_step"
         self.last_update: int = 0
 
     def after_update(
@@ -68,7 +73,8 @@ class TargetUpdateSchedule:
 
         EPyMARL instead counts one update per trained batch. An actor and its
         critic stepping on the same batch count once. No update occurs while
-        replay is filling, and evaluation advances neither clock.
+        replay is filling, and evaluation advances neither clock. COMA can
+        also schedule hard copies during a sweep via after_critic_update.
 
         Args:
             episode_num: Runner's episode count at the start of collection.
@@ -82,8 +88,32 @@ class TargetUpdateSchedule:
         """
         if self.interval_or_tau <= 1:
             soft_update(self.interval_or_tau)
-            return
-        current = episode_num if self.by_episode else learner_updates
+        elif not self.by_critic:
+            self._copy_if_due(episode_num if self.by_episode else learner_updates, hard_update)
+
+    def after_critic_update(self, critic_updates: int, hard_update: Callable[[], None]) -> None:
+        """Check COMA's critic clock at the boundary selected by the learner.
+
+        Args:
+            critic_updates: Total completed critic optimizer steps, including this one.
+            hard_update: Copy the live critic into its target.
+
+        Returns:
+            None. Other clocks and soft updates are handled once per trained batch.
+        """
+        if self.by_critic:
+            self._copy_if_due(critic_updates, hard_update)
+
+    def _copy_if_due(self, current: int, hard_update: Callable[[], None]) -> None:
+        """Start the next interval at the actual copy, even after a jump in the count.
+
+        Args:
+            current: Training progress in the configured unit.
+            hard_update: Copy live weights to their corresponding targets.
+
+        Returns:
+            None. Only successful copies advance the saved marker.
+        """
         if current - self.last_update >= self.interval_or_tau:
             hard_update()
             self.last_update = current

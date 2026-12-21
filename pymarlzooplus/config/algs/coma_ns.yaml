@@ -66,13 +66,39 @@ add_value_last_step: True  # Both estimators can bootstrap at time limits. Termi
 standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
 standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
 
-# EPyMARL counts one critic update per trained batch. PyMARL instead optimizes
-# each valid timestep separately. Choosing episodes counts training episodes
-# completed before collection and keeps the batch optimizer unchanged.
-# An integer > 1 sets the hard-copy interval. A weight in (0, 1] blends targets
-# after every learner update regardless of the unit.
-target_update_interval_or_tau: 200
-target_update_unit: "learner_updates"  # Options: episodes, learner_updates
+# --- Critic training and target copies ---
+# All modes build the targets once and update the actor once per trained batch.
+# The options below describe critic training only. Both optimizers still use Adam.
+#
+# COMA paper (Foerster et al., Appendix B and Algorithm 1), defaults below
+#   sequential fits one timestep at a time, last to first, across all valid episodes.
+#   Copy the target every 150 critic steps, even within a batch. Compute advantages
+#   with the fitted critic after the sweep. Use return_estimator: td_lambda, td_lambda: 0.8.
+#
+# PyMARL also fits backwards. It saves each timestep's Q-values before its step
+# for the actor and checks for a target copy at the end of the batch.
+#   critic_update_mode: "pymarl_sequential"
+#   target_update_unit: "critic_updates"
+#   target_update_interval_or_tau: 200
+#   return_estimator: "td_lambda"
+#   td_lambda: 0.8
+#
+# EPyMARL fits all valid transitions in one step and the actor uses pre-step Q-values.
+#   critic_update_mode: "batch"
+#   target_update_unit: "learner_updates"
+#   target_update_interval_or_tau: 200
+#   return_estimator: "nstep"
+#   q_nstep: 5
+# To resume the previous batch-based TD(lambda) preset, keep return_estimator: td_lambda.
+#
+# Set the mode, estimator and target schedule independently. A batch of 10 episodes
+# with 50 transitions each counts as 50 sequential critic steps or one batch step.
+# learner_updates counts trained batches. episodes counts episodes before collection.
+# An integer > 1 sets a hard-copy interval. A weight in (0, 1] blends targets once
+# per trained batch in every mode, regardless of the unit.
+critic_update_mode: "sequential"  # Options: sequential, pymarl_sequential, batch
+target_update_interval_or_tau: 150
+target_update_unit: "critic_updates"  # Options: critic_updates, learner_updates, episodes
 
 # --- Policy and value losses ---
 entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration

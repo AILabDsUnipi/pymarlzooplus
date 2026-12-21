@@ -175,7 +175,12 @@ class TestNstepLearners(unittest.TestCase):
         # Isolate the task rewards for the common analytical n-step target.
         options = {"eoi_intrinsic_reward_coef": 0.0} if name == "eoi" else {}
         if name in ("coma", "coma_ns"):
-            options["return_estimator"] = "nstep"
+            options.update(
+                return_estimator="nstep",
+                critic_update_mode="batch",
+                target_update_unit="learner_updates",
+                target_update_interval_or_tau=200,
+            )
         if name in ("ippo", "ippo_ns", "mappo", "mappo_ns"):
             # Exercise the EPyMARL profile explicitly now that PPO defaults to GAE.
             options.update(

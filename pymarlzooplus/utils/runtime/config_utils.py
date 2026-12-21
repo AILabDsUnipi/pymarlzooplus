@@ -97,10 +97,10 @@ def validate_target_update(args: SimpleNamespace) -> None:
     Raises:
         AssertionError: A clock is unknown or an interval or weight is invalid.
     """
-    _require(
-        args.target_update_unit in ("episodes", "learner_updates"),
-        "target_update_unit must be 'episodes' or 'learner_updates'",
-    )
+    units = ("episodes", "learner_updates")
+    if args.learner == "coma_learner":
+        units += ("critic_updates",)
+    _require(args.target_update_unit in units, f"target_update_unit must be one of {units}")
     value = args.target_update_interval_or_tau
     _require(
         (type(value) is int and value > 0) or (type(value) is float and 0 < value <= 1),
@@ -149,17 +149,21 @@ def validate_coma_exploration(args: SimpleNamespace) -> None:
 
 
 def validate_coma_returns(args: SimpleNamespace) -> None:
-    """Validate the return estimator used by both COMA critic architectures.
+    """Validate how both COMA critic architectures estimate and fit returns.
 
     Args:
-        args: Merged settings with a cutoff policy and estimator-specific parameters.
+        args: Merged settings with a fitting mode, cutoff policy and estimator parameters.
 
     Returns:
         None. Only the selected estimator's horizon or trace decay is required.
 
     Raises:
-        AssertionError: The estimator, cutoff flag or active parameter is invalid.
+        AssertionError: The fit mode, estimator, cutoff flag or active parameter is invalid.
     """
+    _require(
+        args.critic_update_mode in ("sequential", "pymarl_sequential", "batch"),
+        "COMA critic_update_mode must be 'sequential', 'pymarl_sequential' or 'batch'",
+    )
     _require(
         args.return_estimator in ("td_lambda", "nstep"),
         "COMA return_estimator must be 'td_lambda' or 'nstep'",

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import copy
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
 
 import torch as th
 from torch.optim import Adam
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -24,7 +24,6 @@ from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
-    from numpy import ndarray
     from torch import Tensor
 
     from pymarlzooplus.controllers.basic_controller import basicController
@@ -77,7 +76,7 @@ class comaLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The return estimator or target schedule is invalid.
+            AssertionError: The critic mode, return estimator or target schedule is invalid.
         """
         validate_coma_returns(args)
         self.args = args
@@ -87,7 +86,9 @@ class comaLearner:
         self.mac = mac
         self.logger = logger
 
+        self.critic_update_mode: str = args.critic_update_mode
         self.critic_training_steps: int = 0
+        self.learner_updates: int = 0
 
         self.log_stats_t = -self.args.learner_log_interval - 1
 
@@ -134,30 +135,26 @@ class comaLearner:
             None: No value is returned.
         """
 
-        # Get the relevant quantities
-        bs = batch.batch_size
-        max_t = batch.max_seq_length
+        mask = transition_mask(batch)
+        # Read validity once per batch instead of synchronizing the device at
+        # every timestep. A final observation alone never triggers an update.
+        active = mask.squeeze(-1).bool().any(dim=0).tolist()
+        valid_steps = [t for t, valid in enumerate(active) if valid]
+        if not valid_steps:
+            return
+
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :]
+        actions = batch["actions"]
         terminated = batch["terminated"][:, :-1].float()
-        # Both observations must exist: filled also marks the final observation,
-        # which has no outgoing reward transition in a shorter collected episode.
-        mask = (batch["filled"][:, :-1] * batch["filled"][:, 1:]).float()
-        # Retain the terminal reward; only a following transition is invalidated.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
-        avail_actions = batch["avail_actions"][:, :-1]
 
         if self.args.standardise_rewards:
             self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
             rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
 
-        critic_mask = mask.clone()
-        mask = mask.repeat(1, 1, self.n_agents).view(-1)
-
         q_vals, critic_train_stats = self._train_critic(
-            batch, rewards, terminated, actions, avail_actions, critic_mask, bs, max_t
+            batch, rewards, terminated, actions, mask, valid_steps
         )
-
+        mask = mask.expand(-1, -1, self.n_agents).reshape(-1)
         actions = actions[:, :-1]
 
         # Forward reproduces the bounded policy used at collection. Its gradient
@@ -198,24 +195,23 @@ class comaLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
         self.agent_optimiser.step()
 
-        self.critic_training_steps += 1
+        self.learner_updates += 1
+        # PyMARL delays the check until after the actor step. Batch mode has
+        # just one critic step, so this is also its only possible boundary.
+        if self.critic_update_mode != "sequential":
+            self.target_schedule.after_critic_update(
+                self.critic_training_steps, self._update_targets_hard
+            )
         self.target_schedule.after_update(
             episode_num,
-            self.critic_training_steps,
+            self.learner_updates,
             self._update_targets_hard,
             self._update_targets_soft,
         )
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            ts_logged = len(critic_train_stats["critic_loss"])
-            for key in [
-                "critic_loss",
-                "critic_grad_norm",
-                "td_error_abs",
-                "q_taken_mean",
-                "target_mean",
-            ]:
-                self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
+            for key, value in critic_train_stats.items():
+                self.logger.log_stat(key, value.item(), t_env)
             self.logger.log_stat(
                 "advantage_mean", (advantages * mask).sum().item() / mask.sum().item(), t_env
             )
@@ -287,80 +283,108 @@ class comaLearner:
         rewards: Tensor,
         terminated: Tensor,
         actions: Tensor,
-        avail_actions: Tensor,
         mask: Tensor,
-        bs: Union[int, slice, Sequence[int], ndarray, Tensor],
-        max_t: int,
-    ) -> Tuple[Tensor, Dict[str, List[float]]]:
-        """Fit the counterfactual critic to return targets and collect action values and training
-        diagnostics.
+        valid_steps: Sequence[int],
+    ) -> Tuple[Tensor, Dict[str, Tensor]]:
+        """Fit one fixed set of returns and supply detached action values to the actor.
+
+        Foerster et al. (Appendix B and Algorithm 1) build TD(lambda) targets
+        before the reverse sweep. Later transitions are fitted first, so their
+        gradients have already changed the online critic when it reaches an
+        earlier transition. A mid-sweep copy only affects future batches. The
+        algorithm places advantage computation after critic training. We read
+        this as evaluating all actions with the final fitted critic.
+
+        PyMARL's COMALearner._train_critic saves Q_t just before fitting t.
+        Its actor therefore sees a different critic snapshot at each time.
+        PyMARL checks the target interval once after the actor step, even if
+        the critic crossed the threshold earlier in the sweep.
+
+        EPyMARL's COMALearner._train_critic evaluates all transitions at the
+        same weights and fits a single masked loss. The actor reuses those
+        pre-update values. The estimator is independent of the update mode,
+        so batch training also supports this project's previous TD(lambda) setup.
 
         Args:
-            batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
-                axes; the final observation is reserved for bootstrapping.
-            rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
-                axes support broadcasting across agents.
-            terminated (Tensor): True-terminal indicators. The terminal reward is retained
-                without a successor value; time-limit truncations may still bootstrap.
-            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
-                time axes.
-            avail_actions (Tensor): Legal-action indicator with the same leading axes and final
-                action axis as the policy scores; zero marks an unavailable action. Accepted for
-                interface compatibility; this implementation does not read it directly.
-            mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
-                padded transitions or reset the corresponding hidden state.
-            bs (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous slice, or
-                explicit index collection selecting batch/time entries. Accepted for interface
-                compatibility; this implementation does not read it directly.
-            max_t (int): Number of stored time positions. Complete episode batches include one
-                additional bootstrap observation. Accepted for interface compatibility; this
-                implementation does not read it directly.
+            batch: Collected trajectories including the bootstrap observation.
+            rewards: Optionally standardized rewards shaped (batch, time, 1).
+            terminated: True terminal flags with the same shape as rewards.
+            actions: Recorded indices shaped (batch, time + 1, agents, 1).
+            mask: Valid transitions shaped (batch, time, 1).
+            valid_steps: Increasing indices with at least one valid transition.
 
         Returns:
-            Live action values for the counterfactual baseline and critic diagnostics.
+            Actor values shaped (batch, time, agents, actions) and scalar training
+            statistics. Losses weight each valid agent transition equally across
+            the batch. Gradient norms are averaged over actual optimizer steps.
         """
         targets = self._critic_targets(batch, rewards, terminated, actions, mask)
         if self.args.standardise_returns:
             self.ret_ms.update(targets[mask.squeeze(-1).bool()])
             targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
 
-        running_log = {
-            "critic_loss": [],
-            "critic_grad_norm": [],
-            "td_error_abs": [],
-            "target_mean": [],
-            "q_taken_mean": [],
-        }
-
         actions = actions[:, :-1]
-        q_vals = self.critic(batch)[:, :-1]
-        q_taken = th.gather(q_vals, dim=3, index=actions).squeeze(3)
+        mask = mask.expand_as(targets)
+        if self.critic_update_mode == "batch":
+            q_vals = self.critic(batch)[:, :-1]
+            grad_norm = self._critic_step(q_vals, actions, targets, mask)
+            q_vals = q_vals.detach()
+        else:
+            # Cache detached predictions for the fit diagnostics and PyMARL's
+            # actor. No per-step computation graphs survive in the cache.
+            q_vals = targets.new_zeros((*targets.shape, self.n_actions))
+            norms = []
+            for t in reversed(valid_steps):
+                ts = slice(t, t + 1)
+                q_t = self.critic(batch, t=t)
+                q_vals[:, ts] = q_t.detach()
+                norms.append(self._critic_step(q_t, actions[:, ts], targets[:, ts], mask[:, ts]))
+            grad_norm = th.stack(norms).mean()
 
-        # Bootstrap targets supervise the live network without receiving gradients
-        # from this regression loss. Target synchronization happens separately.
-        td_error = q_taken - targets.detach()
-        # Count each agent's valid scalar TD target once, including in the critic loss.
-        mask = mask.expand_as(td_error)
-        masked_td_error = td_error * mask
+        # Keep reductions on the learner device until the caller logs the batch.
+        q_taken = q_vals.gather(3, actions).squeeze(3)
+        errors = (q_taken - targets) * mask
+        count = mask.sum()
+        stats = {
+            "critic_loss": errors.square().sum() / count,
+            "critic_grad_norm": grad_norm,
+            "td_error_abs": errors.abs().sum() / count,
+            "q_taken_mean": (q_taken * mask).sum() / count,
+            "target_mean": (targets * mask).sum() / count,
+        }
+        if self.critic_update_mode == "sequential":
+            with th.no_grad():
+                q_vals = self.critic(batch)[:, :-1]
+        return q_vals, stats
 
-        # Like EPyMARL, fit one critic over all valid timesteps in one step.
-        # Foerster et al. (Appendix B) and PyMARL train the feed-forward critic
-        # backwards, one step per valid timestep. Changing a copy interval alone
-        # cannot reproduce that optimizer trajectory.
-        loss = (masked_td_error**2).sum() / mask.sum()
+    def _critic_step(
+        self, q_vals: Tensor, actions: Tensor, targets: Tensor, mask: Tensor
+    ) -> Tensor:
+        """Take one clipped critic step over a timestep or a whole rollout.
+
+        Args:
+            q_vals: Online predictions shaped (batch, time, agents, actions).
+            actions: Recorded indices shaped (batch, time, agents, 1).
+            targets: Fixed returns shaped (batch, time, agents).
+            mask: Valid agent transitions with the same shape as targets. At
+                least one agent transition must be valid in this slice.
+
+        Returns:
+            Total gradient norm before clipping. Each successful optimizer step
+            advances the critic counter once, independent of the episode count.
+        """
+        q_taken = q_vals.gather(3, actions).squeeze(3)
+        loss = ((q_taken - targets) * mask).square().sum() / mask.sum()
         self.critic_optimiser.zero_grad()
         loss.backward()
         grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
         self.critic_optimiser.step()
-
-        running_log["critic_loss"].append(loss.item())
-        running_log["critic_grad_norm"].append(grad_norm.item())
-        mask_elems = mask.sum().item()
-        running_log["td_error_abs"].append((masked_td_error.abs().sum().item() / mask_elems))
-        running_log["q_taken_mean"].append((q_taken * mask).sum().item() / mask_elems)
-        running_log["target_mean"].append((targets * mask).sum().item() / mask_elems)
-
-        return q_vals, running_log
+        self.critic_training_steps += 1
+        if self.critic_update_mode == "sequential":
+            self.target_schedule.after_critic_update(
+                self.critic_training_steps, self._update_targets_hard
+            )
+        return grad_norm
 
     def nstep_returns(
         self,
@@ -468,14 +492,15 @@ class comaLearner:
             save_states(path, {"reward_normalization.th": self.rew_ms})
         if self.args.standardise_returns:
             save_states(path, {"return_normalization.th": self.ret_ms})
-        save_delayed_state(
-            path,
-            {
-                "critic_training_steps": self.critic_training_steps,
-                self.target_schedule.counter_name: self.target_schedule.last_update,
-            },
-            critic=self.target_critic,
-        )
+        counters = {
+            "critic_training_steps": self.critic_training_steps,
+            self.target_schedule.counter_name: self.target_schedule.last_update,
+        }
+        # Batch mode has one critic step per learner update and retains the
+        # existing checkpoint layout. Sequential fits need both totals.
+        if self.critic_update_mode != "batch":
+            counters["learner_updates"] = self.learner_updates
+        save_delayed_state(path, counters, critic=self.target_critic)
 
     def load_models(self, path: str) -> None:
         """Check model settings before restoring networks, optimizers and running moments.
@@ -504,10 +529,18 @@ class comaLearner:
         load_states(
             path, {"agent_opt.th": self.agent_optimiser, "critic_opt.th": self.critic_optimiser}
         )
+        names = ("critic_training_steps",)
+        if self.critic_update_mode != "batch":
+            names += ("learner_updates",)
         counters = load_delayed_state(
             path,
-            counter_names=("critic_training_steps",),
+            counter_names=names,
             target_schedule=self.target_schedule,
             critic=self.target_critic,
         )
         self.critic_training_steps = counters["critic_training_steps"]
+        self.learner_updates = (
+            self.critic_training_steps
+            if self.critic_update_mode == "batch"
+            else counters["learner_updates"]
+        )

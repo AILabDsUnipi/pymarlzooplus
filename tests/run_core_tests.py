@@ -19,6 +19,7 @@ MODULES = (
     "tests.components.test_modular_components",
     "tests.algorithms.test_learning_boundaries",
     "tests.algorithms.test_nstep_returns",
+    "tests.algorithms.test_coma_critic",
     "tests.algorithms.test_ppo_advantages",
     "tests.algorithms.test_truncation_masks",
     "tests.algorithms.test_cds_numerical_stability",
