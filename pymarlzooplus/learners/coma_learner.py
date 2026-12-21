@@ -18,6 +18,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns, td_lambda_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
@@ -76,17 +77,17 @@ class comaLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The configured COMA return estimator or its settings are invalid.
+            AssertionError: The return estimator or target schedule is invalid.
         """
         validate_coma_returns(args)
         self.args = args
+        self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
         self.mac = mac
         self.logger = logger
 
-        self.last_target_update_step = 0
-        self.critic_training_steps = 0
+        self.critic_training_steps: int = 0
 
         self.log_stats_t = -self.args.learner_log_interval - 1
 
@@ -125,8 +126,9 @@ class comaLearner:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
             t_env (int): Total environment interactions used for logging.
-            episode_num (int): Completed episodes supplied by the runner. This
-                update uses stored exploration weights and its own critic counter.
+            episode_num (int): Training episodes completed before collection. The optional
+                episode clock affects hard critic copies only. Exploration weights
+                are recorded separately on the batch.
 
         Returns:
             None: No value is returned.
@@ -197,16 +199,12 @@ class comaLearner:
         self.agent_optimiser.step()
 
         self.critic_training_steps += 1
-
-        if self.args.target_update_interval_or_tau > 1 and (
-            (self.critic_training_steps - self.last_target_update_step)
-            / self.args.target_update_interval_or_tau
-            >= 1.0
-        ):
-            self._update_targets_hard()
-            self.last_target_update_step = self.critic_training_steps
-        elif self.args.target_update_interval_or_tau <= 1.0:
-            self._update_targets_soft(self.args.target_update_interval_or_tau)
+        self.target_schedule.after_update(
+            episode_num,
+            self.critic_training_steps,
+            self._update_targets_hard,
+            self._update_targets_soft,
+        )
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             ts_logged = len(critic_train_stats["critic_loss"])
@@ -345,6 +343,10 @@ class comaLearner:
         mask = mask.expand_as(td_error)
         masked_td_error = td_error * mask
 
+        # Like EPyMARL, fit one critic over all valid timesteps in one step.
+        # Foerster et al. (Appendix B) and PyMARL train the feed-forward critic
+        # backwards, one step per valid timestep. Changing a copy interval alone
+        # cannot reproduce that optimizer trajectory.
         loss = (masked_td_error**2).sum() / mask.sum()
         self.critic_optimiser.zero_grad()
         loss.backward()
@@ -470,7 +472,7 @@ class comaLearner:
             path,
             {
                 "critic_training_steps": self.critic_training_steps,
-                "last_target_update_step": self.last_target_update_step,
+                self.target_schedule.counter_name: self.target_schedule.last_update,
             },
             critic=self.target_critic,
         )
@@ -484,12 +486,12 @@ class comaLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            Restores delayed networks and their refresh counters.
+            Restores delayed networks and the hard-copy counter in its saved unit.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
                 is absent. Missing running statistics never fall back to fresh moments.
-            ValueError: Model metadata or normalization state is invalid or incompatible.
+            ValueError: Model settings, normalization state or target clock are incompatible.
             RuntimeError: Model or optimizer state is incompatible with the learner.
         """
         checkpoint_metadata.validate(path, self.args)
@@ -504,8 +506,8 @@ class comaLearner:
         )
         counters = load_delayed_state(
             path,
-            counter_names=("critic_training_steps", "last_target_update_step"),
+            counter_names=("critic_training_steps",),
+            target_schedule=self.target_schedule,
             critic=self.target_critic,
         )
         self.critic_training_steps = counters["critic_training_steps"]
-        self.last_target_update_step = counters["last_target_update_step"]

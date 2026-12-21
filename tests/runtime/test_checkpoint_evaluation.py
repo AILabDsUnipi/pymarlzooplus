@@ -385,6 +385,61 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 self.assertTrue(any(not torch.equal(p, q) for p, q in zip(before, params)))
                 self.assertTrue(all(torch.isfinite(p).all() for p in params))
 
+    def test_parallel_target_clocks_resume_with_repeated_updates(self) -> None:
+        """Run QMIX with two different-length episodes and two replay updates per collection.
+
+        Returns:
+            None. Six collections span a checkpoint after the third. The runner
+            supplies episode counts 0, 2, 4, 6, 8, 10 twice each. A hard interval
+            of three episodes is first crossed at four and then at eight. The
+            other clock counts all twelve optimizer updates, excluding evaluation.
+        """
+        for unit, expected in (("episodes", [5, 9]), ("learner_updates", [3, 6, 9, 12])):
+            with self.subTest(unit=unit), tempfile.TemporaryDirectory() as root:
+                copies: List[int] = []
+                for resume in (False, True):
+                    with runner_case(
+                        "qmix",
+                        parallel=True,
+                        runner="parallel",
+                        batch_size=2,
+                        buffer_size=6,
+                        training_updates_per_collection=2,
+                        target_update_interval_or_tau=3,
+                        target_update_unit=unit,
+                        save_model=True,
+                        save_replay_buffer=True,
+                    ) as (case, runner):
+                        args = case.args
+                        args.results_path = root
+                        args.t_max = 36 if resume else 18
+                        args.test_interval = 1
+                        if resume:
+                            args.checkpoint_path = str(Path(root) / "models")
+                        self.namespace.update(
+                            r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                            mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                            le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                            buffer_REGISTRY=buffer_REGISTRY,
+                        )
+                        learner = case.learner
+                        copy_targets = learner._update_targets_hard
+
+                        def record_copy() -> None:
+                            """Record each hard copy at its exact update boundary.
+
+                            Returns:
+                                None. The real copy runs before its update number is recorded.
+                            """
+                            copy_targets()
+                            copies.append(learner.training_steps)
+
+                        with mock.patch.object(learner, "_update_targets_hard", record_copy):
+                            self.namespace["run_sequential"](args, mock.Mock())
+                        self.assertEqual(learner.training_steps, 12 if resume else 6)
+                        self.assertTrue(all(torch.isfinite(p).all() for p in learner.params))
+                self.assertEqual(copies, expected)
+
     def test_coma_resume_preserves_partial_replay_and_schedule_clocks(self) -> None:
         """Save before an update and combine restored episodes with a new collection.
 

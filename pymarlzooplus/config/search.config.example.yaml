@@ -21,7 +21,10 @@ grid-search:
   standardise_rewards:  # Reward-normalization choices in the search. Options: true, false
     - True
 
-  target_update_interval_or_tau:  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
+  # Hard intervals use each preset's target_update_unit. IQL counts learner_updates
+  # and UPDeT counts episodes. To compare all groups on one clock, uncomment below.
+  # target_update_unit: [learner_updates]  # Options: episodes, learner_updates
+  target_update_interval_or_tau:  # Integer > 1 for hard copies or (0, 1] per update
     - 200
     - 0.01
 

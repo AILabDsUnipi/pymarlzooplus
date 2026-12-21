@@ -409,6 +409,66 @@ class TestCheckpointRegressions(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, key):
                         learner.load_models(directory)
 
+    def test_target_counter_units_survive_resume(self) -> None:
+        """Restore the last hard copy without reinterpreting one unit as the other.
+
+        Returns:
+            None. A saved target stays fixed until its own interval expires.
+            A checkpoint from the other clock fails with the matching unit.
+        """
+        for name in ("qmix", "maa2c_ns", "coma"):
+            for unit in ("episodes", "learner_updates"):
+                with self.subTest(name=name, unit=unit), tempfile.TemporaryDirectory() as root:
+                    options = dict(target_update_unit=unit, target_update_interval_or_tau=2)
+                    _, _, learner, batch = rollout(name, **options)
+                    learner.train(batch, 10, 0)
+                    learner.train(batch, 20, 6)
+                    learner.save_models(root)
+                    _, _, restored, _ = rollout(name, **options)
+                    restored.load_models(root)
+                    with mock.patch.object(
+                        restored, "_update_targets_hard", wraps=restored._update_targets_hard
+                    ) as copy_targets:
+                        restored.train(batch, 30, 7)
+                        copy_targets.assert_not_called()
+                        restored.train(batch, 40, 8)
+                        copy_targets.assert_called_once_with()
+
+                    options["target_update_unit"] = (
+                        "episodes" if unit == "learner_updates" else "learner_updates"
+                    )
+                    _, _, incompatible, _ = rollout(name, **options)
+                    with self.assertRaisesRegex(ValueError, "target_update_unit=" + unit):
+                        incompatible.load_models(root)
+
+    def test_soft_update_resume_ignores_hard_clock(self) -> None:
+        """Switch from hard copies to soft interpolation without losing the target.
+
+        Returns:
+            None. Both saved clocks restore the actual delayed network. Each next
+            optimizer step mixes that network with the newly trained parameters.
+        """
+        for unit in ("episodes", "learner_updates"):
+            with self.subTest(unit=unit), tempfile.TemporaryDirectory() as root:
+                _, _, source, batch = rollout(
+                    "qmix",
+                    target_update_unit=unit,
+                    target_update_interval_or_tau=2,
+                )
+                for step in (1, 2, 3):
+                    source.train(batch, 10 * step, step)
+                source.save_models(root)
+                _, _, resumed, _ = rollout("qmix", target_update_interval_or_tau=0.25)
+                resumed.load_models(root)
+                resumed.train(batch, 40, 4)
+                self.assertEqual(resumed.training_steps, 4)
+                for old, live, target in zip(
+                    source.target_mac.parameters(),
+                    resumed.mac.parameters(),
+                    resumed.target_mac.parameters(),
+                ):
+                    torch.testing.assert_close(target, 0.75 * old + 0.25 * live)
+
     def test_maven_loads_the_saved_target_agent(self) -> None:
         """MAVEN restores its target agent through the agent module, not a nonexistent controller API.
 

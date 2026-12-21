@@ -21,7 +21,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.learning.learner_utils import train_value_critic
+from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule, train_value_critic
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
@@ -79,8 +79,12 @@ class actorcriticLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The target update unit or interval is invalid.
         """
         self.args = args
+        self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         self.eoi_mode = args.eoi_mode if args.name == "eoi" else None
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -96,8 +100,7 @@ class actorcriticLearner:
         self.critic_params = list(self.critic.parameters())
         self.critic_optimiser = Adam(params=self.critic_params, lr=args.lr)
 
-        self.last_target_update_step = 0
-        self.critic_training_steps = 0
+        self.critic_training_steps: int = 0
         self.log_stats_t = -self.args.learner_log_interval - 1
 
         device = "cuda" if args.use_cuda else "cpu"
@@ -116,17 +119,18 @@ class actorcriticLearner:
         returns. In exploration mode, forced actions still train the critic
         and explorer but have no direct policy-gradient or entropy term.
 
-        The batch includes a final state for bootstrapping. t_env drives logging/schedules and
-        episode_num drives episode-based target synchronization where used.
+        The final state is reserved for bootstrapping. By default, one trained batch
+        advances the target critic's schedule once, even when EOI masks the entire
+        actor update. Empty batches advance neither the critic nor its schedule.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
             t_env (int): Total environment interactions collected so far; used for schedules and
                 logging rather than gradient-update counts.
-            episode_num (int): Number of completed episodes, used for episode-based progress or
-                target-update schedules. Accepted for interface compatibility; this
-                implementation does not read it directly.
+            episode_num (int): Training episodes completed before collection. Used for
+                hard copies when target_update_unit is episodes. Repeated learner
+                updates from the same collection receive the same count.
 
         Returns:
             None: No value is returned.
@@ -203,15 +207,12 @@ class actorcriticLearner:
             self.agent_optimiser.step()
 
         self.critic_training_steps += 1
-        if self.args.target_update_interval_or_tau > 1 and (
-            (self.critic_training_steps - self.last_target_update_step)
-            / self.args.target_update_interval_or_tau
-            >= 1.0
-        ):
-            self._update_targets_hard()
-            self.last_target_update_step = self.critic_training_steps
-        elif self.args.target_update_interval_or_tau <= 1.0:
-            self._update_targets_soft(self.args.target_update_interval_or_tau)
+        self.target_schedule.after_update(
+            episode_num,
+            self.critic_training_steps,
+            self._update_targets_hard,
+            self._update_targets_soft,
+        )
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             ts_logged = len(critic_train_stats["critic_loss"])
@@ -396,7 +397,7 @@ class actorcriticLearner:
             path,
             {
                 "critic_training_steps": self.critic_training_steps,
-                "last_target_update_step": self.last_target_update_step,
+                self.target_schedule.counter_name: self.target_schedule.last_update,
             },
             critic=self.target_critic,
         )
@@ -410,12 +411,12 @@ class actorcriticLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            Restores delayed networks and their refresh counters.
+            Restores delayed networks and the hard-copy counter in its saved unit.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
                 is absent. Missing running statistics never fall back to fresh moments.
-            ValueError: Model metadata or normalization state is invalid or incompatible.
+            ValueError: Model settings, normalization state or target clock are incompatible.
             RuntimeError: Model or optimizer state is incompatible with the learner.
         """
         checkpoint_metadata.validate(path, self.args)
@@ -430,8 +431,8 @@ class actorcriticLearner:
         )
         counters = load_delayed_state(
             path,
-            counter_names=("critic_training_steps", "last_target_update_step"),
+            counter_names=("critic_training_steps",),
+            target_schedule=self.target_schedule,
             critic=self.target_critic,
         )
         self.critic_training_steps = counters["critic_training_steps"]
-        self.last_target_update_step = counters["last_target_update_step"]

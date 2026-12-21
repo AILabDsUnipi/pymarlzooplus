@@ -22,6 +22,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -81,14 +82,17 @@ class qLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The target update unit or interval is invalid.
         """
         self.args = args
+        self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         self.n_agents = args.n_agents
         self.mac = mac
         self.logger = logger
 
         self.params = list(mac.parameters())
-        self.last_target_update_episode = 0
 
         self.mixer = None
         if args.mixer is not None:
@@ -101,8 +105,7 @@ class qLearner:
         # a little wasteful to deepcopy (e.g., duplicates action selector), but should work for any MAC
         self.target_mac = copy.deepcopy(mac)
 
-        self.training_steps = 0
-        self.last_target_update_step = 0
+        self.training_steps: int = 0
         self.log_stats_t = -self.args.learner_log_interval - 1
 
         device = "cuda" if args.use_cuda else "cpu"
@@ -124,8 +127,9 @@ class qLearner:
 
         Transition losses require filled current and next observations, excluding the final
         observation-only slot. True-terminal rewards remain valid; truncations retain their
-        final bootstrap value. t_env drives logging/schedules and episode_num drives
-        episode-based target synchronization where used.
+        final bootstrap value. Synchronize both agent and mixer targets after optimization.
+        PyMARL and UPDeT count episodes. EPyMARL counts optimizer steps on sampled
+        batches, including repeated replay updates from a single collection.
 
         EOI exploration leaves the team reward unchanged. EOI shaping adds
         the mean identity bonus to the joint QMIX target before normalization.
@@ -150,9 +154,9 @@ class qLearner:
                 axes; the final observation is reserved for bootstrapping.
             t_env (int): Total environment interactions collected so far; used for schedules and
                 logging rather than gradient-update counts.
-            episode_num (int): Number of completed episodes, used for episode-based progress or
-                target-update schedules. Accepted for interface compatibility; this
-                implementation does not read it directly.
+            episode_num (int): Training episodes completed before collection. Used for
+                hard copies when target_update_unit is episodes. Repeated learner
+                updates from the same collection receive the same count.
             per_weights (Optional[Union[Tensor, ndarray, Sequence[float]]]): One
                 importance-sampling weight per sampled episode. Weights scale losses, while
                 returned priorities remain unweighted. Defaults to ``None``.
@@ -258,15 +262,12 @@ class qLearner:
         self.optimiser.step()
 
         self.training_steps += 1
-        if self.args.target_update_interval_or_tau > 1 and (
-            (self.training_steps - self.last_target_update_step)
-            / self.args.target_update_interval_or_tau
-            >= 1.0
-        ):
-            self._update_targets_hard()
-            self.last_target_update_step = self.training_steps
-        elif self.args.target_update_interval_or_tau <= 1.0:
-            self._update_targets_soft(self.args.target_update_interval_or_tau)
+        self.target_schedule.after_update(
+            episode_num,
+            self.training_steps,
+            self._update_targets_hard,
+            self._update_targets_soft,
+        )
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             self.logger.log_stat("loss", loss.item(), t_env)
@@ -363,7 +364,7 @@ class qLearner:
             path,
             {
                 "training_steps": self.training_steps,
-                "last_target_update_step": self.last_target_update_step,
+                self.target_schedule.counter_name: self.target_schedule.last_update,
             },
             agent=self.target_mac.agent,
             mixer=self.target_mixer if self.mixer is not None else None,
@@ -378,12 +379,12 @@ class qLearner:
         Returns:
             None: Restores complete moments before loading models. Moment tensors retain
             saved precision on their configured device; feature dimensions must match.
-            Restores delayed networks and their refresh counters.
+            Restores delayed networks and the hard-copy counter in its saved unit.
 
         Raises:
             FileNotFoundError: A required checkpoint file, including enabled normalization,
                 is absent. Missing running statistics never fall back to fresh moments.
-            ValueError: Model metadata or normalization state is invalid or incompatible.
+            ValueError: Model settings, normalization state or target clock are incompatible.
             RuntimeError: Model or optimizer state is incompatible with the learner.
         """
         checkpoint_metadata.validate(path, self.args)
@@ -399,9 +400,9 @@ class qLearner:
         load_states(path, {"opt.th": self.optimiser})
         counters = load_delayed_state(
             path,
-            counter_names=("training_steps", "last_target_update_step"),
+            counter_names=("training_steps",),
+            target_schedule=self.target_schedule,
             agent=self.target_mac.agent,
             mixer=self.target_mixer if self.mixer is not None else None,
         )
         self.training_steps = counters["training_steps"]
-        self.last_target_update_step = counters["last_target_update_step"]

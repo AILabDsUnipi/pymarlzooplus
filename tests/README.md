@@ -235,6 +235,15 @@ python -m unittest tests.runtime.test_search_launcher -v
 `test_proportional`, `test_algorithm_configs`, `test_ices_explorer`,
 `test_image_observations`, and `test_torch_utils` remain part of the full suite.
 
+The Q, actor-critic and COMA learners accept `target_update_unit` for hard
+copies. `test_network_components` checks both units and soft interpolation against
+the actual optimized weights. `test_checkpoint_evaluation` restores parallel QMIX
+between collections with two learner updates per collection. It checks when each
+copy occurs, including a parallel batch that crosses a threshold. The episode
+count is measured at collection start, as in PyMARL. The learner count advances
+after each trained batch, as in EPyMARL. `test_checkpoint_regressions` checks
+that a saved episode counter cannot be mistaken for an update counter.
+
 `test_checkpoint_regressions` checks that missing targets, counters and auxiliary
 optimizer files stop loading. Resuming training requires `episodes.txt` and, with
 `save_replay_buffer: true`, a matching `replay_buffer.npz`. `test_replay_checkpoint`

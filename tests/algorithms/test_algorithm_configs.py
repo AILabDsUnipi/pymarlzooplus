@@ -236,6 +236,43 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     validate_algorithm_config(args)
 
+    def test_target_update_units_and_intervals(self) -> None:
+        """Check preset clocks and reject invalid schedules before any optimization.
+
+        Returns:
+            None. Shared and non-shared presets agree on the hard-update clock.
+            Direct learner construction enforces the same contract as the launcher.
+        """
+        by_episode = ("qmix", "vdn", "updet")
+        by_update = ("iql", "ia2c", "maa2c", "coma", "eoi")
+        for name in by_episode + by_update:
+            unit = "episodes" if name in by_episode else "learner_updates"
+            variants = (name,) if name in ("updet", "eoi") else (name, name + "_ns")
+            for preset in variants:
+                with self.subTest(preset=preset):
+                    args = configured_args(preset, batch_size_run=1)
+                    self.assertEqual(args.target_update_unit, unit)
+                    interval = 0.01 if preset == "ia2c" else 200
+                    self.assertEqual(args.target_update_interval_or_tau, interval)
+                    validate_algorithm_config(args)
+        for name in ("qmix", "maa2c", "coma"):
+            args = configured_args(name, batch_size_run=1)
+            scheme, groups, _, _ = make_data(args)
+            for key, values in (
+                ("target_update_unit", ("steps", "episode", None, True)),
+                (
+                    "target_update_interval_or_tau",
+                    (0, -1, True, 1.5, "2", float("inf"), float("nan")),
+                ),
+            ):
+                for value in values:
+                    with self.subTest(algorithm=name, key=key, value=value):
+                        bad = configured_args(name, batch_size_run=1, **{key: value})
+                        with self.assertRaisesRegex(AssertionError, key):
+                            validate_algorithm_config(bad)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            make_learner(bad, scheme, groups)
+
     def test_policy_presets_use_one_categorical_selector(self) -> None:
         """Check the policy presets and reject the retired selector at both entry points.
 

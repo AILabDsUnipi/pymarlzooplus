@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Tuple
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import torch as th
+
+from pymarlzooplus.utils.runtime.config_utils import validate_target_update
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -11,6 +14,79 @@ if TYPE_CHECKING:
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
     from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+
+
+class TargetUpdateSchedule:
+    """Schedule a learner's existing hard copies or soft target interpolation.
+
+    Args:
+        args: Configured algorithm settings shared with the learner.
+
+    Attributes:
+        interval_or_tau: Hard copy interval or soft interpolation weight.
+        by_episode: Whether hard copies use the runner's episode count.
+        counter_name: Checkpoint key identifying the unit of the last hard copy.
+        last_update: Reading of the selected clock at the last hard copy.
+    """
+
+    def __init__(self, args: SimpleNamespace) -> None:
+        """Select a clock before constructing a learner's networks.
+
+        Args:
+            args: Configured target update unit and interval or weight.
+
+        Returns:
+            None. A fresh target starts synchronized at zero.
+
+        Raises:
+            AssertionError: The unit or interval is invalid.
+        """
+        validate_target_update(args)
+        self.interval_or_tau: Union[int, float] = args.target_update_interval_or_tau
+        self.by_episode: bool = self.interval_or_tau > 1 and args.target_update_unit == "episodes"
+        # Keep the existing step key for EPyMARL and for soft updates, which
+        # have no hard-copy clock. Distinct keys prevent a restored step count
+        # from silently being interpreted as an episode number or vice versa.
+        self.counter_name: str = (
+            "last_target_update_episode" if self.by_episode else "last_target_update_step"
+        )
+        self.last_update: int = 0
+
+    def after_update(
+        self,
+        episode_num: int,
+        learner_updates: int,
+        hard_update: Callable[[], None],
+        soft_update: Callable[[float], None],
+    ) -> None:
+        """Refresh targets after a successful batch update, using only training progress.
+
+        PyMARL and UPDeT pass the number of episodes completed *before* the
+        current collection. This includes replay warm-up. Multiple draws from
+        one collection share the same count. When a parallel rollout crosses
+        the threshold, start the next interval at the actual copy, as in PyMARL.
+
+        EPyMARL instead counts one update per trained batch. An actor and its
+        critic stepping on the same batch count once. No update occurs while
+        replay is filling, and evaluation advances neither clock.
+
+        Args:
+            episode_num: Runner's episode count at the start of collection.
+            learner_updates: Completed learner updates, including this one.
+            hard_update: Copy all relevant online parameters to the targets.
+            soft_update: Interpolate targets with the configured weight.
+
+        Returns:
+            None. Updates targets at most once and records a hard copy only
+            after it succeeds. Soft updates run on every trained batch.
+        """
+        if self.interval_or_tau <= 1:
+            soft_update(self.interval_or_tau)
+            return
+        current = episode_num if self.by_episode else learner_updates
+        if current - self.last_update >= self.interval_or_tau:
+            hard_update()
+            self.last_update = current
 
 
 def train_value_critic(

@@ -34,7 +34,13 @@ use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden l
 double_q: True                      # Select target actions with the online network and evaluate them with the target network. Options: true, false
 standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
 standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
-target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
+
+# EPyMARL counts each optimized replay batch, including repeated updates.
+# PyMARL uses episodes completed before collection, including replay warm-up.
+# An integer > 1 sets the hard-copy interval. A weight in (0, 1] blends targets
+# after every learner update regardless of the unit.
+target_update_interval_or_tau: 200
+target_update_unit: "learner_updates"  # Options: episodes, learner_updates
 
 # --- Value mixing ---
 mixer: null  # No joint-value mixer; train independent action values; qmix also requires mixing_embed_dim and hypernet settings. Options: null (independent Q-values), vdn, qmix

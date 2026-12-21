@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 
 
 @contextmanager
@@ -186,6 +187,7 @@ def load_delayed_state(
     path: Union[str, os.PathLike],
     *,
     counter_names: Tuple[str, ...],
+    target_schedule: Optional[TargetUpdateSchedule] = None,
     filename: str = "targets.th",
     **modules: Optional[Module],
 ) -> Dict[str, int]:
@@ -193,7 +195,9 @@ def load_delayed_state(
 
     Args:
         path: Checkpoint directory.
-        counter_names: Update counters required by this learner.
+        counter_names: Update counters required independently of the optional schedule.
+        target_schedule: If present, validate its clock and restore the last hard copy.
+            Soft interpolation restores the target weights and starts without a hard clock.
         filename: Independent file for nested explorers sharing the checkpoint directory.
         modules: Named delayed modules. Disabled modules have a value of None.
 
@@ -213,6 +217,25 @@ def load_delayed_state(
     targets, counters = state["targets"], state["counters"]
     if not isinstance(targets, dict) or targets.keys() != active.keys():
         raise ValueError(f"Expected target networks {sorted(active)} in {source}")
+    if target_schedule is not None:
+        # Only one clock was saved. Earlier Q learners always stored learner
+        # steps, even when their YAML comments described episodes.
+        key = target_schedule.counter_name
+        if isinstance(counters, dict) and key not in counters:
+            for saved, unit in (
+                ("last_target_update_step", "learner_updates"),
+                ("last_target_update_episode", "episodes"),
+            ):
+                if saved in counters:
+                    if target_schedule.interval_or_tau > 1:
+                        raise ValueError(
+                            f"Target counter {saved} in {source} requires "
+                            f"target_update_unit={unit} for hard copies."
+                        )
+                    # Soft interpolation uses the actual target weights on every
+                    # update. Validate the saved marker but discard its age.
+                    key = saved
+        counter_names = (*counter_names, key)
     if (
         not isinstance(counters, dict)
         or set(counters) != set(counter_names)
@@ -221,6 +244,10 @@ def load_delayed_state(
         raise ValueError(f"Expected nonnegative integer counters {counter_names} in {source}")
     for key, module in active.items():
         module.load_state_dict(targets[key])
+    if target_schedule is not None:
+        target_schedule.last_update = (
+            counters[target_schedule.counter_name] if target_schedule.interval_or_tau > 1 else 0
+        )
     return counters
 
 

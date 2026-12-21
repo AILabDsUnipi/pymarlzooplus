@@ -65,7 +65,14 @@ q_nstep: 5                     # nstep only. Number of rewards before bootstrapp
 add_value_last_step: True  # Both estimators can bootstrap at time limits. Terminals never do.
 standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
 standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
-target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
+
+# EPyMARL counts one critic update per trained batch. PyMARL instead optimizes
+# each valid timestep separately. Choosing episodes counts training episodes
+# completed before collection and keeps the batch optimizer unchanged.
+# An integer > 1 sets the hard-copy interval. A weight in (0, 1] blends targets
+# after every learner update regardless of the unit.
+target_update_interval_or_tau: 200
+target_update_unit: "learner_updates"  # Options: episodes, learner_updates
 
 # --- Policy and value losses ---
 entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration

@@ -84,6 +84,30 @@ def validate_value_normalization(args: SimpleNamespace) -> None:
     )
 
 
+def validate_target_update(args: SimpleNamespace) -> None:
+    """Check the target interval and the clock used for hard network copies.
+
+    Args:
+        args: Merged Q-learning, actor-critic or COMA settings.
+
+    Returns:
+        None. Soft updates accept a weight in (0, 1], including an exact
+        copy at one. Larger values must be integer intervals.
+
+    Raises:
+        AssertionError: A clock is unknown or an interval or weight is invalid.
+    """
+    _require(
+        args.target_update_unit in ("episodes", "learner_updates"),
+        "target_update_unit must be 'episodes' or 'learner_updates'",
+    )
+    value = args.target_update_interval_or_tau
+    _require(
+        (type(value) is int and value > 0) or (type(value) is float and 0 < value <= 1),
+        "target_update_interval_or_tau must be an integer > 1 or a weight in (0, 1]",
+    )
+
+
 def validate_coma_exploration(args: SimpleNamespace) -> None:
     """Check COMA's linear exploration schedule before launch or direct construction.
 
@@ -362,6 +386,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         args.training_updates_per_collection > 0,
         "training_updates_per_collection must be positive",
     )
+
+    if args.learner in ("q_learner", "actor_critic_learner", "coma_learner"):
+        validate_target_update(args)
 
     if args.learner in ON_POLICY_LEARNERS and args.training_updates_per_collection != 1:
         message = f"{args.learner} requires training_updates_per_collection=1."

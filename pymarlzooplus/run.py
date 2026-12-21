@@ -420,6 +420,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                         train_kwargs["per_weights"] = importance_weights
                     # The normal learner API is retained. Optional keyword arguments supply
                     # algorithm-specific memory or episode-level importance weights.
+                    # PyMARL passes the training episode count at collection start.
+                    # Every replay draw here sees the same number. Only the learner's
+                    # own update count advances within this loop.
                     priorities = learner.train(
                         episode_sample, runner.t_env, episode, **train_kwargs
                     )

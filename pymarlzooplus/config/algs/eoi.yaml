@@ -93,4 +93,10 @@ hidden_dim: 128        # Policy or Q-network hidden width
 use_rnn: True          # Use a recurrent network
 standardise_returns: False          # Normalize value targets
 standardise_rewards: True           # Standardize after shaping, per agent or per team
-target_update_interval_or_tau: 200  # Hard update interval (>1) or soft weight in (0, 1]
+
+# Count one trained batch of MAA2C or QMIX per learner update. EOI classifier
+# updates do not count. Use episodes for PyMARL's pre-collection episode count.
+# An integer > 1 sets the hard-copy interval. A weight in (0, 1] blends targets
+# after every learner update regardless of the unit.
+target_update_interval_or_tau: 200
+target_update_unit: "learner_updates"  # Options: episodes, learner_updates

@@ -231,6 +231,41 @@ class TestTargetNetworks(unittest.TestCase):
                     torch.testing.assert_close(source, torch.full_like(source, 4))
                     torch.testing.assert_close(target, torch.ones_like(target))
 
+    def test_configured_clocks_copy_or_blend_the_trained_networks(self) -> None:
+        """Compare every target with the result of actual Q and critic optimization.
+
+        Returns:
+            None. A jump to six collected episodes triggers only the episode
+            clock. Repeated updates at that count still advance the other clock.
+            Soft updates interpolate every time, including a full copy at one.
+        """
+        for name in ("qmix_ns", "iql", "vdn", "maa2c", "ia2c_ns", "coma_ns"):
+            for unit in ("episodes", "learner_updates"):
+                for interval in (2, 0.25, 1):
+                    with self.subTest(algorithm=name, unit=unit, interval=interval):
+                        case = make_case(
+                            name,
+                            target_update_unit=unit,
+                            target_update_interval_or_tau=interval,
+                        )
+                        collect_actions(case)
+                        pairs = self.pairs(case.learner)
+                        for update in (1, 2):
+                            before = [target.detach().clone() for _, target in pairs]
+                            case.learner.train(case.batch, 50, 6)
+                            if interval > 1:
+                                due = update == (1 if unit == "episodes" else 2)
+                                weight = float(due)
+                            else:
+                                weight = float(interval)
+                            self.assertTrue(
+                                any(not torch.equal(p, old) for (p, _), old in zip(pairs, before))
+                            )
+                            for (live, target), old in zip(pairs, before):
+                                expected = (1 - weight) * old + weight * live.detach()
+                                torch.testing.assert_close(target, expected)
+                                self.assertIsNone(target.grad)
+
     def test_emc_curiosity_updates_hard_and_slow_targets(self):
         case = make_case("emc")
         learner = case.learner.vdn_learner

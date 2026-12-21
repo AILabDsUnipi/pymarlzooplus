@@ -39,7 +39,13 @@ q_nstep: 5                          # Number of reward steps in bootstrapped ret
 add_value_last_step: True  # Bootstrap at nonterminal episode cutoffs. Options: true, false
 standardise_returns: False          # Normalize return/value targets using running mean and variance. Options: true, false
 standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
-target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
+
+# EPyMARL counts one critic update per trained batch. The episodes option counts
+# training episodes completed before collection, including each parallel worker.
+# An integer > 1 sets the hard-copy interval. A weight in (0, 1] blends targets
+# after every learner update regardless of the unit.
+target_update_interval_or_tau: 200
+target_update_unit: "learner_updates"  # Options: episodes, learner_updates
 
 # --- Policy and value losses ---
 entropy_coef: 0.01  # Entropy bonus coefficient encouraging policy exploration
