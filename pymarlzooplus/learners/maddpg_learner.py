@@ -178,10 +178,12 @@ class maddpgLearner:
             y=r+\gamma(1-d)Q_{target}(s_{next},\mathbf{u}_{target}),\qquad
             L_{actor}=-\frac{\sum w m Q_i(s,u_{\theta,i},\mathbf{u}_{-i})}{\sum m}
 
-        Critic regression uses the recorded joint action and target policies supply all
-        next actions. Only the actor objective uses actor_teammate_actions to choose
-        the other agents' actions. A configurable logit L2 penalty is added separately.
-        True terminals remove the next-state bootstrap. Both losses exclude padding.
+        Critic regression uses the recorded joint action. For the bootstrap, all agents
+        use target policies with target_action_mode selecting greedy one-hot actions or
+        one soft Gumbel sample per agent. Each Q_i sees the same sampled joint action.
+        Only the actor objective uses actor_teammate_actions to choose the other agents'
+        actions. A configurable logit L2 penalty is added separately. True terminals
+        remove the next-state bootstrap. Both losses exclude padding.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -227,17 +229,15 @@ class maddpgLearner:
             q_taken = self.critic([x[:, :-1] for x in inputs], taken)
         q_taken = q_taken.view(batch_size, -1, 1)
 
-        # Reconstruct each episode's history from its own initial observation. Skipping t=0
-        # changes recurrent successor actions, including the final pre-reset bootstrap.
-        # Target inference owns no gradients; discard only the initial action, not its state.
+        # The first observation initializes recurrent history, including for a one-step
+        # truncation. No transition bootstraps from t=0, so avoid sampling an unused action.
         with th.no_grad():
             self.target_mac.init_hidden(batch_size)
-            target_actions = []
-            for t in range(batch.max_seq_length):
-                agent_target_outs = self.target_mac.target_actions(batch, t)
-                if t > 0:
-                    target_actions.append(agent_target_outs)
-            target_actions = th.stack(target_actions, dim=1)  # (batch, time, agents, actions)
+            self.target_mac.forward(batch, t=0)
+            target_actions = th.stack(
+                [self.target_mac.target_actions(batch, t) for t in range(1, batch.max_seq_length)],
+                dim=1,
+            )  # (batch, time, agents, actions)
 
             target_actions = target_actions.view(
                 batch_size, -1, 1, self.n_agents * self.n_actions

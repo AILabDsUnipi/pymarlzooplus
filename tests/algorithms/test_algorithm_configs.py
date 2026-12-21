@@ -433,6 +433,26 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "actor_teammate_actions"):
                         make_learner(args, scheme, groups)
 
+    def test_maddpg_target_action_modes(self) -> None:
+        """Check target sampling defaults and reject invalid modes in both entry points.
+
+        Returns:
+            None. Checks the launcher and direct controller construction for both presets.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            self.assertEqual(configured_args(name).target_action_mode, "greedy")
+            for mode in ("greedy", "gumbel_soft", "unknown", None, True):
+                with self.subTest(name=name, mode=mode):
+                    args = configured_args(name, batch_size_run=1, target_action_mode=mode)
+                    if mode in ("greedy", "gumbel_soft"):
+                        validate_algorithm_config(args)
+                        continue
+                    with self.assertRaisesRegex(AssertionError, "target_action_mode"):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, "target_action_mode"):
+                        make_learner(args, scheme, groups)
+
     def test_maser_reward_allocation(self) -> None:
         """Check the released default and both entry points for the allocation rule.
 

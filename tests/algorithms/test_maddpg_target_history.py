@@ -98,6 +98,7 @@ class TestMaddpgTargetHistory(unittest.TestCase):
         images: bool = False,
         recurrent: bool = True,
         teammate_actions: str = "replay",
+        target_action_mode: str = "greedy",
     ) -> AlgorithmCase:
         """Build two independent episodes with different lengths and ending semantics.
 
@@ -106,6 +107,7 @@ class TestMaddpgTargetHistory(unittest.TestCase):
             images: Use real CNN encoders and raw pixel observations when True.
             recurrent: Select GRU policies or the supported feed-forward alternative.
             teammate_actions: Source of the other agents' actions in the actor loss.
+            target_action_mode: How target policies supply actions to the bootstrap critic.
 
         Returns:
             AlgorithmCase: One one-transition truncation and one two-transition true
@@ -118,6 +120,7 @@ class TestMaddpgTargetHistory(unittest.TestCase):
             standardise_rewards=False,
             standardise_returns=False,
             actor_teammate_actions=teammate_actions,
+            target_action_mode=target_action_mode,
         )
         if images:
             case = AlgorithmCase(*image_rollout(name, batch_size_run=1, **options))
@@ -157,14 +160,28 @@ class TestMaddpgTargetHistory(unittest.TestCase):
         reference = copy.deepcopy(learner.target_mac)
         reference.init_hidden(batch_size)
         with torch.no_grad():
-            actions = [reference.target_actions(batch, t) for t in range(steps + 1)]
-            expected_actions = torch.stack(actions[1:], dim=1)
-        expected_index = 0 if case.args.use_rnn else 1
-        self.assertTrue((expected_actions.argmax(dim=-1) == expected_index).all())
+            reference.forward(batch, 0)
+            logits = [reference.forward(batch, t) for t in range(1, steps + 1)]
+        if case.args.target_action_mode == "greedy":
+            expected_index = 0 if case.args.use_rnn else 1
+            self.assertTrue((torch.stack(logits, dim=1).argmax(-1) == expected_index).all())
+            expected_actions = torch.zeros_like(batch["actions_onehot"][:, 1:])
+            expected_actions[..., expected_index] = 1.0
+        else:
+            # Reproduce OpenAI's SoftCategoricalPd.sample from uniform draws, independently
+            # of the production sampler. Only successor observations consume draws.
+            seed_everything(73)
+            samples = []
+            for scores in logits:
+                uniform = torch.rand_like(scores)
+                samples.append((scores - torch.log(-torch.log(uniform))).softmax(dim=-1))
+            expected_actions = torch.stack(samples, dim=1)
+            expected_actions[batch["avail_actions"][:, 1:] == 0] = 0.0
         expected_joint = expected_actions.reshape(batch_size, steps, 1, -1).expand(
             -1, -1, case.args.n_agents, -1
         )
-        expected_values = 1.0 + 4.0 * expected_joint[..., 0]
+        # Match the order of the two affine layers for exact float32 comparisons.
+        expected_values = 4.0 * (1.0 + expected_joint[..., 0]) - 3.0
         expected_targets = batch["reward"][:, :-1] + (
             case.args.gamma * (1 - batch["terminated"][:, :-1].float()) * expected_values
         )
@@ -258,6 +275,9 @@ class TestMaddpgTargetHistory(unittest.TestCase):
         # off-diagonal inputs independently of the learner's selection code.
         rows = actor.reshape(batch_size, steps, case.args.n_agents, case.args.n_agents, -1)
         for i in range(case.args.n_agents):
+            own = rows[:, :, i, i]
+            self.assertTrue(((own == 0) | (own == 1)).all())
+            torch.testing.assert_close(own.sum(-1), torch.ones_like(own[..., 0]))
             for j in range(case.args.n_agents):
                 if i == j:
                     continue
@@ -336,6 +356,32 @@ class TestMaddpgTargetHistory(unittest.TestCase):
                         torch.testing.assert_close(gradient, own)
                         self.assertIsNone(recorded)
                     self._update(case)
+
+    def test_soft_target_actions(self) -> None:
+        """Check masked soft samples at the target critic for both teammate settings.
+
+        Returns:
+            None. Checks exact seeded actions and TD losses with real optimizer steps.
+            Each legal row sums to one and fully masked padding carries zero mass.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            for teammates in ("replay", "current_policy"):
+                with self.subTest(name=name, teammates=teammates):
+                    case = self._case(
+                        name,
+                        recurrent=name == "maddpg",
+                        teammate_actions=teammates,
+                        target_action_mode="gumbel_soft",
+                    )
+                    available = case.batch["avail_actions"]
+                    available[:, 1:, 0, 2] = 0
+                    available[case.batch["filled"].squeeze(-1) == 0] = 0
+                    joint = self._update(case)
+                    samples = joint[:, :, 0].reshape_as(available[:, 1:])
+                    legal = available[:, 1:].bool()
+                    self.assertTrue(((samples[legal] > 0) & (samples[legal] < 1)).all())
+                    self.assertTrue((samples[~legal] == 0).all())
+                    torch.testing.assert_close(samples.sum(-1), legal.any(-1).float())
 
     def test_recurrent_targets_use_complete_episode_history(self) -> None:
         """Use initial history for both actor variants, observation formats and replay modes.

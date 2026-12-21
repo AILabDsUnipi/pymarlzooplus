@@ -35,6 +35,12 @@ standardise_returns: False          # Normalize return/value targets using runni
 standardise_rewards: True           # Normalize sampled rewards using running mean and variance. Options: true, false
 target_update_interval_or_tau: 200  # Target-network update rule. Options: integer > 1 (episodes between hard copies), 0 < tau <= 1 (soft-update weight)
 
+# Only the target critic uses these next-state actions for all agents.
+# greedy picks the best legal action as a one-hot vector (EPyMARL default).
+# gumbel_soft draws one soft Gumbel-Softmax vector per agent at temperature 1
+# (OpenAI MADDPG for discrete actions). Rollout and actor updates keep hard actions.
+target_action_mode: "greedy"  # Options: greedy, gumbel_soft
+
 # --- Policy and value losses ---
 # During actor updates, the focal agent always uses its current policy.
 # replay uses teammates' recorded actions as in MADDPG (Lowe et al., Eq. 5).

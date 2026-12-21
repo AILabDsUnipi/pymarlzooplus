@@ -113,6 +113,8 @@ updates. They run in the Python 3.8-3.14 core matrix.
 
 `test_maddpg_target_history` checks complete target-actor histories for shared and
 non-shared MADDPG with vector/image observations and ordinary/prioritized replay.
+It checks the default greedy one-hot targets and reconstructs soft Gumbel-Softmax
+targets from seeded uniform draws. Both teammate settings keep hard actor actions.
 Controlled real GRU weights distinguish the first action from successor actions;
 independent TD targets verify truncation bootstrapping, true termination and padding.
 Two production episode-runner rollouts verify that the final pre-reset observation
@@ -1073,7 +1075,7 @@ a fixed action set or full trajectories.
 | [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | In decentralized bilevel training, each fifth PPO epoch trains edge scores through the attention mask. Other epochs update the model. |
 | [HAPPO](https://arxiv.org/pdf/2109.11251) | [PKU-MARL/TRPO-PPO-in-MARL](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. |
 | [MAPPO](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract.html) | [marlbenchmark/on-policy](https://github.com/marlbenchmark/on-policy/blob/de66d7a4b23fac2513f56f96f73b3f5cb96695ac/onpolicy/algorithms/r_mappo/r_mappo.py) | Use one fixed set of behavior log probabilities for all optimization epochs. |
-| [MADDPG](https://arxiv.org/pdf/1706.02275) | [openai/maddpg](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/trainer/maddpg.py) | Build the target critic input from the target actors. The discrete PyMARL adaptation chooses exactly one legal action per agent. |
+| [MADDPG](https://arxiv.org/pdf/1706.02275) | [openai/maddpg](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/trainer/maddpg.py) | Target actors supply the next joint action. `greedy` selects one legal action per agent by default. `gumbel_soft` uses OpenAI's discrete [soft categorical sample](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/common/distributions.py#L203-L205). |
 | [COMA](https://arxiv.org/pdf/1705.08926) | [oxwhirl/pymarl](https://github.com/oxwhirl/pymarl/blob/c971afdceb34635d31b778021b0ef90d7af51e86/src/learners/coma_learner.py) | Count every valid agent in the critic reduction. Preserve the counterfactual baseline. |
 | [IPPO](https://arxiv.org/pdf/2011.09533) | [uoe-agents/epymarl](https://github.com/uoe-agents/epymarl/blob/d905e55941786f7541b47cfd417ec01974567486/src/learners/ppo_learner.py) | Keep the rollout policy fixed for the full clipped-ratio update. Use PPO epochs for multiple passes. |
 | [PPO](https://arxiv.org/pdf/1707.06347) | [openai/baselines](https://github.com/openai/baselines/blob/ea25b9e8b234e6ee1bca43083f8f3cf974143998/baselines/ppo2/model.py) | Compute the likelihood ratio against the stored behavior distribution. |

@@ -253,6 +253,24 @@ def validate_maddpg_teammate_actions(mode: str) -> None:
     )
 
 
+def validate_maddpg_target_action_mode(mode: str) -> None:
+    """Check how MADDPG target policies supply actions for critic bootstrapping.
+
+    Args:
+        mode: Next-state action rule for both shared and non-shared target policies.
+
+    Returns:
+        None. Leaves the selected mode unchanged.
+
+    Raises:
+        AssertionError: The mode selects an unsupported target action rule.
+    """
+    _require(
+        mode in ("greedy", "gumbel_soft"),
+        "MADDPG target_action_mode must be 'greedy' or 'gumbel_soft'",
+    )
+
+
 def validate_magic_graph_reuse_mode(mode: str) -> None:
     """Check how MAGIC carries sampled communication decisions into the loss.
 
@@ -511,6 +529,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     if args.learner == "maddpg_learner":
         validate_maddpg_teammate_actions(args.actor_teammate_actions)
+        validate_maddpg_target_action_mode(args.target_action_mode)
         _require(args.mac == "maddpg_mac", "MADDPG requires maddpg_mac")
         _require(args.runner == "episode", "MADDPG currently requires runner='episode'")
         _require(

@@ -11,6 +11,7 @@ from pymarlzooplus.components.data_processing.agent_inputs import (
     build_agent_inputs,
 )
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
+from pymarlzooplus.utils.runtime.config_utils import validate_maddpg_target_action_mode
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -21,13 +22,13 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
 
 
-# This multi-agent controller shares parameters between agents
 class maddpgController:
-    """Discrete MADDPG controller using Gumbel-Softmax actions and greedy target actions.
+    """Control shared or separate discrete MADDPG policies.
 
-    The runner calls select_actions during collection; learners call forward or evaluate_actions
-    on stored batches. Controller state belongs to the current rollout or recurrent unroll and
-    must be initialized at its start.
+    The runner samples hard actions with select_actions. The learner uses forward for
+    live actor logits and target_actions on a separate copy for critic bootstrapping.
+    Each controller owns its hidden states and resets them at the start of an unroll.
+    Only target_actions uses the configured target_action_mode.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -60,10 +61,15 @@ class maddpgController:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The policy output type or target action mode is unsupported.
         """
         assert args.agent_output_type == "pi_logits", (
             "MADDPG requires agent_output_type='pi_logits' for Gumbel-Softmax"
         )
+        validate_maddpg_target_action_mode(args.target_action_mode)
+        self._use_soft_targets: bool = args.target_action_mode == "gumbel_soft"
         self.n_agents = args.n_agents
         self.args = args
         self.is_image = False  # Image input
@@ -107,21 +113,32 @@ class maddpgController:
         chosen_actions = gumbel_softmax(agent_outputs, hard=True).argmax(dim=-1)
         return chosen_actions, extra_returns
 
+    @th.no_grad()
     def target_actions(self, ep_batch: EpisodeBatch, t_ep: int) -> Tensor:
-        """Return greedy one-hot action indicators for target-critic bootstrapping.
+        """Advance the target policy and supply one next action per agent.
+
+        The greedy rule follows EPyMARL and takes the first legal maximum without
+        consuming randomness. OpenAI MADDPG's discrete SoftCategoricalPd.sample draws
+        independent uniforms U and returns softmax(logits - log(-log(U))) at temperature
+        one. The critic receives the entire sampled vector. Taking its argmax would
+        instead produce a hard categorical action, as used for our live policies.
 
         Args:
-            ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
-                including the final observation used for bootstrapping.
-            t_ep (int): Zero-based timestep within the current episode.
+            ep_batch: Episodes with per-agent availability masks and a final observation.
+            t_ep: Successor timestep in the current target-policy unroll.
 
         Returns:
-            Tensor: Per-agent action outputs of shape (batch, agents, actions), with an
-                additional time axis for sequence inference. Outputs are Q values, logits, or
-                probabilities according to agent_output_type.
+            Tensor: Detached (batch, agents, actions) vectors on the logits' device
+                and dtype. Each legal row is one-hot or a soft sample summing to one.
         """
-        agent_outputs = self.forward(ep_batch, t_ep)
-        return onehot_from_logits(agent_outputs)
+        logits = self.forward(ep_batch, t_ep)
+        if not self._use_soft_targets:
+            return onehot_from_logits(logits)
+
+        samples = gumbel_softmax(logits, temperature=1.0, hard=False)
+        # Forward masks illegal logits with a finite sentinel. If every action is
+        # unavailable on a padded row, softmax would still assign it unit mass.
+        return samples.masked_fill_(ep_batch["avail_actions"][:, t_ep] == 0, 0.0)
 
     def forward(self, ep_batch: EpisodeBatch, t: int) -> Tensor:
         """Return [batch, agents, actions] policy logits with unavailable actions set to a large
