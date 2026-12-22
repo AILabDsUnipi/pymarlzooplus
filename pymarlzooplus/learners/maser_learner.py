@@ -332,7 +332,8 @@ class maserLearner:
         minimizes KL from the live policy's softmax Q-values to a uniform distribution over
         available actions, training the live controller and its observation encoder. Target
         Q-values select fixed subgoals and supervise distance regression without receiving
-        gradients. Distance-network gradients come from valid embeddings and their subgoals.
+        gradients. Each valid embedding distance trains the distance network through
+        regression. Its detached negative supplies both individual and team rewards.
 
         Optional per_weights correct the sampled episode losses. With prioritized replay
         enabled, return one detached team TD-error priority per episode. Priorities
@@ -422,23 +423,26 @@ class maserLearner:
         # replay storage may retain available actions at invalid or observation-only slots.
         # The argmax reduces (B, T, N) to (B, N); every row has a valid candidate.
         q_ind_tot = q_ind_tot.masked_fill(~valid_steps.unsqueeze(-1), -float("inf"))
-        ddqn_qval_up_idx = th.max(q_ind_tot, dim=1)[1]
+        goal_indices = th.max(q_ind_tot, dim=1)[1]
         time_indices = th.arange(observation.shape[1], device=valid_steps.device)
+
+        # Store only one floating-point reward per (episode, time, agent), even for
+        # uint8 replay images. Padding and bootstrap-only observations stay at zero.
+        intrinsic_rewards_ind = rewards.new_zeros(goal_utilities.shape)
 
         # Eq. 10 sums the KL terms from the subgoal onward. The release averages
         # that interval. Both reductions send gradients through the live policy.
         reduce_exploration = th.sum if self.loss_aggregation == "paper" else th.mean
-        ddqn_up_list = []
         distance_list = []
         explore_list = []
         for i in range(batch.batch_size):
-            valid = valid_steps[i]
-            ddqn_up_list_subset = []
+            valid_times = time_indices[valid_steps[i]]
             distance_subset = []
             explore_loss_subset = []
             for j in range(self.n_agents):
                 # The selected goal is included, so this valid suffix is never empty.
-                post_goal = valid & (time_indices >= ddqn_qval_up_idx[i, j])
+                goal = goal_indices[i, j]
+                post_goal = valid_times[valid_times >= goal]
 
                 # KL(softmax(Q_live) || uniform) must train the optimized controller,
                 # not the target copy. Each real transition has at least one legal action.
@@ -454,25 +458,24 @@ class maserLearner:
                 explore_loss = (probabilities * (log_probs + log_action_count)).sum(dim=-1)
                 explore_loss_subset.append(reduce_exploration(explore_loss))
 
-                # For distance function
-                cos = nn.CosineSimilarity(dim=-1, eps=1e-8)
-                valid_q = target_ind_q[i, valid, j]
-                goal_q = target_ind_q[i, ddqn_qval_up_idx[i, j], j].expand_as(valid_q)
-
                 # The target-Q action vectors define a cosine dissimilarity for every
                 # valid transition. Select before the encoder/reduction so padding and
                 # final observations never train its embeddings or dilute the mean.
                 # Target-Q parameters receive no gradient from this fixed signal.
-                similarity = 1 - cos(valid_q, goal_q)
-                dist_obs = self.distance(observation[i, valid, j])
-                dist_og = self.distance(observation[i, ddqn_qval_up_idx[i, j], j])
+                valid_q = target_ind_q[i, valid_times, j]
+                goal_q = target_ind_q[i, goal, j].expand_as(valid_q)
+                dissimilarity = 1 - F.cosine_similarity(valid_q, goal_q, dim=-1, eps=1e-8)
 
-                dist_loss = (
-                    th.norm(dist_obs - dist_og.repeat(dist_obs.shape[0], 1), dim=-1) - similarity
-                )
-                distance_loss = th.mean(dist_loss**2)
-                distance_subset.append(distance_loss)
-                ddqn_up_list_subset.append(observation[i, ddqn_qval_up_idx[i][j], j, :])
+                # Broadcast one goal embedding across valid times. Regression needs
+                # gradients through both embeddings, including the distance CNN.
+                # Reuse the same norm for reward shaping before subtracting the
+                # regression target. Detach here to avoid building a second graph
+                # or sending a time-expanded batch of goal images through the CNN.
+                embedded = self.distance(observation[i, valid_times, j])
+                embedded_goal = self.distance(observation[i, goal, j])
+                distance = th.norm(embedded - embedded_goal, dim=-1)
+                distance_subset.append((distance - dissimilarity).square().mean())
+                intrinsic_rewards_ind[i, valid_times, j] = -distance.detach()
 
             explore_loss1 = th.stack(explore_loss_subset)
             explore_list.append(explore_loss1)
@@ -480,39 +483,12 @@ class maserLearner:
             distance1 = th.stack(distance_subset)
             distance_list.append(distance1)
 
-            ddqn_up1 = th.stack(ddqn_up_list_subset)
-            ddqn_up_list.append(ddqn_up1)
-
         explore_losses = th.stack(explore_list)
         distance_losses = th.stack(distance_list)
 
-        ddqn_up = th.stack(ddqn_up_list)
-        ddqn_up = ddqn_up.unsqueeze(dim=1)
-        ddqn_up = ddqn_up.repeat(1, observation.shape[1], *([1] * (observation.ndim - 2)))
-
-        reward_ddqn_up = self.distance(observation) - self.distance(ddqn_up)
-
-        intrinsic_reward_list = []
-        for i in range(self.n_agents):
-            intrinsic_reward_list.append(
-                -th.norm(reward_ddqn_up[:, :, i, :], dim=2).reshape(
-                    batch.batch_size, observation.shape[1]
-                )
-            )
-        # Negative embedding distance gives (B, T, N) individual shaping rewards.
-        # The team reward below averages across agents to retain shape (B, T, 1).
-        intrinsic_rewards_ind = th.stack(intrinsic_reward_list, dim=-1)
-
-        intrinsic_rewards = to_cuda(th.zeros(rewards.shape), self.device)
-
-        for i in range(self.n_agents):
-            intrinsic_rewards += (
-                -th.norm(reward_ddqn_up[:, :, i, :], dim=2).reshape(
-                    batch.batch_size, observation.shape[1], 1
-                )
-                / self.n_agents
-            )
-        rewards += self.lam * intrinsic_rewards
+        # Team TD uses the agent mean (B, T, 1). The individual targets below
+        # also use each agent's own reward (B, T, N) before replay weighting.
+        rewards += self.lam * intrinsic_rewards_ind.mean(dim=-1, keepdim=True)
         # -------------- End Subgoals and auxiliary objectives -------------- #
 
         # Calculate 1-step Q-Learning targets

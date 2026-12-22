@@ -571,6 +571,56 @@ class TestMaserAuxiliary(unittest.TestCase):
                         actual.stats["target_mean"], baseline.stats["target_mean"], places=5
                     )
 
+    def test_image_rewards_reuse_valid_distances(self) -> None:
+        """Check both TD targets and the number of frames processed by the distance CNN.
+
+        Returns:
+            None. Zero utilities make the first frame each agent's goal and divide the
+            team reward equally. A separate dense calculation supplies the reference
+            rewards, including the terminal step and excluding all padding.
+        """
+        seed_everything()
+        args, mac, learner, batch, _ = image_rollout(
+            "maser",
+            mixer="vdn",
+            episode_limit=4,
+            cnn_microbatch_size=2,
+            maser_intrinsic_reward_coef=1.0,
+        )
+        lengths = (2, 4)
+        self._set_endings(batch, lengths, (True, False))
+        for key in ("obs", "state"):
+            batch.data.transition_data[key] = batch[key].to(torch.uint8)
+        batch["reward"].fill_(-1.0)
+        with torch.no_grad():
+            for agent in (mac.agent, learner.target_mac.agent):
+                agent.fc2.weight.zero_()
+                agent.fc2.bias.zero_()
+            embeddings = learner.distance(batch["obs"][:, :-1])
+            intrinsic = -(embeddings - embeddings[:, :1]).norm(dim=-1)
+            self.assertTrue((intrinsic[:, 1] < 0).any())
+            valid = batch["filled"][:, 1:].bool()
+            team = -1.0 + intrinsic.mean(dim=-1, keepdim=True)
+            individual = team / args.n_agents + intrinsic
+
+        with mock.patch.object(
+            learner.distance, "forward", wraps=learner.distance.forward
+        ) as encode, mock.patch.object(
+            learner, "_aggregate_losses", wraps=learner._aggregate_losses
+        ) as aggregate:
+            learner.train(batch, t_env=10, episode_num=0)
+
+        team_squared, individual_squared = aggregate.call_args.args[:2]
+        torch.testing.assert_close(team_squared, (team * valid).square(), rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(
+            individual_squared, (individual * valid).square(), rtol=1e-5, atol=1e-6
+        )
+        # Allow one encoding per valid observation and one per episode-agent goal.
+        # Count frames across calls so splitting a redundant pass cannot hide it.
+        pixels_per_frame = batch["obs"][0, 0, 0].numel()
+        frames = sum(call.args[0].numel() // pixels_per_frame for call in encode.call_args_list)
+        self.assertEqual(frames, (sum(lengths) + batch.batch_size) * args.n_agents)
+
     def test_image_distance_network_ignores_padding(self) -> None:
         """Retain trainable CNN gradients from real observations and selected valid goals.
 
