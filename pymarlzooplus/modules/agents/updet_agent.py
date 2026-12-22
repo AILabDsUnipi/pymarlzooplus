@@ -66,6 +66,17 @@ class updetAgent(nn.Module):
             args.transformer_num_blocks,
             args.transformer_embed_dim,
         )
+
+        # UPDeT (Hu et al., 2021, Sec. 3.3) pairs action groups with entity tokens.
+        # The authors' SMAC agent projects the self token to six basic action values.
+        # It reuses that projection on each enemy token and averages its six outputs
+        # to score the attack on that enemy. This gives 6 + n_enemies Q-values and
+        # lets the same weights serve maps with different numbers of enemy slots.
+        #
+        # Our environments expose a single action group for the acting agent. For
+        # example, LBF accepts one LOAD action even when several foods are visible.
+        # A separate output per food would have no corresponding action index. We
+        # therefore fix the head width to the environment's action count at construction.
         self.q_linear = nn.Linear(args.transformer_embed_dim, args.n_actions)
 
     def init_hidden(self) -> Tensor:
@@ -101,7 +112,11 @@ class updetAgent(nn.Module):
             tokens, valid = self.tokenizer(inputs, boxes)
         outputs = self.transformer(tokens, hidden_state, valid)
 
-        # These action spaces have no per-enemy action indices.
+        # Outputs retain the order [self, entities..., memory]. The self token can
+        # attend to visible entities and private memory. Masking a food token removes
+        # it as an attention key, which can change Q(LOAD) while its action index stays
+        # fixed. Supporting targeted attacks would require a stable mapping from each
+        # enemy token to its attack index, even when that attack is unavailable.
         q = self.q_linear(outputs[:, 0, :])  # (batch, n_actions)
         h = outputs[:, -1:, :]  # (batch, 1, emb) — recurrent hidden state
 

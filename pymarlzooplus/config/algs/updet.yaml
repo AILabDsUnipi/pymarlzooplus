@@ -1,7 +1,6 @@
 # UPDET algorithm configuration.
 # Each policy attends to self, entities visible in its observation and private memory.
 # Cooperative PettingZoo tasks record local object boxes before raw or frozen encoding.
-# These tasks expose a fixed action set without per-enemy action metadata.
 
 # --- Algorithm and components ---
 name: "updet"           # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: updet
@@ -33,6 +32,10 @@ obs_last_action: False  # Unsupported by this architecture. Options: false
 obs_individual_obs: False  # Keep False: the UPDeT controller explicitly rejects this unsupported option. Options: false
 
 # --- Transformer architecture ---
+# Original UPDeT scores each SMAC attack from the corresponding enemy token.
+# Here, actions such as LOAD in LBF and INTERACT in Overcooked have no target index.
+# A fixed head predicts one Q-value per environment action from the self token.
+# Visible entities influence that token through attention without adding actions.
 transformer_embed_dim: 32  # Transformer token and recurrent-state embedding width
 transformer_num_heads: 4   # Number of attention heads in each transformer block
 transformer_num_blocks: 2  # Number of stacked transformer blocks
