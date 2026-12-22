@@ -70,7 +70,10 @@ image_disk_limit_mib: 32768    # Per-run disk payload limit, including vector ob
 replay_cache_size_mib: 256     # Disk replay cache in RAM. 0 disables caching.
 replay_prefetch: True          # Read the next selected record during decoding.
 replay_compression: "auto"     # auto compresses off-policy pixels. Options: auto, none, zstd, zlib.
-cnn_microbatch_size: 0         # Frames per CNN call. 0 keeps the algorithm's original batches.
+# Positive values limit agent frames per encoder call. Zero keeps ordinary batches.
+# For raw images ICES also uses this budget for world training and reward inference.
+# Zero gives ICES 32 frames per chunk. A joint state always includes all agents.
+cnn_microbatch_size: 0
 
 # --- RL hyperparameters ---
 gamma: 0.99

@@ -498,6 +498,143 @@ class TestImageObservations(unittest.TestCase):
         self.assertTrue((mean.abs() <= 1).all())
         self.assertTrue((scale > 0).all())
 
+    def test_ices_limits_world_image_batches(self) -> None:
+        """Bound restoration and both decoders, including the final partial microbatch.
+
+        Returns:
+            None. Two views make the automatic 32-frame limit 16 joint transitions.
+            Even a budget below two frames must allow one complete joint state.
+        """
+        for frames, rows in ((0, 16), (5, 2), (1, 1)):
+            with self.subTest(frames=frames):
+                length = rows + 1
+                _, _, _, batch, explorer = image_rollout(
+                    "ices",
+                    batch_size=1,
+                    episode_limit=length,
+                    cnn_microbatch_size=frames,
+                )
+                # Sample compact bytes through the regular replay path. The odd
+                # border must be restored only for the selected transition pairs.
+                scheme = {key: value for key, value in batch.scheme.items() if key != "filled"}
+                scheme["obs"] = dict(
+                    scheme["obs"],
+                    image_layout="pixels",
+                    storage_shape=(3, 40, 35),
+                    dtype=torch.uint8,
+                )
+                scheme["state"] = dict(scheme["state"], dtype=torch.uint8)
+                batch["obs"][..., :4] = 0
+                batch["obs"][..., -5:] = 0
+                replay = buffers.ReplayBuffer(scheme, batch.groups, 1, batch.max_seq_length)
+                replay.insert_episode_batch(batch)
+                self.assertEqual(replay["state"].shape[-1], 35)
+                namespace = explorer._train_world.__func__.__globals__
+                restore = mock.Mock(wraps=namespace["restore_image_border"])
+                baseline = explorer.world_bl_global.mlp[-1]
+                decoder = explorer.world_model.generation_net.mlp[-1]
+                with mock.patch.dict(
+                    namespace, restore_image_border=restore
+                ), mock.patch.object(
+                    baseline, "forward", wraps=baseline.forward
+                ) as predict, mock.patch.object(
+                    decoder, "forward", wraps=decoder.forward
+                ) as generate:
+                    explorer.train(replay, 10)
+
+                self.assertEqual(
+                    [call.args[0].size(0) for call in generate.call_args_list], [rows, 1]
+                )
+                # The baseline also runs without gradients to condition the CVAE prior.
+                self.assertEqual(
+                    [call.args[0].size(0) for call in predict.call_args_list], [rows, 1] * 2
+                )
+                self.assertTrue(restore.called)
+                for call in restore.call_args_list:
+                    images = call.args[0]
+                    self.assertEqual(images.ndim, 5)
+                    self.assertLessEqual(images.size(0), rows)
+                    self.assertEqual(images.dtype, torch.uint8)
+
+    def test_ices_world_updates_match_unsplit_training(self) -> None:
+        """Check gradient accumulation, optimizer history and logging across uneven chunks.
+
+        Returns:
+            None. With fixed reparameterization noise, both branches must reproduce
+            the dense update for each valid horizon. The short episode's final image
+            is a prediction target, and neither its padding nor empty horizons train.
+        """
+
+        def fixed_sample(
+            distribution: torch.distributions.Normal,
+            sample_shape: torch.Size = torch.Size(),
+        ) -> torch.Tensor:
+            """Use the same latent noise for each row while preserving both derivatives.
+
+            Args:
+                distribution: Guide Gaussian with differentiable mean and scale.
+                sample_shape: ICES requests a single latent per transition.
+
+            Returns:
+                Reparameterized samples with the original batch and latent axes.
+            """
+            self.assertEqual(sample_shape, torch.Size())
+            return distribution.loc + 0.25 * distribution.scale
+
+        def fit(frames: int) -> Dict[str, Any]:
+            """Run both optimizers on identical data with a specified frame budget.
+
+            Args:
+                frames: Maximum number of agent images in a world-model input.
+
+            Returns:
+                Parameters, optimizer moments, learning rates and pre-clipping metrics.
+            """
+            torch.manual_seed(17)
+            _, _, _, batch, explorer = image_rollout(
+                "ices",
+                episode_limit=4,
+                world_prediction_horizon=4,
+                cnn_microbatch_size=frames,
+            )
+            # Five, three and one valid pairs. The fourth offset has no pairs.
+            batch["filled"][0, 3:] = 0
+            batch["filled"][1, 4:] = 0
+            batch["terminated"][0].zero_()
+            batch["terminated"][0, 1] = 1
+            batch["terminated"][1].zero_()
+            # Double precision isolates gradient weighting from convolution rounding.
+            batch.data.transition_data["state"] = batch["state"].double()
+            explorer.world_model.double()
+            with pyro.get_param_store().scope(explorer._param_store_state), mock.patch.object(
+                pyro.distributions.Normal, "rsample", fixed_sample
+            ), mock.patch.object(np.random, "shuffle"):
+                explorer._train_world(batch, 10)
+                explorer._train_world(batch, 10)
+                self.assertTrue(explorer.world_flag)
+                result: Dict[str, Any] = {"model": explorer.world_model.state_dict()}
+                for branch, baseline, variational in (
+                    ("global", explorer.world_bl_optimizer_global, explorer.world_optimizer_global),
+                    ("local", explorer.world_bl_optimizer_local, explorer.world_optimizer_local),
+                ):
+                    result[branch] = baseline.state_dict()
+                    result[branch + "_svi"] = variational.get_state()
+                    self.assertTrue(baseline.state)
+                    self.assertEqual({int(slot["step"]) for slot in baseline.state.values()}, {3})
+                    steps = [
+                        int(slot["step"])
+                        for state in result[branch + "_svi"].values()
+                        for slot in state["state"].values()
+                    ]
+                    self.assertEqual(max(steps), 3)
+                    self.assertGreater(explorer.logger.stats["world_grad_norm_" + branch], 0)
+                result["metrics"] = explorer.logger.stats
+                return result
+
+        dense = fit(32)
+        split = fit(4)
+        torch.testing.assert_close(split, dense, rtol=1e-8, atol=1e-10)
+
     def test_ices_image_rewards_match_full_model_on_valid_transitions(self) -> None:
         """Check both KL formulas against full inference with one padded transition.
 

@@ -56,6 +56,14 @@ has_explorer: True  # Enable the registered auxiliary exploration component; req
 explorer: "ices"    # Exploration component registered in modules/explorers/REGISTRY; required by this algorithm configuration. Options: ices
 
 # --- ICES world models ---
+# For raw pixels, cnn_microbatch_size in default.yaml counts agent frames. ICES
+# uses 32 frames when the setting is 0. For N agents, training and reward inference
+# process max(1, floor(frames / N)) joint transitions at a time. With two agents,
+# a budget of 16 frames gives eight pairs of source and destination states.
+# Training accumulates gradients across all valid pairs, including a short last
+# chunk. Each nonempty horizon still has one baseline update and one CVAE update.
+# Changing the chunk size can change random latent draws. Vector observations and
+# frozen image features keep their full training batches.
 aux_optimizer: "adam"  # World-model baselines only. Options: adam, rmsprop
 world_action_embed_dim: 4    # Action-embedding width in the world models and their baselines
 world_latent_dim: 16         # Latent-variable width of the conditional variational world models

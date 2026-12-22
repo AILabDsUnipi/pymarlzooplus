@@ -3,8 +3,9 @@ from __future__ import annotations
 import logging
 import math
 import sys
+from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
 
 import numpy as np
 import pyro
@@ -206,12 +207,116 @@ class icesExplorer:
                 # Truncate batch to only filled timesteps
                 max_ep_t = episode_sample.max_t_filled()
                 episode_sample = episode_sample[:, :max_ep_t]
-                if episode_sample.device != self.args.device:
+                # Keep raw replay on its storage device. Moving an entire second
+                # pixel batch to CUDA here would bypass the world-model frame limit.
+                if episode_sample.device != self.args.device and episode_sample["state"].ndim != 6:
                     to_cuda(episode_sample, self.args.device)
                 self._train_world(episode_sample, t_env)
+                del episode_sample
+
+    def _image_batch_rows(self, n_agents: int) -> int:
+        """Convert the shared CNN frame budget to complete joint states per call.
+
+        Args:
+            n_agents: Number of image views in each joint state.
+
+        Returns:
+            Row limit for both world training and reward inference. The encoder
+            validates cnn_microbatch_size. Zero leaves ordinary encoder calls
+            unrestricted, so ICES supplies its own 32-frame limit for pixel decoding.
+            A single joint state is indivisible even if its views exceed the budget.
+        """
+        frames = self.world_model.baseline_net_global.cnn.microbatch or 32
+        return max(1, frames // n_agents)
+
+    def _world_pair_inputs(
+        self, states: Tensor, positions: Tensor, horizon: int
+    ) -> Tuple[Tensor, Tensor]:
+        """Gather the source and prediction target for one group of valid pairs.
+
+        Args:
+            states: Detached states on the replay device, shaped (B, T+1, D)
+                for features or (B, T+1, agents, channels, height, width) for pixels.
+            positions: Valid (episode, source time) indices of shape (rows, 2).
+            horizon: Positive offset to the destination observation.
+
+        Returns:
+            Two floating-point matrices (rows, state_dim) on the learner device for
+            the source and the destination minus source. Transfer compact bytes first,
+            then restore padding and normalize only the selected frames. Subtracting
+            before conversion would wrap negative uint8 changes.
+        """
+        episodes, times = positions.unbind(1)
+        source = states[episodes, times]
+        destination = states[episodes, times + horizon]
+        if states.ndim == 6:
+            source = to_cuda(source, self.args.device)
+            destination = to_cuda(destination, self.args.device)
+            size = self.args.state_shape[-2:]
+            source = restore_image_border(source, size).flatten(start_dim=1) / 255.0
+            destination = restore_image_border(destination, size).flatten(start_dim=1) / 255.0
+        # Advanced indexing gave us a private destination. Reuse it for the
+        # difference without allocating a third pixel matrix or changing replay.
+        return source, destination.sub_(source)
+
+    def _finish_world_svi(
+        self,
+        svi: SVI,
+        source: Tensor,
+        joint: Tensor,
+        change: Tensor,
+        log_now: bool,
+    ) -> Tuple[float, float]:
+        """Backpropagate the last chunk and step Pyro once for the whole horizon.
+
+        Args:
+            svi: Active global or local optimizer and variational objective.
+            source: Final chunk of flattened source states (rows, state_dim).
+            joint: Corresponding joint actions (rows, agents), with local masks applied.
+            change: Observed state changes matching source.
+            log_now: Measure the aggregate gradient before ClippedAdam runs.
+
+        Returns:
+            Weighted loss of the final chunk and the pre-clipping norm over the
+            entire horizon (zero when logging is disabled). SVI clears its gradients.
+        """
+        squared: List[Tensor] = []
+
+        def record_norm(parameter: Tensor, gradient: Tensor) -> None:
+            """Record a parameter's squared norm before leaf gradient accumulation.
+
+            Args:
+                parameter: Leaf whose grad still contains the preceding microbatches.
+                gradient: Incoming contribution of the final microbatch.
+
+            Returns:
+                None. Sum the contributions before squaring to retain cross terms.
+            """
+            total = gradient.detach()
+            if parameter.grad is not None:
+                total = total + parameter.grad.detach()
+            squared.append(total.double().square().sum())
+
+        handles = []
+        try:
+            if log_now:
+                for parameter in self.world_model.parameters():
+                    if parameter.requires_grad:
+                        hook = partial(record_norm, parameter)
+                        handles.append(parameter.register_hook(hook))
+            loss = svi.step(source, joint, s_prime=change)
+        finally:
+            for handle in handles:
+                handle.remove()
+        return loss, sum(value.item() for value in squared) ** 0.5
 
     def _train_world(self, batch: EpisodeBatch, t_env: int) -> None:
         """Fit one alternating global or local model inside the caller's Pyro scope.
+
+        Each horizon has two passes. Fit the deterministic baseline first, then
+        condition the variational prior on that updated baseline. Both passes use
+        the same valid pairs and masked joint actions. Only the compact indices
+        and actions span a full image horizon. Vectors use one batch as before.
 
         Args:
             batch: Replay observations [batch, time, ...] and joint actions. A final
@@ -222,10 +327,6 @@ class icesExplorer:
             None: Update the baseline and conditional VAE once per nonempty horizon.
         """
         states = batch["state"].detach()
-        if states.ndim == 6:
-            # The auxiliary target predicts the full padded frame.
-            states = restore_image_border(states, self.args.state_shape[-2:])
-            states = states.flatten(start_dim=2) / 255.0
         actions = batch["actions"][:, :-1, :, 0].long()
         valid = transition_mask(batch).squeeze(-1).bool()
         if self.world_flag:
@@ -242,64 +343,81 @@ class icesExplorer:
         totals = np.zeros(4)
         updates = 0
 
-        squared: List[Tensor] = []
-
-        def record_norm(gradient: Tensor) -> None:
-            """Accumulate the squared L2 norm without retaining the autograd graph.
-
-            Args:
-                gradient: One world-model parameter gradient, on its own device.
-
-            Returns:
-                None: Leave the optimizer gradient unchanged.
-            """
-            squared.append(gradient.detach().double().square().sum())
-
         horizons = np.arange(1, min(self.pred_s_len, valid.size(1)) + 1)
         np.random.shuffle(horizons)
         for offset in horizons:
             horizon = int(offset)
             # Zero-filled rows still contribute a Gaussian likelihood. Select actual
             # transitions before either forward pass and never cross an episode end.
-            pairs = valid.unfold(1, horizon, 1).all(dim=-1)
-            if not pairs.any():
+            positions = valid.unfold(1, horizon, 1).all(dim=-1).nonzero()
+            count = len(positions)
+            if not count:
                 continue
-            source = states[:, :-horizon][pairs]
-            change = states[:, horizon:][pairs] - source
-            joint = actions[:, : pairs.size(1)][pairs]
+            joint = to_cuda(actions[positions[:, 0], positions[:, 1]], self.args.device)
             if not self.world_flag:
-                # The local predictor hides exactly one agent using the -1 embedding.
+                # Sample the hidden agent once per pair, shared by both training passes.
                 hidden = torch.randint(joint.size(1), (len(joint), 1), device=joint.device)
                 joint.scatter_(1, hidden, -1)
 
-            loss = F.mse_loss(baseline(source, joint), change)
+            rows = self._image_batch_rows(joint.size(1)) if states.ndim == 6 else count
+            starts = range(0, count, rows)
+
+            # ----------------------- Deterministic baseline ----------------------- #
+            # Each row contains the same number of pixels. Weight each mean by its
+            # fraction of valid rows, including a short tail. Backpropagate immediately
+            # so only parameter gradients survive between chunks, then clip once.
             optimizer.zero_grad()
-            loss.backward()
+            baseline_loss = 0.0
+            for start in starts:
+                part = slice(start, start + rows)
+                source, change = self._world_pair_inputs(states, positions[part], horizon)
+                loss = F.mse_loss(baseline(source, joint[part]), change) * (len(source) / count)
+                loss.backward()
+                if log_now:
+                    baseline_loss += loss.item()
             norm = nn.utils.clip_grad_norm_(baseline.parameters(), self.args.grad_norm_clip)
             optimizer.step()
             optimizer.zero_grad()
+            # --------------------- End Deterministic baseline --------------------- #
 
-            # SVI clears its gradients before returning. Measure only this backward pass
-            # and release temporary hooks even if Pyro raises during optimization.
-            squared.clear()
-            handles = []
-            if log_now:
-                for parameter in self.world_model.parameters():
-                    if parameter.requires_grad:
-                        handles.append(parameter.register_hook(record_norm))
+            # ------------------------ Variational world model ------------------------ #
+            # Both model and guide scale their log probabilities by 1 / chunk_size.
+            # The outer scale makes every pair contribute 1 / count to the ELBO.
+            # Splitting the guide's sampling calls can change the random draws
+            # for a given seed. The distribution and objective stay the same.
+            # All chunks visit the same Pyro parameters. Accumulate their gradients
+            # with Trace_ELBO, leaving SVI.step to add the final contribution, apply
+            # ClippedAdam and decay its learning rate exactly once per horizon.
+            variational_loss = 0.0
             try:
-                variational_loss = svi.step(source, joint, s_prime=change)
-            finally:
-                for handle in handles:
-                    handle.remove()
+                for start in starts:
+                    part = slice(start, start + rows)
+                    # A single batch can reuse the baseline inputs. For larger batches,
+                    # gather the pairs again instead of caching normalized images.
+                    if count > rows:
+                        source, change = self._world_pair_inputs(states, positions[part], horizon)
+                    with pyro.poutine.scale(scale=len(source) / count):
+                        if start + rows < count:
+                            variational_loss += svi.loss_and_grads(
+                                svi.model, svi.guide, source, joint[part], s_prime=change
+                            )
+                            continue
+                        last_loss, grad_norm = self._finish_world_svi(
+                            svi, source, joint[part], change, log_now
+                        )
+                        variational_loss += last_loss
+            except Exception:
+                # A failed partial update must not leak gradients into the next call.
+                self.world_model.zero_grad(set_to_none=True)
+                raise
+            # ---------------------- End Variational world model ---------------------- #
             pending = self._pending_optimizers[name]
             if pending:
                 # Only release entries that this branch can now export itself.
                 for parameter_name in svi.optim.get_state():
                     pending.pop(parameter_name, None)
             if log_now:
-                grad_norm = sum(value.item() for value in squared) ** 0.5
-                totals += [loss.item(), norm.item(), variational_loss, grad_norm]
+                totals += [baseline_loss, norm.item(), variational_loss, grad_norm]
             updates += 1
 
         if log_now and updates:
@@ -374,10 +492,7 @@ class icesExplorer:
         model = self.world_model
         n_agents = actions.size(2)
         rewards = states.new_zeros(actions.shape[:3], dtype=torch.float32)
-        # One joint state contains N frames. Keep even the default unchunked CNN
-        # path bounded here because each baseline also predicts a full frame stack.
-        frames = model.baseline_net_global.cnn.microbatch or 32
-        rows = max(1, frames // n_agents)
+        rows = self._image_batch_rows(n_agents)
         positions = mask.squeeze(-1).nonzero()
         for start in range(0, len(positions), rows):
             episodes, times = positions[start : start + rows].unbind(1)
