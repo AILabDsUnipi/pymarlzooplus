@@ -453,6 +453,77 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "target_action_mode"):
                         make_learner(args, scheme, groups)
 
+    def test_maser_loss_settings(self) -> None:
+        """Check direct loss weights and aggregation at both MASER entry points.
+
+        Returns:
+            None. Default, 8m, former and zero weights work in either mode.
+            Ambiguous overrides fail before any optimizer step.
+        """
+        keys = (
+            "maser_individual_td_loss_coef",
+            "maser_exploration_loss_coef",
+            "maser_distance_loss_coef",
+        )
+        defaults = configured_args("maser")
+        self.assertEqual(defaults.maser_loss_aggregation, "original")
+        self.assertFalse(hasattr(defaults, "maser_auxiliary_loss_coef"))
+        self.assertEqual(tuple(getattr(defaults, key) for key in keys), (0.001,) * 3)
+        settings = (
+            (0.001, 0.001, 0.001),
+            (0.0007, 0.0003, 0.0003),
+            (0.0008, 0.00006, 0.00014),
+            (0, 0, 0),
+        )
+        for mode in ("original", "paper"):
+            for coefficients in settings:
+                with self.subTest(mode=mode, coefficients=coefficients):
+                    args = configured_args(
+                        "maser",
+                        batch_size_run=1,
+                        maser_loss_aggregation=mode,
+                        **dict(zip(keys, coefficients)),
+                    )
+                    validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    _, learner, _ = make_learner(args, scheme, groups)
+                    self.assertEqual(learner.loss_aggregation, mode)
+                    self.assertEqual((learner.ind, learner.expl, learner.dis), coefficients)
+
+        invalid = {key: (-0.1, float("inf"), float("nan"), True, "0.1", None) for key in keys}
+        invalid["maser_loss_aggregation"] = ("mean", None, True)
+        invalid["maser_auxiliary_loss_coef"] = (0.2,)
+        for key, values in invalid.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    args = configured_args("maser", batch_size_run=1, **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(args, scheme, groups)
+
+    def test_maser_double_q(self) -> None:
+        """Check the released default and reject non-boolean action selectors.
+
+        Returns:
+            None. Launcher validation and direct learner construction agree on both
+            boolean values and reject ambiguous overrides before training.
+        """
+        self.assertIs(configured_args("maser").double_q, True)
+        for double_q in (True, False, "False", 0, 1, None):
+            with self.subTest(double_q=double_q):
+                args = configured_args("maser", batch_size_run=1, double_q=double_q)
+                scheme, groups, _, _ = make_data(args)
+                if type(double_q) is bool:
+                    validate_algorithm_config(args)
+                    make_learner(args, scheme, groups)
+                    continue
+                with self.assertRaisesRegex(AssertionError, "double_q"):
+                    validate_algorithm_config(args)
+                with self.assertRaisesRegex(AssertionError, "double_q"):
+                    make_learner(args, scheme, groups)
+
     def test_maser_reward_allocation(self) -> None:
         """Check the released default and both entry points for the allocation rule.
 

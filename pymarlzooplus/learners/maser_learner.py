@@ -30,7 +30,11 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.runtime.config_utils import validate_maser_reward_allocation
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_maser_double_q,
+    validate_maser_losses,
+    validate_maser_reward_allocation,
+)
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -67,7 +71,7 @@ class maserLearner:
         logger: Logger,
         args: SimpleNamespace,
     ) -> None:
-        """Validate reward allocation and build the live and target networks.
+        """Validate MASER's objective and build the live and target networks.
 
         Args:
             mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -75,15 +79,19 @@ class maserLearner:
             scheme: Observation dimensions for the distance encoder.
             logger (Logger): Experiment logger receiving scalar training statistics and console
                 messages.
-            args: Merged settings including the MASER reward allocation rule.
+            args: Merged settings for action selection, reward allocation, loss
+                aggregation and the three direct loss weights.
 
         Returns:
             None. The runner and learner share the live controller.
 
         Raises:
-            AssertionError: The reward allocation rule is invalid or the mixer is missing.
+            AssertionError: A selector, allocation rule, loss setting or mixer is invalid.
         """
+        validate_maser_losses(args)
+        validate_maser_double_q(args.double_q)
         validate_maser_reward_allocation(args.maser_reward_allocation)
+        self.double_q: bool = args.double_q
         self.reward_allocation: str = args.maser_reward_allocation
         self.args = args
         self.mac = mac
@@ -97,10 +105,10 @@ class maserLearner:
         self.last_target_update_episode = 0
         self.lam = args.maser_intrinsic_reward_coef
         self.alpha = args.maser_subgoal_individual_q_weight
-        self.ind = args.maser_individual_td_loss_coef
-        self.mix = args.maser_auxiliary_loss_coef
-        self.expl = args.maser_exploration_loss_coef
-        self.dis = args.maser_distance_loss_coef
+        self.loss_aggregation: str = args.maser_loss_aggregation
+        self.ind: float = args.maser_individual_td_loss_coef
+        self.expl: float = args.maser_exploration_loss_coef
+        self.dis: float = args.maser_distance_loss_coef
         self.distance_embed_dim = args.distance_embed_dim
 
         assert args.mixer is not None
@@ -131,6 +139,47 @@ class maserLearner:
         self.log_stats_t = -self.args.learner_log_interval - 1
 
     @th.no_grad()
+    def _target_utilities(self, live_q: Tensor, target_q: Tensor, available: Tensor) -> Tensor:
+        r"""Evaluate a greedy legal action for every agent at all T+1 observations.
+
+        For observation k and agent i, let A be its available actions. Double Q
+        (double_q=True, the released MASER setting) separates action selection
+        from evaluation to reduce maximization bias. Standard DQN (False) uses
+        the target network for both operations, giving its maximum legal value.
+
+        .. math::
+            a_*^i(k) = \arg\max_{a \in A} Q_{\rm sel}^i(o_k^i,a),\qquad
+            u_k^i = Q_{\theta^-}^i(o_k^i,a_*^i(k)),\qquad
+            Q_{\rm sel} = \begin{cases}
+                Q_\theta & \text{if double\_q is True},\\
+                Q_{\theta^-} & \text{otherwise}.
+            \end{cases}
+
+        MASER uses u_t and its mixed team value to rank subgoal candidates.
+        The released False branch only computes successor values. Applying the
+        same rule at t also defines subgoals when Double Q is disabled. At t+1,
+        u feeds both TD bootstraps and the "original" split in _reward_weights.
+        The selected goal determines where the exploration loss starts. Its KL
+        still uses the live network's full distribution over legal actions.
+
+        Args:
+            live_q: Online Q-values of shape (batch, T+1, agents, actions).
+            target_q: Target Q-values with the same shape and observation order.
+            available: Matching legal-action mask, including the final observation.
+
+        Returns:
+            Detached target utilities of shape (batch, T+1, agents). Empty action
+            sets in replay padding receive a finite zero before mixing or softmax.
+        """
+        legal = available.bool()
+        selector = live_q if self.double_q else target_q
+        # Zero can beat all legal negative Q-values. Exclude illegal actions before
+        # the argmax and handle empty sets only after gathering the target values.
+        actions = selector.masked_fill(~legal, -th.inf).argmax(dim=-1, keepdim=True)
+        values = target_q.gather(-1, actions).squeeze(-1)
+        return values.masked_fill(~legal.any(dim=-1), 0.0)
+
+    @th.no_grad()
     def _reward_weights(
         self,
         current_q: Tensor,
@@ -151,15 +200,16 @@ class maserLearner:
         The modes differ only in the score s used in the softmax across agents.
         Both restrict the maximization to actions available at the corresponding step.
 
-        * "original" follows maser_q_learner.py in the authors' release. Reuse
-          the next observation's Double Q utility, before mixing or termination masking.
+        * "original" reuses the next utility from _target_utilities before mixing
+          or termination masking. The released setting uses the online selector.
+          Disabling double_q changes the selector here and in the bootstrap together.
 
           .. math::
-              a_*^i = \arg\max_a Q_\theta^i(o_{t+1}^i,a),\qquad
+              a_*^i = \arg\max_a Q_{\rm sel}^i(o_{t+1}^i,a),\qquad
               s_t^i = Q_{\theta^-}^i(o_{t+1}^i,a_*^i).
 
         * "paper" follows Eq. 4. Use the best current online utility, independent
-          of the recorded action and the target network used to select subgoals.
+          of double_q, the recorded action and the target network.
 
           .. math::
               s_t^i = \max_a Q_\theta^i(o_t^i,a).
@@ -192,6 +242,74 @@ class maserLearner:
             scores = scores.masked_fill(~valid_steps.unsqueeze(-1), 0.0)
         return F.softmax(scores, dim=-1)
 
+    def _aggregate_losses(
+        self,
+        team_squared: Tensor,
+        individual_squared: Tensor,
+        exploration: Tensor,
+        distance: Tensor,
+        lengths: Tensor,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]],
+    ) -> Tensor:
+        r"""Combine the four MASER objectives with direct coefficients from Eq. 10.
+
+        For episode b with T_b valid transitions, let J_b be the sum of squared
+        team TD errors and I_b the sum of squared individual errors over time
+        and agents. D_bi is the mean distance error squared for agent i (Eq. 7).
+        E_bi contains KL terms from the selected subgoal through the last valid
+        transition, reduced in train while the agent's suffix is available.
+
+        * "original" follows the reductions in the released maser_q_learner.py.
+          E_bi is a suffix mean. Before replay weighting, every valid transition
+          has equal TD weight and each episode-agent pair has equal auxiliary weight.
+
+          .. math::
+              L = \frac{\sum_b w_b (J_b + \lambda_I I_b)}{\sum_b T_b}
+                + \frac{1}{BN}\sum_{b,i}w_b(\lambda_E E_{bi} + \lambda_D D_{bi}).
+
+        * "paper" follows Jeon et al. (2022), Section 4.4, Eq. 10 and the text
+          below it. E_bi is a suffix sum. The paper adds agent and episode terms
+          but gives the TD errors per transition. We use a valid-step mean for
+          each episode's TD terms so length alone gives no episode extra TD weight.
+
+          .. math::
+              L = \sum_b w_b \left[\frac{J_b + \lambda_I I_b}{T_b}
+                + \sum_i(\lambda_E E_{bi} + \lambda_D D_{bi})\right].
+
+        The modes never rescale the configured coefficients. To reproduce the old
+        nested weights (ind, mix, expl, dis), set the three direct coefficients to
+        0.001 times (ind, mix * expl, mix * dis) and select "original". The paper's
+        batch sum can increase gradient magnitudes before clipping as B grows.
+
+        Args:
+            team_squared: Masked team TD errors squared, shape (B, T, 1).
+            individual_squared: Masked individual TD errors squared, shape (B, T, N).
+            exploration: Live-policy KL per episode and agent, shape (B, N).
+            distance: Mean distance regression loss per episode and agent, shape (B, N).
+            lengths: Positive valid transition counts (B,) on the loss device.
+            per_weights: Optional detached importance weights w_b. Each scales all
+                four terms in its row. Denominators are independent of these weights.
+
+        Returns:
+            Scalar loss retaining gradients to the live controller, mixer and distance
+            network. The detached targets and unweighted PER priorities are unchanged.
+
+        Raises:
+            ValueError: Replay weights are invalid for this batch.
+        """
+        team = weight_episodes(team_squared, per_weights)
+        individual = weight_episodes(individual_squared, per_weights)
+        auxiliary = weight_episodes(self.expl * exploration + self.dis * distance, per_weights)
+        if self.loss_aggregation == "original":
+            steps = lengths.sum()
+            return team.sum() / steps + self.ind * (individual.sum() / steps) + auxiliary.mean()
+
+        # Reduce time and agents first. Dividing two (B,) tensors keeps each
+        # episode aligned with its own length, even when the batch has one row.
+        team_by_episode = team.sum(dim=(1, 2)) / lengths
+        individual_by_episode = individual.sum(dim=(1, 2)) / lengths
+        return (team_by_episode + self.ind * individual_by_episode + auxiliary.sum(dim=1)).sum()
+
     def train(
         self,
         batch: EpisodeBatch,
@@ -208,8 +326,9 @@ class maserLearner:
         shaped team reward in each agent's TD target. See _reward_weights for both formulas.
 
         Subgoals and distance losses use only valid transition observations. Exploration
-        losses average over valid transitions at or after the selected subgoal, including
-        that step. Neither final observations nor padding enter these reductions. Exploration
+        losses average ("original") or sum ("paper") over valid transitions starting
+        at the selected subgoal, inclusive. See _aggregate_losses for the reductions
+        across agents and episodes. Final observations and padding are excluded. Exploration
         minimizes KL from the live policy's softmax Q-values to a uniform distribution over
         available actions, training the live controller and its observation encoder. Target
         Q-values select fixed subgoals and supervise distance regression without receiving
@@ -261,64 +380,31 @@ class maserLearner:
             mac_out.append(agent_outs)  # shape: [t, (bs, n, n_actions)]
         mac_out = th.stack(mac_out, dim=1)  # Concat over time
 
-        # Pick the Q-Values for the actions taken by each agent
-        chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
-            3
-        )  # Remove the last dim
-        ind_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
-            3
-        )  # shape: (bs, t, n), Q value of an action
+        # Both predictions use the executed actions. Keep the two gathers separate
+        # to preserve the original accumulation order of team and individual gradients.
+        chosen_action_qvals = mac_out[:, :-1].gather(dim=3, index=actions).squeeze(3)
+        ind_qvals = mac_out[:, :-1].gather(dim=3, index=actions).squeeze(3)
 
-        # Calculate the Q-Values necessary for the target
-        target_mac_out = []
-        # Target values select subgoals and supervise distance regression below.
-        # Exploration trains the live policy; target-policy gradients remain disabled.
         with th.no_grad():
-            self.target_mac.init_hidden(batch.batch_size)  # shape: (bs, n, hidden_size)
-            for t in range(batch.max_seq_length):
-                target_agent_outs = self.target_mac.forward(batch, t=t)
-                target_mac_out.append(target_agent_outs)
+            self.target_mac.init_hidden(batch.batch_size)
+            target_q = th.stack(
+                [self.target_mac.forward(batch, t=t) for t in range(batch.max_seq_length)],
+                dim=1,
+            )
+        utilities = self._target_utilities(mac_out, target_q, avail_actions)
+        # Align the same utility sequence with current and successor states.
+        # QMIX flattens batch and time with view, so both slices must be contiguous.
+        goal_utilities = utilities[:, :-1].contiguous()
+        next_utilities = utilities[:, 1:].contiguous()
 
-        # Keep t for subgoals and t+1 for the Double Q bootstrap. The original
-        # reward split also uses t+1, while Eq. 4 takes its scores from the live network.
-        target_ind_q = th.stack(target_mac_out[:-1], dim=1)  # Q-values
-        target_mac_out = th.stack(
-            target_mac_out[1:], dim=1
-        )  # Concat across time, dim=1 is time index, shape: (bs, t, n, n_actions)
+        # Distance supervision compares full target vectors. Zero unavailable
+        # coordinates so the selection mask cannot dominate cosine similarity.
+        target_ind_q = target_q[:, :-1].masked_fill(avail_actions[:, :-1] == 0, 0.0)
 
-        # Mask out unavailable actions
-        target_mac_out[avail_actions[:, 1:] == 0] = -9999999  # Q values
-        # Distance supervision compares utility vectors. Selection sentinels would
-        # dominate their cosine similarity, so unavailable coordinates contribute zero.
-        target_ind_q = target_ind_q.masked_fill(avail_actions[:, :-1] == 0, 0.0)
-
-        ## Max over target Q-Values
-        # Get actions that maximise live Q (for double q-learning)
-        mac_out_detach = (
-            mac_out.clone().detach()
-        )  # return a new Tensor, detached from the current graph
-        mac_out_detach[
-            avail_actions == 0
-        ] = -9999999  # keep all T+1 observations; mask unavailable actions
-        cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[
-            1
-        ]  # indices instead of values
-        cur_max_act = mac_out_detach[:, :-1].max(dim=3, keepdim=True)[
-            1
-        ]  # indices instead of values, shape: (bs, t, n, 1)
-        target_max_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
-        target_individual_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
-        target_ind_qvals = th.gather(target_ind_q, 3, cur_max_act).squeeze(
-            3
-        )  # max target-Q, shape: (bs, t, n, n_actions) ==> (bs, t, n, 1) ==> (bs, t, n)
-
-        # Mix
         chosen_action_qvals = self.mixer(chosen_action_qvals, batch["state"][:, :-1])
         with th.no_grad():
-            target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
-            goal_target_max_qvals = self.target_mixer(
-                target_ind_qvals, batch["state"][:, :-1]
-            )  # shape: (bs, t, 1)
+            target_max_qvals = self.target_mixer(next_utilities, batch["state"][:, 1:])
+            goal_target_max_qvals = self.target_mixer(goal_utilities, batch["state"][:, :-1])
 
         # ---------------- Subgoals and auxiliary objectives ---------------- #
         q_ind_tot_list = []
@@ -326,7 +412,7 @@ class maserLearner:
             # Keep both batch and time axes, including batches of one-step episodes.
             target_qtot_per_agent = (goal_target_max_qvals / self.n_agents).squeeze(-1)
             q_ind_tot_list.append(
-                self.alpha * target_ind_qvals[:, :, i] + (1 - self.alpha) * target_qtot_per_agent
+                self.alpha * goal_utilities[:, :, i] + (1 - self.alpha) * target_qtot_per_agent
             )
 
         q_ind_tot = th.stack(q_ind_tot_list, dim=2)
@@ -339,6 +425,9 @@ class maserLearner:
         ddqn_qval_up_idx = th.max(q_ind_tot, dim=1)[1]
         time_indices = th.arange(observation.shape[1], device=valid_steps.device)
 
+        # Eq. 10 sums the KL terms from the subgoal onward. The release averages
+        # that interval. Both reductions send gradients through the live policy.
+        reduce_exploration = th.sum if self.loss_aggregation == "paper" else th.mean
         ddqn_up_list = []
         distance_list = []
         explore_list = []
@@ -363,7 +452,7 @@ class maserLearner:
                 probabilities = log_probs.exp().masked_fill(~available, 0.0)
                 log_action_count = available.sum(dim=-1, keepdim=True).to(live_q.dtype).log()
                 explore_loss = (probabilities * (log_probs + log_action_count)).sum(dim=-1)
-                explore_loss_subset.append(th.mean(explore_loss))
+                explore_loss_subset.append(reduce_exploration(explore_loss))
 
                 # For distance function
                 cos = nn.CosineSimilarity(dim=-1, eps=1e-8)
@@ -396,8 +485,6 @@ class maserLearner:
 
         explore_losses = th.stack(explore_list)
         distance_losses = th.stack(distance_list)
-
-        mix_explore_distance_losses = self.expl * explore_losses + self.dis * distance_losses
 
         ddqn_up = th.stack(ddqn_up_list)
         ddqn_up = ddqn_up.unsqueeze(dim=1)
@@ -438,40 +525,33 @@ class maserLearner:
             chosen_action_qvals - targets.detach()
         )  # no gradient through target net, shape: (bs, t, 1)
 
-        # distillation-error
-        mask = mask.expand_as(td_error)
-
-        # 0-out the targets that came from padded data
-        masked_td_error = td_error * mask
-
-        # Normal L2 loss, take mean over actual data
-        loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
-
         # The (B, T, 1) proxy reward broadcasts across the N agent shares.
-        # Keep the separate intrinsic term and the Double Q bootstrap unchanged.
+        # Both allocation rules use the same next utilities as the team bootstrap.
         weights = self._reward_weights(
             mac_out[:, :-1],
             avail_actions[:, :-1],
-            target_individual_qvals,
+            next_utilities,
             valid_steps,
         )
         individual_targets = (
             weights * rewards
             + self.lam * intrinsic_rewards_ind
             + self.args.gamma
-            * (1 - terminated.repeat(1, 1, target_individual_qvals.shape[-1]))
-            * target_individual_qvals
+            * (1 - terminated.repeat(1, 1, next_utilities.shape[-1]))
+            * next_utilities
         )
         td_individual_error = ind_qvals - individual_targets.detach()
-        ind_mask = mask.expand_as(td_individual_error)
-        masked_td_individual_error = td_individual_error * ind_mask
-        # Sum over agents and normalize by the number of valid transitions.
-        individual_loss = (
-            weight_episodes(masked_td_individual_error**2, per_weights).sum()
-            / th.mean(ind_mask, dim=-1).sum()
+        # Broadcast (B, T, 1) over agents. Count each valid transition once,
+        # including true terminal transitions, before applying replay weights.
+        masked_td_error = td_error * mask
+        loss = self._aggregate_losses(
+            masked_td_error.square(),
+            (td_individual_error * mask).square(),
+            explore_losses,
+            distance_losses,
+            mask.sum(dim=(1, 2)),
+            per_weights,
         )
-        mix_explore_distance_loss = weight_episodes(mix_explore_distance_losses, per_weights).mean()
-        loss += 0.001 * (self.ind * individual_loss + self.mix * mix_explore_distance_loss)
 
         # Backpropagation
         self.optimiser.zero_grad()

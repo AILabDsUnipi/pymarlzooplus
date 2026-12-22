@@ -111,7 +111,8 @@ class TestMaserAuxiliary(unittest.TestCase):
         case = copy.deepcopy(template)
         learner = case.learner
         case.args.prioritized_buffer = weights is not None
-        self.assertGreater(min(learner.lam, learner.ind, learner.mix, learner.expl, learner.dis), 0)
+        self.assertGreater(min(learner.lam, learner.ind, learner.expl, learner.dis), 0)
+        paper = case.args.maser_loss_aggregation == "paper"
         batch = copy.deepcopy(original)
         saved = {key: batch[key].detach().clone() for key in batch.scheme}
         batch["obs"].requires_grad_(True)
@@ -260,9 +261,11 @@ class TestMaserAuxiliary(unittest.TestCase):
                         )
                         exploration += available.sum().to(live_q.dtype).log()
                         exploration -= distribution.entropy()
+                    if not paper:
+                        exploration /= length - goal
                     expected_auxiliary[row, agent] = (
-                        learner.dis * distance.sum() / length
-                        + learner.expl * exploration / (length - goal)
+                        case.args.maser_distance_loss_coef * distance.sum() / length
+                        + case.args.maser_exploration_loss_coef * exploration
                     )
         torch.testing.assert_close(reductions[2], expected_auxiliary, rtol=1e-5, atol=1e-7)
 
@@ -287,11 +290,20 @@ class TestMaserAuxiliary(unittest.TestCase):
             torch.testing.assert_close(original[key], saved[key], rtol=0, atol=0)
         stats = {key: float(value) for key, value in learner.logger.stats.items()}
         self.assertTrue(all(np.isfinite(value) for value in stats.values()))
-        weighted = [original_weighting(value, weights) for value in reductions]
-        expected_loss = weighted[0].sum() / lengths.sum()
-        expected_loss += 0.001 * (
-            learner.ind * weighted[1].sum() / lengths.sum() + learner.mix * weighted[2].mean()
-        )
+        # Reconstruct the total from each row's valid prefix and the independent
+        # entropy/distance oracle. Never include PER weights in denominators.
+        expected_loss = reductions[0].new_zeros(())
+        for row, length in enumerate(lengths.tolist()):
+            weight = 1.0 if weights is None else weights[row]
+            team = reductions[0][row, :length].sum()
+            local = reductions[1][row, :length].sum()
+            td = team + case.args.maser_individual_td_loss_coef * local
+            auxiliary = expected_auxiliary[row].sum()
+            if paper:
+                expected_loss += weight * (td / length + auxiliary)
+            else:
+                mean_auxiliary = auxiliary / expected_auxiliary.numel()
+                expected_loss += weight * (td / lengths.sum() + mean_auxiliary)
         self.assertAlmostEqual(stats["loss"], expected_loss.item(), places=5)
         if weights is None:
             self.assertIsNone(priorities)
@@ -380,6 +392,39 @@ class TestMaserAuxiliary(unittest.TestCase):
                             changed = self._update(case, self._change_padding(case.batch), weights)
                             self._assert_same_update(baseline, changed)
 
+    def test_aggregation_with_unequal_lengths_and_agent_counts(self) -> None:
+        """Compare real updates with the two aggregation formulas on unequal episodes.
+
+        Returns:
+            None. Direct coefficients apply once each. Episode weights, padding,
+            subgoals and unweighted priorities remain aligned in both reductions.
+        """
+        for agents, mixer in product((1, 3), ("qmix", "vdn")):
+            with self.subTest(agents=agents, mixer=mixer):
+                updates = []
+                for mode in ("original", "paper"):
+                    seed_everything()
+                    case = make_case(
+                        "maser",
+                        mixer=mixer,
+                        n_agents=agents,
+                        episode_limit=5,
+                        maser_loss_aggregation=mode,
+                        maser_individual_td_loss_coef=0.25,
+                        maser_exploration_loss_coef=0.75,
+                        maser_distance_loss_coef=0.5,
+                    )
+                    self._set_endings(case.batch, (2, 4), (True, False))
+                    weights = (0.25, 0.75)
+                    baseline = self._update(case, case.batch, weights)
+                    changed = self._update(case, self._change_padding(case.batch), weights)
+                    self._assert_same_update(baseline, changed)
+                    updates.append(baseline)
+                original, paper = updates
+                torch.testing.assert_close(original.goals, paper.goals, rtol=0, atol=0)
+                np.testing.assert_array_equal(original.priorities, paper.priorities)
+                self.assertGreater(paper.stats["loss"], original.stats["loss"])
+
     def test_single_transition_batches_preserve_batch_and_time_axes(self) -> None:
         """Keep the only real transition eligible as a subgoal in one-step batches.
 
@@ -388,33 +433,71 @@ class TestMaserAuxiliary(unittest.TestCase):
             and terminal/truncated bootstrapping with no padding available to hide errors.
         """
         for count, reverse in ((1, False), (2, False), (2, True)):
-            for mixer in ("qmix", "vdn"):
-                with self.subTest(count=count, mixer=mixer, reverse=reverse):
+            for mixer, double_q in product(("qmix", "vdn"), (True, False)):
+                with self.subTest(count=count, mixer=mixer, reverse=reverse, double_q=double_q):
                     seed_everything()
-                    case = make_case("maser", episode_limit=1, batch_size=count, mixer=mixer)
+                    case = make_case(
+                        "maser", episode_limit=1, batch_size=count, mixer=mixer, double_q=double_q
+                    )
                     self._set_endings(case.batch, (1,) * count, (False, True)[:count])
                     if reverse:
                         case.batch = case.batch[[1, 0], :]
                     self._update(case, case.batch)
 
+    def test_double_q_selects_subgoals_with_legal_actions(self) -> None:
+        """Force opposite subgoal rankings while keeping all legal target values negative.
+
+        Returns:
+            None. With only action 0 legal, either selector scores -2. With all actions
+            legal, the online selector picks action 1 (target -3) and the target selector
+            picks action 2 (target -1). The auxiliary oracle checks live KL from each goal.
+        """
+        for double_q in (True, False):
+            with self.subTest(double_q=double_q):
+                seed_everything()
+                case = make_case("maser", mixer="vdn", episode_limit=2, double_q=double_q)
+                batch = case.batch
+                self._set_endings(batch, (2, 2), (True, False))
+                batch["actions"][:, :2].zero_()
+                batch["avail_actions"].fill_(1)
+                batch["avail_actions"][0, 0, :, 1:] = 0
+                batch["avail_actions"][1, 1, :, 1:] = 0
+                with torch.no_grad():
+                    live = case.mac.agent.fc2
+                    target = case.learner.target_mac.agent.fc2
+                    live.weight.zero_()
+                    target.weight.zero_()
+                    live.bias.copy_(torch.tensor([-2.0, -1.0, -3.0]))
+                    target.bias.copy_(torch.tensor([-2.0, -3.0, -1.0]))
+
+                update = self._update(case, batch)
+                first, second = (0, 1) if double_q else (1, 0)
+                expected = torch.cat([batch["obs"][0, first], batch["obs"][1, second]])
+                torch.testing.assert_close(update.goals, expected, rtol=0, atol=0)
+
     def test_individual_reward_allocation_and_bootstrap(self) -> None:
-        """Separate agent credit from the Double Q bootstrap in a real TD update.
+        """Separate agent credit from the choice of TD bootstrap in a real update.
 
         Returns:
             None. A terminal and a truncated transition have identical rewards
             and utilities. Only the truncated row should include future values.
             The gradient on the executed action identifies each individual target.
         """
-        for mode, scores in (("original", [1.0, 3.0]), ("paper", [3.0, 1.0])):
-            with self.subTest(mode=mode):
+        modes = ("original", "paper")
+        for double_q, mode, aggregation in product((True, False), modes, modes):
+            with self.subTest(double_q=double_q, mode=mode, aggregation=aggregation):
                 seed_everything()
                 case = make_case(
                     "maser",
                     mixer="vdn",
                     episode_limit=1,
                     gamma=0.5,
+                    double_q=double_q,
                     maser_reward_allocation=mode,
-                    maser_auxiliary_loss_coef=0.0,
+                    maser_loss_aggregation=aggregation,
+                    maser_individual_td_loss_coef=0.125,
+                    maser_exploration_loss_coef=0.0,
+                    maser_distance_loss_coef=0.0,
                 )
                 learner, batch = case.learner, case.batch
                 self._set_endings(batch, (1, 1), (True, False))
@@ -444,13 +527,17 @@ class TestMaserAuxiliary(unittest.TestCase):
                     learner.train(batch, t_env=10, episode_num=0)
 
                 # Each agent's only observation is its subgoal, so intrinsic rewards vanish.
-                # With two transitions, d(mean squared error)/dQ at Q=0 is -target.
-                shares = torch.tensor(scores).softmax(dim=0) * 10.0
-                individual = torch.stack([shares, shares + torch.tensor([0.5, 1.5])])
-                team = torch.tensor([[10.0], [12.0]])
+                # With two one-step episodes, the derivative at Q=0 is -target for
+                # the global TD mean and -2*target for the sum of episode means.
+                next_values = torch.tensor([1.0, 3.0] if double_q else [5.0, 5.0])
+                scores = next_values if mode == "original" else torch.tensor([3.0, 1.0])
+                shares = scores.softmax(dim=0) * 10.0
+                individual = torch.stack([shares, shares + 0.5 * next_values])
+                team = torch.tensor([[10.0], [12.0 if double_q else 15.0]])
                 expected = torch.zeros_like(current)
-                expected[:, :, 1] = -team - 0.001 * learner.ind * individual
-                torch.testing.assert_close(current.grad, expected)
+                scale = 2 if aggregation == "paper" else 1
+                expected[:, :, 1] = -scale * (team + 0.125 * individual)
+                torch.testing.assert_close(current.grad, expected, rtol=0, atol=2e-6)
 
     def test_final_observation_stays_outside_auxiliaries(self) -> None:
         """Keep final observations available to TD targets but outside auxiliary objectives.
@@ -495,7 +582,12 @@ class TestMaserAuxiliary(unittest.TestCase):
         for mode, terminals in product(("original", "paper"), ((False, True), (True, False))):
             with self.subTest(mode=mode, terminals=terminals):
                 seed_everything()
-                rollout = image_rollout("maser", episode_limit=4, maser_reward_allocation=mode)
+                rollout = image_rollout(
+                    "maser",
+                    episode_limit=4,
+                    maser_reward_allocation=mode,
+                    maser_loss_aggregation=mode,
+                )
                 case = AlgorithmCase(*rollout)
                 self._set_endings(case.batch, (2, 4), terminals)
                 if mode == "paper":

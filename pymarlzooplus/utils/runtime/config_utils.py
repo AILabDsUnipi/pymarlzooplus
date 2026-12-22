@@ -371,6 +371,54 @@ def validate_ices_kl_mode(mode: str) -> None:
     )
 
 
+def validate_maser_losses(args: SimpleNamespace) -> None:
+    """Validate MASER's direct loss coefficients and independent reduction rule.
+
+    Args:
+        args: Merged settings used by the launcher or standalone MASER learner.
+
+    Returns:
+        None. Zero is valid for ablations of any of the three local objectives.
+
+    Raises:
+        AssertionError: A nested weight, unknown reduction, or invalid coefficient
+            would change the intended objective.
+    """
+    # Programmatic overrides may still contain the former shared multiplier.
+    # Silently ignoring it would reinterpret the other three weights at a new scale.
+    _require(
+        not hasattr(args, "maser_auxiliary_loss_coef"),
+        "maser_auxiliary_loss_coef was removed. Multiply the old individual TD weight "
+        "by 0.001 and the old exploration and distance weights by "
+        "0.001 * maser_auxiliary_loss_coef. See maser.yaml.",
+    )
+    _require(
+        args.maser_loss_aggregation in ("original", "paper"),
+        "maser_loss_aggregation must be 'original' or 'paper'",
+    )
+    for key, value in (
+        ("maser_individual_td_loss_coef", args.maser_individual_td_loss_coef),
+        ("maser_exploration_loss_coef", args.maser_exploration_loss_coef),
+        ("maser_distance_loss_coef", args.maser_distance_loss_coef),
+    ):
+        _require(
+            type(value) in (float, int) and math.isfinite(value) and value >= 0,
+            f"{key} must be finite and nonnegative",
+        )
+
+
+def validate_maser_double_q(double_q: bool) -> None:
+    """Check which network selects legal actions for MASER target values.
+
+    Args:
+        double_q: True selects with the online network, False with the target network.
+
+    Raises:
+        AssertionError: The setting is not a boolean, e.g. the truthy string "False".
+    """
+    _require(type(double_q) is bool, "MASER double_q must be a boolean")
+
+
 def validate_maser_reward_allocation(mode: str) -> None:
     """Check how MASER divides the shaped team reward among agents.
 
@@ -662,6 +710,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         )
     elif args.learner == "maser_learner":
         _require(args.mixer in ("vdn", "qmix"), "MASER mixer must be vdn or qmix")
+        validate_maser_losses(args)
+        validate_maser_double_q(args.double_q)
         validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")

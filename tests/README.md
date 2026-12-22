@@ -392,22 +392,40 @@ Final observations affect truncated bootstrap targets without extending the disc
 trajectory; true-terminal targets do not bootstrap. Padding receives no discriminator
 gradient. These tests run in every Python 3.8-3.14 core compatibility job.
 
-`test_maser_auxiliary` checks subgoal selection and both auxiliary reductions against
-an oracle that uses each episode's real transition prefix. Changed or removed padding
+`test_maser_auxiliary` checks subgoal selection and total losses against an oracle
+that uses each episode's real transition prefix. Changed or removed padding
 must preserve subgoals, losses, gradients, optimizer parameters/state and PER priorities,
 with all MASER coefficients enabled. Coverage includes real parallel rollouts, QMIX/VDN,
 one-step and unequal-length episodes, mixed endings, unequal replay weights, raw-image
 distance encoders and rejection of empty episodes before optimization. Final observations
 stay outside subgoal selection, exploration and distance regression.
 
-The individual TD test uses different legal actions and Q-value rankings at consecutive
-steps. With `maser_reward_allocation=original` (default), the released learner assigns
-shares of the shaped team reward using next-step Double Q values, even at true termination.
-With `maser_reward_allocation=paper`, Eq. 4 uses each agent's largest legal online Q-value
-at the current step. The test checks the resulting gradients against both analytical
-targets. Both rules bootstrap at time limits and suppress the bootstrap at true termination.
+The three MASER loss coefficients multiply individual TD, exploration and distance
+directly. Configuration tests cover the published defaults, the 8m overrides, the
+previous effective weights and zero coefficients. Both entry points reject the
+retired `maser_auxiliary_loss_coef` and invalid weights or aggregation modes.
 
-`test_maser_exploration` checks exploration's direct Q-gradients against an independent
+With `maser_loss_aggregation=original` (default), TD losses average over the batch's
+valid transitions. KL averages over each agent's valid suffix. Auxiliary losses then
+average across episodes and agents. With `maser_loss_aggregation=paper`, each TD
+term averages over valid steps within its episode. Equation 10 sums the eligible KL
+terms, local objectives across agents and losses across episodes. Distance regression
+uses the valid-step mean in both modes. Tests vary the number of agents, episode
+lengths and importance weights and compare priorities across both reductions.
+
+MASER tests force the online and target networks to rank actions differently. With
+`double_q=True` (default) the online network selects the action. With `double_q=False`
+the target network selects it. Both use the target network for evaluation. Negative
+legal values and reversed action masks check that both selectors pick the expected
+subgoals and that exploration still uses the live policy from each selected goal.
+
+The TD gradient test crosses both selectors, reward rules and reductions. The default
+`maser_reward_allocation=original` uses each agent's selected next-step value even
+at true termination. With `maser_reward_allocation=paper`, Eq. 4 uses the largest
+legal online Q-value at the current step. The test checks team and individual
+bootstraps at time limits and their suppression at true termination.
+
+`test_maser_exploration` checks both reductions' direct Q-gradients against an independent
 entropy derivative, including unavailable actions, inclusive subgoal suffixes, unequal
 PER weights, final observations and padding. Isolated real optimizer steps must lower
 policy KL with nonzero vector/CNN gradients and no exploration gradients in target,

@@ -34,6 +34,12 @@ optim_eps: 0.00001  # Numerical stability for either optimizer
 
 # --- Returns, normalization, and target networks ---
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
+# True (released MASER, Double Q) selects the best legal action with the online
+# network and evaluates it with the target network. False (standard DQN) uses
+# the target network for both selection and evaluation. This applies to subgoal
+# scores at t and both team and individual TD bootstraps at t+1. Rollout action
+# selection and the exploration loss still use online Q-values in both modes.
+double_q: True  # Options: true, false
 
 # --- Value mixing ---
 mixer: "qmix"         # Network combining per-agent action values into a joint value. Options: vdn, qmix
@@ -44,19 +50,41 @@ hypernet_hidden_dim: 64  # Hypernetwork hidden width when hypernet_layers=2
 # --- MASER individual reward allocation ---
 # Each agent receives its share of the shaped team reward plus its own intrinsic term.
 # The shares are a softmax across agents. Only the scores for this split change.
-# "original" (default) follows the released MASER learner. At t+1 the online network
-# picks each agent's best legal action and the target network scores it. These scores
-# determine the shares even on the last transition of a truly terminated episode.
+# "original" (default) reuses each agent's t+1 target value selected according to
+# double_q, even on the last transition of a truly terminated episode. Together
+# with double_q=True this reproduces the released learner's reward split.
 # "paper" follows Eq. 4 in Jeon et al. (2022). Each score is the largest legal
-# online Q-value at t, before the action. The final observation cannot change this split.
-# Both modes keep the same subgoals, intrinsic rewards and next-step Double Q bootstrap.
+# online Q-value at t, independent of double_q and the final observation.
+# Changing only the allocation rule leaves subgoals and TD bootstraps unchanged.
 maser_reward_allocation: "original"  # Options: original, paper
 
-# --- MASER subgoals and auxiliary losses ---
+# --- MASER subgoals and intrinsic rewards ---
 distance_embed_dim: 128                 # Hidden width of the MASER observation-distance network
 maser_intrinsic_reward_coef: 0.03       # Coefficient of distance-based intrinsic rewards in team and individual targets
-maser_individual_td_loss_coef: 0.8      # Individual TD-loss weight inside the auxiliary term scaled by 0.001
-maser_auxiliary_loss_coef: 0.2          # Exploration/distance loss weight inside the auxiliary term scaled by 0.001
-maser_exploration_loss_coef: 0.3        # Weight of the exploration-distillation term in the auxiliary loss
-maser_distance_loss_coef: 0.7           # Weight of the learned-distance regression term in the auxiliary loss
 maser_subgoal_individual_q_weight: 0.5  # Individual-Q weight when selecting subgoals; 1-weight uses mean joint Q
+
+# --- MASER loss weights (Jeon et al., Eq. 10 and Appendix A) ---
+# These are direct multipliers relative to team TD (weight 1). Zero disables a term.
+# Settings in the order individual TD, exploration, distance
+#   Paper except 8m (default)            0.001,  0.001,   0.001
+#   Paper on SMAC 8m (set explicitly)    0.0007, 0.0003,  0.0003
+#   Previous PyMARLzooplus defaults      0.0008, 0.00006, 0.00014
+# The last row expands the released YAML's nested weights. Use it with "original"
+# aggregation to recover the previous objective. Changing aggregation keeps these
+# three coefficients fixed. No map-specific overrides are applied automatically.
+# For custom old settings, multiply all three values by 0.001 and also multiply
+# exploration and distance by the old maser_auxiliary_loss_coef before removing it.
+maser_individual_td_loss_coef: 0.001  # lambda_I for individual TD errors
+maser_exploration_loss_coef: 0.001    # lambda_E for live-policy KL to uniform
+maser_distance_loss_coef: 0.001       # lambda_D for distance regression
+
+# --- MASER loss aggregation ---
+# "original" (default) follows the released reductions over valid data. Average
+# team and agent-summed TD over all valid transitions. Average KL from each
+# subgoal onward, then average KL and distance over episode-agent pairs.
+# "paper" follows Eq. 10. Sum KL from each subgoal onward, sum local terms over
+# agents and add episode losses. We average each TD error squared over valid
+# steps within its episode since the paper leaves this time reduction open.
+# Both modes average distance errors squared over valid steps per agent and
+# episode. Both include the subgoal step and exclude padding and final observations.
+maser_loss_aggregation: "original"  # Options: original, paper

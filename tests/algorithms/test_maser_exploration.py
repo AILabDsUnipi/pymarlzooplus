@@ -21,7 +21,7 @@ class ExplorationUpdate:
     """Exploration-only derivatives observed inside a real MASER training call.
 
     Attributes:
-        loss: Mean KL divergence, including optional episode importance weights.
+        loss: Reduced KL divergence, including optional episode importance weights.
         goals: Fixed target-selected transition indices with shape (B, N).
         policy_gradients: Detached derivatives in live-controller parameter order.
         q_gradients: Direct action-utility derivatives with shape (B, T+1, N, A).
@@ -44,6 +44,7 @@ class TestMaserExploration(unittest.TestCase):
         lengths: Tensor,
         goals: Tensor,
         weights: Optional[Tuple[float, ...]],
+        aggregation: str,
     ) -> Tuple[Tensor, Tensor]:
         """Calculate an independent entropy oracle and its analytic utility derivative.
 
@@ -52,10 +53,12 @@ class TestMaserExploration(unittest.TestCase):
             available: Matching action mask; every real transition has a legal action.
             lengths: Number of real transitions per episode, excluding final observations.
             goals: Selected transition per episode and agent, included in the suffix.
-            weights: Optional per-episode weights; reduction divides by B*N, not their sum.
+            weights: Optional per-episode importance weights.
+            aggregation: "original" averages over suffixes, agents and episodes.
+                "paper" sums over the same valid terms.
 
         Returns:
-            Tuple[Tensor, Tensor]: Scalar mean KL to the uniform available-action policy,
+            Tuple[Tensor, Tensor]: Scalar KL loss against the uniform available-action policy,
             and analytic d(KL)/dQ with zeros before goals, on unavailable actions and after
             real transitions. Uses Categorical entropy on compact available-action vectors.
         """
@@ -67,7 +70,9 @@ class TestMaserExploration(unittest.TestCase):
             weight = 1.0 if weights is None else weights[row]
             for agent in range(agents):
                 goal = int(goals[row, agent])
-                scale = weight / (batch_size * agents * (length - goal))
+                scale = weight
+                if aggregation == "original":
+                    scale /= batch_size * agents * (length - goal)
                 for step in range(goal, length):
                     legal = available[row, step, agent].bool()
                     distribution = torch.distributions.Categorical(
@@ -94,9 +99,9 @@ class TestMaserExploration(unittest.TestCase):
 
         Returns:
             ExplorationUpdate: Saved derivatives checked against the entropy oracle.
-            Transparent hooks observe Q-values and target-selected goals. A weighting
-            wrapper computes autograd derivatives with retain_graph before the normal
-            backward/optimizer step; all hooks and patched globals are restored on exit.
+            Transparent hooks observe Q-values and target-selected goals. The aggregation
+            wrapper computes derivatives with retain_graph before the normal optimizer
+            step. All hooks and the patched method are restored on exit.
         """
         learner, batch = case.learner, case.batch
         learner.dis = 0.0
@@ -110,11 +115,7 @@ class TestMaserExploration(unittest.TestCase):
         unrelated = tuple(learner.mixer.parameters()) + tuple(learner.distance.parameters())
         targets = tuple(learner.target_mac.parameters()) + tuple(learner.target_mixer.parameters())
         lengths = batch["filled"].sum(dim=1).squeeze(-1).long() - 1
-        # Registry fixtures restore isolated imports after construction; inspect the globals
-        # of this registered learner, rather than importing another copy of its module.
-        training_globals = learner.train.__func__.__globals__
-        original_weighting = training_globals["weight_episodes"]
-        calls = 0
+        aggregate = learner._aggregate_losses
 
         def capture_live(
             module: nn.Module, args: Tuple[object, ...], output: Tuple[Tensor, Tensor]
@@ -145,78 +146,101 @@ class TestMaserExploration(unittest.TestCase):
             mixer_inputs.append(args[0].detach().clone())
             mixer_outputs.append(output.detach().clone())
 
-        def record_weighting(
-            values: Tensor,
+        def record_exploration(
+            team_squared: Tensor,
+            individual_squared: Tensor,
+            exploration: Tensor,
+            distance: Tensor,
+            counts: Tensor,
             importance: Optional[Union[Tensor, np.ndarray, Sequence[float]]],
         ) -> Tensor:
-            """Observe exploration and apply the original episode weighting unchanged.
+            """Isolate exploration with the learner's actual reduction and PER scaling.
 
             Args:
-                values: Team TD, individual TD, then episode-agent auxiliary losses.
+                team_squared: Masked team TD errors squared.
+                individual_squared: Masked individual TD errors squared.
+                exploration: Live KL reduced over each agent's valid suffix.
+                distance: Per-agent distance loss with coefficient zero for this check.
+                counts: Number of real transitions per episode.
                 importance: Original replay weights or None.
 
             Returns:
-                Tensor: Production weighted values with their original autograd graph.
-                The auxiliary call additionally records isolated exploration derivatives.
+                Tensor: Full training loss. A second call with zero TD inputs isolates
+                the KL derivative without changing the learner's optimizer update.
             """
-            nonlocal calls
-            calls += 1
-            weighted = original_weighting(values, importance)
-            if calls == 3:
-                loss = weighted.mean()
-                scores = learner.alpha * mixer_inputs[1]
-                scores += (1 - learner.alpha) * mixer_outputs[1] / case.args.n_agents
-                goals = torch.stack(
-                    [scores[row, : int(length)].argmax(dim=0) for row, length in enumerate(lengths)]
+            loss = aggregate(
+                torch.zeros_like(team_squared),
+                torch.zeros_like(individual_squared),
+                exploration,
+                distance,
+                counts,
+                importance,
+            )
+            scores = learner.alpha * mixer_inputs[1]
+            scores += (1 - learner.alpha) * mixer_outputs[1] / case.args.n_agents
+            goals = torch.stack(
+                [scores[row, : int(length)].argmax(dim=0) for row, length in enumerate(lengths)]
+            )
+            utilities = torch.stack(
+                [
+                    output.detach().reshape(batch.batch_size, case.args.n_agents, -1)
+                    for output in outputs
+                ],
+                dim=1,
+            )
+            expected, expected_gradients = self._reference(
+                utilities,
+                batch["avail_actions"],
+                lengths,
+                goals,
+                weights,
+                case.args.maser_loss_aggregation,
+            )
+            derivatives = torch.autograd.grad(
+                loss,
+                policy + unrelated + targets + tuple(outputs),
+                retain_graph=True,
+                allow_unused=True,
+            )
+            policy_gradients = derivatives[: len(policy)]
+            self.assertTrue(all(gradient is not None for gradient in policy_gradients))
+            for gradient in derivatives[len(policy) : len(policy) + len(unrelated)]:
+                self.assertTrue(gradient is None or torch.count_nonzero(gradient) == 0)
+            target_start = len(policy) + len(unrelated)
+            self.assertTrue(
+                all(
+                    gradient is None
+                    for gradient in derivatives[target_start : target_start + len(targets)]
                 )
-                utilities = torch.stack(
-                    [
-                        output.detach().reshape(batch.batch_size, case.args.n_agents, -1)
-                        for output in outputs
-                    ],
-                    dim=1,
-                )
-                expected, expected_gradients = self._reference(
-                    utilities, batch["avail_actions"], lengths, goals, weights
-                )
-                derivatives = torch.autograd.grad(
-                    loss,
-                    policy + unrelated + targets + tuple(outputs),
-                    retain_graph=True,
-                    allow_unused=True,
-                )
-                policy_gradients = derivatives[: len(policy)]
-                self.assertTrue(all(gradient is not None for gradient in policy_gradients))
-                for gradient in derivatives[len(policy) : len(policy) + len(unrelated)]:
-                    self.assertTrue(gradient is None or torch.count_nonzero(gradient) == 0)
-                target_start = len(policy) + len(unrelated)
-                self.assertTrue(
-                    all(
-                        gradient is None
-                        for gradient in derivatives[target_start : target_start + len(targets)]
+            )
+            q_gradients = torch.stack(
+                [
+                    (torch.zeros_like(output) if gradient is None else gradient).reshape(
+                        batch.batch_size, case.args.n_agents, -1
                     )
+                    for output, gradient in zip(outputs, derivatives[-len(outputs) :])
+                ],
+                dim=1,
+            )
+            torch.testing.assert_close(loss, expected, rtol=1e-5, atol=1e-7)
+            torch.testing.assert_close(q_gradients, expected_gradients, rtol=1e-5, atol=1e-7)
+            self.assertTrue(torch.isfinite(q_gradients).all())
+            observations.append(
+                ExplorationUpdate(
+                    loss.item(),
+                    goals,
+                    tuple(g.detach().clone() for g in policy_gradients),
+                    q_gradients.detach().clone(),
                 )
-                q_gradients = torch.stack(
-                    [
-                        (torch.zeros_like(output) if gradient is None else gradient).reshape(
-                            batch.batch_size, case.args.n_agents, -1
-                        )
-                        for output, gradient in zip(outputs, derivatives[-len(outputs) :])
-                    ],
-                    dim=1,
-                )
-                torch.testing.assert_close(loss, expected, rtol=1e-5, atol=1e-7)
-                torch.testing.assert_close(q_gradients, expected_gradients, rtol=1e-5, atol=1e-7)
-                self.assertTrue(torch.isfinite(q_gradients).all())
-                observations.append(
-                    ExplorationUpdate(
-                        loss.item(),
-                        goals,
-                        tuple(g.detach().clone() for g in policy_gradients),
-                        q_gradients.detach().clone(),
-                    )
-                )
-            return weighted
+            )
+            return aggregate(
+                team_squared,
+                individual_squared,
+                exploration,
+                distance,
+                counts,
+                importance,
+            )
 
         # ---------------- Observed exploration derivative ---------------- #
         handles = [
@@ -224,7 +248,7 @@ class TestMaserExploration(unittest.TestCase):
             learner.target_mixer.register_forward_hook(capture_mixer),
         ]
         try:
-            with mock.patch.dict(training_globals, weight_episodes=record_weighting):
+            with mock.patch.object(learner, "_aggregate_losses", record_exploration):
                 learner.train(batch, t_env=10, episode_num=0, per_weights=weights)
         finally:
             for handle in handles:
@@ -254,9 +278,9 @@ class TestMaserExploration(unittest.TestCase):
                             batch, _ = runner.run()
                         snapshots = []
                         priorities = []
-                        for case, coefficient in ((disabled, 0.0), (enabled, 30.0)):
+                        disabled.learner.expl = 0.0
+                        for case in (disabled, enabled):
                             learner = case.learner
-                            learner.expl = coefficient
                             case.args.prioritized_buffer = weights is not None
                             priorities.append(
                                 learner.train(
@@ -358,8 +382,42 @@ class TestMaserExploration(unittest.TestCase):
                             lengths,
                             observed.goals,
                             weights,
+                            isolated.args.maser_loss_aggregation,
                         )
                     self.assertLess(after.item(), observed.loss)
+
+    def test_summed_exploration_counts_each_valid_step_and_agent(self) -> None:
+        """Check paper and released KL derivatives with the same nonuniform live policy.
+
+        Returns:
+            None. All three agents have identical, nonzero KL at each step. Fixing
+            the goals at index zero gives two and four eligible steps per episode.
+            Unequal replay weights scale complete episodes in both reductions.
+        """
+        logits = torch.tensor([1.0, 0.0, -1.0])
+        kl = math.log(3) - torch.distributions.Categorical(logits=logits).entropy().item()
+        for mode, multiplier in (("original", 0.5), ("paper", 3 * (0.25 * 2 + 0.75 * 4))):
+            with self.subTest(mode=mode):
+                seed_everything()
+                case = make_case(
+                    "maser",
+                    mixer="vdn",
+                    n_agents=3,
+                    episode_limit=4,
+                    maser_loss_aggregation=mode,
+                )
+                case.batch["filled"][0, 3:] = 0
+                case.batch["terminated"][0].zero_()
+                case.batch["terminated"][0, 1] = 1
+                case.batch["avail_actions"].fill_(1)
+                case.batch["avail_actions"][0, 3:] = 0
+                with torch.no_grad():
+                    case.mac.agent.fc2.weight.zero_()
+                    case.mac.agent.fc2.bias.copy_(logits)
+                    case.learner.target_mac.agent.fc2.weight.zero_()
+                observed = self._observe(case, weights=(0.25, 0.75))
+                self.assertEqual(torch.count_nonzero(observed.goals).item(), 0)
+                self.assertAlmostEqual(observed.loss, multiplier * kl, places=5)
 
     def test_single_available_action_has_zero_exploration(self) -> None:
         """An agent with only one legal action has no entropy objective or derivative.
