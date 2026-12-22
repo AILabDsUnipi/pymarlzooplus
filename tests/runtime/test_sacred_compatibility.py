@@ -333,11 +333,11 @@ main.pymarlzooplus([
                 self.assertEqual(saved.read_bytes(), original.read_bytes())
 
     def test_real_experiments_and_qmix_training(self) -> None:
-        """Check startup, metrics and learned weights for plain QMIX and both EOI modes.
+        """Check startup, metrics and learned weights for plain QMIX and all EOI modes.
 
         Returns:
-            None: Both children train plain QMIX. The API also selects EOI shaping
-                and the CLI selects EOI exploration in the same deterministic environment.
+            None: Both children train plain QMIX. The API selects EOI shaping and
+                the CLI tests default exploration and explicit auxiliary gradients.
         """
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(os.environ.get("PYMARL_COMPAT_ARTIFACTS", temporary)) / "sacred"

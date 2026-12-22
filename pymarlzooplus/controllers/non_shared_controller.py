@@ -104,6 +104,7 @@ class nonSharedController:
         """Select available actions for batch indices bs at episode timestep t_ep.
 
         COMA records each episode's mixing weight before the first training action.
+        EOI auxiliary training stores each active agent's Q-vector before selection.
         Evaluation leaves the schedule and any stored training weights unchanged.
         Other selectors use t_env for their own exploration schedules.
 
@@ -136,6 +137,8 @@ class nonSharedController:
                 ep_batch["coma_epsilon"], t_env
             )
         agent_outputs = self.forward(ep_batch, t_ep, test_mode=test_mode)
+        if not test_mode and "eoi_q_values" in ep_batch.scheme:
+            ep_batch["eoi_q_values"][bs, t_ep] = agent_outputs[bs].detach()
 
         # Only select actions for the selected batch elements in bs
         chosen_actions = self.action_selector.select_action(

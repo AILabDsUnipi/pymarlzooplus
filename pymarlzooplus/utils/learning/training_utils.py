@@ -115,7 +115,7 @@ def add_policy_fields(scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) 
 
     Returns:
         None. Adds COMA's per-episode exploration probability, MAGIC's Gumbel
-        draws and optional live output indices, or EOI's per-agent override flags.
+        draws and optional live output indices, or EOI's override flags or Q-vectors.
     """
     if args.learner == "coma_learner":
         # A learning batch can span several collections. Keep the actual mixing
@@ -140,3 +140,7 @@ def add_policy_fields(scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) 
     ):
         # Only the on-policy actor needs to exclude explorer-selected actions.
         scheme["eoi_override"] = {"vshape": (1,), "group": "agents", "dtype": th.bool}
+    elif args.name == "eoi" and args.eoi_mode == "auxiliary_gradient":
+        # The scalar intrinsic critic fits the entire vector produced at collection.
+        # Recomputing it with today's policy would change the replayed input.
+        scheme["eoi_q_values"] = {"vshape": (args.n_actions,), "group": "agents"}

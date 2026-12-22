@@ -315,31 +315,66 @@ def validate_magic_graph_reuse_mode(mode: str) -> None:
     )
 
 
-def validate_eoi_config(args: SimpleNamespace) -> None:
-    """Check EOI's learner, reward mode and active exploration settings.
+def resolve_eoi_mode(learner: str, mode: str) -> str:
+    """Resolve the EOI preset after the learner and mode overrides have been merged.
 
     Args:
-        args: Merged settings used by the launcher or a standalone EOI explorer.
+        learner: Selected MAA2C or QMIX learner registry key.
+        mode: Explicit integration or the learner-dependent "auto" setting.
+
+    Returns:
+        The concrete mode to record in experiment and checkpoint metadata.
 
     Raises:
-        AssertionError: The combination has no supported EOI training objective,
-            or a probability, reward scale or minibatch size is invalid.
+        AssertionError: The mode is unknown or incompatible with the learner.
     """
     _require(
-        args.learner in ("actor_critic_learner", "q_learner"),
+        learner in ("actor_critic_learner", "q_learner"),
         "EOI requires learner='actor_critic_learner' (MAA2C) or 'q_learner' (QMIX)",
     )
+    if mode == "auto":
+        return "exploration" if learner == "q_learner" else "reward_shaping"
+    _require(
+        mode in ("reward_shaping", "exploration", "auxiliary_gradient"),
+        "eoi_mode must be 'auto', 'reward_shaping', 'exploration' or 'auxiliary_gradient'",
+    )
+    _require(
+        mode != "auxiliary_gradient" or learner == "q_learner",
+        "eoi_mode='auxiliary_gradient' requires QMIX (learner='q_learner')",
+    )
+    return mode
+
+
+def validate_eoi_config(args: SimpleNamespace) -> str:
+    """Check active EOI settings without mutating a preset during grid validation.
+
+    Args:
+        args: Merged settings used by the launcher, learner or standalone explorer.
+
+    Returns:
+        Effective mode for training and checkpoint compatibility.
+
+    Raises:
+        AssertionError: The learner, mode, controller or active hyperparameter is invalid.
+    """
+    mode = resolve_eoi_mode(args.learner, args.eoi_mode)
     if args.learner == "q_learner":
         _require(args.mixer == "qmix", "EOI with q_learner requires mixer='qmix'")
-    _require(
-        args.eoi_mode in ("reward_shaping", "exploration"),
-        "eoi_mode must be 'reward_shaping' or 'exploration'",
-    )
     _require(
         type(args.eoi_batch_size) is int and args.eoi_batch_size > 0,
         "eoi_batch_size must be a positive integer",
     )
-    if args.eoi_mode == "reward_shaping":
+    if mode == "auxiliary_gradient":
+        _require(
+            args.mac in ("basic_mac", "non_shared_mac"),
+            "EOI auxiliary_gradient requires a controller that records QMIX action values",
+        )
+        alpha = args.eoi_auxiliary_gradient_coef
+        _require(
+            type(alpha) in (float, int) and math.isfinite(alpha) and alpha >= 0,
+            "eoi_auxiliary_gradient_coef must be finite and nonnegative",
+        )
+    elif mode == "reward_shaping":
         alpha = args.eoi_intrinsic_reward_coef
         _require(
             type(alpha) in (float, int) and math.isfinite(alpha) and alpha >= 0,
@@ -354,6 +389,7 @@ def validate_eoi_config(args: SimpleNamespace) -> None:
                 type(probability) in (float, int) and 0 <= probability <= 1,
                 f"{key} must be a probability in [0, 1]",
             )
+    return mode
 
 
 def validate_ices_kl_mode(mode: str) -> None:

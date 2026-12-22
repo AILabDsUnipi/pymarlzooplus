@@ -1,29 +1,23 @@
 # EOI (Emergence of Individuality). Keep name, has_explorer and explorer unchanged.
 #
-# Choose a learner and an EOI mode. The settings below work with --config=eoi.
-# MAA2C adapts the paper's MAAC reward (Jiang and Lu, 2021, section 3.3).
-# Use learner=actor_critic_learner (default), agent_output_type=pi_logits,
-# action_selector=soft_policies and critic_type=cv_critic.
-#   eoi_mode=reward_shaping  Each agent gets its own identity bonus (default).
-#   eoi_mode=exploration     The IVF may override an action. Mask it in the actor loss.
+# Choose a learner with --config=eoi. The "auto" setting selects the default
+# below after learner overrides. Explicit choices take precedence.
+#   MAA2C (default learner)  reward_shaping (default) or exploration
+#   QMIX                     exploration (default), reward_shaping or auxiliary_gradient
 #
-# QMIX uses learner=q_learner, agent_output_type=q, action_selector=epsilon_greedy
-# and mixer=qmix. The mixer is already set below and is ignored by MAA2C.
-#   eoi_mode=exploration     Authors' improved PyMARL approach. Use the task reward.
-#   eoi_mode=reward_shaping  PyMARLzooplus extension. Add the mean agent bonus to the team.
-#
-# The paper's separate QMIX auxiliary gradient is outside these two modes.
-# Example QMIX overrides after "with" (put both lines on one command line)
+# Example QMIX overrides after "with" (put these on one command line)
 #   learner=q_learner agent_output_type=q action_selector=epsilon_greedy
-#   eoi_mode=exploration buffer_size=5000 batch_size=32
+#   buffer_size=5000 batch_size=32 eoi_mode=auxiliary_gradient
+# Omit eoi_mode for the authors' later SMAC exploration approach.
 # For the episode runner also set runner=episode batch_size_run=1.
-# Resume with the same learner and mode. Previous EOI runs use MAA2C with exploration.
+# Resume with the same learner and effective mode. For older QMIX shaping
+# checkpoints specify eoi_mode=reward_shaping explicitly.
 
 # --- Algorithm and components ---
 name: "eoi"
 has_explorer: True
 explorer: "eoi"
-eoi_mode: "reward_shaping"  # Options: reward_shaping, exploration
+eoi_mode: "auto"  # Options: auto, reward_shaping, exploration, auxiliary_gradient
 learner: "actor_critic_learner"  # MAA2C: actor_critic_learner. QMIX: q_learner
 agent_output_type: "pi_logits"   # MAA2C: pi_logits. QMIX: q
 action_selector: "soft_policies" # MAA2C: soft_policies. QMIX: epsilon_greedy
@@ -34,22 +28,38 @@ batch_size_run: 10  # Environments collecting episodes concurrently
 buffer_size: 10     # Replay capacity in episodes. For QMIX, try 5000 for vector observations.
 batch_size: 10      # Episodes per learner update. For QMIX, try 32 with a larger buffer.
 
-# --- EOI classifier (both modes) ---
+# --- EOI classifier (all modes) ---
+# p_i = P(i | local observation of agent i). Recompute it on sampled transitions
+# with the current classifier. Replay and reported returns retain the task reward.
 aux_optimizer: "adam"  # Identity classifier and optional IVF. Options: adam, rmsprop
 eoi_lr: 0.0001         # Learning rate
 eoi_batch_size: 256    # Maximum number of agent observations per classifier update
 eoi_entropy_coef: 0.1  # Entropy penalty on the predicted agent distribution
 
 # --- Reward shaping only ---
-# Compute p_i = P(i | local observation of agent i) with the latest classifier.
-# MAA2C learns from r + alpha * p_i. QMIX learns from r + alpha * mean_i(p_i).
-# Actions come from the learner. Replay and reported returns keep the environment reward.
+# MAA2C adapts the paper's MAAC reward and learns from r + alpha * p_i.
+# Our QMIX extension uses r + alpha * mean_i(p_i) before reward normalization.
+# Only the classifier is needed. The learner selects all actions.
 eoi_intrinsic_reward_coef: 0.1  # Nonnegative alpha. Set to 0 for task rewards alone.
 
+# --- Intrinsic value function (IVF) for exploration and auxiliary_gradient ---
+ivf_lr: 0.0001  # Learning rate of the mode-specific IVF, separate from QMIX
+
+# --- Auxiliary gradient only (QMIX, Jiang and Lu 2021, Section 3.3 and Fig. 3b) ---
+# QMIX collects actions normally and its team TD target uses the task reward.
+# We share a scalar IVF across agents, conditioning it on agent identity, the
+# local observation and the replayed Q-vector. It learns discounted p_i using
+# gamma and the QMIX target schedule. The live agent Q-network maximizes the
+# IVF through its current Q-vector. Only team TD gradients enter the mixer.
+# Appendix B uses 0.05 for the three grid tasks and 0.02 for Battle.
+# Set alpha explicitly for a particular experiment. Zero removes the extra agent gradient.
+eoi_auxiliary_gradient_coef: 0.05  # Nonnegative alpha on the individual IVF objective
+
 # --- Exploration only ---
-# The intrinsic value function (IVF) selects a legal action for one random agent.
+# The authors' later SMAC version trains a separate action-value IVF. It may
+# select a legal action for one random agent. The task reward stays unchanged.
 # QMIX learns from all executed actions. MAA2C keeps them for critic and IVF training.
-# Overrides apply only during training with eoi_mode=exploration.
+# MAA2C masks overridden actor decisions. Evaluation never applies overrides.
 # In jiechuanjiang/eoi_pymarl (846dcd7), the authors' eoi.yaml sets episode_ratio=0.4
 # and explore_ratio=0.05. Their README example sets explore_ratio=0.2, our default below.
 # The README reports 0.2 for 2c_vs_64zg and 5m_vs_6m, and 0.8 for 3s_vs_5z.
@@ -58,8 +68,7 @@ eoi_exploration_episode_prob: 0.4  # Chance of enabling overrides for a training
 eoi_action_override_prob: 0.2      # Chance of an override per step in an enabled episode
 ivf_gamma: 0.92                # Intrinsic discount
 ivf_target_update_coef: 0.995  # Online weight c in (1 - c) * old_target + c * online
-ivf_lr: 0.0001                 # Learning rate for the IVF
-ivf_intrinsic_reward_coef: 10  # Scale inside the IVF target only
+ivf_intrinsic_reward_coef: 10  # Scale inside the exploration IVF target only
 
 # --- MAA2C only ---
 critic_type: "cv_critic"   # Options: cv_critic, cv_critic_ns, ac_critic, ac_critic_ns

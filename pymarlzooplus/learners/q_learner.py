@@ -23,6 +23,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
+from pymarlzooplus.utils.runtime.config_utils import validate_eoi_config
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -84,10 +85,14 @@ class qLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target update unit or interval is invalid.
+            AssertionError: The target update schedule or EOI integration is invalid.
         """
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
+        if args.name == "eoi":
+            # Direct construction must record the same mode as the Sacred launcher.
+            args.eoi_mode = validate_eoi_config(args)
+        self.eoi_mode: Optional[str] = args.eoi_mode if args.name == "eoi" else None
         self.n_agents = args.n_agents
         self.mac = mac
         self.logger = logger
@@ -131,8 +136,9 @@ class qLearner:
         PyMARL and UPDeT count episodes. EPyMARL counts optimizer steps on sampled
         batches, including repeated replay updates from a single collection.
 
-        EOI exploration leaves the team reward unchanged. EOI shaping adds
-        the mean identity bonus to the joint QMIX target before normalization.
+        EOI shaping adds the mean identity bonus to the joint QMIX target before
+        normalization. Exploration changes behavior during collection. Auxiliary
+        gradient adds a separate agent objective. Both retain the task reward.
         Reward and return moments include only real transitions, retaining terminal rewards
         and excluding padding/final observation slots. Normalized invalid entries are zero.
 
@@ -175,7 +181,7 @@ class qLearner:
         mask = transition_mask(batch)
         avail_actions = batch["avail_actions"]
 
-        if self.args.name == "eoi" and self.args.eoi_mode == "reward_shaping":
+        if self.eoi_mode == "reward_shaping":
             # PyMARLzooplus extension. QMIX fits one joint value, so average
             # per-agent bonuses into [B,T,1] to keep their scale independent
             # of team size. The paper's QMIX auxiliary gradient is a different objective.
@@ -212,6 +218,16 @@ class qLearner:
 
             # We don't need the first timesteps Q-Value estimate for calculating targets
             target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
+
+        if self.eoi_mode == "auxiliary_gradient":
+            # Supply complete action vectors before masking for argmax. The
+            # delayed inputs start at t + 1 and live inputs start at t.
+            auxiliary_value, ivf_loss = self.explorer.auxiliary_gradient(
+                batch,
+                mac_out[:, :-1],
+                target_mac_out,
+                per_weights,
+            )
 
         # Mask out unavailable actions
         target_mac_out[avail_actions[:, 1:] == 0] = -9999999
@@ -254,6 +270,11 @@ class qLearner:
         # Average squared TD error over valid entries; PER weights broadcast
         # over each sampled episode without changing the padding denominator.
         loss = weight_episodes(masked_td_error**2, per_weights).sum() / mask.sum()
+        if self.eoi_mode == "auxiliary_gradient":
+            # Jiang and Lu (2021), Section 3.3. Minimize L_TD - alpha * sum_i Q_i^p.
+            # Only the individual agent outputs enter the second term. The mixer
+            # receives the team TD gradient and PER priorities use the same TD error.
+            loss = loss - self.args.eoi_auxiliary_gradient_coef * auxiliary_value
 
         # Optimise
         self.optimiser.zero_grad()
@@ -271,6 +292,9 @@ class qLearner:
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
             self.logger.log_stat("loss", loss.item(), t_env)
+            if self.eoi_mode == "auxiliary_gradient":
+                self.logger.log_stat("eoi_auxiliary_value", auxiliary_value.item(), t_env)
+                self.logger.log_stat("eoi_ivf_loss", ivf_loss.item(), t_env)
             self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
             mask_elems = mask.sum().item()
             self.logger.log_stat(
@@ -302,6 +326,8 @@ class qLearner:
         hard_update((self.target_mac, self.mac))
         if self.mixer is not None:
             hard_update((self.target_mixer, self.mixer))
+        if self.eoi_mode == "auxiliary_gradient":
+            hard_update((self.explorer.ivf_tar, self.explorer.ivf))
 
     def _update_targets_soft(self, tau: float) -> None:
         """Interpolate target parameters toward live parameters by tau.
@@ -319,6 +345,8 @@ class qLearner:
         soft_update(self.target_mac.parameters(), self.mac.parameters(), tau)
         if self.mixer is not None:
             soft_update(self.target_mixer.parameters(), self.mixer.parameters(), tau)
+        if self.eoi_mode == "auxiliary_gradient":
+            soft_update(self.explorer.ivf_tar.parameters(), self.explorer.ivf.parameters(), tau)
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.

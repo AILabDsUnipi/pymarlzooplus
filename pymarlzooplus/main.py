@@ -14,6 +14,7 @@ import torch as th
 
 from pymarlzooplus.run import resolve_devices, run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
+from pymarlzooplus.utils.runtime.config_utils import resolve_eoi_mode
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component
 from pymarlzooplus.utils.runtime.presets import load_presets, recursive_dict_update
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
@@ -218,8 +219,8 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             for index, (key, _) in seed_flags.items():
                 params[index] = f"{key}={seed}"
 
-        # Sacred reapplies CLI overrides after config hooks. Merge device and output
-        # options into the preset first so the hook can record their effective values.
+        # Sacred reapplies CLI overrides after config hooks. Merge options that
+        # the hook resolves first, so it can record their effective values.
         from pymarlzooplus.utils.runtime.sacred_utils import merge_runtime_options
 
         merge_runtime_options(config_dict, params)
@@ -241,7 +242,7 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         def resolve_run(
             config: Dict[str, Any], command_name: str, logger: logging.Logger
         ) -> Dict[str, Any]:
-            """Resolve seeds, devices and the observer directory from final settings.
+            """Resolve seeds, devices, EOI defaults and the observer directory.
 
             Args:
                 config: Sacred's merged copy of the experiment configuration.
@@ -279,13 +280,16 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             env_updates = {"seed": seed}
             if "image_encoder_use_cuda" in env_args:
                 env_updates["image_encoder_use_cuda"] = env_args["image_encoder_use_cuda"]
-            return {
+            updates = {
                 "seed": seed,
                 "env_args": env_updates,
                 "local_results_path": root,
                 "use_cuda": config["use_cuda"],
                 "use_cuda_cnn_modules": config["use_cuda_cnn_modules"],
             }
+            if config["name"] == "eoi":
+                updates["eoi_mode"] = resolve_eoi_mode(config["learner"], config["eoi_mode"])
+            return updates
 
         # Define the main function to run
         # Sacred injects the finalized configuration and logger into my_main;

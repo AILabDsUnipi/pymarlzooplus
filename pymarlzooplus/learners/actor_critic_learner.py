@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 
@@ -23,6 +23,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule, train_value_critic
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns
+from pymarlzooplus.utils.runtime.config_utils import validate_eoi_config
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -81,11 +82,15 @@ class actorcriticLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target update unit or interval is invalid.
+            AssertionError: The target update schedule or EOI integration is invalid.
         """
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
-        self.eoi_mode = args.eoi_mode if args.name == "eoi" else None
+        if args.name == "eoi":
+            # Direct construction bypasses Sacred. Store the effective mode so
+            # default and explicit shaping checkpoints have the same metadata.
+            args.eoi_mode = validate_eoi_config(args)
+        self.eoi_mode: Optional[str] = args.eoi_mode if args.name == "eoi" else None
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
         self.logger = logger

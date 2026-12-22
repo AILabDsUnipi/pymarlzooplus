@@ -62,7 +62,7 @@ def prepare_sacred_import() -> None:
 
 
 def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
-    """Make device and path overrides adjustable by the Sacred configuration hook.
+    """Make device, path and learner-dependent EOI options adjustable by Sacred's hook.
 
     Args:
         config: Presets and API settings already merged before experiment creation.
@@ -76,6 +76,10 @@ def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
         return
     start = params.index("with") + 1
     options = {"use_cuda", "use_cuda_cnn_modules", "local_results_path"}
+    if "eoi_mode" in config:
+        # Otherwise Sacred reapplies an explicit "auto" after the hook and
+        # records a different mode from the learner and checkpoint.
+        options.add("eoi_mode")
     if "image_encoder_use_cuda" in config["env_args"]:
         options.add("env_args.image_encoder_use_cuda")
     selected = [arg for arg in params[start:] if arg.partition("=")[0] in options and "=" in arg]

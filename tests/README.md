@@ -581,8 +581,9 @@ specs, cached modules without specs, and exception chaining. Fresh subprocesses
 exercise both the interpreter's native API state and a deliberately removed
 attribute, so older Python jobs also exercise the fallback. The real public entry
 point runs plain QMIX and EOI with the same deterministic two-agent fixture. The
-API selects QMIX with reward shaping and the CLI selects QMIX with exploration.
-Both check that task returns are unchanged and only exploration saves IVF weights.
+API selects QMIX with reward shaping. The CLI exercises default QMIX exploration
+and explicit auxiliary gradients. All runs check the original task returns.
+Both IVF modes save online and delayed networks and the intrinsic optimizer.
 
 A separate CLI run selects QPLEX with `mixer=qplex_qatten`. It reads all six
 attention options from the QPLEX preset and checks finite losses for two updates.
@@ -1079,6 +1080,11 @@ mean. The tests verify classifier updates, detached scores, valid observations,
 unchanged task rewards and classifier checkpoint resumption. With exploration,
 both runners exercise legal overrides during training and disable them in
 evaluation. Only MAA2C needs to mask overridden decisions in the actor loss.
+MAA2C defaults to shaping and QMIX defaults to exploration. In QMIX's
+`auxiliary_gradient` mode, the tests distinguish replayed, live and delayed
+Q-vectors. They check the gradient on legal actions, terminal and truncated
+targets, unchanged mixer gradients and replay priorities, and resumed IVF updates.
+The runner and image tests cover behavior Q-vectors and the scalar IVF encoder.
 
 Run the additional simulator tests with the pixel-job dependencies and pytest.
 
@@ -1095,7 +1101,7 @@ reference implementation assumes a fixed action set or full trajectories.
 | Paper | Implementation checked | Behavior tested in PyMARLzoo+ |
 | --- | --- | --- |
 | [ICES](https://proceedings.mlr.press/v235/li24aw.html) | [LXXXXR/ICES](https://github.com/LXXXXR/ICES/blob/2fcc47385b840a444e7f54c1b0fadfc9729b7d31/ICES_SMAC/src/learners/ices_nq_learner.py) | Learn global and masked-action state differences on the same valid pairs. Sample and score the intrinsic policy on the same legal support. |
-| [EOI](https://proceedings.mlr.press/v139/jiang21g/jiang21g.pdf) | [EOI on SMAC](https://github.com/jiechuanjiang/EOI_on_SMAC/blob/ff0340688c0ad6bce923369ee83b37ff8fd4eedb/main.py) and [EOI PyMARL](https://github.com/jiechuanjiang/eoi_pymarl/blob/846dcd7a1726a19b388fe9360b1e753424d7f8a3/eoi_pymarl/src/runners/episode_runner.py) | Adapt the paper's MAAC reward to MAA2C. Check QMIX exploration against the authors' later code. Team-average shaping for QMIX is a PyMARLzooplus extension. |
+| [EOI](https://proceedings.mlr.press/v139/jiang21g/jiang21g.pdf) | [EOI on SMAC](https://github.com/jiechuanjiang/EOI_on_SMAC/blob/ff0340688c0ad6bce923369ee83b37ff8fd4eedb/main.py) and [EOI PyMARL](https://github.com/jiechuanjiang/eoi_pymarl/blob/846dcd7a1726a19b388fe9360b1e753424d7f8a3/eoi_pymarl/src/runners/episode_runner.py) | Adapt MAAC shaping to MAA2C. Check QMIX's scalar IVF gradient against Section 3.3 and exploration against the authors' later code. Team-average shaping for QMIX is a PyMARLzooplus extension. |
 | [EMC](https://proceedings.neurips.cc/paper/2021/file/1e8ca836c962598551882e689265c1c5-Paper.pdf) | [kikojay/EMC](https://github.com/kikojay/EMC/blob/ff0b6d0b3247eea8853b28ce692b0d82c9b5fdb6/pymarl/src/learners/qplex_curiosity_vdn_learner.py) | Keep the best observed raw return. For Eq. 7, transform its entire suffix with current reward moments before adding the immediate reward. |
 | [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py#L234) | Compare reward allocation in the released code and Eq. 4. Use cosine dissimilarity of utility vectors with unavailable coordinates zeroed. |
 | [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |

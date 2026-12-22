@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import math
 import tempfile
 import unittest
@@ -27,7 +28,7 @@ QMIX = {
 
 
 class TestEOI(unittest.TestCase):
-    """Check how the EOI classifier changes MAA2C and QMIX targets and actions."""
+    """Check how EOI changes MAA2C and QMIX targets, actions and gradients."""
 
     def setUp(self) -> None:
         """Fix the network initialization and action sampling for each test.
@@ -94,13 +95,17 @@ class TestEOI(unittest.TestCase):
         self.assertNotIn("eoi_override", case.batch.scheme)
 
     def test_qmix_uses_one_team_reward_and_updates_the_mixer(self) -> None:
-        """Check both QMIX integrations against known terminal TD targets.
+        """Check all QMIX integrations against known terminal TD targets.
 
         Returns:
-            None: Exploration uses the unmodified task reward. Shaping averages
+            None: Exploration and auxiliary gradients retain task rewards. Shaping averages
             the two probabilities, with no second scaling by the number of agents.
         """
-        for mode, expected in (("reward_shaping", 2.25), ("exploration", 2.0)):
+        for mode, expected in (
+            ("reward_shaping", 2.25),
+            ("exploration", 2.0),
+            ("auxiliary_gradient", 2.0),
+        ):
             with self.subTest(mode=mode):
                 case = self.controlled_case(mode, qmix=True)
                 self.assertEqual(case.args.mixer, "qmix")
@@ -116,6 +121,178 @@ class TestEOI(unittest.TestCase):
                 self.assertTrue(all(torch.isfinite(p).all() for p in mixer.parameters()))
                 self.assertTrue(all(p.grad is None for p in case.explorer.eoi_net.parameters()))
                 torch.testing.assert_close(case.batch["reward"], task_reward)
+
+    def test_learner_defaults_and_auxiliary_validation(self) -> None:
+        """Resolve defaults after learner selection and validate active options.
+
+        Returns:
+            None. Explicit shaping still works for QMIX and the auxiliary mode
+            requires QMIX with a finite nonnegative coefficient.
+        """
+        for options, expected in (({}, "reward_shaping"), (QMIX, "exploration")):
+            case = make_case("eoi", **options)
+            self.assertEqual(case.args.eoi_mode, expected)
+            self.assertEqual(case.explorer.mode, expected)
+            self.assertNotIn("eoi_q_values", case.batch.scheme)
+            case.args.eoi_mode = "auto"
+            validate_algorithm_config(case.args)
+            self.assertEqual(case.args.eoi_mode, "auto")
+        with self.assertRaisesRegex(AssertionError, "requires QMIX"):
+            make_case("eoi", eoi_mode="auxiliary_gradient")
+        args = make_case("eoi", **QMIX, eoi_mode="auxiliary_gradient").args
+        self.assertEqual(args.eoi_auxiliary_gradient_coef, 0.05)
+        for bad in (-1.0, math.nan, math.inf, True):
+            args.eoi_auxiliary_gradient_coef = bad
+            with self.assertRaisesRegex(AssertionError, "eoi_auxiliary_gradient_coef"):
+                validate_algorithm_config(args)
+
+    def test_auxiliary_values_use_behavior_live_and_target_vectors(self) -> None:
+        """Calculate the scalar TD regression and the exact gradient on live Q.
+
+        Returns:
+            None. Only valid current legal actions receive the importance-weighted
+            gradient. The classifier, target and fitted IVF have no remaining gradients.
+        """
+        case = make_case("eoi", **QMIX, eoi_mode="auxiliary_gradient", gamma=0.5, eoi_batch_size=3)
+        explorer = case.explorer
+        batch = case.batch[:, :3]
+        batch["filled"][:, 2] = 0
+        batch["terminated"][0, 0] = 1
+        batch["avail_actions"].fill_(1)
+        batch["avail_actions"][0, 0, 1, 0] = 0
+        batch["avail_actions"][1, 1, 1] = 0
+        batch["eoi_q_values"].fill_(1)
+        live = torch.full_like(batch["eoi_q_values"][:, :-1], 3.0, requires_grad=True)
+        delayed = torch.full_like(live, 4.0, requires_grad=True)
+        with torch.no_grad():
+            # p_i = 0.5. Online IVF = 10 + Q[0], delayed IVF = 2 + Q[0].
+            for parameter in explorer.eoi_net.parameters():
+                parameter.zero_()
+            for network, bias in ((explorer.ivf, 10.0), (explorer.ivf_tar, 2.0)):
+                for parameter in network.parameters():
+                    parameter.zero_()
+                network.fc1.weight[0, -case.args.n_actions] = 1
+                network.fc1.bias[0] = bias
+                network.fc2.weight[0, 0] = 1
+                network.fc3.weight[0, 0] = 1
+        optimizer = explorer.trainer.eoi_trainer.optimizer_ivf
+        with mock.patch.object(optimizer, "step") as update:
+            value, error = explorer.auxiliary_gradient(batch, live, delayed, [0.5, 1.0])
+        update.assert_called_once()
+        # Episode 0 terminates. Episode 1 is truncated, but its second agent
+        # has no legal successor. Thus only agent 0 in episode 1 bootstraps.
+        expected = (0.5 * (10.5**2 + 9.5**2) + 7.5**2 + 10.5**2) / 4
+        self.assertAlmostEqual(error.item(), expected)
+        self.assertFalse(error.requires_grad)
+        self.assertAlmostEqual(value.item(), (0.5 * (13 + 10) + 13 + 13) / 2)
+        value.backward()
+        expected_grad = torch.zeros_like(live)
+        expected_grad[0, 0, 0, 0] = 0.25
+        expected_grad[1, 0, :, 0] = 0.5
+        torch.testing.assert_close(live.grad, expected_grad)
+        self.assertIsNone(delayed.grad)
+        for network in (explorer.eoi_net, explorer.ivf, explorer.ivf_tar):
+            self.assertTrue(all(p.grad is None for p in network.parameters()))
+            self.assertTrue(all(p.requires_grad for p in network.parameters()))
+
+    def test_auxiliary_gradient_bypasses_the_mixer_and_priorities(self) -> None:
+        """Compare two identical learner updates with different auxiliary coefficients.
+
+        Returns:
+            None. Agent gradients change while team targets, mixer gradients,
+            replay priorities and the independently fitted IVF agree.
+        """
+        case = make_case(
+            "eoi",
+            **QMIX,
+            eoi_mode="auxiliary_gradient",
+            prioritized_buffer=True,
+            grad_norm_clip=1e6,
+            target_update_interval_or_tau=0.25,
+        )
+        collect_actions(case)
+        case.explorer.train(case.batch)
+        baseline = copy.deepcopy(case)
+        baseline.args.eoi_auxiliary_gradient_coef = 0.0
+        before = [p.detach().clone() for p in case.explorer.ivf.parameters()]
+        priorities = case.learner.train(case.batch, 10, 0, per_weights=[0.25, 1.0])
+        reference = baseline.learner.train(baseline.batch, 10, 0, per_weights=[0.25, 1.0])
+        torch.testing.assert_close(priorities, reference)
+        stats = case.learner.logger.stats
+        other = baseline.learner.logger.stats
+        self.assertEqual(stats["target_mean"], other["target_mean"])
+        self.assertAlmostEqual(
+            stats["loss"],
+            other["loss"] - 0.05 * stats["eoi_auxiliary_value"],
+            places=5,
+        )
+        self.assertTrue(
+            any(
+                not torch.equal(p.grad, q.grad)
+                for p, q in zip(case.mac.parameters(), baseline.mac.parameters())
+            )
+        )
+        for p, q in zip(case.learner.mixer.parameters(), baseline.learner.mixer.parameters()):
+            torch.testing.assert_close(p.grad, q.grad, rtol=0, atol=0)
+        assert_nested_equal(
+            self,
+            case.explorer.ivf.state_dict(),
+            baseline.explorer.ivf.state_dict(),
+        )
+        self.assertTrue(
+            any(not torch.equal(p, q) for p, q in zip(before, case.explorer.ivf.parameters()))
+        )
+        for old, live, target in zip(
+            before,
+            case.explorer.ivf.parameters(),
+            case.explorer.ivf_tar.parameters(),
+        ):
+            torch.testing.assert_close(target, 0.75 * old + 0.25 * live)
+
+    def test_auxiliary_checkpoint_restores_delayed_ivf_and_optimizer(self) -> None:
+        """Resume across a hard target update using the same replay batch.
+
+        Returns:
+            None. The second update matches uninterrupted training, including
+            the independent intrinsic optimizer and delayed scalar network.
+        """
+        options = dict(QMIX, eoi_mode="auxiliary_gradient", target_update_interval_or_tau=2)
+        case = make_case("eoi", **options)
+        collect_actions(case)
+        case.explorer.train(case.batch)
+        train_case(case)
+        self.assertTrue(
+            any(
+                not torch.equal(p, q)
+                for p, q in zip(case.explorer.ivf.parameters(), case.explorer.ivf_tar.parameters())
+            )
+        )
+        restored = make_case("eoi", **options)
+        with tempfile.TemporaryDirectory() as directory:
+            case.learner.save_models(directory)
+            case.explorer.save_models(directory)
+            restored.learner.load_models(directory)
+            restored.explorer.load_models(directory)
+        restored.batch = case.batch
+        for current in (case, restored):
+            current.explorer.train(current.batch)
+            train_case(current, t_env=20)
+            assert_nested_equal(
+                self,
+                current.explorer.ivf.state_dict(),
+                current.explorer.ivf_tar.state_dict(),
+            )
+        assert_nested_equal(self, case.mac.agent.state_dict(), restored.mac.agent.state_dict())
+        assert_nested_equal(
+            self,
+            case.explorer.ivf.state_dict(),
+            restored.explorer.ivf.state_dict(),
+        )
+        assert_nested_equal(
+            self,
+            case.explorer.trainer.eoi_trainer.optimizer_ivf.state_dict(),
+            restored.explorer.trainer.eoi_trainer.optimizer_ivf.state_dict(),
+        )
 
     def test_shaping_uses_fresh_scores_and_excludes_padding(self) -> None:
         """Check classifier alignment and minibatch boundaries on repeated replay.

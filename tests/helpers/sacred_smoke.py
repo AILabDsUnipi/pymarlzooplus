@@ -61,7 +61,8 @@ def verify_training(
     Args:
         directory (Path): Owned output directory for this subprocess invocation.
         use_cli: Supply Sacred command-line overrides or API ``algo_args``.
-        eoi_mode: Optional EOI integration to exercise with the QMIX learner.
+        eoi_mode: Expected EOI mode for QMIX. None runs plain QMIX. The exploration
+            test omits the mode override to check the learner-dependent default.
 
     Returns:
         bool: True after both environments close, training and evaluation metrics
@@ -131,8 +132,9 @@ def verify_training(
             learner="q_learner",
             agent_output_type="q",
             action_selector="epsilon_greedy",
-            eoi_mode=eoi_mode,
         )
+        if eoi_mode != "exploration":
+            params["algo_args"]["eoi_mode"] = eoi_mode
     invocation: Union[Dict[str, Any], List[str]] = params
     if use_cli:
         # A null environment override explicitly requests fresh entropy, even
@@ -186,7 +188,12 @@ def verify_training(
         assert config["learner"] == "q_learner" and config["mixer"] == "qmix"
         assert (checkpoints[-1] / "mixer.th").is_file()
         assert (checkpoints[-1] / "eoi_net.th").is_file()
-        assert (checkpoints[-1] / "ivf.th").is_file() == (eoi_mode == "exploration")
+        for filename in ("ivf.th", "ivf_tar.th", "ivf_optimizer.th"):
+            assert (checkpoints[-1] / filename).is_file() == (eoi_mode != "reward_shaping")
+        if eoi_mode == "auxiliary_gradient":
+            for key in ("eoi_ivf_loss", "eoi_auxiliary_value"):
+                values = metrics[key]["values"]
+                assert values and all(math.isfinite(value) for value in values)
     # Each step pays one unit. The two seeds can give different episode lengths.
     # EOI may shape TD targets but must preserve both reported environment returns.
     for key, env in (("return_mean", training), ("test_return_mean", evaluation)):
@@ -251,6 +258,8 @@ if __name__ == "__main__":
     value = verify_experiment(output)
     eoi_mode = "exploration" if use_cli else "reward_shaping"
     verify_training(output, use_cli=use_cli, eoi_mode=eoi_mode)
+    if use_cli:
+        verify_training(output / "auxiliary", use_cli=True, eoi_mode="auxiliary_gradient")
     (output / "verified.json").write_text(
         json.dumps(
             {

@@ -510,7 +510,6 @@ class TestRunners(unittest.TestCase):
                 learner="q_learner",
                 agent_output_type="q",
                 action_selector="epsilon_greedy",
-                eoi_mode="exploration",
                 eoi_exploration_episode_prob=1.0,
                 eoi_action_override_prob=1.0,
                 epsilon_start=0.0,
@@ -518,6 +517,7 @@ class TestRunners(unittest.TestCase):
                 standardise_rewards=False,
             ) as pair:
                 case, runner = pair
+                self.assertEqual(case.explorer.mode, "exploration")
                 with torch.no_grad():
                     for network in (case.mac.agent, case.explorer.ivf):
                         for parameter in network.parameters():
@@ -541,6 +541,49 @@ class TestRunners(unittest.TestCase):
                         parameter.zero_()
                 evaluation, _ = runner.run(test_mode=True)
                 self.assertFalse(evaluation["actions"][:, :-1, :, 0][valid].any())
+
+    def test_eoi_auxiliary_collection_records_continuous_values(self) -> None:
+        """Check behavior vectors before selection in both EOI QMIX controllers.
+
+        Returns:
+            None. Every valid transition retains the collection-time Q-vector
+            including during partial parallel batches. EOI never overrides actions.
+        """
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), runner_case(
+                "eoi",
+                parallel=parallel,
+                learner="q_learner",
+                agent_output_type="q",
+                action_selector="epsilon_greedy",
+                mac="non_shared_mac" if parallel else "basic_mac",
+                agent="rnn_ns" if parallel else "rnn",
+                obs_agent_id=not parallel,
+                eoi_mode="auxiliary_gradient",
+                eoi_exploration_episode_prob=1.0,
+                eoi_action_override_prob=1.0,
+            ) as pair:
+                case, runner = pair
+                with mock.patch.object(case.explorer, "select_actions") as override:
+                    batch, _ = runner.run()
+                    evaluation, _ = runner.run(test_mode=True)
+                override.assert_not_called()
+                self.assertFalse(evaluation["eoi_q_values"].any())
+                self.assertNotIn("eoi_override", batch.scheme)
+                stored = batch["eoi_q_values"]
+                self.assertFalse(stored.requires_grad)
+                valid = batch["filled"][:, 1:, 0].bool()
+                case.mac.init_hidden(batch.batch_size)
+                with torch.no_grad():
+                    outputs = [
+                        case.mac.forward(batch, t=t) for t in range(batch.max_seq_length - 1)
+                    ]
+                torch.testing.assert_close(stored[:, :-1][valid], torch.stack(outputs, 1)[valid])
+                self.assertTrue(stored[:, :-1][valid].abs().sum() > 0)
+                case.batch = batch
+                case.explorer.train(batch)
+                train_case(case)
+                self.assertTrue(torch.isfinite(torch.tensor(case.learner.logger.stats["loss"])))
 
     def test_recurrent_collection_does_not_retain_graphs(self) -> None:
         """Both runner types collect train and evaluation data outside autograd."""

@@ -175,7 +175,7 @@ class EoiHooks(ExplorerHooks):
         observations: Dict[str, Any],
         batch: EpisodeBatch,
     ) -> Tensor:
-        """Delegate EOI's exploration/evaluation decision to its existing action API.
+        """Allow EOI overrides only during training in exploration mode.
 
         Args:
             actions (Tensor): Controller action indices for active episodes/agents.
@@ -189,7 +189,7 @@ class EoiHooks(ExplorerHooks):
             Tensor: Explorer-selected actions with the controller's action layout.
             EOI may replace entries of the supplied action tensor in place.
         """
-        if test_mode or self.explorer.mode == "reward_shaping":
+        if test_mode or self.explorer.mode != "exploration":
             return actions
         if "eoi_override" not in batch.scheme:
             # Off-policy QMIX learns directly from the executed actions.

@@ -3,13 +3,14 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
@@ -30,11 +31,21 @@ if TYPE_CHECKING:
 
 
 class eoiExplorer(object):
-    """Learn agent identity from observations and use it for shaping or exploration.
+    """Learn agent identity from local observations and integrate it in three ways.
 
-    In reward_shaping mode only the classifier is trained. The learner queries its
-    latest probabilities while constructing targets. Exploration adds a separate
-    intrinsic value function (IVF) and uses it to select occasional training actions.
+    All modes fit p_i = P(i | o_i). Reward shaping adds a detached multiple of p_i
+    to MAA2C's individual rewards or of mean_i(p_i) to QMIX's shared reward. The
+    latter is a local extension. No intrinsic value function (IVF) is needed.
+
+    Exploration follows the authors' later SMAC implementation. Its IVF predicts
+    one value per discrete action, trains on the executed action and occasionally
+    overrides an action during collection. Both learners retain the task reward.
+
+    Auxiliary gradient follows Jiang and Lu (2021), Section 3.3 and Figure 3b.
+    Its scalar IVF treats the whole individual Q-vector as a continuous input.
+    QMIX maximizes that value through the agent network during learning. Collection,
+    evaluation and the team TD target are unchanged. The two IVF architectures
+    therefore have different inputs, targets and checkpoint shapes.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -74,8 +85,7 @@ class eoiExplorer(object):
         Raises:
             AssertionError: The learner or EOI options are incompatible.
         """
-        validate_eoi_config(args)
-        self.mode: str = args.eoi_mode
+        self.mode: str = validate_eoi_config(args)
         self.episode_ratio = args.eoi_exploration_episode_prob
         self.explore_ratio = args.eoi_action_override_prob
         self.n_agents = groups["agents"]
@@ -98,6 +108,22 @@ class eoiExplorer(object):
                 ),
                 self.device,
             )
+        elif self.mode == "auxiliary_gradient":
+            # Share one scalar approximator across agents. Its one-hot identity
+            # selects the agent-specific function Q_i^p, even for a shared MAC.
+            self.gamma: float = args.gamma
+            n_actions = scheme["avail_actions"]["vshape"][0]
+            self.ivf = to_cuda(
+                eoiIntrinsicValueNetwork(
+                    n_features + self.n_agents + n_actions,
+                    1,
+                    image_shape,
+                    args,
+                    hidden_dim=128,
+                ),
+                self.device,
+            )
+        if self.ivf is not None:
             self.ivf_tar = copy.deepcopy(self.ivf)
         for network in (self.eoi_net, self.ivf, self.ivf_tar):
             if network is None:
@@ -133,7 +159,9 @@ class eoiExplorer(object):
         Returns:
             None: No value is returned.
         """
-        self.trainer.train_batch(episode_sample)
+        # Only the learner has the delayed and live Q-vectors required for
+        # auxiliary_gradient. Its scalar IVF is updated in auxiliary_gradient().
+        self.trainer.train_batch(episode_sample, train_action_values=self.mode == "exploration")
 
     @torch.no_grad()
     def get_intrinsic_rewards(self, batch: EpisodeBatch) -> Tensor:
@@ -162,6 +190,141 @@ class eoiExplorer(object):
             scores[episodes, times, agents] = selected.squeeze(1).to(scores)
         return scores
 
+    def _scalar_values(
+        self,
+        network: eoiIntrinsicValueNetwork,
+        observations: Tensor,
+        agents: Tensor,
+        q_values: Tensor,
+        available: Tensor,
+    ) -> Tensor:
+        """Evaluate the same continuous input convention for replay, target and live Q.
+
+        Args:
+            network: Online or delayed scalar intrinsic value function.
+            observations: Current or successor features for valid agent rows.
+            agents: Corresponding agent indices.
+            q_values: Individual action values [rows, actions] before selection.
+            available: Legal actions for those observations, with the same shape as Q.
+
+        Returns:
+            One scalar per row. Illegal coordinates are constant zero so neither
+            large argmax sentinels nor gradients on unavailable actions enter learning.
+        """
+        identities = F.one_hot(agents, self.n_agents).to(q_values)
+        features = observations.detach().flatten(1).to(q_values)
+        legal_q = q_values.masked_fill(available == 0, 0.0)
+        return network(torch.cat((features, identities, legal_q), dim=-1)).squeeze(-1)
+
+    def auxiliary_gradient(
+        self,
+        batch: EpisodeBatch,
+        live_q: Tensor,
+        target_q: Tensor,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
+    ) -> Tuple[Tensor, Tensor]:
+        """Fit the scalar IVF, then expose its gradient through the online agent values.
+
+        Section 3.3 uses the vector Q_i^a(o_i) as a continuous action for Q_i^p.
+        There are three distinct evaluations of that vector on each replay update.
+
+        1. Target. Form y = p_i(o_t) + gamma * (1 - done) *
+           Q_target^p(o_next, Q_target^a(o_next)). The delayed agent supplies
+           all successor values, independently of the double-Q action for team TD.
+        2. Replay. Regress Q_i^p(o_t, Q_behavior) on y with both inputs detached.
+           Only the IVF parameters change. Average squared errors across valid
+           agent rows because the IVF parameters are shared.
+        3. Live. Hold the fitted IVF fixed and evaluate Q_i^p(o_t, Q_online^a(o_t)).
+           Differentiating this score gives dQ_i^p/dQ_i^a times dQ_i^a/dtheta_i.
+           Sum the agent objectives before averaging transitions to retain the
+           paper's per-agent coefficient when parameters are shared. QMIX subtracts
+           alpha times this score from the minimized loss, bypassing the mixer.
+
+        Args:
+            batch: Sampled episodes on the learner device, including behavior Q-vectors.
+            live_q: Differentiable current values [batch, transitions, agents, actions].
+            target_q: Delayed successor values with the same shape, aligned to t + 1.
+            per_weights: Optional replay importance weight for each sampled episode.
+
+        Returns:
+            Positive-sign objective to maximize and detached intrinsic TD loss.
+
+        Raises:
+            RuntimeError: Called without the scalar IVF and its optimizer.
+        """
+        optimizer = self.trainer.eoi_trainer.optimizer_ivf
+        if (
+            self.mode != "auxiliary_gradient"
+            or self.ivf is None
+            or self.ivf_tar is None
+            or optimizer is None
+        ):
+            raise RuntimeError("The scalar IVF requires eoi_mode='auxiliary_gradient'")
+
+        # ---------------- Scalar IVF regression ---------------- #
+        scores = self.get_intrinsic_rewards(batch)
+        weights = weight_episodes(live_q.new_ones(batch.batch_size), per_weights)
+        transitions = transition_mask(batch).sum().clamp_min(1)
+        available = batch["avail_actions"]
+        ivf_loss = live_q.new_zeros(())
+        optimizer.zero_grad(set_to_none=True)
+        for b, t, i, current in self.trainer.observation_batches(batch):
+            prediction = self._scalar_values(
+                self.ivf,
+                current,
+                i,
+                batch["eoi_q_values"][b, t, i].detach(),
+                available[b, t, i],
+            )
+            with torch.no_grad():
+                following = batch["obs"][b, t + 1, i]
+                if following.ndim == 4:
+                    following = restore_image_border(following, batch.scheme["obs"]["vshape"][-2:])
+                legal = available[b, t + 1, i].bool()
+                next_value = self._scalar_values(
+                    self.ivf_tar,
+                    following,
+                    i,
+                    target_q[b, t, i],
+                    legal,
+                )
+                # Time-limit cutoffs retain the final observation and bootstrap.
+                done = batch["terminated"][b, t, 0].bool() | ~legal.any(dim=-1)
+                target = scores[b, t, i] + self.gamma * next_value.masked_fill(done, 0.0)
+            # Backpropagate one chunk at a time to release image activations.
+            # Normalize over the whole batch and take exactly one optimizer step.
+            loss = (weights[b] * (prediction - target).square()).sum() / (
+                transitions * self.n_agents
+            )
+            loss.backward()
+            ivf_loss += loss.detach()
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        # -------------- End Scalar IVF regression -------------- #
+
+        # ---------------- Individual agent objective ---------------- #
+        # no_grad would also sever the path to live_q. Freeze only the IVF
+        # parameters for this forward pass, preserving any already-frozen layers.
+        trainable = [p for p in self.ivf.parameters() if p.requires_grad]
+        objective = live_q.new_zeros(())
+        try:
+            for parameter in trainable:
+                parameter.requires_grad_(False)
+            for b, t, i, current in self.trainer.observation_batches(batch):
+                values = self._scalar_values(
+                    self.ivf,
+                    current,
+                    i,
+                    live_q[b, t, i],
+                    available[b, t, i],
+                )
+                objective = objective + (weights[b] * values).sum()
+        finally:
+            for parameter in trainable:
+                parameter.requires_grad_(True)
+        # -------------- End Individual agent objective -------------- #
+        return objective / transitions, ivf_loss
+
     def build_obs(self, obs: Union[List[ndarray], ndarray]) -> Tensor:
         """Append agent identities without changing the environment's observation arrays.
 
@@ -189,7 +352,7 @@ class eoiExplorer(object):
     ) -> Tensor:
         """Optionally replace one agent's action with its greedy intrinsic-value action.
 
-        Shaping and evaluation leave policy actions untouched and consume no
+        Shaping, auxiliary gradients and evaluation leave actions untouched and consume no
         explorer randomness. In exploration mode an episode flag and a per-step
         draw gate a greedy, legal IVF action for one uniformly sampled agent.
 
@@ -211,7 +374,7 @@ class eoiExplorer(object):
                 action.
         """
 
-        if self.ivf is None or test_mode:
+        if self.mode != "exploration" or test_mode:
             return actions
         workers = data.get("worker_ids", range(len(data["obs"])))
         for batch_idx, worker in enumerate(workers):
@@ -239,13 +402,13 @@ class eoiExplorer(object):
         return actions
 
     def save_models(self, path: str) -> None:
-        """Save classifier state and the exploration-only networks and optimizer.
+        """Save classifier state and the active mode's optional IVF and optimizer.
 
         Args:
             path: Existing checkpoint directory shared with the learner.
 
         Returns:
-            None: Writes two files for shaping or five for exploration.
+            None: Writes two files for shaping or five for either IVF mode.
         """
         trainer = self.trainer.eoi_trainer
         torch.save(self.eoi_net.state_dict(), f"{path}/eoi_net.th")
@@ -267,11 +430,11 @@ class eoiExplorer(object):
 
         Raises:
             FileNotFoundError: A file required by this mode is absent.
-            ValueError: A shaping run would discard an exploration checkpoint's IVF.
+            ValueError: A shaping run would discard the saved IVF.
             RuntimeError: Saved model parameters do not match the live network.
         """
         if self.ivf is None and (Path(path) / "ivf.th").is_file():
-            raise ValueError("This checkpoint requires eoi_mode='exploration'")
+            raise ValueError("This checkpoint requires an IVF-enabled eoi_mode")
         trainer = self.trainer.eoi_trainer
         load_states(
             path,
@@ -346,13 +509,14 @@ class eoiIdentityNetwork(nn.Module):
 
 
 class eoiIntrinsicValueNetwork(nn.Module):
-    """Intrinsic action-value network conditioned on observation and agent identity.
+    """Predict discrete action values or one scalar conditioned on an agent Q-vector.
 
     Args:
         obs_len (int): Flattened input width, including any appended agent identity.
-        n_action (int): Number of output action values.
+        n_action (int): Output width, one in auxiliary gradient mode.
         image_shape (Optional[Tuple[int, int, int]]): Pixel dimensions, or ``None`` for vectors.
         args (Optional[SimpleNamespace]): CNN widths/devices; required for image inputs.
+        hidden_dim: Width of each of the two ReLU layers.
     """
 
     def __init__(
@@ -361,14 +525,16 @@ class eoiIntrinsicValueNetwork(nn.Module):
         n_action: int,
         image_shape: Optional[Tuple[int, int, int]] = None,
         args: Optional[SimpleNamespace] = None,
+        hidden_dim: int = 64,
     ) -> None:
-        """Construct a vector head with an optional trainable image encoder.
+        """Construct an intrinsic value head with an optional trainable image encoder.
 
         Args:
             obs_len (int): Flattened input width, including any appended agent identity.
-            n_action (int): Number of output action values.
+            n_action (int): Number of outputs, one for the scalar IVF.
             image_shape (Optional[Tuple[int, int, int]]): Pixel dimensions, or ``None`` for vectors.
             args (Optional[SimpleNamespace]): CNN widths/devices; required for image inputs.
+            hidden_dim: Exploration uses 64 units and the auxiliary IVF uses 128.
 
         Returns:
             None: Initializes the network, including its CNN in image mode.
@@ -379,20 +545,20 @@ class eoiIntrinsicValueNetwork(nn.Module):
             self.pixel_width = int(np.prod(image_shape))
             self.cnn = TrainableImageEncoder((image_shape, 0), args)
             obs_len += args.cnn_features_dim - self.pixel_width
-        self.fc1 = nn.Linear(obs_len, 64)
-        self.fc2 = nn.Linear(64, 64)
-        self.fc3 = nn.Linear(64, n_action)
+        self.fc1 = nn.Linear(obs_len, hidden_dim)
+        self.fc2 = nn.Linear(hidden_dim, hidden_dim)
+        self.fc3 = nn.Linear(hidden_dim, n_action)
 
     def forward(self, x: Tensor) -> Tensor:
-        """Return intrinsic action values for observation-and-identity features.
+        """Predict intrinsic values from local features and optional Q-vectors.
 
         Args:
             x (Tensor): Input features on the model device. Image-capable paths accept image
                 tensors plus appended scalar features.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Tensor: One value per legal or illegal action in exploration mode, or one
+                scalar per agent row in auxiliary gradient mode.
         """
         if self.image_shape is not None:
             pixels = x[:, : self.pixel_width].reshape(-1, *self.image_shape)
@@ -405,18 +571,21 @@ class eoiIntrinsicValueNetwork(nn.Module):
 
 
 class eoiTrainer(object):
-    """Optimize identity prediction and optional intrinsic action values.
+    """Own the EOI optimizers and fit identity predictions and exploration values.
+
+    The scalar IVF update runs alongside QMIX in eoiExplorer.auxiliary_gradient,
+    which has access to the agent networks' live and delayed predictions.
 
     Args:
         eoi_net: Classifier shared with the learner's reward calculation.
-        ivf: Online intrinsic action values, present only for exploration.
+        ivf: Online discrete or scalar IVF, or None for shaping.
         ivf_tar: Delayed copy of the IVF, or None for shaping.
         n_agent: Number of possible identities.
         n_feature: Local observation width without the identity label.
-        ivf_gamma: Discount on the next intrinsic value.
-        ivf_tau: Online weight in the target update.
+        ivf_gamma: Discount on the next intrinsic value in exploration mode.
+        ivf_tau: Online weight in the exploration IVF target update.
         ivf_lr: IVF optimizer learning rate.
-        ivf_alpha_intrinsic_r: Multiplier inside the IVF target.
+        ivf_alpha_intrinsic_r: Multiplier inside the exploration IVF target.
         eoi_lr: Identity classifier learning rate.
         eoi_b2_reg: Identity distribution entropy penalty.
         device: Learner device for features, labels and targets.
@@ -443,8 +612,8 @@ class eoiTrainer(object):
 
         Args:
             eoi_net: Classifier predicting identity given only local features.
-            ivf: Online network for exploration, or None.
-            ivf_tar: Target network for exploration, or None.
+            ivf: Optional online network for the selected mode.
+            ivf_tar: Optional delayed network for the selected mode.
             n_agent: Number of agents.
             n_feature: Width of flattened observation features.
             ivf_gamma: Discount for continuing transitions.
@@ -640,19 +809,20 @@ class eoiBatchTrainer(object):
                 current = restore_image_border(current, batch.scheme["obs"]["vshape"][-2:])
             yield episodes, times, agents, current.detach().flatten(start_dim=1)
 
-    def train_batch(self, episode_sample: EpisodeBatch) -> None:
+    def train_batch(self, episode_sample: EpisodeBatch, train_action_values: bool = True) -> None:
         """Fit the classifier and optionally learn the executed action's intrinsic value.
 
         Args:
             episode_sample: Collected or replayed episodes including bootstrap observations.
+            train_action_values: Only exploration fits a discrete IVF from executed actions.
 
         Returns:
             None: Updates all valid minibatches, including a partial final one.
         """
         for episodes, times, agents, current in self.observation_batches(episode_sample):
             ids = F.one_hot(agents, self.n_agent).float()
-            if self.eoi_trainer.ivf is None:
-                # Shaping scores o_t, so train the classifier on those same observations.
+            if not train_action_values or self.eoi_trainer.ivf is None:
+                # Shaping and auxiliary gradients both score the current observation.
                 self.eoi_trainer.train_identity(current, ids)
                 continue
 

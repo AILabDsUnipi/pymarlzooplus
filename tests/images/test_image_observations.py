@@ -743,6 +743,33 @@ class TestImageObservations(unittest.TestCase):
         ):
             torch.testing.assert_close(target, (1 - tau) * before + tau * current)
 
+    def test_eoi_auxiliary_ivf_learns_from_images_and_q_vectors(self) -> None:
+        """Exercise image observations with a partial last IVF minibatch.
+
+        Returns:
+            None. QMIX trains the scalar IVF's encoder without modifying pixels.
+        """
+        _, mac, learner, batch, explorer = image_rollout(
+            "eoi",
+            learner="q_learner",
+            agent_output_type="q",
+            action_selector="epsilon_greedy",
+            eoi_mode="auxiliary_gradient",
+            eoi_batch_size=3,
+        )
+        original = batch["obs"].clone()
+        mac.init_hidden(batch.batch_size)
+        with torch.no_grad():
+            for step in range(batch.max_seq_length - 1):
+                mac.select_actions(batch, step, 0)
+        before = [p.detach().clone() for p in explorer.ivf.cnn.parameters()]
+        explorer.train(batch)
+        learner.train(batch, 10, 0)
+        self.assertTrue(
+            any(not torch.equal(p, q) for p, q in zip(before, explorer.ivf.cnn.parameters()))
+        )
+        torch.testing.assert_close(original, batch["obs"])
+
     def test_maser_distance_encoder_is_optimized(self) -> None:
         """MASER's distance loss must own and update the distance CNN and prediction head.
 
