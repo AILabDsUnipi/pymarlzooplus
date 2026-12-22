@@ -93,9 +93,9 @@ class mlpCritic(nn.Module):
                 Image-capable paths accept image tensors plus appended scalar features.
 
         Returns:
-            Tensor: Predicted values or action values. Centralized heads retain batch, time, and
-                agent axes; the final axis is one for V or the action count for
-                action-conditioned heads.
+            Tensor: Predicted values or action values. The shared MADDPG image critic
+                returns one row per (batch, time, agent), with the same joint visual
+                state for every agent at a given batch and time index.
         """
 
         if self.is_image is True:
@@ -118,9 +118,12 @@ class mlpCritic(nn.Module):
                 #              (bs * max_t * n_agents_for_state, cnn_features_dim)
                 x[0] = self.cnn(inputs[0].reshape(-1, img_ch, img_h, img_w))
                 if self.n_agents_for_state == self.n_agents:
-                    # shape (repeat): (bs * max_t * n_agents_for_state, cnn_features_dim) →
-                    #                 (bs * max_t * n_agents_for_state, n_agents_for_state * cnn_features_dim)
-                    x[0] = x[0].repeat(1, self.n_agents)
+                    # Shared MADDPG evaluates one Q per agent. Group the N encoded frames
+                    # of each (batch, time) in environment order before sharing that state
+                    # across the N consecutive rows for agent-specific inputs. Repeating
+                    # features within a row would discard every teammate's observation.
+                    joint_state = x[0].reshape(-1, self.n_agents * self.cnn.features_dim)
+                    x[0] = joint_state.repeat_interleave(self.n_agents, dim=0)
                 else:
                     assert self.n_agents_for_state == 1, (
                         "'self.n_agents_for_state' should be 1 or 'n_agents'"

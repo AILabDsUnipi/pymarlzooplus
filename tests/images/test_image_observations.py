@@ -935,6 +935,37 @@ class TestImageObservations(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "parameter group"):
                 learner.load_models(directory)
 
+    def test_maddpg_shares_joint_image_state(self) -> None:
+        """Check the visual state supplied to every shared MADDPG critic evaluation.
+
+        Returns:
+            None: Both agents must see both frames in environment order at each batch
+            and time index. Optional local observations and agent IDs stay agent-specific.
+        """
+        for local in (False, True):
+            with self.subTest(obs_individual_obs=local), torch.no_grad():
+                args, _, learner, batch, _ = image_rollout("maddpg", obs_individual_obs=local)
+                critic = learner.critic
+                head = critic.critic
+                features = head.cnn(batch["state"])
+                self.assertFalse(torch.equal(features[:, :, 0], features[:, :, 1]))
+                joint = torch.cat((features[:, :, 0], features[:, :, 1]), dim=-1)
+                actions = batch["actions_onehot"].flatten(2)
+                inputs = learner._build_inputs(batch)
+                extras = inputs[-1]
+
+                # Inspect the actual features. Repeating one agent's image also gives
+                # the correct input width and can produce finite, trainable Q-values.
+                with mock.patch.object(head.fc1, "forward", wraps=head.fc1.forward) as fc1:
+                    critic(inputs, actions.unsqueeze(2).expand(-1, -1, args.n_agents, -1))
+                rows = fc1.call_args.args[0].reshape(*features.shape[:3], -1)
+                for agent in range(args.n_agents):
+                    expected = [joint]
+                    if local:
+                        expected.append(features[:, :, agent])
+                    expected.extend((extras[:, :, agent], actions))
+                    torch.testing.assert_close(rows[:, :, agent], torch.cat(expected, dim=-1))
+
     def test_mat_optional_local_observation(self) -> None:
         """MAT's optional local-observation input also accepts pixels and trains the critic CNN.
 
