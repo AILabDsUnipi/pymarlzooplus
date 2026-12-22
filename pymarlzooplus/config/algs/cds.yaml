@@ -62,6 +62,13 @@ mask_inactive_agents_in_attention: False   # Keep false: this learner does not s
 include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys. Options: true, false
 
 # --- CDS diversity and prediction ---
+# For raw pixels, cnn_microbatch_size in default.yaml limits agent transitions per
+# predictor call during reward computation and training. Zero uses 32. Each row
+# pairs one agent's current frame with its next frame. Padded rows skip decoding.
+# Both online predictors still clip gradients and step once per shuffled group
+# of 256 rows (including the shorter final group). Smaller chunks save memory
+# without changing the loss weights. Floating-point sums can round differently.
+# Vectors and frozen features keep dense scoring.
 aux_optimizer: "adam"  # Both observation predictors. Options: adam, rmsprop
 observation_predictor_hidden_dim: 128  # Hidden width of the CDS next-observation predictors
 cds_identity_coef: 0.5                 # Scale identity-conditioned log likelihood and Q-policy logits in the diversity reward

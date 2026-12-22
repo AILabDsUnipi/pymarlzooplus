@@ -5,6 +5,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, Tuple
@@ -267,11 +268,13 @@ class TestImageObservations(unittest.TestCase):
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA hardware is unavailable")
     def test_gpu_image_updates_with_cpu_and_cuda_learners(self) -> None:
         """Exercise mixed CNN placement and full CUDA updates with real optimizer bindings."""
-        for name in ("updet", "magic", "mat_dec", "commformer", "happo", "eoi"):
+        for name in ("updet", "magic", "mat_dec", "commformer", "happo", "eoi", "cds"):
             for device in ("cpu", "cuda"):
                 with self.subTest(algorithm=name, learner=device):
                     modes = {"happo", "mat_dec", "commformer"}
                     options = {"value_normalization": "popart"} if name in modes else {}
+                    if name == "cds":
+                        options["cnn_microbatch_size"] = 3
                     args, mac, learner, batch, explorer = image_rollout(
                         name,
                         device=device,
@@ -497,6 +500,136 @@ class TestImageObservations(unittest.TestCase):
         self.assertEqual(mean.shape, (2, int(np.prod(args.state_shape))))
         self.assertTrue((mean.abs() <= 1).all())
         self.assertTrue((scale > 0).all())
+
+    def test_cds_bounds_pixel_prediction_before_decoding(self) -> None:
+        """Check each predictor on compact replay with padding and a short last minibatch.
+
+        Returns:
+            None. Each target and online decoder must see each valid frame once.
+            The shuffled 256-row groups still determine how often Adam steps.
+        """
+        for budget, limit in ((0, 32), (11, 11)):
+            with self.subTest(budget=budget):
+                _, _, learner, batch, _ = image_rollout(
+                    "cds", episode_limit=67, cnn_microbatch_size=budget
+                )
+                # The first episode terminates early. The second keeps its final
+                # bootstrap observation. Both agents predict that last observation.
+                batch["filled"][0, 64:] = 0
+                batch["terminated"].zero_()
+                batch["terminated"][0, 62] = 1
+                pixels = batch["obs"][..., 4:-5].to(torch.uint8)
+                batch.data.transition_data["obs"] = pixels
+                batch.data.transition_data["state"] = pixels
+                explorer = learner.explorer
+                online = (explorer.eval_predict_without_id, explorer.eval_predict_with_id)
+                targets = (explorer.target_predict_without_id, explorer.target_predict_with_id)
+                with ExitStack() as stack:
+                    namespace = explorer.prediction_rewards_and_update.__func__.__globals__
+                    restore = mock.Mock(wraps=namespace["restore_image_border"])
+                    stack.enter_context(mock.patch.dict(namespace, restore_image_border=restore))
+                    calls = []
+                    forwards = []
+                    for predictor in targets + online:
+                        forwards.append(
+                            stack.enter_context(
+                                mock.patch.object(predictor, "forward", wraps=predictor.forward)
+                            )
+                        )
+                        decoder = predictor.last_fc
+                        calls.append(
+                            stack.enter_context(
+                                mock.patch.object(decoder, "forward", wraps=decoder.forward)
+                            )
+                        )
+                    learner.train(batch, 10, 0)
+
+                self.assertTrue(restore.called)
+                for call in restore.call_args_list:
+                    frames = call.args[0]
+                    self.assertEqual(frames.ndim, 4)
+                    self.assertEqual(frames.dtype, torch.uint8)
+                    self.assertLessEqual(len(frames), limit)
+                # The input without identity is a prefix view of the same pixels.
+                for plain, conditioned in (forwards[:2], forwards[2:]):
+                    self.assertEqual(plain.call_count, conditioned.call_count)
+                    for left, right in zip(plain.call_args_list, conditioned.call_args_list):
+                        self.assertEqual(left.args[0].data_ptr(), right.args[0].data_ptr())
+                for decoder_calls in calls:
+                    sizes = [call.args[0].size(0) for call in decoder_calls.call_args_list]
+                    self.assertEqual(sum(sizes), 2 * (63 + 67))
+                    self.assertLessEqual(max(sizes), limit)
+                for predictor in online:
+                    slots = predictor.optimizer.state.values()
+                    self.assertEqual({int(slot["step"]) for slot in slots}, {2})
+                for predictor in targets:
+                    self.assertTrue(all(p.grad is None for p in predictor.parameters()))
+
+    def test_cds_pixel_updates_match_dense_predictors(self) -> None:
+        """Compare microbatches to independent, masked full-batch predictor updates.
+
+        Returns:
+            None. Check the original pixel losses, identity placement, PER alignment,
+            gradients and optimizer state, including a subsequent all-padding group.
+        """
+        args, _, learner, batch, _ = image_rollout("cds", episode_limit=4, cnn_microbatch_size=5)
+        explorer = learner.explorer
+        online = (explorer.eval_predict_without_id, explorer.eval_predict_with_id)
+        targets = (explorer.target_predict_without_id, explorer.target_predict_with_id)
+        # Isolate the reduction and loss scaling from float32 convolution rounding.
+        for predictor in online + targets:
+            predictor.double()
+        plain, conditioned = copy.deepcopy(online)
+        frames = batch["obs"].double()
+        frames[..., :4] = 0
+        frames[..., -5:] = 0
+        actions = batch["actions_onehot"][:, :-1]
+        history = torch.randn(4, 4, args.hidden_dim, dtype=torch.float64, requires_grad=True)
+        mask = torch.ones(2, 4, 1)
+        mask[0, 2:] = 0
+        # The valid rows split 5, 5, 2. Small weights also exercise the divisor
+        # when the gradient norm stays below the clipping threshold.
+        weights = torch.tensor([0.0001, 0.0004])
+        row_weights = weights.repeat_interleave(8)
+        ids = torch.eye(2, dtype=torch.float64).repeat_interleave(4, dim=0).repeat(2, 1)
+        pixels = frames.transpose(1, 2).flatten(3)
+        base = torch.cat(
+            (
+                history.detach().flatten(0, 1),
+                pixels[:, :, :-1].flatten(0, 2),
+                actions.transpose(1, 2).flatten(0, 2),
+            ),
+            dim=-1,
+        )
+        with_id = torch.cat((base, ids), dim=-1)
+        following = pixels[:, :, 1:].flatten(0, 2)
+        with torch.no_grad():
+            log_p = targets[0].get_log_pi(base, following)
+            log_q = targets[1].get_log_pi(with_id, following, ids)
+            expected = (args.cds_identity_coef * log_q - log_p).reshape(2, 2, 4, 1)
+
+        for valid in (mask, torch.zeros_like(mask)):
+            row_mask = valid[:, None].expand_as(expected).reshape(-1, 1)
+            plain.update(base, following, row_mask, row_weights)
+            conditioned.update(with_id, following, ids, row_mask, row_weights)
+            actual = explorer.prediction_rewards_and_update(
+                frames[..., 4:-5], actions, history, valid, weights
+            )
+            self.assertFalse(actual.requires_grad)
+            self.assertIsNone(history.grad)
+            torch.testing.assert_close(actual, expected * valid[:, None], rtol=1e-10, atol=1e-10)
+            for model, dense in zip(online, (plain, conditioned)):
+                torch.testing.assert_close(
+                    model.state_dict(), dense.state_dict(), rtol=1e-9, atol=1e-11
+                )
+                torch.testing.assert_close(
+                    model.optimizer.state_dict(),
+                    dense.optimizer.state_dict(),
+                    rtol=1e-9,
+                    atol=1e-11,
+                )
+                for p, q in zip(model.parameters(), dense.parameters()):
+                    torch.testing.assert_close(p.grad, q.grad, rtol=1e-9, atol=1e-11)
 
     def test_ices_limits_world_image_batches(self) -> None:
         """Bound restoration and both decoders, including the final partial microbatch.

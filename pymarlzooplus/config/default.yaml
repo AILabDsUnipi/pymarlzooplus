@@ -71,8 +71,9 @@ replay_cache_size_mib: 256     # Disk replay cache in RAM. 0 disables caching.
 replay_prefetch: True          # Read the next selected record during decoding.
 replay_compression: "auto"     # auto compresses off-policy pixels. Options: auto, none, zstd, zlib.
 # Positive values limit agent frames per encoder call. Zero keeps ordinary batches.
-# For raw images ICES also uses this budget for world training and reward inference.
-# Zero gives ICES 32 frames per chunk. A joint state always includes all agents.
+# With raw images, ICES world models and CDS observation predictors also use this
+# limit for reward inference and training. Zero gives these paths 32 agent frames.
+# ICES keeps whole joint states together. CDS processes individual agent transitions.
 cnn_microbatch_size: 0
 
 # --- RL hyperparameters ---

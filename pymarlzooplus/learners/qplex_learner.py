@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Sequence, Union
 
 import torch as th
-from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
@@ -29,7 +28,6 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -176,6 +174,8 @@ class qplexLearner:
         """Compute QPLEX or CDS targets and apply one optimizer update.
 
         CDS also trains its observation predictors and regularizes agent-specific values.
+        Its pixel predictors gather only selected agent transitions. The frame limit
+        affects the temporary image tensors while the optimizer uses 256-row groups.
         Its detached policy-diversity reward uses log-space probability calculations
         to avoid underflow introducing nonfinite TD targets from finite action utilities.
         Attention mixers contribute their regularization term. Return detached episode TD
@@ -262,9 +262,6 @@ class qplexLearner:
             mac_out, hidden_store, local_qs = mac.agent.forward(
                 input_here, initial_hidden.clone().detach()
             )
-            hidden_store = hidden_store.reshape(
-                -1, self.args.n_agents, hidden_store.shape[-2], hidden_store.shape[-1]
-            ).permute(0, 2, 1, 3)
         else:
             for t in range(batch.max_seq_length):
                 agent_outs = mac.forward(batch, t=t)
@@ -325,120 +322,22 @@ class qplexLearner:
             target_max_qvals = target_mac_out.max(dim=3)[0]
 
         if self.algo_name == "cds":
-            # Intrinsic
-            with th.no_grad():
-                obs = batch["obs"][:, :-1]
-                obs_next = batch["obs"][:, 1:]
-                if mac.is_image:
-                    # Preserve the predictor's existing h/observation/action layout;
-                    # the convolutional predictor reconstructs pixels, not features.
-                    frames = restore_image_border(batch["obs"], batch.scheme["obs"]["vshape"][-2:])
-                    obs = frames[:, :-1].flatten(start_dim=3)
-                    obs_next = frames[:, 1:].flatten(start_dim=3)
-                mask_clone = (
-                    mask.detach().clone().unsqueeze(-2).expand(obs.shape[:-1] + mask.shape[-1:])
-                )
-                mask_clone = mask_clone.permute(0, 2, 1, 3)
-                mask_clone = mask_clone.reshape(-1, mask_clone.shape[-2], mask_clone.shape[-1])
-                mask_clone = mask_clone.reshape(-1, mask_clone.shape[-1])
+            # ---------------- CDS observation prediction and diversity ---------------- #
+            # The GRU returns (B*N, T+1, H) in episode, agent, time order. Predict
+            # o[t+1] from history *before* o[t], the current observation and a[t].
+            # Only the TD and local-Q losses may backpropagate through this GRU.
+            history = th.cat((initial_hidden.unsqueeze(1), hidden_store[:, :-2].detach()), dim=1)
+            prediction_rewards = self.explorer.prediction_rewards_and_update(
+                batch["obs"], actions_onehot, history, valid_mask, per_weights
+            )
+            pi_diverge = self._cds_policy_divergence(
+                mac_out[:, :-1], self.args.cds_identity_coef, avail_actions[:, :-1]
+            )
+            intrinsic_rewards = (
+                prediction_rewards + self.args.cds_policy_diversity_coef * pi_diverge
+            )
+            # -------------- End CDS observation prediction and diversity -------------- #
 
-                obs_intrinsic = obs.clone().permute(0, 2, 1, 3)
-                obs_intrinsic = obs_intrinsic.reshape(
-                    -1, obs_intrinsic.shape[-2], obs_intrinsic.shape[-1]
-                )
-                eval_h_intrinsic = hidden_store.clone().permute(0, 2, 1, 3)
-                eval_h_intrinsic = eval_h_intrinsic.reshape(
-                    -1, eval_h_intrinsic.shape[-2], eval_h_intrinsic.shape[-1]
-                )
-                h_cat = th.cat(
-                    [
-                        initial_hidden.reshape(-1, initial_hidden.shape[-1]).unsqueeze(1),
-                        eval_h_intrinsic[:, :-2],
-                    ],
-                    dim=1,
-                )
-                add_id = (
-                    to_cuda(th.eye(self.args.n_agents), obs.device)
-                    .expand([obs.shape[0], obs.shape[1], self.args.n_agents, self.args.n_agents])
-                    .permute(0, 2, 1, 3)
-                )
-
-                actions_onehot_clone = actions_onehot.clone().permute(0, 2, 1, 3)
-
-                intrinsic_input_1 = th.cat(
-                    [
-                        h_cat,
-                        obs_intrinsic,
-                        actions_onehot_clone.reshape(
-                            -1, actions_onehot_clone.shape[-2], actions_onehot_clone.shape[-1]
-                        ),
-                    ],
-                    dim=-1,
-                )
-
-                intrinsic_input_2 = th.cat(
-                    [intrinsic_input_1, add_id.reshape(-1, add_id.shape[-2], add_id.shape[-1])],
-                    dim=-1,
-                )
-
-                intrinsic_input_1 = intrinsic_input_1.reshape(-1, intrinsic_input_1.shape[-1])
-                intrinsic_input_2 = intrinsic_input_2.reshape(-1, intrinsic_input_2.shape[-1])
-
-                next_obs_intrinsic = obs_next.clone().permute(0, 2, 1, 3)
-                next_obs_intrinsic = next_obs_intrinsic.reshape(
-                    -1, next_obs_intrinsic.shape[-2], next_obs_intrinsic.shape[-1]
-                )
-                next_obs_intrinsic = next_obs_intrinsic.reshape(-1, next_obs_intrinsic.shape[-1])
-
-                log_p_o = self.explorer.target_predict_without_id.get_log_pi(
-                    intrinsic_input_1, next_obs_intrinsic
-                )
-                log_q_o = self.explorer.target_predict_with_id.get_log_pi(
-                    intrinsic_input_2, next_obs_intrinsic, add_id.reshape([-1, add_id.shape[-1]])
-                )
-
-                pi_diverge = self._cds_policy_divergence(
-                    mac_out[:, :-1], self.args.cds_identity_coef, avail_actions[:, :-1]
-                )
-
-                intrinsic_rewards = self.args.cds_identity_coef * log_q_o - log_p_o
-                intrinsic_rewards = intrinsic_rewards.reshape(
-                    -1, obs_intrinsic.shape[1], intrinsic_rewards.shape[-1]
-                )
-                intrinsic_rewards = intrinsic_rewards.reshape(
-                    -1, obs.shape[2], obs_intrinsic.shape[1], intrinsic_rewards.shape[-1]
-                )
-                intrinsic_rewards = (
-                    intrinsic_rewards + self.args.cds_policy_diversity_coef * pi_diverge
-                )
-
-            # update predict network
-            add_id = add_id.reshape([-1, add_id.shape[-1]])
-            prediction_weights = None
-            if per_weights is not None:
-                prediction_weights = th.as_tensor(per_weights, device=mask.device, dtype=mask.dtype)
-                prediction_weights = (
-                    prediction_weights[:, None, None]
-                    .expand(-1, self.args.n_agents, batch.max_seq_length - 1)
-                    .reshape(-1)
-                )
-            for index in BatchSampler(
-                SubsetRandomSampler(range(intrinsic_input_1.shape[0])), 256, False
-            ):
-                sample_weights = None if prediction_weights is None else prediction_weights[index]
-                self.explorer.eval_predict_without_id.update(
-                    intrinsic_input_1[index],
-                    next_obs_intrinsic[index],
-                    mask_clone[index],
-                    sample_weights,
-                )
-                self.explorer.eval_predict_with_id.update(
-                    intrinsic_input_2[index],
-                    next_obs_intrinsic[index],
-                    add_id[index],
-                    mask_clone[index],
-                    sample_weights,
-                )
         # The value path and action-dependent advantage correction each return
         # (B, T, 1). Their sum is the joint value used for the TD regression.
         if mixer is not None:

@@ -11,6 +11,7 @@ import numpy as np
 import torch as th
 from torch import nn as nn
 from torch.nn import functional as F
+from torch.utils.data.sampler import BatchSampler, SubsetRandomSampler
 
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
@@ -22,6 +23,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageDecoder,
     TrainableImageEncoder,
+    restore_image_border,
 )
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
@@ -89,6 +91,162 @@ class cdsExplorer:
             optimizer=args.aux_optimizer,
         )
         self.target_predict_with_id = copy.deepcopy(self.eval_predict_with_id)
+
+    def prediction_rewards_and_update(
+        self,
+        observations: Tensor,
+        actions: Tensor,
+        history: Tensor,
+        mask: Tensor,
+        per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]],
+    ) -> Tensor:
+        """Score the next observation with both targets, then fit both online predictors.
+
+        Rows follow the policy GRU's (episode, agent, time) order. Shuffling *all*
+        rows before filtering preserves which valid examples share a 256-row Adam
+        or RMSprop update, including the final partial group. Importance weights
+        scale the squared errors. The divisor is the number of valid rows.
+
+        Args:
+            observations: Learner-device (B, T+1, N, D) features or (B, T+1, N, C,
+                H, W) pixels. Compact uint8 replay can omit a constant zero border.
+            actions: Current one-hot actions (B, T, N, A) on the same device.
+            history: Detached recurrent state before each observation (B*N, T, H).
+            mask: Valid transitions (B, T, 1). A terminal or truncated transition
+                still predicts its filled successor. Padding has no learning weight.
+            per_weights: Optional detached importance weight per sampled episode.
+
+        Returns:
+            Detached identity-weighted log score minus the score without identity,
+            shaped (B, N, T, 1). The learner adds policy divergence separately.
+        """
+        batch, steps, agents = actions.shape[:3]
+        shape = (batch, agents, steps)
+        valid = mask.transpose(1, 2).expand(shape).reshape(-1, 1)
+        sampler = BatchSampler(SubsetRandomSampler(range(len(valid))), 256, False)
+        ids = th.eye(agents, device=history.device, dtype=history.dtype)
+        image_shape = self.eval_predict_without_id.image_shape
+        if image_shape is None:
+            # Vectors and frozen features retain the original dense scoring pass.
+            with th.no_grad():
+                inputs = th.cat(
+                    (
+                        history.reshape(*shape, -1),
+                        observations[:, :-1].transpose(1, 2),
+                        actions.transpose(1, 2),
+                    ),
+                    dim=-1,
+                ).flatten(0, 2)
+                identity = ids[None, :, None, :].expand(*shape, agents).reshape(-1, agents)
+                conditioned = th.cat((inputs, identity), dim=-1)
+                targets = observations[:, 1:].transpose(1, 2).flatten(0, 2)
+                log_p = self.target_predict_without_id.get_log_pi(inputs, targets)
+                log_q = self.target_predict_with_id.get_log_pi(conditioned, targets, identity)
+                rewards = self.args.cds_identity_coef * log_q - log_p
+            weights = None
+            if per_weights is not None:
+                weights = th.as_tensor(per_weights, dtype=mask.dtype, device=mask.device)
+                weights = weights[:, None, None].expand(shape).reshape(-1)
+            for index in sampler:
+                sample_weights = None if weights is None else weights[index]
+                self.eval_predict_without_id.update(
+                    inputs[index], targets[index], valid[index], sample_weights
+                )
+                self.eval_predict_with_id.update(
+                    conditioned[index],
+                    targets[index],
+                    identity[index],
+                    valid[index],
+                    sample_weights,
+                )
+            return rewards.reshape(*shape, 1)
+
+        # ---------------- Pixel prediction inputs ---------------- #
+        # The encoder validates the shared setting. As in ICES, zero gives pixel
+        # reconstruction a finite default. Each CDS row represents a single agent.
+        limit = self.eval_predict_without_id.cnn.microbatch or 32
+        size = image_shape[-2:]
+
+        @th.no_grad()
+        def image_inputs(rows: Tensor) -> Tuple[Tensor, Tensor, Tensor]:
+            """Gather a bounded group of transitions without copying an image sequence.
+
+            Args:
+                rows: Flat valid indices (M,) in episode, agent, time order.
+
+            Returns:
+                Detached history/pixel/action/ID inputs, next pixels and one-hot IDs.
+                Both predictors normalize their own pixel slices by 255. The ID
+                predictor also consumes the identity again at its second layer.
+            """
+            sequences = rows // steps
+            episodes, agent = sequences // agents, sequences % agents
+            times = rows % steps
+            current = observations[episodes, times, agent]
+            following = observations[episodes, times + 1, agent]
+            # Gather before padding, flattening or promoting bytes to floats.
+            # Build the wider input once. Its prefix is a view for the predictor
+            # without identity, so the two networks share the same pixel storage.
+            identity = ids[agent]
+            inputs = th.cat(
+                (
+                    history[sequences, times],
+                    restore_image_border(current, size).flatten(1),
+                    actions[episodes, times, agent],
+                    identity,
+                ),
+                dim=-1,
+            )
+            return inputs, restore_image_border(following, size).flatten(1), identity
+
+        # -------------- End pixel prediction inputs -------------- #
+
+        # ---------------- Detached pixel rewards ---------------- #
+        rewards = history.new_zeros((len(valid), 1))
+        valid_rows = valid[:, 0].nonzero(as_tuple=True)[0]
+        with th.no_grad():
+            for start in range(0, len(valid_rows), limit):
+                rows = valid_rows[start : start + limit]
+                inputs, targets, identity = image_inputs(rows)
+                log_p = self.target_predict_without_id.get_log_pi(inputs[:, :-agents], targets)
+                log_q = self.target_predict_with_id.get_log_pi(inputs, targets, identity)
+                rewards[rows] = self.args.cds_identity_coef * log_q - log_p
+                # Release the full-resolution matrices before gathering the next pair.
+                del inputs, targets
+        # -------------- End detached pixel rewards -------------- #
+
+        # ---------------- Online pixel prediction ---------------- #
+        # get_log_pi is the negative *sum* of squared pixel errors for each
+        # row. Backpropagate its negation immediately to release each decoder
+        # graph. Every chunk uses the same denominator, even the short tail.
+        weights = weight_episodes(mask, per_weights).transpose(1, 2).expand(shape).reshape(-1, 1)
+        predictors = (self.eval_predict_without_id, self.eval_predict_with_id)
+        for index in sampler:
+            sampled = th.as_tensor(index, device=mask.device)
+            selected = sampled[valid[sampled, 0].bool()]
+            for predictor in predictors:
+                predictor.optimizer.zero_grad()
+            for start in range(0, len(selected), limit):
+                rows = selected[start : start + limit]
+                inputs, targets, identity = image_inputs(rows)
+                row_weights = weights[rows]
+                log_p = self.eval_predict_without_id.get_log_pi(inputs[:, :-agents], targets)
+                (-(log_p * row_weights).sum() / len(selected)).backward()
+                log_q = self.eval_predict_with_id.get_log_pi(inputs, targets, identity)
+                (-(log_q * row_weights).sum() / len(selected)).backward()
+                del inputs, targets
+
+            for predictor in predictors:
+                if len(selected) == 0:
+                    # A fully padded group used to backpropagate a zero loss. A
+                    # missing gradient would skip momentum decay and step counters.
+                    for parameter in predictor.parameters():
+                        if parameter.requires_grad:
+                            parameter.grad = th.zeros_like(parameter)
+                th.nn.utils.clip_grad_norm_(predictor.parameters(), 1.0)
+                predictor.optimizer.step()
+        # -------------- End online pixel prediction -------------- #
+        return rewards.reshape(*shape, 1)
 
     def cuda(self) -> None:
         """Move the explorer's networks to CUDA.
@@ -298,19 +456,15 @@ class cdsObservationPredictor(nn.Module):
 
         For image targets, both prediction and target use the [0, 1] pixel scale.
         The sum includes every channel and spatial location, preserving pixel prediction.
-        This is a negative squared-error score, without a Gaussian normalization constant. The
-        agent-conditioned predictor appends the identity features before computing the
-        prediction.
+        This score omits the Gaussian normalization constant. Targets evaluate it
+        under no_grad. Online predictors backpropagate the negated score per chunk.
 
         Args:
-            own_variable (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
-            other_variable (Tensor): State, action, latent, or conditioning tensor consumed by
-                the prediction model; leading dimensions identify samples.
+            own_variable: History, current observation and action concatenated per row.
+            other_variable: Next observation with the same leading axes, in replay units.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Negative summed squared error with shape (..., 1) on the learner device.
         """
         if self.image_shape is not None:
             other_variable = other_variable / 255.0
@@ -318,9 +472,9 @@ class cdsObservationPredictor(nn.Module):
         # Treat negative squared observation error as a log-likelihood score.
         # Sum feature/pixel errors from (M, O) to (M, 1), retaining the
         # sample axis for identity-conditioned versus unconditioned comparison.
-        log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
-        log_prob = th.sum(log_prob, -1, keepdim=True)
-        return log_prob
+        # Negate only the reduced scores to avoid a second full image of errors.
+        errors = F.mse_loss(predict_variable, other_variable, reduction="none")
+        return -errors.sum(dim=-1, keepdim=True)
 
     def update(
         self,
@@ -461,21 +615,16 @@ class cdsAgentIdObservationPredictor(nn.Module):
 
         For image targets, both prediction and target use the [0, 1] pixel scale.
         The sum includes every channel and spatial location, preserving pixel prediction.
-        This is a negative squared-error score, without a Gaussian normalization constant. The
-        agent-conditioned predictor appends the identity features before computing the
-        prediction.
+        This score omits the Gaussian normalization constant. Targets evaluate it
+        under no_grad. Online predictors backpropagate the negated score per chunk.
 
         Args:
-            own_variable (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
-            other_variable (Tensor): State, action, latent, or conditioning tensor consumed by
-                the prediction model; leading dimensions identify samples.
-            add_id (Tensor): State, action, latent, or conditioning tensor consumed by the
-                prediction model; leading dimensions identify samples.
+            own_variable: History, current observation, action and identity per row.
+            other_variable: Next observation with the same leading axes, in replay units.
+            add_id: The same one-hot agent identities injected at the second layer.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Negative summed squared error with shape (..., 1) on the learner device.
         """
         if self.image_shape is not None:
             other_variable = other_variable / 255.0
@@ -483,9 +632,9 @@ class cdsAgentIdObservationPredictor(nn.Module):
         # Treat negative squared observation error as a log-likelihood score.
         # Sum feature/pixel errors from (M, O) to (M, 1), retaining the
         # sample axis for identity-conditioned versus unconditioned comparison.
-        log_prob = -1 * F.mse_loss(predict_variable, other_variable, reduction="none")
-        log_prob = th.sum(log_prob, -1, keepdim=True)
-        return log_prob
+        # Negate only the reduced scores to avoid a second full image of errors.
+        errors = F.mse_loss(predict_variable, other_variable, reduction="none")
+        return -errors.sum(dim=-1, keepdim=True)
 
     def update(
         self,
