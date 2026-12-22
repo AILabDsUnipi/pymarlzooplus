@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from itertools import product
+from math import sqrt
 from pathlib import Path
 from typing import Iterator, List
 
@@ -29,6 +30,10 @@ from tests.images.test_image_observations import image_rollout
 
 (normalization,) = load_modules("components.data_processing.normalization")
 STATE_KEYS = ("running_mean", "running_mean_sq", "debiasing_term")
+NORMALIZED_CASES = (
+    *product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")),
+    ("happo", "valuenorm_per_minibatch"),
+)
 
 
 @contextmanager
@@ -218,15 +223,21 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
         return case
 
     def test_value_losses_and_decoded_predictions(self) -> None:
-        """Distinguish all three modes with a fixed zero critic and known returns.
+        """Check each supported mode with a fixed zero critic and known returns.
 
         Returns:
             None: For returns 8 and 12, half the mean squared error is 52 in raw
-            units, 0.5 for ValueNorm and 13 for PopArt. Only ValueNorm changes the
-            decoded prediction when optimizer steps cannot change the weights.
+            units, 0.5 for either ValueNorm schedule and 13 for PopArt. Only
+            ValueNorm changes the decoded prediction with a zero learning rate.
         """
-        expected = {"none": (52.0, 0.0), "valuenorm": (0.5, 10.0), "popart": (13.0, 0.0)}
-        for name, mode in product(("mat_dec", "commformer", "happo"), expected):
+        expected = {
+            "none": (52.0, 0.0),
+            "valuenorm": (0.5, 10.0),
+            "valuenorm_per_minibatch": (0.5, 10.0),
+            "popart": (13.0, 0.0),
+        }
+        cases = (*NORMALIZED_CASES, ("happo", "none"), ("mat_dec", "none"), ("commformer", "none"))
+        for name, mode in cases:
             with self.subTest(name=name, mode=mode):
                 seed_everything(67)
                 case = make_case(
@@ -262,15 +273,59 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
                         decoded = unit.value_normalizer.denormalize(decoded)
                     self.assertAlmostEqual(decoded.item(), prediction, places=5)
 
+    def test_happo_target_statistics_for_both_value_loss_branches(self) -> None:
+        """Separate the two ValueNorm schedules when the distribution shifts.
+
+        Returns:
+            None. The larger clipped loss reveals the first normalized target.
+            The ordinary residual reveals whether the same target was reused.
+        """
+        first = 1 / sqrt(2)
+        second = 1 / sqrt(6)
+        for mode, target in (("valuenorm", second), ("valuenorm_per_minibatch", first)):
+            with self.subTest(mode=mode):
+                seed_everything(67)
+                case = make_case(
+                    "happo",
+                    value_normalization=mode,
+                    gamma=0.0,
+                    lr=0.0,
+                    use_huber_loss=False,
+                    ppo_clip_epsilon=0.2,
+                    ppo_epochs=1,
+                    ppo_num_minibatches=1,
+                    learner_log_interval=1,
+                )
+                # With beta=1/2, a prior batch of zeros and a batch of threes
+                # have relative weights 1:2. Observing the threes again gives
+                # 1:6. The normalized target is sqrt(weight of zeros / weight of threes).
+                for unit in learner_units(case):
+                    unit.value_normalizer.beta = 0.5
+                    unit.value_normalizer(torch.zeros(1, 1))
+                    with torch.no_grad():
+                        unit.critic.v_out.weight.zero_()
+                        unit.critic.v_out.bias.fill_(-1.0)
+                collect_actions(case)
+                case.batch["reward"].fill_(3.0)
+                # Move the prediction from -1 to 0. Clipping anchors it at -0.8.
+                with torch.no_grad():
+                    for unit in learner_units(case):
+                        unit.critic.v_out.bias.zero_()
+                train_case(case)
+                for unit in learner_units(case):
+                    stats = unit.logger.stats
+                    self.assertAlmostEqual(stats["critic_loss"], (first + 0.8) ** 2 / 2, places=5)
+                    self.assertAlmostEqual(stats["td_error_abs"], target, places=5)
+
     def test_statistics_follow_reference_minibatches_or_one_popart_update(self) -> None:
         """Verify how often each learner updates moments across repeated PPO epochs.
 
         Returns:
-            None: PopArt counts a rollout once. ValueNorm counts each minibatch once
-            in MAT-Dec and CommFormer and twice in the two HAPPO value-loss branches.
+            None: PopArt counts a rollout once. Only HAPPO's default ValueNorm
+            counts each minibatch twice. The other ValueNorm paths count it once.
             Neither padding nor the final observation contributes a target.
         """
-        for name, mode in product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")):
+        for name, mode in NORMALIZED_CASES:
             with self.subTest(name=name, mode=mode):
                 seed_everything(67)
                 case = make_case(
@@ -286,7 +341,11 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
                 case.batch["filled"][0, 2:] = 0
                 case.batch["reward"][0, 1:] = 1000.0
                 train_case(case)
-                updates = 1 if mode == "popart" else (12 if name == "happo" else 6)
+                updates = 6  # Three epochs with two minibatches each.
+                if mode == "popart":
+                    updates = 1
+                elif name == "happo" and mode == "valuenorm":
+                    updates = 12
                 for unit in learner_units(case):
                     norm = unit.value_normalizer
                     self.assertAlmostEqual(
@@ -351,7 +410,7 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
             normalizer and resume identically from the same batch and RNG state.
             Actor parameters change with finite gradients in the resumed update.
         """
-        for name, mode in product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")):
+        for name, mode in NORMALIZED_CASES:
             for image in (False, True):
                 with self.subTest(name=name, image=image, mode=mode):
                     source = self.make_value_case(name, image, mode)
@@ -419,7 +478,7 @@ class TestPopArtLearnerCheckpoints(unittest.TestCase):
             None: Missing files raise FileNotFoundError; empty or partial dictionaries
             raise RuntimeError for MAT-DEC, CommFormer and every HAPPO agent.
         """
-        for name, mode in product(("happo", "mat_dec", "commformer"), ("valuenorm", "popart")):
+        for name, mode in NORMALIZED_CASES:
             with self.subTest(name=name, mode=mode), tempfile.TemporaryDirectory() as directory:
                 source = self.make_value_case(name, mode=mode)
                 source.learner.save_models(directory)

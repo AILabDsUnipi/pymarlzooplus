@@ -554,18 +554,25 @@ class TestAlgorithmConfigs(unittest.TestCase):
 
         Returns:
             None: The launcher and direct learner construction both diagnose an
-            invalid choice. The defaults select the reference normalization method.
+            invalid choice. Only HAPPO exposes its single-update variant under
+            a separate name. All three default to the released trainers' behavior.
         """
         for name in ("happo", "mat_dec", "commformer"):
             self.assertEqual(configured_args(name).value_normalization, "valuenorm")
             for mode in ("none", "valuenorm", "popart"):
                 validate_algorithm_config(configured_args(name, value_normalization=mode))
-            for options in (
+            invalid = [
                 {"value_normalization": "unknown"},
                 {"value_normalization": False},
                 {"value_normalization": None},
                 {"use_popart": True},
-            ):
+            ]
+            single_update = {"value_normalization": "valuenorm_per_minibatch"}
+            if name == "happo":
+                validate_algorithm_config(configured_args(name, **single_update))
+            else:
+                invalid.append(single_update)
+            for options in invalid:
                 with self.subTest(algorithm=name, options=options):
                     args = configured_args(name, **options)
                     with self.assertRaisesRegex(AssertionError, "value_normalization"):

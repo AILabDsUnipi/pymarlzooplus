@@ -96,20 +96,28 @@ def validate_value_normalization(args: SimpleNamespace) -> None:
     """Check the critic target convention used by HAPPO, MAT-Dec and CommFormer.
 
     Args:
-        args: Merged algorithm settings before network construction.
+        args: Merged settings passed by the launcher or normalizer factory.
+
+    Returns:
+        None. HAPPO exposes both ValueNorm schedules. MAT-Dec and CommFormer
+        already update once per minibatch under their existing valuenorm mode.
 
     Raises:
         AssertionError: A removed boolean override or an unsupported mode was supplied.
     """
+    modes = ("none", "valuenorm", "popart")
+    if args.learner == "happo_learner":
+        modes += ("valuenorm_per_minibatch",)
+
     # API overrides can still supply a retired key alongside the new YAML default.
     # Reject it explicitly so an old experiment cannot silently switch objectives.
     _require(
         not hasattr(args, "use_popart"),
-        "use_popart was removed. Set value_normalization to 'popart', 'valuenorm' or 'none'.",
+        f"use_popart was removed. Choose a value_normalization mode from {modes}.",
     )
     _require(
-        args.value_normalization in ("none", "valuenorm", "popart"),
-        "value_normalization must be 'none', 'valuenorm' or 'popart'",
+        args.value_normalization in modes,
+        f"{args.learner} requires value_normalization to be one of {modes}",
     )
 
 

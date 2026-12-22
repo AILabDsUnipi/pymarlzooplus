@@ -46,11 +46,17 @@ gamma: 0.99                 # Discount factor for future rewards
 gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
 standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
 standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
-# "valuenorm" (default) matches the authors' helper named PopArt. Each agent updates
-# its statistics twice per minibatch, once per loss branch, without rescaling its head.
-# "popart" updates statistics once per rollout and rescales the value head to preserve
-# predictions in reward units. "none" trains directly on unnormalized returns.
-value_normalization: "valuenorm"  # Options: none, valuenorm, popart
+# Each normalized mode tracks valid returns separately for each agent.
+# Keep the mode fixed when resuming a checkpoint.
+# "none" trains the critic directly on returns in reward units, without statistics.
+# "valuenorm" (default) follows the original HAPPO trainer. Each critic minibatch
+# updates statistics twice, first for the clipped prediction and then for the ordinary one.
+# "valuenorm_per_minibatch" follows HARL's update schedule. It updates statistics once
+# per critic minibatch and uses the same normalized target for both predictions.
+# Both ValueNorm modes revisit returns each PPO epoch without rescaling the value head.
+# "popart" updates statistics once per rollout, before the PPO epochs. It rescales the
+# value head and PPO clipping references to preserve predictions in reward units.
+value_normalization: "valuenorm"  # Options: none, valuenorm, valuenorm_per_minibatch, popart
 
 # --- Policy and value losses ---
 entropy_coef: 0.01    # Entropy bonus coefficient encouraging policy exploration

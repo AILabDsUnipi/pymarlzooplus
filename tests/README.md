@@ -311,10 +311,13 @@ not establish complete training-state reproducibility. These tests run in every 
 
 `test_popart_checkpoint` checks `value_normalization` for HAPPO, MAT-Dec and CommFormer.
 With a zero learning rate and known returns, it verifies the critic loss and decoded
-value for `none`, `valuenorm` and `popart`. It counts moment updates across minibatches,
-checks that padding cannot change them, and isolates PopArt's output-preserving rescaling.
+value for `none`, `valuenorm`, `popart` and HAPPO's `valuenorm_per_minibatch`.
+The tests shift the return distribution to distinguish HAPPO's two ValueNorm schedules.
+The default updates once per value-loss branch. The alternative shares one target.
+The tests count updates across epochs, exclude padding and check that PopArt preserves
+predictions in reward units when it rescales the value head.
 
-Both normalized modes require `value_normalizer.th` (one per HAPPO agent). Vector and
+All normalized modes require `value_normalizer.th` (one per HAPPO agent). Vector and
 image checkpoints restore all three running statistics, decoded predictions, returns,
 losses and the next optimizer update. Missing or incomplete statistics fail loading.
 The `none` mode saves and restores without this file. Tests also cover input gradients,
@@ -1118,7 +1121,7 @@ reference implementation assumes a fixed action set or full trajectories.
 | [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |
 | [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | In decentralized bilevel training, each fifth PPO epoch trains edge scores through the attention mask. The released trainer clips model gradients only. Edge clipping is an opt-in extension. |
 | [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf) | [Trainer](https://github.com/CORE-Robotics-Lab/MAGIC/blob/0ad3a6126f46e475f8d46ab61e67fddbfe99e7d8/trainer.py#L52) and [communication rounds](https://github.com/CORE-Robotics-Lab/MAGIC/blob/0ad3a6126f46e475f8d46ab61e67fddbfe99e7d8/magic.py#L139) | Detach both recurrent states after each interval. The second round learns its own graph, reuses the first adjacency or uses all links when both graphs are complete. |
-| [HAPPO](https://arxiv.org/pdf/2109.11251) | [PKU-MARL/TRPO-PPO-in-MARL](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. |
+| [HAPPO](https://arxiv.org/pdf/2109.11251) | [Original trainer](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py#L61) and [HARL critic](https://github.com/PKU-MARL/HARL/blob/099d29e729a0d5796e141aaac2e862bd25ae0db7/harl/algorithms/critics/v_critic.py#L91) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. Compare two statistics updates per minibatch in the original trainer with one in HARL. |
 | [MAPPO](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract.html) | [marlbenchmark/on-policy](https://github.com/marlbenchmark/on-policy/blob/de66d7a4b23fac2513f56f96f73b3f5cb96695ac/onpolicy/algorithms/r_mappo/r_mappo.py) | Keep policy and value references fixed during optimization. Use clipped Huber loss by default, as in Table 4 of the supplement. |
 | [MADDPG](https://arxiv.org/pdf/1706.02275) | [openai/maddpg](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/trainer/maddpg.py) | Target actors supply the next joint action. `greedy` selects one legal action per agent by default. `gumbel_soft` uses OpenAI's discrete [soft categorical sample](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/common/distributions.py#L203-L205). |
 | [COMA](https://arxiv.org/pdf/1705.08926) | [oxwhirl/pymarl](https://github.com/oxwhirl/pymarl/blob/c971afdceb34635d31b778021b0ef90d7af51e86/src/learners/coma_learner.py) | Count every valid agent in the critic reduction. Preserve the counterfactual baseline. |

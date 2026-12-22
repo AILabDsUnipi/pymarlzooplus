@@ -205,7 +205,7 @@ class TestCheckpointRegressions(unittest.TestCase):
         self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
 
     def test_checkpoint_rejects_critic_and_normalization_changes(self) -> None:
-        """Catch settings that change value inputs or the units of saved predictions.
+        """Catch changes to critic inputs, target units or the normalization schedule.
 
         Returns:
             None. Loading stops before weights or running statistics can be applied.
@@ -215,6 +215,7 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("mappo_ns", "standardise_rewards", True, False),
             ("qmix", "standardise_returns", True, False),
             ("mat_dec", "value_normalization", "popart", "none"),
+            ("happo", "value_normalization", "valuenorm", "valuenorm_per_minibatch"),
             ("happo", "use_feature_normalization_critic", True, False),
         ):
             with self.subTest(name=name, key=key), tempfile.TemporaryDirectory() as directory:

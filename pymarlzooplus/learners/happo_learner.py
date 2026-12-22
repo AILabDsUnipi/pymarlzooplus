@@ -690,21 +690,37 @@ class happoAgentLearner:
         return running_log
 
     def train_critic(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], running_log: Dict[str, List[float]]
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        running_log: Optional[Dict[str, List[float]]],
     ) -> Dict[str, List[float]]:
         """Fit this agent's critic to valid return targets in the selected units.
 
-        The reference HAPPO trainer calls its running-statistics helper "PopArt"
-        and normalizes twice, first for the clipped prediction and then for the
-        ordinary prediction. ValueNorm reproduces that order. Full PopArt keeps
-        the rollout statistics fixed across both residuals and every PPO epoch.
+        Both loss branches compare predictions with returns from the same
+        valid transitions. The normalization mode determines which statistics
+        convert each raw return R to a target (R - mean) / std.
+
+        * "none" uses R directly. Predictions and clipping references are
+          already in reward units.
+        * "valuenorm" reproduces PKU-MARL/TRPO-PPO-in-MARL's cal_value_loss.
+          Its helper is named PopArt, but each call updates only the running
+          moments. The clipped branch sees the first update and the ordinary
+          branch sees a second update on the same returns. When the return
+          distribution changes, these targets can differ.
+        * "valuenorm_per_minibatch" follows PKU-MARL/HARL's VCritic update
+          schedule. Update this agent's moments once and reuse the normalized
+          tensor so only the predictions differ between the two loss branches.
+          Both ValueNorm schedules revisit the returns in each PPO epoch and
+          leave the critic weights and clipping references on their existing scale.
+        * "popart" uses the moments set once in train before the PPO epochs.
+          That step also rescales the value head and minibatch clipping references
+          to preserve predictions in reward units. Keep the moments fixed here.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
                 time, agent, and feature axes; the final observation is reserved for
                 bootstrapping.
-            running_log (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
-                later averaging and logging.
+            running_log: Per-update diagnostic lists, or None on the first critic minibatch.
 
         Returns:
             Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
@@ -742,8 +758,11 @@ class happoAgentLearner:
             clipped_targets = targets = returns
         elif isinstance(self.value_normalizer, PopArt):
             clipped_targets = targets = self.value_normalizer(returns, train=False)
+        elif self.args.value_normalization == "valuenorm_per_minibatch":
+            # One call updates this agent's moments and normalizes all valid rows.
+            clipped_targets = targets = self.value_normalizer(returns)
         else:
-            # Match the two moment updates in HAPPO's cal_value_loss.
+            # Preserve the released HAPPO order even when the targets differ.
             clipped_targets = self.value_normalizer(returns)
             targets = self.value_normalizer(returns)
         error_clipped = clipped_targets - value_pred_clipped
