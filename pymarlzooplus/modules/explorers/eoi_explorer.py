@@ -19,7 +19,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     restore_image_border,
 )
 from pymarlzooplus.utils.runtime.config_utils import validate_eoi_config
-from pymarlzooplus.utils.torch_utils import soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import promote_fp16, soft_update, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -496,7 +496,8 @@ class eoiIdentityNetwork(nn.Module):
             x: Float rows of flattened local observations on the learner device.
 
         Returns:
-            Normalized identity probabilities [rows, agents].
+            Normalized identity probabilities [rows, agents]. FP16 logits use FP32
+            for softmax and the classifier's log-probability and entropy terms.
         """
         if self.image_shape is not None:
             pixels = x[:, : self.pixel_width].reshape(-1, *self.image_shape)
@@ -504,8 +505,8 @@ class eoiIdentityNetwork(nn.Module):
             x = torch.cat((features, x[:, self.pixel_width :]), dim=-1)
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
-        y = F.softmax(self.fc3(y), dim=1)
-        return y
+        # The 1e-8 stabilizer in train_identity rounds to zero in FP16.
+        return F.softmax(promote_fp16(self.fc3(y)), dim=1)
 
 
 class eoiIntrinsicValueNetwork(nn.Module):

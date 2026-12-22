@@ -8,9 +8,47 @@ import torch.nn.functional as F
 from torch.distributions import Categorical
 
 from pymarlzooplus.components.action_selection.schedules import DecayThenFlatSchedule
+from pymarlzooplus.utils.torch_utils import promote_fp16
 
 if TYPE_CHECKING:
     from torch import Tensor
+
+
+def masked_action_scores(scores: Tensor, available: Tensor) -> Tensor:
+    """Exclude illegal actions from maxima and give empty replay rows a zero value.
+
+    Args:
+        scores: Floating Q-values or logits with actions on the final axis.
+        available: Same-device indicators in the same row order as the scores.
+
+    Returns:
+        A new tensor with the input shape, device and dtype. Gradients propagate
+        only through legal entries. Empty rows have no executable action and
+        must still be excluded from losses by the transition mask.
+    """
+    legal = available.reshape_as(scores).bool()
+    # Negative infinity is representable even in FP16 and cannot tie a legal
+    # score equal to the smallest finite value. Never feed an all-infinite
+    # row into a mixer or softmax, even if a later loss will mask its result.
+    masked = scores.masked_fill(~legal, -th.inf)
+    return masked.masked_fill(~legal.any(dim=-1, keepdim=True), 0.0)
+
+
+def masked_policy_logits(logits: Tensor, available: Tensor) -> Tensor:
+    """Prepare finite scores for categorical and Gumbel policies.
+
+    Args:
+        logits: Policy scores with a final action axis, possibly autocast.
+        available: Matching action availability on the same device.
+
+    Returns:
+        Differentiable logits. FP16 scores are promoted before masking so even
+        the lowest finite half score beats the mask. Padded rows use equal
+        finite scores for distribution construction and carry no loss weight.
+    """
+    # Keep the original FP32 logits, including the finite value used by the
+    # straight-through sampler. Only the availability tensor identifies padding.
+    return promote_fp16(logits).masked_fill(available == 0, -1e10)
 
 
 def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -> Tensor:
@@ -22,13 +60,16 @@ def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -
         mask_before_softmax: Mask logits directly or renormalize the legal probability mass.
 
     Returns:
-        Tensor: Differentiable probabilities shaped like the logits. Empty padding rows
-        are zero and have no gradient. Only live rows are submitted to a sampler.
+        Tensor: Differentiable probabilities shaped like the logits. FP16 inputs
+        yield FP32 probabilities for sampling, log probabilities and entropy.
+        Empty padding rows are zero and have no gradient. Only live rows are sampled.
     """
+    # Promote before normalizing. In FP16 the learners' 1e-10 log stabilizer
+    # rounds to zero, turning the entropy of an illegal action into 0 * log(0).
+    # Keeping the softmax in FP32 also avoids casting a large log derivative
+    # back to half before it passes through the softmax derivative.
     legal = available.reshape_as(logits).bool()
-    masked = logits.masked_fill(~legal, -th.inf)
-    # Padded recurrent chunks can have no legal action. Avoid softmax of all -inf.
-    masked = masked.masked_fill(~legal.any(dim=-1, keepdim=True), 0.0)
+    masked = masked_action_scores(promote_fp16(logits), legal)
     if mask_before_softmax:
         return masked.softmax(dim=-1).masked_fill(~legal, 0.0)
 
@@ -105,15 +146,13 @@ class EpsilonGreedyActionSelector:
                 int_ratio = 0.0
 
         # mask actions that are excluded from selection
-        masked_q_values = agent_inputs.clone()
-        masked_q_values[avail_actions == 0.0] = -float("inf")  # should never be selected!
+        masked_q_values = masked_action_scores(agent_inputs, avail_actions)
 
         use_intrinsic = self.algo_name == "ices" and int_ratio > 0
         if self.algo_name == "ices":
             if int_agent_inputs is None:
                 raise ValueError("ICES requires intrinsic policy inputs.")
-            masked_int_q_values = int_agent_inputs.clone()
-            masked_int_q_values[avail_actions == 0.0] = -float("inf")
+            masked_int_q_values = masked_action_scores(int_agent_inputs, avail_actions)
             masked_int_q_values = F.softmax(masked_int_q_values, dim=-1)
             int_policy = Categorical(masked_int_q_values)
             if use_intrinsic:

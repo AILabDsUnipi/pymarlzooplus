@@ -8,10 +8,12 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexAdvantageWeights
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.runtime.config_utils import validate_simple_advantage_depth
+from pymarlzooplus.utils.torch_utils import promote_fp16
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -380,14 +382,14 @@ class qplexAttentionWeights(nn.Module):
                 curr_head_selector.view(-1, 1, self.embed_dim),
                 th.stack(curr_head_keys).permute(1, 2, 0),
             )
-            # attend_logits: (batch_size, 1, agent_num)
-            # scale dot-products by size of key (from Attention is All You Need)
+            # Keep the squared-logit penalty and the 1e-8 entropy stabilizer
+            # representable even when the query/key product was autocast to half.
+            attend_logits = promote_fp16(attend_logits)
             scaled_attend_logits = attend_logits / np.sqrt(self.embed_dim)
             if self.args.mask_inactive_agents_in_attention:
-                # actions: (episode_batch, episode_length - 1, agent_num, 1)
-                actions = actions.reshape(-1, 1, self.n_agents)
-                # actions: (batch_size, 1, agent_num)
-                scaled_attend_logits[actions == 0] = -99999999  # action == 0 means the unit is dead
+                # Zero action indices denote inactive agents. Mask across the
+                # agent axis with the same empty-row rule as action selection.
+                scaled_attend_logits = masked_action_scores(scaled_attend_logits, actions)
             attend_weights = F.softmax(scaled_attend_logits, dim=2)  # (batch_size, 1, agent_num)
 
             head_attend_logits.append(attend_logits)

@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 from torch.distributions import Categorical
 
+from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
@@ -134,7 +135,7 @@ class matMlpAgent(nn.Module):
 
         logit = self.decoder(obs)
         if available_actions is not None:
-            logit[available_actions == 0] = -1e10
+            logit = masked_policy_logits(logit, available_actions)
 
         distri = Categorical(logits=logit)
         action_log = distri.log_prob(action.squeeze(-1)).unsqueeze(-1)
@@ -216,7 +217,7 @@ class matMlpAgent(nn.Module):
         for i in range(self.n_agent):
             logit = self.decoder(obs)[:, i, :]
             if available_actions is not None:
-                logit[available_actions[:, i, :] == 0] = -1e10
+                logit = masked_policy_logits(logit, available_actions[:, i, :])
 
             distri = Categorical(logits=logit)
             action = distri.probs.argmax(dim=-1) if deterministic else distri.sample()

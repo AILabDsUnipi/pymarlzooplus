@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 import torch as th
 import torch.nn.functional as func
 
+from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
@@ -239,21 +240,18 @@ class vdnLearner:
             3
         )  # Remove the last dim
 
-        x_mac_out = mac_out.clone().detach()
-        x_mac_out[avail_actions == 0] = -9999999
+        x_mac_out = masked_action_scores(mac_out.detach(), avail_actions)
         max_action_qvals, max_action_index = x_mac_out[:, :-1].max(dim=3)
 
         max_action_index = max_action_index.detach().unsqueeze(3)
         is_max_action = (max_action_index == actions).int().float()
 
-        # Calculate the Q-Values necessary for the target
+        target_mac_out = masked_action_scores(target_mac_out, avail_actions[:, 1:])
 
         # Max over target Q-Values
         if self.args.double_q:
             # Get actions that maximise live Q (for double q-learning)
-            mac_out_detach = mac_out.clone().detach()
-            mac_out_detach[avail_actions == 0] = -9999999
-            cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[1]
+            cur_max_actions = x_mac_out[:, 1:].max(dim=3, keepdim=True)[1]
             target_max_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
         else:
             target_max_qvals = target_mac_out.max(dim=3)[0]

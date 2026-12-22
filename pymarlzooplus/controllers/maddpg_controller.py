@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Ty
 import torch as th
 import torch.nn.functional as F
 
+from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
 from pymarlzooplus.components.data_processing.agent_inputs import (
     agent_input_shape,
     build_agent_inputs,
@@ -159,8 +160,7 @@ class maddpgController:
         avail_actions = ep_batch["avail_actions"][:, t]
         agent_outs, self.hidden_states = self.agent(agent_inputs, self.hidden_states)
         agent_outs = agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
-        agent_outs[avail_actions == 0] = -1e10
-        return agent_outs
+        return masked_policy_logits(agent_outs, avail_actions)
 
     def init_hidden(self, batch_size: int) -> None:
         """Initialize recurrent state for a new batch of episodes before stepping through time.

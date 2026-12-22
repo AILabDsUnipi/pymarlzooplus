@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 import numpy as np
 import torch as th
 
+from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
@@ -191,14 +192,14 @@ class mavenLearner:
             target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Skip first timestep
 
         # Mask out unavailable actions
-        target_mac_out = target_mac_out.clone()
-        target_mac_out[avail_actions[:, 1:] == 0] = -9999999
+        target_mac_out = masked_action_scores(target_mac_out, avail_actions[:, 1:])
+        # Reuse the same legal scores for selection and the discriminator.
+        # Only the latter needs gradients through the live action utilities.
+        masked_q = masked_action_scores(mac_out, avail_actions)
 
         # Max over target Q-Values
         if self.args.double_q:
-            mac_out = mac_out.clone()
-            mac_out[avail_actions == 0] = -9999999
-            cur_max_actions = mac_out[:, 1:].max(dim=3, keepdim=True)[1]
+            cur_max_actions = masked_q[:, 1:].max(dim=3, keepdim=True)[1]
             target_max_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
         else:
             target_max_qvals = target_mac_out.max(dim=3)[0]
@@ -210,9 +211,7 @@ class mavenLearner:
                 target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:], noise)
 
         # ---------------- Trajectory discriminator ---------------- #
-        mac_out = mac_out.clone()
-        mac_out[avail_actions == 0] = -9999999
-        q_softmax_actions = th.nn.functional.softmax(mac_out[:, :-1], dim=3)
+        q_softmax_actions = th.nn.functional.softmax(masked_q[:, :-1], dim=3)
         q_softmax_agents = q_softmax_actions.reshape(
             q_softmax_actions.shape[0], q_softmax_actions.shape[1], -1
         )

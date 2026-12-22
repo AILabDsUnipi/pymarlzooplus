@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Union
 
 import torch as th
 
+from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
@@ -181,9 +182,8 @@ class qtranLearner:
             ).transpose(1, 2)  # btav
 
         # Mask out unavailable actions
-        target_mac_out[avail_actions[:, :] == 0] = -9999999  # From OG deepmarl
-        mac_out_maxs = mac_out.clone()
-        mac_out_maxs[avail_actions == 0] = -9999999
+        target_mac_out = masked_action_scores(target_mac_out, avail_actions)
+        mac_out_maxs = masked_action_scores(mac_out, avail_actions)
 
         # Best joint action computed by target agents
         target_max_actions = target_mac_out.max(dim=3, keepdim=True)[1]

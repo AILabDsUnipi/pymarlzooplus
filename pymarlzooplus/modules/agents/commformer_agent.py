@@ -9,6 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
+from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
 from pymarlzooplus.utils.media.image_encoder_utils import encode_image_inputs
 from pymarlzooplus.utils.runtime.config_utils import validate_commformer_ppo_graph_mode
 from pymarlzooplus.utils.torch_utils import init_orthogonal, to_cuda
@@ -150,7 +151,7 @@ class commformerAgent(nn.Module):
         for i in range(self.n_agent):
             logit = self.decoder(shifted_action, obs_rep, relations_embed, relations)[:, i, :]
             if available_actions is not None:
-                logit[available_actions[:, i, :] == 0] = -1e10
+                logit = masked_policy_logits(logit, available_actions[:, i, :])
             distri = Categorical(logits=logit)
             action = distri.probs.argmax(dim=-1) if deterministic else distri.sample()
             action_log = distri.log_prob(action)
@@ -200,7 +201,7 @@ class commformerAgent(nn.Module):
         shifted_action[:, 1:, 1:] = one_hot_action[:, :-1, :]
         logit = self.decoder(shifted_action, obs_rep, relation_embed, relations)
         if available_actions is not None:
-            logit[available_actions == 0] = -1e10
+            logit = masked_policy_logits(logit, available_actions)
         distri = Categorical(logits=logit)
         action_log = distri.log_prob(action.squeeze(-1)).unsqueeze(-1)
         entropy = distri.entropy().unsqueeze(-1)

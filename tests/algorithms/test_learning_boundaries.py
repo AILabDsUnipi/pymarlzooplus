@@ -12,6 +12,7 @@ from torch import Tensor
 
 from tests.helpers.component_helpers import (
     collect_actions,
+    load_modules,
     make_case,
     policy_parameters,
     seed_everything,
@@ -115,6 +116,99 @@ class TestLearningBoundaries(unittest.TestCase):
                 self.assertTrue(
                     any(not torch.equal(p, q) for p, q in zip(policy_parameters(case), before))
                 )
+
+    def test_half_action_scores_and_entropy(self) -> None:
+        """Check extreme legal scores, empty padding and both normalization modes.
+
+        Returns:
+            None. Checks exact legal support, finite entropy and its gradient,
+            plus the input dtype and ownership on both precision paths.
+        """
+        (selectors,) = load_modules("components.action_selection.selectors")
+        # A finite half-precision floor alone ties the only legal score in row 0.
+        logits = torch.tensor(
+            [[0, -65504, 5], [2, 1, 3], [0, 0, 0]], dtype=torch.float16, requires_grad=True
+        )
+        available = torch.tensor([[0, 1, 0], [1, 1, 0], [0, 0, 0]])
+        original = logits.detach().clone()
+        scores = selectors.masked_action_scores(logits, available)
+        self.assertEqual(scores.dtype, logits.dtype)
+        self.assertEqual(scores[0].argmax().item(), 1)
+        self.assertTrue(scores[2].eq(0).all())
+        categorical = selectors.masked_policy_logits(logits, available)
+        self.assertTrue(torch.isfinite(categorical).all())
+        self.assertEqual(categorical[0].argmax().item(), 1)
+
+        for early in (True, False):
+            policy = selectors.legal_policy(logits, available, early)
+            self.assertEqual(policy.dtype, torch.float32)
+            self.assertTrue(policy[available == 0].eq(0).all())
+            torch.testing.assert_close(policy.sum(-1), torch.tensor([1.0, 1.0, 0.0]))
+            entropy = -(policy * (policy + 1e-10).log()).sum(-1)
+            self.assertTrue(torch.isfinite(entropy).all())
+            gradient = torch.autograd.grad(entropy.sum(), logits)[0]
+            self.assertTrue(torch.isfinite(gradient).all())
+            self.assertTrue(gradient[available == 0].eq(0).all())
+            self.assertGreater(gradient[1].abs().sum().item(), 0)
+        torch.testing.assert_close(logits, original, rtol=0, atol=0)
+
+    def test_half_outputs_in_real_learner_updates(self) -> None:
+        """Exercise half network outputs without requiring native CPU autocast kernels.
+
+        Returns:
+            None. Each learner must execute legal actions and train through the
+            converted output with finite statistics, gradients and parameters.
+        """
+
+        def half_output(
+            module: torch.nn.Module, inputs: Tuple[Any, ...], output: Tensor
+        ) -> Tensor:
+            """Simulate an autocast projection while keeping its parameters in FP32.
+
+            Args:
+                module: Real projection, action decoder or distance network.
+                inputs: Unmodified network inputs, which differ by architecture.
+                output: Scores or embeddings produced in the native CPU dtype.
+
+            Returns:
+                A differentiable half tensor on the same device.
+            """
+            return output.half()
+
+        for name in ("iql", "ippo", "maddpg", "mat_dec", "commformer", "maser"):
+            with self.subTest(algorithm=name):
+                seed_everything(11)
+                case = make_case(name)
+                if name == "maser":
+                    modules = [case.learner.distance]
+                elif name in ("mat_dec", "commformer"):
+                    modules = [case.mac.agent.decoder]
+                else:
+                    modules = [case.mac.agent.fc2]
+                    if name in ("iql", "maddpg"):
+                        modules.append(case.learner.target_mac.agent.fc2)
+                for module in modules:
+                    self.addCleanup(module.register_forward_hook(half_output).remove)
+                available = case.batch["avail_actions"]
+                available[..., -1] = 0
+                actions = collect_actions(case)
+                self.assertTrue(available.gather(-1, actions.unsqueeze(-1)).all())
+                # Only replay padding can have an empty action set. Keep the final
+                # observation of the early terminal episode for target construction.
+                case.batch["filled"][0, 2:] = 0
+                case.batch["terminated"][0].zero_()
+                case.batch["terminated"][0, 0] = 1
+                available[0, 2:] = 0
+                parameters = list(modules[0].parameters())
+                before = [p.detach().clone() for p in parameters]
+                train_case(case)
+                self.assertTrue(any(not torch.equal(p, q) for p, q in zip(parameters, before)))
+                self.assertTrue(all(torch.isfinite(p).all() for p in parameters))
+                gradients = [p.grad for p in parameters if p.grad is not None]
+                self.assertTrue(gradients)
+                self.assertTrue(all(torch.isfinite(g).all() for g in gradients))
+                for key, value in case.learner.logger.stats.items():
+                    self.assertTrue(torch.isfinite(torch.as_tensor(value)).all(), key)
 
     def test_one_step_happo_and_nonshared_critic_inputs(self) -> None:
         """Exercise actual backward passes with optional features and trimmed sequences."""

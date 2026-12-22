@@ -9,6 +9,7 @@ import numpy as np
 import torch as th
 import torch.nn.functional as F
 
+from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.optimizers import learner_optimizer
@@ -198,10 +199,11 @@ class icesLearner:
             target_mac_out = th.stack(target_mac_out, dim=1)  # Concat across time
 
             # Max over target Q-Values/ Double q learning
-            mac_out_detach = mac_out.clone().detach()
-            mac_out_detach[avail_actions == 0] = -9999999
+            mac_out_detach = masked_action_scores(mac_out.detach(), avail_actions)
             cur_max_actions = mac_out_detach.max(dim=3, keepdim=True)[1]
             target_max_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
+            # Empty rows have no selected target, even though argmax returns index zero.
+            target_max_qvals = target_max_qvals.masked_fill(~avail_actions.bool().any(-1), 0.0)
 
             # Calculate n-step Q-Learning targets
             target_max_qvals = self.target_mixer(target_max_qvals, batch["state"])

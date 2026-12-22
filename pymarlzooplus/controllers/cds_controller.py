@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict
 
 import torch as th
 
+from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
 from pymarlzooplus.controllers.basic_controller import basicController
 
 if TYPE_CHECKING:
@@ -86,7 +87,7 @@ class cdsController(basicController):
                     ep_batch.batch_size * self.n_agents, -1
                 )
 
-                agent_outs[reshaped_avail_actions == 0] = -1e10
+                agent_outs = masked_policy_logits(agent_outs, reshaped_avail_actions)
             agent_outs = th.nn.functional.softmax(agent_outs, dim=-1)
 
             if not test_mode:
@@ -94,7 +95,8 @@ class cdsController(basicController):
                 epsilon_action_num = agent_outs.size(-1)
                 if self.mask_before_softmax is True:
                     # With probability epsilon, we will pick an available action uniformly
-                    epsilon_action_num = reshaped_avail_actions.sum(dim=-1, keepdim=True).float()
+                    epsilon_action_num = reshaped_avail_actions.sum(dim=-1, keepdim=True)
+                    epsilon_action_num = epsilon_action_num.float().clamp_min(1)
 
                 agent_outs = (1 - self.action_selector.epsilon) * agent_outs + th.ones_like(
                     agent_outs

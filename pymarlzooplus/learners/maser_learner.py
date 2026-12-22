@@ -475,7 +475,10 @@ class maserLearner:
                 embedded_goal = self.distance(observation[i, goal, j])
                 distance = th.norm(embedded - embedded_goal, dim=-1)
                 distance_subset.append((distance - dissimilarity).square().mean())
-                intrinsic_rewards_ind[i, valid_times, j] = -distance.detach()
+                # Indexed writes require the reward buffer's dtype. Under autocast
+                # the embedding distance may be half while replay rewards are float.
+                # Convert only the detached shaping signal, preserving the regression.
+                intrinsic_rewards_ind[i, valid_times, j] = -distance.detach().to(rewards)
 
             explore_loss1 = th.stack(explore_loss_subset)
             explore_list.append(explore_loss1)

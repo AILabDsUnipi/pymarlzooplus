@@ -39,6 +39,20 @@ _Movable = TypeVar("_Movable", bound=Union[_CudaMovable, _DeviceMovable])
 _Module = TypeVar("_Module", bound=nn.Module)
 
 
+def promote_fp16(values: Tensor) -> Tensor:
+    """Widen half-precision inputs before numerically sensitive operations.
+
+    Args:
+        values: Floating scores on the device used by the calling network.
+
+    Returns:
+        A differentiable FP32 cast for FP16 inputs, or the original tensor for
+        every other dtype. The caller controls where the higher precision starts,
+        for example before softmax so the backward pass also uses FP32 probabilities.
+    """
+    return values.float() if values.dtype == th.float16 else values
+
+
 def validate_torch_num_threads(num_threads: int, parameter_name: str) -> int:
     """Validate a process-local PyTorch CPU thread count without changing runtime state.
 

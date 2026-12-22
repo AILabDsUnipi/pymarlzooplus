@@ -29,7 +29,12 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.runtime.config_utils import validate_maddpg_teammate_actions
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    preserve_optimizer_bindings,
+    promote_fp16,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -291,8 +296,10 @@ class maddpgLearner:
         new_actions = self._actor_joint_actions(th.cat(policy_actions, dim=1), replay_actions)
 
         pis = th.cat(pis, dim=1)
-        pis[pis == -1e10] = 0
-        logit_penalty = (pis**2 * mask).reshape(batch_size, -1, 1)
+        # Penalize only legal logits. Comparing against a mask constant is fragile
+        # across dtypes, and even a finite FP16 floor overflows when squared.
+        pis = pis.masked_fill(batch["avail_actions"][:, :-1] == 0, 0.0)
+        logit_penalty = (promote_fp16(pis).square() * mask).reshape(batch_size, -1, 1)
         if self.is_image is False:  # Vector observation
             q = self.critic(inputs[:, :-1], new_actions)
         else:  # Image observation
