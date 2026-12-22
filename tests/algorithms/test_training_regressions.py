@@ -8,7 +8,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Tuple
+from typing import Any, Tuple
 from unittest import mock
 
 import numpy as np
@@ -640,7 +640,7 @@ class TestTrainingRegressions(unittest.TestCase):
         """Every valid transition is visited once, even with uneven or oversized minibatch counts.
 
         Returns:
-            None: Assertions raise if the expected behavior is violated.
+            None: Checks the minibatches passed to real PPO updates for both learners.
         """
         for name in ("mat_dec", "commformer"):
             for num_batches in (3, 10):
@@ -652,40 +652,18 @@ class TestTrainingRegressions(unittest.TestCase):
                     for b in range(2):
                         for t in range(5):
                             batch["state"][b, t, 0] = 10 * b + t
+
+                    # Record the sampled rows while letting PPO produce the same tensor
+                    # diagnostics that the logger consumes during training.
+                    with mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as step:
+                        learner.train(batch, 10, 0)
+
                     observed = []
-
-                    def collect(
-                        sample: Dict[str, Any],
-                        stats: Dict[str, float],
-                        *args: Any,
-                        **kwargs: Any,
-                    ) -> Dict[str, Any]:
-                        """Record actual sampled transitions without replacing batch preparation.
-
-                        Args:
-                            sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
-                                keep their agent and feature axes.
-                            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
-                                totals by the number of completed episodes when logging. Accepted for interface
-                                compatibility; this implementation does not read it directly.
-                            args (Any): Additional positional arguments forwarded to the wrapped implementation.
-                                Accepted for interface compatibility; this implementation does not read it
-                                directly.
-                            kwargs (Any): Additional named options forwarded to the wrapped implementation or
-                                configuration builder. Accepted for interface compatibility; this implementation
-                                does not read it directly.
-
-                        Returns:
-                            Dict[str, Any]: Record actual sampled transitions without replacing batch
-                                preparation.
-                        """
+                    for call in step.call_args_list:
+                        sample = call.args[0]
                         self.assertGreater(sample["batch_size"], 0)
                         self.assertTrue(sample["mask"].bool().all())
                         observed.extend(sample["state"][:, 0, 0].tolist())
-                        return {"value_loss": [0.0]}
-
-                    with mock.patch.object(learner, "ppo_update", side_effect=collect):
-                        learner.train(batch, 10, 0)
                     self.assertCountEqual(observed, [0, 10, 11, 12, 13])
 
     def test_commformer_graph_optimizer_is_separate(self) -> None:
