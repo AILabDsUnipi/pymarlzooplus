@@ -23,6 +23,13 @@ epsilon_start: 1.0                                   # Initial probability of se
 epsilon_finish: 0.05                                 # Final probability of selecting a random available action
 epsilon_anneal_time: 50000                           # Environment steps over which epsilon decreases linearly
 evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
+# False (default) evaluates the learned skill policy for test_nepisode episodes (test_*).
+# True keeps that pass and adds the same number of episodes with uniformly sampled
+# skills (test_uni_*). This doubles periodic and checkpoint evaluation episodes.
+# Periodic evaluation then keeps a separate environment or worker group for each pass.
+# Both passes draw one shared skill per episode and use the same evaluation_epsilon.
+# Training always uses the learned policy. Uniform recordings go under uniform_skills/.
+evaluate_uniform_skills: False  # Options: false, true
 
 # --- Policy and critic networks ---
 hidden_dim: 64  # Hidden width of policy and critic networks using this setting

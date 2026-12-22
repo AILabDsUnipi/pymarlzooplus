@@ -209,7 +209,11 @@ class EpisodeRunner:
 
     @th.no_grad()
     def run(
-        self, test_mode: bool = False, video: Optional[FrameSink] = None
+        self,
+        test_mode: bool = False,
+        video: Optional[FrameSink] = None,
+        *,
+        uniform_skills: bool = False,
     ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
@@ -217,13 +221,20 @@ class EpisodeRunner:
             test_mode (bool): Use evaluation action selection and statistics without increasing
                 the training environment-step counter. Defaults to False.
             video: Optional callback receiving each worker's reset and post-step RGB frames.
+            uniform_skills: Run the extra MAVEN test with a uniform skill per
+                episode. Its environment statistics and returns use test_uni_.
 
         Returns:
             Tuple[EpisodeBatch, List[float]]: ``(batch, episode_returns)`` with initial and final
                 observations stored.  The stored terminated flag distinguishes genuine terminal
                 transitions from time-limit endings so value learners can retain the intended
                 bootstrap term.
+
+        Raises:
+            ValueError: Uniform skills were requested outside MAVEN evaluation.
         """
+        if uniform_skills and not test_mode:
+            raise ValueError("Uniform skills require test_mode=True")
         self.reset()
         if video is not None:
             video(0, self.env.render_frame())
@@ -238,9 +249,12 @@ class EpisodeRunner:
             pre_transition_data = self._observation()
             self.batch.update(pre_transition_data, ts=self.t)
 
-            # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
+            # MAVEN holds one skill fixed across all agents and timesteps.
             if self.t == 0:
-                self.noise = self.explorer_hooks.episode_start(self.batch)
+                self.noise = self.explorer_hooks.episode_start(
+                    self.batch,
+                    uniform_skills=uniform_skills,
+                )
 
             # Pass the entire batch of experiences up till now to the agents
             # Receive the actions for each agent at this timestep in a batch of size 1
@@ -299,7 +313,8 @@ class EpisodeRunner:
 
         cur_stats = self.test_stats if test_mode else self.train_stats
         cur_returns = self.test_returns if test_mode else self.train_returns
-        log_prefix = "test_" if test_mode else ""
+        test_prefix = "test_uni_" if uniform_skills else "test_"
+        log_prefix = test_prefix if test_mode else ""
         cur_stats.update(
             {k: cur_stats.get(k, 0) + env_info.get(k, 0) for k in set(cur_stats) | set(env_info)}
         )

@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 
 class TestCheckpointEvaluation(unittest.TestCase):
-    """Count real completed episodes after restoring a QMIX checkpoint through orchestration."""
+    """Exercise training and checkpoint evaluation with real learners and runners."""
 
     def setUp(self) -> None:
         """Load production orchestration independently of optional plotting dependencies.
@@ -312,6 +312,156 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     ),
                     expected,
                 )
+
+    def test_maven_checkpoint_records_two_independent_evaluation_budgets(self) -> None:
+        """Enable uniform skills after saving an ordinary MAVEN checkpoint.
+
+        Returns:
+            None. Each evaluation gets its full episode budget, metric prefix,
+            replay directory and video directory. Neither trains the bandit.
+        """
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), tempfile.TemporaryDirectory() as directory:
+                with runner_case("maven", parallel=parallel) as (case, runner):
+                    args = case.args
+                    args.runner = "parallel" if parallel else "episode"
+                    checkpoint = Path(directory) / "123"
+                    checkpoint.mkdir()
+                    case.learner.save_models(str(checkpoint))
+                    case.explorer.save_models(str(checkpoint))
+
+                    args.checkpoint_path = directory
+                    args.test_nepisode = 2 * runner.batch_size
+                    args.evaluate_uniform_skills = True
+                    args.evaluate = args.save_replay = args.save_video = True
+                    output = Path(directory) / "evaluation"
+                    args.results_path = str(output)
+                    logger = mock.Mock()
+                    runner.logger = logger
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        explorer_REGISTRY={args.explorer: mock.Mock(return_value=case.explorer)},
+                    )
+                    video = mock.patch(
+                        "pymarlzooplus.utils.media.recording.record_videos",
+                        return_value=nullcontext(mock.Mock()),
+                    )
+                    with video as videos, mock.patch.object(case.explorer, "train") as update:
+                        with mock.patch.object(runner, "run", wraps=runner.run) as collect:
+                            self.namespace["run_sequential"](args, logger)
+                    update.assert_not_called()
+                    calls = collect.call_args_list
+                    self.assertEqual(
+                        [c.kwargs.get("uniform_skills", False) for c in calls],
+                        [False, False, True, True],
+                    )
+                    self.assertTrue(all(c.kwargs["test_mode"] for c in calls))
+                    logger.log_stat.assert_any_call("episode", 2 * args.test_nepisode, 123)
+                    for prefix in ("test_", "test_uni_"):
+                        for metric in ("return_mean", "return_std", "ep_length_mean"):
+                            entries = [
+                                call.args[2]
+                                for call in logger.log_stat.call_args_list
+                                if call.args[0] == prefix + metric
+                            ]
+                            self.assertEqual(entries, [123])
+                    self.assertEqual(args.results_path, str(output))
+                    for root in (output, output / "uniform_skills"):
+                        paths = sorted((root / "replays").glob("episode_*.npz"))
+                        self.assertEqual(len(paths), args.test_nepisode)
+                        self.assertEqual(
+                            [c.args[1] for c in videos.call_args_list if c.args[0] == str(root)],
+                            [1, runner.batch_size + 1],
+                        )
+                    self.assertEqual(runner.t_env, 123)
+                    self.assertTrue(runner._closed)
+
+    def test_maven_uniform_pass_preserves_training_and_ordinary_tests(self) -> None:
+        """Compare two seeded runs differing only in the uniform evaluation switch.
+
+        Returns:
+            None. Adding uniform rollouts leaves every learned skill draw,
+            bandit and learner update, and ordinary evaluation metric unchanged.
+            Each runner keeps its own environment across successive evaluations.
+        """
+        histories = []
+        for enabled in (False, True):
+            seed_everything(19)
+            with runner_case(
+                "maven",
+                evaluate_uniform_skills=enabled,
+                bandit_update_epochs=1,
+                bandit_batch_size=2,
+                test_interval=1,
+                t_max=6,
+                buffer_size=4,
+            ) as (case, runner):
+                args = case.args
+                args.test_nepisode = 2
+                runners = []
+                skills = []
+                sample = case.explorer.sample
+
+                def create(args: SimpleNamespace, logger: mock.Mock) -> EpisodeRunner:
+                    """Create each evaluation environment with the supplied seed.
+
+                    Args:
+                        args: Resolved settings for this runner.
+                        logger: Logger shared by all evaluation passes.
+
+                    Returns:
+                        The training fixture first, then a new evaluation runner.
+                    """
+                    result = runner if not runners else type(runner)(args, logger)
+                    runners.append(result)
+                    return result
+
+                def record(state: torch.Tensor) -> torch.Tensor:
+                    """Record the learned draws from training and ordinary evaluation.
+
+                    Args:
+                        state: Batch of initial global states.
+
+                    Returns:
+                        The original one-hot samples from the live bandit.
+                    """
+                    skill = sample(state)
+                    skills.append(skill.clone())
+                    return skill
+
+                self.namespace.update(
+                    r_REGISTRY={args.runner: create},
+                    mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                    le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                    explorer_REGISTRY={args.explorer: mock.Mock(return_value=case.explorer)},
+                    buffer_REGISTRY=buffer_REGISTRY,
+                )
+                logger = mock.Mock()
+                with mock.patch.object(case.explorer, "sample", side_effect=record):
+                    self.namespace["run_sequential"](args, logger)
+                self.assertEqual(len(runners), 3 if enabled else 2)
+                self.assertEqual(len({r.worker_seeds[0] for r in runners}), len(runners))
+                self.assertTrue(all(r._closed and r.batch is None for r in runners))
+                self.assertEqual(len(skills), 9)  # Three training and six learned test episodes.
+                self.assertEqual(len(case.explorer.buffer), 3)
+                metrics = [call.args for call in logger.log_stat.call_args_list]
+                learned = [(v, t) for k, v, t in metrics if k == "test_return_mean"]
+                uniform = [t for k, _, t in metrics if k == "test_uni_return_mean"]
+                self.assertEqual([t for _, t in learned], [2, 4, 6])
+                self.assertEqual(uniform, [2, 4, 6] if enabled else [])
+                histories.append(
+                    (
+                        skills,
+                        learned,
+                        optimizer_snapshot(case),
+                        case.explorer.optimizer.state_dict(),
+                        case.explorer.policy.state_dict(),
+                        torch.get_rng_state(),
+                    )
+                )
+        assert_nested_equal(self, histories[0], histories[1])
 
     def test_evaluation_schedule_preserves_training_actions_and_updates(self) -> None:
         """Train with frequent and sparse tests using real episode runners.

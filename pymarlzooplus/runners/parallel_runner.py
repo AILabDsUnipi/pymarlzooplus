@@ -518,13 +518,14 @@ class ParallelRunner:
                 if not isinstance(error, WorkerError) or not error.transport:
                     raise error
 
-    def reset(self) -> Dict[str, Any]:
-        """Reset workers and controller state, then store and return the initial pre-transition
-        data.
+    def reset(self, *, uniform_skills: bool = False) -> Dict[str, Any]:
+        """Reset workers and store the initial data for each episode.
+
+        Args:
+            uniform_skills: Draw an independent uniform skill per MAVEN test worker.
 
         Returns:
-            Dict[str, Any]: Reset workers and controller state, then store and return the
-                initial pre-transition data.
+            Initial observations, states and action masks in worker order.
         """
         # Drop the old rollout before the allocator constructs its replacement.
         self.batch = None
@@ -559,8 +560,7 @@ class ParallelRunner:
 
         self.batch.update(pre_transition_data, ts=0)
 
-        # In the case of MAVEN, at the beginning of each episode, sample the noise vector and add it to the batch.
-        self.noise = self.explorer_hooks.episode_start(self.batch)
+        self.noise = self.explorer_hooks.episode_start(self.batch, uniform_skills=uniform_skills)
 
         self.t = 0
         self.env_steps_this_run = 0
@@ -569,7 +569,11 @@ class ParallelRunner:
 
     @th.no_grad()
     def run(
-        self, test_mode: bool = False, video: Optional[FrameSink] = None
+        self,
+        test_mode: bool = False,
+        video: Optional[FrameSink] = None,
+        *,
+        uniform_skills: bool = False,
     ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
@@ -577,6 +581,8 @@ class ParallelRunner:
             test_mode (bool): Use evaluation action selection and statistics without increasing
                 the training environment-step counter. Defaults to False.
             video: Optional callback receiving each worker's reset and post-step RGB frames.
+            uniform_skills: Run the extra MAVEN test with a uniform skill per
+                episode. Its environment statistics and returns use test_uni_.
 
         Returns:
             Tuple[EpisodeBatch, List[float]]: ``(batch, episode_returns)`` with initial and final
@@ -585,11 +591,14 @@ class ParallelRunner:
                 bootstrap term.
 
         Raises:
+            ValueError: Uniform skills were requested for a training rollout.
             Exception: Collection or worker communication fails; all owned workers
                 are cleaned up and the incomplete batch is not returned for replay.
         """
+        if uniform_skills and not test_mode:
+            raise ValueError("Uniform skills require test_mode=True")
         try:
-            return self._run_episode(test_mode, video)
+            return self._run_episode(test_mode, video, uniform_skills)
         except BaseException:
             self._abort_workers()
             raise
@@ -610,19 +619,23 @@ class ParallelRunner:
             video(index, self._receive(index))
 
     def _run_episode(
-        self, test_mode: bool, video: Optional[FrameSink]
+        self,
+        test_mode: bool,
+        video: Optional[FrameSink],
+        uniform_skills: bool,
     ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect the existing synchronized rollout under run's cleanup boundary.
 
         Args:
             test_mode: Select evaluation actions/statistics without advancing t_env.
             video: Optional sink for reset and post-step frames from active workers.
+            uniform_skills: Select the uniform MAVEN sampler and its metric prefix.
 
         Returns:
             Tuple: Complete EpisodeBatch and per-worker episode returns in fixed
             batch order, including the final bootstrap-only observation position.
         """
-        pre_transition_data = self.reset()
+        pre_transition_data = self.reset(uniform_skills=uniform_skills)
         if video is not None:
             self._record_frames(video, range(self.batch_size))
 
@@ -767,7 +780,8 @@ class ParallelRunner:
 
         cur_stats = self.test_stats if test_mode else self.train_stats
         cur_returns = self.test_returns if test_mode else self.train_returns
-        log_prefix = "test_" if test_mode else ""
+        test_prefix = "test_uni_" if uniform_skills else "test_"
+        log_prefix = test_prefix if test_mode else ""
         infos = [cur_stats] + final_env_infos
         cur_stats.update(
             {k: sum(d.get(k, 0) for d in infos) for k in set.union(*[set(d) for d in infos])}

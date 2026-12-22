@@ -940,6 +940,25 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 )
                 self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
 
+    def test_maven_uniform_skill_evaluation_is_opt_in(self) -> None:
+        """Check that the additional evaluation requires an explicit boolean.
+
+        Returns:
+            None. Other presets do not expose this switch and invalid values
+            fail before runner creation.
+        """
+        args = configured_args("maven", batch_size_run=1)
+        self.assertIs(args.evaluate_uniform_skills, False)
+        self.assertNotIn("evaluate_uniform_skills", vars(configured_args("qmix")))
+        for enabled in (False, True):
+            args.evaluate_uniform_skills = enabled
+            validate_algorithm_config(args)
+        for invalid in ("False", 0, 1, None):
+            args.evaluate_uniform_skills = invalid
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(AssertionError, "evaluate_uniform_skills"):
+                    validate_algorithm_config(args)
+
     def test_maven_bandit_updates_with_descriptive_config(self) -> None:
         """Verify maven bandit updates with descriptive config.
 

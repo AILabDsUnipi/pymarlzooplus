@@ -783,6 +783,10 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")
+        _require(
+            type(args.evaluate_uniform_skills) is bool,
+            "MAVEN evaluate_uniform_skills must be a boolean",
+        )
     elif args.learner == "ices_learner":
         _require(args.mixer == "qmix", "ICES requires mixer='qmix'")
         validate_ices_kl_mode(args.intrinsic_kl_mode)

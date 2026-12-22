@@ -98,6 +98,15 @@ after both normal and interrupted evaluation. `test_checkpoint_evaluation` compa
 sparse and frequent testing for QMIX, MADDPG and MAGIC. The training actions,
 learned parameters and optimizer states must match exactly across schedules.
 
+MAVEN's `evaluate_uniform_skills` tests compare ordinary evaluation with and without
+the extra pass. Both runners draw one skill per episode and reuse it for all agents
+at every step. Training and learned-skill sampling must match with the switch on or off.
+Checkpoint evaluation gives each pass the full `test_nepisode` budget. Learned scores
+use `test_*` and uniform scores use `test_uni_*`. The uniform pass writes its videos
+and NumPy trajectories under `uniform_skills/` to keep ordinary recordings intact.
+This follows the [original periodic evaluation](https://github.com/AnujMahajanOxf/MAVEN/blob/be975c5f80c74a17674d6b74905f15c8dc7175bf/maven_code/src/run.py#L193)
+and the [runner's separate skill sampling flag](https://github.com/AnujMahajanOxf/MAVEN/blob/be975c5f80c74a17674d6b74905f15c8dc7175bf/maven_code/src/runners/parallel_runner.py#L118).
+
 `test_cds_numerical_stability` checks CDS policy-diversity rewards against an independent
 double-precision probability-space reference, including large finite Q-values that
 underflow float32 probabilities. Real vector/image learner updates cover ordinary and

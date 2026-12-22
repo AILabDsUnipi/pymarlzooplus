@@ -616,6 +616,54 @@ class TestRunners(unittest.TestCase):
             self.assertEqual(rows, 12)
 
 
+    def test_maven_draws_one_skill_per_worker_only_at_reset(self) -> None:
+        """Check the two evaluation policies against the actual recurrent agent.
+
+        Returns:
+            None. Both runners use the learned policy by default, bypass it for
+            a uniform pass and keep the selected skill through the final state.
+            Training cannot request the evaluation override.
+        """
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), runner_case(
+                "maven",
+                parallel=parallel,
+                evaluate_uniform_skills=True,
+                num_latent_skills=4,
+            ) as (case, runner):
+                with self.assertRaisesRegex(ValueError, "test_mode"):
+                    runner.run(uniform_skills=True)
+                # Make the learned distribution put all mass on skill zero.
+                policy = case.explorer.policy
+                with torch.no_grad():
+                    policy.affine2.weight.zero_()
+                    policy.affine2.bias.zero_()
+                    policy.affine2.bias[0] = 1000
+                learned, _ = runner.run(test_mode=True)
+                self.assertTrue((learned["noise"][:, 0, 0] == 1).all())
+
+                # Supply distinct draws to the workers and check every recurrent
+                # call, including those after the shorter worker has finished.
+                indices = torch.arange(1, runner.batch_size + 1).reshape(-1, 1)
+                expected = torch.nn.functional.one_hot(indices.flatten(), 4).float()
+                agent = case.mac.agent
+                with mock.patch.object(torch, "randint", return_value=indices) as draw:
+                    with mock.patch.object(policy, "forward", wraps=policy.forward) as bandit:
+                        with mock.patch.object(agent, "forward", wraps=agent.forward) as forward:
+                            uniform, _ = runner.run(test_mode=True, uniform_skills=True)
+                draw.assert_called_once_with(4, (runner.batch_size, 1), device=expected.device)
+                bandit.assert_not_called()
+                torch.testing.assert_close(uniform["noise"][:, 0], expected)
+                self.assertGreater(forward.call_count, 1)
+                for call in forward.call_args_list:
+                    torch.testing.assert_close(call.args[2], expected)
+                self.assertEqual(case.mac.action_selector.epsilon, 0.0)
+                self.assertEqual(runner.t_env, 0)
+                self.assertFalse(runner.test_returns)
+                self.assertFalse(runner.test_stats)
+                training, _ = runner.run()
+                self.assertTrue((training["noise"][:, 0, 0] == 1).all())
+
     def test_episode_runner_records_terminal_bootstrap_and_evaluation_counters(self) -> None:
         """Distinguish terminal/time-limit masks and keep evaluation out of training counts.
 

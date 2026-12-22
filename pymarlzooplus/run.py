@@ -121,14 +121,17 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
 
 
 def evaluate_sequential(
-    args: SimpleNamespace, runner: Union[EpisodeRunner, ParallelRunner]
-) -> None:
+    args: SimpleNamespace,
+    runner: Union[EpisodeRunner, ParallelRunner],
+) -> int:
     """Collect evaluation episodes and optionally record each trajectory or video.
 
     The episode budget is normalized by ``args_sanity_check`` to at least one full
     collection batch. Each runner call collects ``runner.batch_size`` episodes,
     using ``test_mode=True`` for evaluation statistics and action selection.
-    Evaluation leaves the training step counter unchanged and performs no learner update.
+    MAVEN optionally repeats the full budget with uniform skills. The ordinary
+    pass finishes first, so the same checkpoint runner can be reused without
+    mixing its two metric histories. Neither pass updates the learned bandit.
 
     Args:
         args (SimpleNamespace): Merged experiment settings, including the normalized
@@ -137,33 +140,48 @@ def evaluate_sequential(
             environment instances, controller, and environment-step counter.
 
     Returns:
-        None. Optional outputs are saved under the evaluation run directory.
+        Total episodes collected across all passes. Uniform trajectories and
+        videos are saved under uniform_skills/ with their own episode numbering.
 
     Raises:
         RuntimeError: An enabled video recording cannot be rendered or encoded.
     """
 
-    # Match periodic evaluation: the episode budget counts episodes, not runner calls.
+    from copy import copy
+
+    from pymarlzooplus.utils.runtime.evaluation import evaluation_passes
+
     n_test_runs = max(1, args.test_nepisode // runner.batch_size)
-    for collection in range(n_test_runs):
-        first = collection * runner.batch_size + 1
-        if args.save_video:
-            from pymarlzooplus.utils.media.recording import record_videos
+    passes = evaluation_passes(args)
+    for uniform_skills in passes:
+        options = {"uniform_skills": True} if uniform_skills else {}
+        output = args
+        if uniform_skills and (args.save_video or args.save_replay):
+            # Keep filenames stable for the ordinary pass and never overwrite
+            # its artifacts or redirect the experiment's main result directory.
+            output = copy(args)
+            output.results_path = os.path.join(args.results_path, "uniform_skills")
 
-            with record_videos(args.results_path, first, args.video_fps) as video:
-                batch, _ = runner.run(test_mode=True, video=video)
-        else:
-            batch, _ = runner.run(test_mode=True)
+        for collection in range(n_test_runs):
+            first = collection * runner.batch_size + 1
+            if args.save_video:
+                from pymarlzooplus.utils.media.recording import record_videos
+
+                with record_videos(output.results_path, first, args.video_fps) as video:
+                    batch, _ = runner.run(test_mode=True, video=video, **options)
+            else:
+                batch, _ = runner.run(test_mode=True, **options)
+            if args.save_replay:
+                from pymarlzooplus.utils.media.recording import save_trajectories
+
+                save_trajectories(output, batch, first, runner.t_env, runner.worker_seeds)
+            # Release our GPU batch reference before the next reset.
+            del batch
+
         if args.save_replay:
-            from pymarlzooplus.utils.media.recording import save_trajectories
-
-            save_trajectories(args, batch, first, runner.t_env, runner.worker_seeds)
-        # Release this reference before reset allocates the next (possibly GPU) batch.
-        del batch
-
-    if args.save_replay:
-        # Keep the original callback for external simulators with native replay support.
-        runner.save_replay()
+            # Give external simulators their native replay callback after each pass.
+            runner.save_replay()
+    return len(passes) * n_test_runs * runner.batch_size
 
 
 def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
@@ -196,6 +214,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         ValueError: The checkpoint directory, episode count, recording options or
             replay configuration is invalid, or images exceed the pixel budget.
     """
+
+    from contextlib import ExitStack
 
     validate_algorithm_config(args)
     validate_replay_config(args, le_REGISTRY[args.learner])
@@ -240,7 +260,7 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
     # -------------- End Checkpoint selection -------------- #
 
     runner = r_REGISTRY[args.runner](args=args, logger=logger)
-    evaluation_runner = None
+    evaluation_cleanup = ExitStack()
     buffer = None
 
     try:
@@ -342,8 +362,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
             if evaluating:
                 runner.log_train_stats_t = runner.t_env
-                evaluate_sequential(args, runner)
-                logger.log_stat("episode", args.test_nepisode, runner.t_env)
+                evaluated_episodes = evaluate_sequential(args, runner)
+                logger.log_stat("episode", evaluated_episodes, runner.t_env)
                 logger.print_recent_stats()
                 logger.console_logger.info("Finished Evaluation")
                 return
@@ -360,11 +380,14 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
-        from pymarlzooplus.utils.runtime.evaluation import EvaluationStreams
+        from pymarlzooplus.utils.runtime.evaluation import EvaluationStreams, evaluation_passes
 
-        # Periodic tests use the current policy but own their environment and
-        # random streams. Checkpoint-only evaluation has already returned above.
-        evaluation = EvaluationStreams(args)
+        # A separate runner per pass isolates environment-local randomness as
+        # well as process-wide generators. All passes share the current policy.
+        evaluations = [
+            EvaluationStreams(args, uniform_skills=uniform)
+            for uniform in evaluation_passes(args)
+        ]
 
         # Training-loop counters and clocks exclude setup and checkpoint restoration.
         last_test_T = -args.test_interval - 1
@@ -465,28 +488,34 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                 )
                 last_time = time.time()
                 last_test_T = runner.t_env
-                # Construction can also consume random numbers. Reuse this runner
-                # so its workers and environment generators advance across tests.
-                with evaluation.activate():
-                    if evaluation_runner is None:
-                        options = {}
-                        if args.runner == "parallel" and args.env == "pettingzoo":
-                            options["shared_encoder"] = runner.image_encoder
-                        evaluation_runner = r_REGISTRY[args.runner](
-                            args=evaluation.args, logger=logger, **options
-                        )
-                        evaluation_runner.setup(
-                            scheme=scheme,
-                            groups=groups,
-                            preprocess=preprocess,
-                            mac=mac,
-                            explorer=explorer,
-                        )
-                    evaluation_runner.t_env = runner.t_env
-                    for _ in range(n_test_runs):
-                        evaluation_runner.run(test_mode=True)
-                    # Do not keep a second rollout on the learner device between tests.
-                    evaluation_runner.batch = None
+                for evaluation in evaluations:
+                    with evaluation.activate():
+                        if evaluation.runner is None:
+                            options = {}
+                            if args.runner == "parallel" and args.env == "pettingzoo":
+                                options["shared_encoder"] = runner.image_encoder
+                            evaluation.runner = r_REGISTRY[args.runner](
+                                args=evaluation.args,
+                                logger=logger,
+                                **options,
+                            )
+                            # Setup can fail after workers have already started.
+                            evaluation_cleanup.callback(evaluation.close)
+                            evaluation.runner.setup(
+                                scheme=scheme,
+                                groups=groups,
+                                preprocess=preprocess,
+                                mac=mac,
+                                explorer=explorer,
+                            )
+                        evaluation.runner.t_env = runner.t_env
+                        for _ in range(n_test_runs):
+                            if evaluation.uniform_skills:
+                                evaluation.runner.run(test_mode=True, uniform_skills=True)
+                            else:
+                                evaluation.runner.run(test_mode=True)
+                        # Release this pass's rollout before the next allocation.
+                        evaluation.runner.batch = None
 
             # ----------------------------- End Periodic evaluation ------------------------------ #
 
@@ -532,11 +561,9 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         logger.console_logger.info("Finished Training")
     finally:
         # A failed setup or interrupted rollout still owns its environments.
-        # Release both worker groups even if another cleanup step fails.
+        # Release every evaluation group before the training encoder and workers.
         try:
-            if evaluation_runner is not None:
-                with evaluation.activate():
-                    evaluation_runner.close_env()
+            evaluation_cleanup.close()
         finally:
             try:
                 if buffer is not None:

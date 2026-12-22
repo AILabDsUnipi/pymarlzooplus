@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Type, Union
 
+import torch as th
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -40,15 +42,26 @@ class ExplorerHooks:
         """
         self.explorer = explorer
 
-    def episode_start(self, batch: EpisodeBatch) -> Optional[Tensor]:
-        """Initialize episode-level exploration state; the default needs none.
+    def episode_start(
+        self,
+        batch: EpisodeBatch,
+        *,
+        uniform_skills: bool = False,
+    ) -> Optional[Tensor]:
+        """Initialize exploration state for a collection or evaluation pass.
 
         Args:
-            batch (EpisodeBatch): New rollout batch containing the initial state.
+            batch: New rollout batch containing the initial state.
+            uniform_skills: Request the additional MAVEN evaluation pass.
 
         Returns:
-            Optional[Tensor]: None; adapters may return one latent skill per episode.
+            None. Specialized hooks may return a latent skill for each episode.
+
+        Raises:
+            ValueError: Uniform skills were requested for an explorer other than MAVEN.
         """
+        if uniform_skills:
+            raise ValueError("Uniform skill evaluation requires MAVEN")
         return None
 
     def select_actions(
@@ -126,18 +139,33 @@ class MavenHooks(ExplorerHooks):
 
     explorer: mavenExplorer
 
-    def episode_start(self, batch: EpisodeBatch) -> Tensor:
-        """Sample and store one latent skill for each episode's initial state.
+    def episode_start(self, batch: EpisodeBatch, *, uniform_skills: bool = False) -> Tensor:
+        """Draw one shared skill per episode and retain it for every agent and step.
+
+        Training and ordinary evaluation sample z from the learned policy
+        p(z | s_0). In the authors' ParallelRunner, test_mode controls action
+        selection while test_uniform independently controls the skill sampler.
+        The additional pass assigns probability 1/K to each of K skills for
+        every initial state. Its average return therefore weights the skills
+        equally in expectation, even if the bandit rarely picks some of them.
+        Both passes use evaluation_epsilon for actions conditional on z.
 
         Args:
-            batch (EpisodeBatch): Rollout batch with initialized ``state[:, 0]``.
+            batch: Rollout batch containing initial states.
+            uniform_skills: Whether this is the additional uniform evaluation pass.
 
         Returns:
-            Tensor: Skills shaped ``[batch, num_latent_skills]`` on the explorer's
-            device. Also writes ``noise`` at timestep zero, which controllers use
-            as the skill for the whole episode.
+            One-hot skills of shape (episodes, num_latent_skills), also saved
+            at timestep zero for the controller to read throughout the rollout.
         """
-        noise = self.explorer.sample(batch["state"][:, 0])
+        if uniform_skills:
+            # Draw independently with replacement for each worker. Use the
+            # rollout device and skip the bandit and any image feature encoder.
+            template = batch["noise"][:, 0]
+            indices = th.randint(template.size(1), (batch.batch_size, 1), device=template.device)
+            noise = th.zeros_like(template).scatter_(1, indices, 1)
+        else:
+            noise = self.explorer.sample(batch["state"][:, 0])
         batch.update({"noise": noise}, ts=0)
         return noise
 
