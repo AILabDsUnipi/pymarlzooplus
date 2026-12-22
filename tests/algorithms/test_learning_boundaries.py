@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import ExitStack
 from typing import Any, Callable, List, Tuple
 from unittest import mock
 
@@ -11,9 +12,12 @@ import torch
 from torch import Tensor
 
 from tests.helpers.component_helpers import (
+    assert_nested_equal,
     collect_actions,
+    learner_units,
     load_modules,
     make_case,
+    optimizer_snapshot,
     policy_parameters,
     seed_everything,
     train_case,
@@ -209,6 +213,161 @@ class TestLearningBoundaries(unittest.TestCase):
                 self.assertTrue(all(torch.isfinite(g).all() for g in gradients))
                 for key, value in case.learner.logger.stats.items():
                     self.assertTrue(torch.isfinite(torch.as_tensor(value)).all(), key)
+
+    def test_ppo_logging_does_not_change_updates_or_random_draws(self) -> None:
+        """Exercise identical logged and unlogged updates on the three PPO trainers.
+
+        Returns:
+            None. Checks that only logging steps retain detached diagnostics and
+            that optimizer state, parameters and random streams agree exactly.
+        """
+        for name in ("happo", "mat_dec", "commformer"):
+            with self.subTest(algorithm=name):
+                results = []
+                for logging in (False, True):
+                    seed_everything(11)
+                    case = make_case(
+                        name,
+                        ppo_epochs=5 if name == "commformer" else 2,
+                        ppo_num_minibatches=2,
+                        data_chunk_length=3,
+                        use_grad_norm_clip=False,
+                    )
+                    collect_actions(case)
+                    case.batch["filled"][0, 3:] = 0
+                    case.batch["terminated"][0].zero_()
+                    case.batch["terminated"][0, 1] = 1
+                    units = learner_units(case)
+                    if not logging:
+                        for unit in units:
+                            unit.log_stats_t = 10
+
+                    # Inspect the diagnostics passed from one minibatch to the
+                    # next without replacing any forward, backward or update.
+                    with ExitStack() as stack:
+                        calls = []
+                        for unit in units:
+                            methods = (
+                                (unit.train_actor, unit.train_critic)
+                                if name == "happo"
+                                else (unit.ppo_update,)
+                            )
+                            for method in methods:
+                                calls.append(
+                                    stack.enter_context(
+                                        mock.patch.object(unit, method.__name__, wraps=method)
+                                    )
+                                )
+                        train_case(case, t_env=11)
+                    for update in calls:
+                        self.assertGreater(update.call_count, 1)
+                        stats = update.call_args.args[1]
+                        self.assertEqual(bool(stats), logging)
+                        for values in stats.values():
+                            for value in values:
+                                self.assertIsInstance(value, Tensor)
+                                self.assertFalse(value.requires_grad)
+                                self.assertEqual(value.numel(), 1)
+                    self.assertEqual(bool(units[0].logger.stats), logging)
+                    results.append((optimizer_snapshot(case), torch.get_rng_state()))
+                assert_nested_equal(self, results[0], results[1])
+
+    def test_empty_ppo_rollouts_leave_popart_and_optimizers_untouched(self) -> None:
+        """A bootstrap observation without a decision must not count as a PPO update.
+
+        Returns:
+            None. Checks value heads, normalization buffers, optimizer state
+            and logging when the shared valid population is empty.
+        """
+        for name in ("happo", "mat_dec", "commformer"):
+            with self.subTest(algorithm=name):
+                case = make_case(name, value_normalization="popart")
+                case.batch["filled"][:, 1:] = 0
+                units = learner_units(case)
+                before = optimizer_snapshot(case)
+                norms = [
+                    {k: v.clone() for k, v in unit.value_normalizer.state_dict().items()}
+                    for unit in units
+                ]
+                train_case(case)
+                assert_nested_equal(self, optimizer_snapshot(case), before)
+                for unit, previous in zip(units, norms):
+                    self.assertFalse(unit.logger.stats)
+                    assert_nested_equal(self, unit.value_normalizer.state_dict(), previous)
+
+    def test_ppo_permutations_preserve_cpu_draws_and_short_partitions(self) -> None:
+        """Compare epoch partitions against the original CPU permutation and NumPy split.
+
+        Returns:
+            None. Checks the valid chunk population, unsplit MAT fast path,
+            short final partitions and RNG state after successive epochs.
+        """
+        for name in ("happo", "mat_dec", "commformer"):
+            for count in (1, 3, 10):
+                with self.subTest(algorithm=name, minibatches=count):
+                    case = make_case(
+                        name, episode_limit=5, data_chunk_length=2, ppo_num_minibatches=count
+                    )
+                    case.batch["filled"][0, 3:] = 0
+                    learner = learner_units(case)[0]
+                    # Two decisions in the first episode occupy one chunk. The
+                    # second has five decisions and a short third chunk.
+                    valid = np.array([0, 3, 4, 5]) if name == "happo" else np.arange(7)
+                    for _ in range(2):
+                        before = torch.get_rng_state()
+                        order = valid
+                        if name == "happo" or count > 1:
+                            order = valid[torch.randperm(len(valid)).numpy()]
+                        expected = np.array_split(order, min(count, len(valid)))
+                        after = torch.get_rng_state()
+                        torch.set_rng_state(before)
+                        parts = learner.minibatch_indices(case.batch if name == "happo" else 7)
+                        self.assertEqual(len(parts), len(expected))
+                        for part, reference in zip(parts, expected):
+                            np.testing.assert_array_equal(part, reference)
+                        self.assertTrue(torch.equal(torch.get_rng_state(), after))
+
+    def test_happo_reuses_resets_for_policy_and_critic(self) -> None:
+        """Check shared full-rollout and shuffled recurrent boundaries with uneven episodes.
+
+        Returns:
+            None. Each GRU pair receives exactly the resets from its own time-major
+            masks, and all agents reuse the same valid population across epochs.
+        """
+        case = make_case("happo", data_chunk_length=3, ppo_epochs=2, ppo_num_minibatches=2)
+        collect_actions(case)
+        case.batch["filled"][0, 3:] = 0
+        case.batch["terminated"][0].zero_()
+        case.batch["terminated"][0, 1] = 1
+        with ExitStack() as stack:
+            samplers, actors, critics = [], [], []
+            for unit in learner_units(case):
+                for calls, owner, method in (
+                    (samplers, unit, unit.minibatch_indices),
+                    (actors, unit.mac, unit.mac.forward),
+                    (critics, unit.critic, unit.critic.forward),
+                ):
+                    calls.append(
+                        stack.enter_context(mock.patch.object(owner, method.__name__, wraps=method))
+                    )
+            train_case(case)
+
+        layout = samplers[0].call_args.args[1]
+        for sampler, actor, critic in zip(samplers, actors, critics):
+            self.assertEqual(sampler.call_count, 2)
+            for call in sampler.call_args_list:
+                self.assertIs(call.args[1], layout)
+            policy = actor.call_args_list
+            self.assertIs(policy[0].kwargs["boundaries"], layout.boundaries)
+            self.assertIs(policy[-1].kwargs["boundaries"], layout.boundaries)
+            self.assertEqual(critic.call_count, 4)
+            self.assertEqual(len(policy), critic.call_count + 2)
+            for pi, value in zip(policy[1:-1], critic.call_args_list):
+                masks = value.kwargs["masks"].reshape(3, -1)
+                resets = (masks[1:] == 0).any(1).nonzero().flatten() + 1
+                endpoints = pi.kwargs["boundaries"]
+                self.assertIs(endpoints, value.kwargs["boundaries"])
+                self.assertEqual(endpoints, (0, *resets.tolist(), 3))
 
     def test_one_step_happo_and_nonshared_critic_inputs(self) -> None:
         """Exercise actual backward passes with optional features and trimmed sequences."""

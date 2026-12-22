@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 import torch as th
@@ -17,6 +17,7 @@ from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
+from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
@@ -185,8 +186,11 @@ class matLearner:
         return value_loss
 
     def ppo_update(
-        self, sample: Dict[str, Any], train_stats: Dict[str, List[float]]
-    ) -> Dict[str, List[float]]:
+        self,
+        sample: Dict[str, Any],
+        train_stats: Optional[Dict[str, List[Tensor]]],
+        collect_stats: bool = True,
+    ) -> Dict[str, List[Tensor]]:
         r"""Apply one clipped policy/value minibatch update and append its diagnostics to
         train_stats.
 
@@ -205,22 +209,14 @@ class matLearner:
         Args:
             sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
                 keep their agent and feature axes.
-            train_stats (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
-                later averaging and logging.
+            train_stats: Detached scalar diagnostics from earlier minibatches, or None
+                on the first update.
+            collect_stats: Whether this rollout is due for logging. Gradient clipping
+                and optimization always follow the configured schedule.
 
         Returns:
-            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
-                and returned for subsequent averaging.
+            Diagnostic lists on the training device, empty when logging is skipped.
         """
-
-        if train_stats is None:
-            train_stats = {
-                "value_loss": [],
-                "grad_norm": [],
-                "policy_loss": [],
-                "entropy": [],
-                "ratio": [],
-            }
 
         # Flatten sampled transitions and agents to (M*N, 1), preserving the
         # same order for behavior values, returns, log probabilities, and advantages.
@@ -253,16 +249,28 @@ class matLearner:
 
         if self.use_max_grad_norm:
             grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
-        else:
+        elif collect_stats:
             grad_norm = get_grad_norm(self.actor_critic_params)
 
         self.optimizer.step()
 
-        train_stats["value_loss"].append(value_loss.item())
-        train_stats["grad_norm"].append(grad_norm.item())
-        train_stats["policy_loss"].append(policy_loss.item())
-        train_stats["entropy"].append(dist_entropy.item())
-        train_stats["ratio"].append(imp_weights.mean().item())
+        if not collect_stats:
+            return {}
+        if not train_stats:
+            train_stats = {
+                "value_loss": [],
+                "grad_norm": [],
+                "policy_loss": [],
+                "entropy": [],
+                "ratio": [],
+            }
+
+        # Do not keep a graph alive across PPO epochs for the sake of logging.
+        train_stats["value_loss"].append(value_loss.detach())
+        train_stats["grad_norm"].append(grad_norm.detach())
+        train_stats["policy_loss"].append(policy_loss.detach())
+        train_stats["entropy"].append(dist_entropy.detach())
+        train_stats["ratio"].append(imp_weights.detach().mean())
 
         return train_stats
 
@@ -285,34 +293,29 @@ class matLearner:
             None: No value is returned.
         """
 
-        if not transition_mask(batch).any():
+        returns = self.compute_returns(batch)
+        advantages = self.compute_advantages(batch, returns)
+        prepared_data = self.prepare_training_data(batch, returns, advantages)
+        rows = prepared_data["obs"]
+        # Valid rows were gathered once for all epochs. Their length is host
+        # metadata, so checking it avoids a separate CUDA mask reduction.
+        if len(rows) == 0:
             return
 
-        # Calculate GAE returns
-        returns = self.compute_returns(batch)
-
-        # Calculate advantages based on the GAE returns
-        advantages = self.compute_advantages(batch, returns)
-
-        # Initialize stats
-        train_stats = None
-
-        # Prepare the networks for training
+        collect_stats = t_env - self.log_stats_t >= self.args.learner_log_interval
+        train_stats = {}
         self.prep_training()
 
-        prepared_data = self.prepare_training_data(batch, returns, advantages)
         for _ in range(self.epochs):
-            for indices in self.minibatch_indices(len(prepared_data["obs"])):
+            for indices in self.minibatch_indices(len(rows), rows.device):
                 mini_batch = self.create_mini_batch(
                     prepared_data, indices, len(indices), 1, batch["device"]
                 )
-                train_stats = self.ppo_update(mini_batch, train_stats)
+                train_stats = self.ppo_update(mini_batch, train_stats, collect_stats=collect_stats)
                 del mini_batch
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            ts_logged = len(train_stats["value_loss"])
-            for key in train_stats.keys():
-                self.logger.log_stat(key, sum(train_stats[key]) / ts_logged, t_env)
+        if collect_stats:
+            log_minibatch_stats(self.logger, t_env, train_stats)
             self.log_stats_t = t_env
 
         # Prepare the networks for rollouts
@@ -410,7 +413,9 @@ class matLearner:
             rescaled critic. Stored rollout values remain in their original units.
         """
         data = self.prepare_data(batch, returns, advantages)
-        if isinstance(self.value_normalizer, PopArt):
+        # A rollout with only bootstrap or padding rows must leave the value
+        # scale and the critic head untouched.
+        if isinstance(self.value_normalizer, PopArt) and data["returns"].numel():
             scale, shift = self.value_normalizer.update_and_rescale(
                 data["returns"].reshape(-1, 1), self.critic.encoder.head[-1]
             )
@@ -460,24 +465,33 @@ class matLearner:
             data["state"] = batch["state"][episodes, times].unsqueeze(1)
         return {**data, "image_layout": batch.image_layout}
 
-    def minibatch_indices(self, batch_size: int) -> List[ndarray]:
-        """Partition a shuffled valid batch without dropping leftovers or creating empty batches.
+    def minibatch_indices(
+        self, batch_size: int, device: Union[str, device] = "cpu"
+    ) -> List[Union[range, Tensor]]:
+        """Partition valid rows while preserving the original CPU shuffle sequence.
 
         Args:
-            batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
-                batch.
+            batch_size: Number of valid transitions after removing replay padding.
+            device: Device of the prepared rollout fields.
 
         Returns:
-            List[ndarray]: Shuffled partitions including any remainder. A full
-                batch keeps its existing order so all tensor storage can be reused.
+            A full range without a shuffle, or views into one permutation on
+            the rollout device. The earliest partitions receive any extra rows.
+
+        Raises:
+            ValueError: The requested number of minibatches is not positive.
         """
         if self.num_mini_batch < 1:
             raise ValueError("ppo_num_minibatches must be positive")
         if batch_size == 0:
             return []
         if self.num_mini_batch == 1:
-            return [np.arange(batch_size)]
-        return np.array_split(th.randperm(batch_size).numpy(), min(self.num_mini_batch, batch_size))
+            return [range(batch_size)]
+
+        # Drawing on CUDA would change the RNG stream used by graph sampling.
+        # Move the CPU permutation once per epoch, before splitting it into views.
+        order = th.randperm(batch_size, device="cpu").to(device, non_blocking=True)
+        return list(th.tensor_split(order, min(self.num_mini_batch, batch_size)))
 
     @staticmethod
     def create_mini_batch(
@@ -507,11 +521,16 @@ class matLearner:
             Raw state shares pixels with observations. Feature state is a flat view.
         """
         layout = prepared_data["image_layout"]
-        if isinstance(indices, np.ndarray) and np.array_equal(
-            indices, np.arange(len(prepared_data["obs"]))
+        observations = prepared_data["obs"]
+        if (isinstance(indices, range) and indices == range(len(observations))) or (
+            isinstance(indices, np.ndarray)
+            and np.array_equal(indices, np.arange(len(observations)))
         ):
-            # One full minibatch is the default. Avoid copying it on every epoch.
+            # One full minibatch is the default. Keep the existing zero-copy views.
             indices = slice(None)
+        else:
+            # Also convert explicit list/NumPy selections just once for all fields.
+            indices = th.as_tensor(indices, dtype=th.long, device=observations.device)
         mini_batch = {
             key: value[indices]
             for key, value in prepared_data.items()

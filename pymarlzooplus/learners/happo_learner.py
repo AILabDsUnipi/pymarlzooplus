@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import copy
 import os
+from functools import cached_property
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.regular_buffer import (
@@ -17,9 +17,15 @@ from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
+from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
-from pymarlzooplus.utils.torch_utils import huber_loss, preserve_optimizer_bindings, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    huber_loss,
+    preserve_optimizer_bindings,
+    recurrent_boundaries,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -29,6 +35,80 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
     from pymarlzooplus.utils.logger_utils import Logger
+
+
+class _RolloutLayout:
+    """Share transition validity and GRU reset positions for one joint HAPPO update.
+
+    Args:
+        batch: Rollout with a final observation, identical for every agent.
+        chunk_length: Number of steps per recurrent chunk, or None for feed-forward
+            policies. Short final chunks never cross episode boundaries.
+
+    Attributes:
+        mask: Floating (episodes, time, 1) loss mask on the learner device.
+        valid: CPU indices of real transitions or nonempty chunks in episode order.
+        chunks: CPU validity matrix (chunks, chunk length) including padded tails.
+        boundaries: Segment endpoints for full-rollout policy evaluations.
+    """
+
+    def __init__(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], chunk_length: Optional[int]
+    ) -> None:
+        """Prepare this rollout's indexing metadata before any agent is updated.
+
+        Args:
+            batch: Collected transitions on the training device.
+            chunk_length: Positive recurrent width, or None to shuffle transitions.
+
+        Returns:
+            None. No batch tensors are modified or retained beyond this update.
+
+        Raises:
+            ValueError: A recurrent chunk would have no timesteps.
+        """
+        self.mask: Tensor = transition_mask(batch)
+        # Python slices and GRU segment bounds need host integers. Copy a compact
+        # boolean mask once per rollout. Subsequent variable-length index
+        # calculations use this CPU snapshot.
+        self._transitions: Tensor = self.mask.squeeze(-1).bool().cpu()
+        valid = self._transitions
+        self.boundaries: Optional[Tuple[int, ...]] = None
+        self.chunks: Optional[Tensor] = None
+        if chunk_length is not None:
+            if chunk_length < 1:
+                raise ValueError("Recurrent chunk length must be positive")
+            self.boundaries = recurrent_boundaries(valid.transpose(0, 1))
+            padding = (-valid.size(1)) % chunk_length
+            self.chunks = th.nn.functional.pad(valid, (0, padding)).reshape(-1, chunk_length)
+            valid = self.chunks.any(dim=1)
+        self.valid: Tensor = valid.reshape(-1).nonzero(as_tuple=True)[0]
+
+    def valid_rows(self, mask: Tensor) -> Union[slice, Tensor]:
+        """Select valid flattened rows without asking the GPU for the output length.
+
+        Args:
+            mask: CPU validity in the order of the tensor to index. Rollout
+                returns use episode order and recurrent chunks use time order.
+
+        Returns:
+            A full slice when all rows are valid, otherwise a single index
+            tensor on the learner device reusable across aligned fields.
+        """
+        rows = mask.reshape(-1).nonzero(as_tuple=True)[0]
+        if rows.numel() == mask.numel():
+            return slice(None)
+        return rows.to(self.mask.device, non_blocking=True)
+
+    @cached_property
+    def return_rows(self) -> Union[slice, Tensor]:
+        """Select unpadded PopArt targets from the rollout before chunk shuffling.
+
+        Returns:
+            One selection shared by every agent. Other normalization modes
+            never request it and incur no transfer for these indices.
+        """
+        return self.valid_rows(self._transitions)
 
 
 class happoLearner:
@@ -246,20 +326,25 @@ class happoLearner:
             None: No value is returned.
         """
 
+        layout = _RolloutLayout(batch, self.args.data_chunk_length if self.args.use_rnn else None)
+        order = th.randperm(self.n_agents, device="cpu")
+        if layout.valid.numel() == 0:
+            return
+
         bs = batch.batch_size
         max_t = batch.max_seq_length
         # One correction per episode transition, shape (B, T, 1). The product
         # accumulates likelihood ratios only for agents already updated in this pass.
         factor = th.ones((bs, max_t - 1, 1), device=self.device)
 
-        for agent_id in th.randperm(self.n_agents):
+        for agent_id in order.tolist():
             learner = self.learners[agent_id]
             with th.no_grad():
-                old_log_pi_taken = learner.evaluate_actions(batch)[0]
-            learner.train(batch, t_env, factor)
+                old_log_pi_taken = learner.evaluate_actions(batch, layout=layout)[0]
+            learner.train(batch, t_env, factor, layout=layout)
             # Later agents need the updated ratio without retaining either forward graph.
             with th.no_grad():
-                log_pi_taken = learner.evaluate_actions(batch)[0]
+                log_pi_taken = learner.evaluate_actions(batch, layout=layout)[0]
                 ratio = th.exp(log_pi_taken - old_log_pi_taken)
                 factor = factor * th.prod(ratio, dim=-1, keepdim=True)
 
@@ -392,7 +477,9 @@ class happoAgentLearner:
         self.num_mini_batch = args.ppo_num_minibatches
         self.value_loss_coef = args.value_loss_coef
 
-    def compute_returns(self, batch: Union[EpisodeBatch, Dict[str, Any]]) -> Tensor:
+    def compute_returns(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], mask: Optional[Tensor] = None
+    ) -> Tensor:
         r"""Compute GAE returns from stored rewards and denormalized behavior values.
 
         True terminals stop bootstrapping. Time-limit truncations retain their final value,
@@ -411,6 +498,8 @@ class happoAgentLearner:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
                 time, agent, and feature axes; the final observation is reserved for
                 bootstrapping.
+            mask: Shared transition mask on the batch device. Standalone calls
+                derive it from the rollout.
 
         Returns:
             Tensor: Return or advantage targets aligned with valid episode transitions.
@@ -423,13 +512,16 @@ class happoAgentLearner:
             batch["reward"][:, :-1],
             values,
             1 - batch["terminated"][:, :-1].float(),
-            transition_mask(batch),
+            transition_mask(batch) if mask is None else mask,
             self.gamma,
             self.gae_lambda,
         )
 
     def compute_advantages(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], returns: Tensor
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        returns: Tensor,
+        mask: Optional[Tensor] = None,
     ) -> Tensor:
         """Compute advantages in reward units, then standardize valid transitions.
 
@@ -439,11 +531,13 @@ class happoAgentLearner:
                 bootstrapping.
             returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
                 observations and padding are excluded from the training objective.
+            mask: Optional precomputed transition mask aligned with returns.
 
         Returns:
             Tensor: Return or advantage targets aligned with valid episode transitions.
         """
-        mask = transition_mask(batch)
+        if mask is None:
+            mask = transition_mask(batch)
         values = batch["values"][:, :-1, self.agent_id]
         if self.value_normalizer is not None:
             values = self.value_normalizer.denormalize(values)
@@ -451,7 +545,10 @@ class happoAgentLearner:
         return standardize_advantages(advantages, mask)
 
     def evaluate_actions(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], during_training: bool = False
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        during_training: bool = False,
+        layout: Optional[_RolloutLayout] = None,
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """Evaluate the selected agent's recorded actions and return log probabilities, entropy,
         and policy probabilities.
@@ -465,6 +562,8 @@ class happoAgentLearner:
                 bootstrapping.
             during_training (bool): Whether the input is a prepared training minibatch rather
                 than a complete rollout batch. Defaults to ``False``.
+            layout: Shared validity and GRU segmentation for a full rollout. A prepared
+                minibatch carries its own segmentation in shuffled chunk order.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor]: Taken-action log probabilities, per-entry entropy,
@@ -474,8 +573,7 @@ class happoAgentLearner:
         if during_training is False:
             agent_id = self.agent_id
 
-            # Get the mask
-            mask = transition_mask(batch)
+            mask = layout.mask if layout is not None else transition_mask(batch)
 
             hidden_states = None
             if self.mac.agent.use_rnn is True:
@@ -492,6 +590,7 @@ class happoAgentLearner:
                 masks=mask,
                 agent_id=agent_id,
                 batch_inf=True,
+                boundaries=layout.boundaries if layout is not None else None,
             )
         else:
             agent_id = 0
@@ -513,6 +612,7 @@ class happoAgentLearner:
                 # the right agent in the 'create_mini_batch' function
                 agent_id=agent_id,
                 batch_inf=False,
+                boundaries=batch.get("boundaries") if isinstance(batch, dict) else None,
             ).unsqueeze(2)
 
         pi = mac_out
@@ -527,7 +627,13 @@ class happoAgentLearner:
 
         return log_pi_taken, entropy, pi
 
-    def train(self, batch: Union[EpisodeBatch, Dict[str, Any]], t_env: int, factor: Tensor) -> None:
+    def train(
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        t_env: int,
+        factor: Tensor,
+        layout: Optional[_RolloutLayout] = None,
+    ) -> None:
         """Run this agent's PPO updates with the current sequential-policy correction.
 
         GAE uses the statistics that decoded the collected predictions. PopArt then
@@ -544,71 +650,70 @@ class happoAgentLearner:
                 logging rather than gradient-update counts.
             factor (Tensor): HAPPO product of previous agents' policy ratios, correcting the
                 current agent's sequential update.
+            layout: Input mask and population shared by all agents. Direct calls
+                prepare these once for this agent's PPO epochs.
 
         Returns:
             None: No value is returned.
         """
 
-        if not transition_mask(batch).any():
+        if layout is None:
+            width = self.data_chunk_length if self.mac.agent.use_rnn else None
+            layout = _RolloutLayout(batch, width)
+        if layout.valid.numel() == 0:
             return
 
-        # Calculate GAE returns
-        returns = self.compute_returns(batch)
-
-        # Calculate advantages based on the GAE returns
-        advantages = self.compute_advantages(batch, returns)
+        returns = self.compute_returns(batch, layout.mask)
+        advantages = self.compute_advantages(batch, returns, layout.mask)
 
         # Use real returns before recurrent padding or repeated PPO epochs. Apply
         # the same affine transform to the clipping reference, never to the rollout.
         rescaling = None
         if isinstance(self.value_normalizer, PopArt):
-            valid = transition_mask(batch).bool()
             rescaling = self.value_normalizer.update_and_rescale(
-                returns[valid].reshape(-1, 1), self.critic.v_out
+                returns.reshape(-1, 1)[layout.return_rows], self.critic.v_out
             )
 
-        # Initialize stats
-        actor_train_stats = None
-        critic_train_stats = None
+        collect_stats = t_env - self.log_stats_t >= self.args.learner_log_interval
+        actor_train_stats = {}
+        critic_train_stats = {}
 
         for _ in range(self.args.ppo_epochs):
-            for indices in self.minibatch_indices(batch):
+            for indices in self.minibatch_indices(batch, layout):
                 mini_batch = self.create_mini_batch(
-                    batch, returns, advantages, factor, indices, len(indices)
+                    batch, returns, advantages, factor, indices, len(indices), layout=layout
                 )
                 if rescaling is not None:
                     scale, shift = rescaling
                     mini_batch["values"] = mini_batch["values"] * scale + shift
 
-                # Train Actor
-                actor_train_stats = self.train_actor(mini_batch, actor_train_stats)
-
-                # Train Critic
-                critic_train_stats = self.train_critic(mini_batch, critic_train_stats)
+                actor_train_stats = self.train_actor(
+                    mini_batch, actor_train_stats, collect_stats=collect_stats
+                )
+                critic_train_stats = self.train_critic(
+                    mini_batch, critic_train_stats, collect_stats=collect_stats
+                )
 
             self.training_steps += 1
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            ts_logged = len(critic_train_stats["critic_loss"])
-            for key in critic_train_stats.keys():
-                self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
-            # A short recurrent chunk can have fewer decisions than a full one.
-            # Weight only the ratio by valid counts. Other metrics keep their
-            # existing per-update averages.
+        if collect_stats:
+            # Weight the ratio by valid decisions, including short chunks. Keep
+            # per-update means for all other metrics and the critic-first log order.
             weights = actor_train_stats.pop("ratio_weight")
-            for key, values in actor_train_stats.items():
-                if key == "ratio":
-                    mean = float(np.average(values, weights=weights))
-                else:
-                    mean = sum(values) / len(values)
-                self.logger.log_stat(key, mean, t_env)
+            log_minibatch_stats(
+                self.logger,
+                t_env,
+                {**critic_train_stats, **actor_train_stats},
+                weights={"ratio": weights},
+            )
             self.log_stats_t = t_env
 
     def train_actor(
         self,
         batch: Union[EpisodeBatch, Dict[str, Any]],
-        running_log: Optional[Dict[str, List[float]]],
-    ) -> Dict[str, List[float]]:
+        running_log: Optional[Dict[str, List[Tensor]]],
+        collect_stats: bool = True,
+    ) -> Dict[str, List[Tensor]]:
         r"""Apply the clipped, factor-corrected policy objective and entropy regularization to one
         actor minibatch.
 
@@ -625,24 +730,14 @@ class happoAgentLearner:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
                 time, agent, and feature axes; the final observation is reserved for
                 bootstrapping.
-            running_log: Diagnostics from earlier actor minibatches, or None for the first.
+            running_log: Detached scalar diagnostics from earlier actor minibatches.
+            collect_stats: Whether this rollout is due for logging.
 
         Returns:
-            Updated diagnostics. Each ratio is the mean unclipped likelihood ratio
-            over valid decisions in this minibatch. Its weight is the number of
-            those decisions, used only to aggregate the logged ratio.
+            Updated diagnostics on the learner device, or an empty mapping between
+            log intervals. The weight of each ratio counts the valid decisions
+            used in its minibatch mean.
         """
-
-        if running_log is None:
-            running_log = {
-                "advantage_mean": [],
-                "pg_loss": [],
-                "agent_grad_norm": [],
-                "pi_max": [],
-                "entropy": [],
-                "ratio": [],
-                "ratio_weight": [],
-            }
 
         mask = batch["mask"]
         adv_targ = batch["advantages"]
@@ -659,12 +754,13 @@ class happoAgentLearner:
         )
         # Multiply the clipped surrogate by the accumulated teammate correction.
         # Detaching that factor prevents this actor loss from updating earlier actors;
-        # mask.sum() normalizes over valid transitions in this agent minibatch.
+        # Normalize both losses by the same count of valid transitions.
+        valid_count = mask.sum()
         pg_loss = (
             -(th.sum(factor.detach() * th.min(surr1, surr2), dim=-1, keepdim=True) * mask).sum()
-            / mask.sum()
+            / valid_count
         )
-        entropy = (entropy * mask).sum() / mask.sum()
+        entropy = (entropy * mask).sum() / valid_count
         pg_loss -= self.args.entropy_coef * entropy
 
         # Optimise Actor
@@ -673,27 +769,43 @@ class happoAgentLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
         self.agent_optimiser.step()
 
-        valid_count = mask.sum().item()
-        running_log["advantage_mean"].append((adv_targ * mask).sum().item() / valid_count)
-        running_log["pg_loss"].append(pg_loss.item())
-        running_log["agent_grad_norm"].append(grad_norm.item())
-        running_log["pi_max"].append((pi.max(dim=-1)[0] * mask).sum().item() / valid_count)
-        running_log["entropy"].append(entropy.item())
+        if not collect_stats:
+            return {}
+        if not running_log:
+            running_log = {
+                "advantage_mean": [],
+                "pg_loss": [],
+                "agent_grad_norm": [],
+                "pi_max": [],
+                "entropy": [],
+                "ratio": [],
+                "ratio_weight": [],
+            }
+
+        # Keep the precision of the old Python divisions. All diagnostic
+        # reductions are detached so they cannot retain the policy graph.
+        count = valid_count.double()
+        running_log["advantage_mean"].append((adv_targ.detach() * mask).sum() / count)
+        running_log["pg_loss"].append(pg_loss.detach())
+        running_log["agent_grad_norm"].append(grad_norm.detach())
+        running_log["pi_max"].append((pi.detach().max(dim=-1)[0] * mask).sum() / count)
+        running_log["entropy"].append(entropy.detach())
 
         # The runner can store a log probability at the final observation.
         # Re-evaluation uses log(1) there, so that ratio can differ from one
         # even before training. Exclude it and padding using the loss mask.
         valid_ratios = ratios.detach().masked_fill(mask == 0, 0)
-        running_log["ratio"].append(valid_ratios.sum().item() / valid_count)
-        running_log["ratio_weight"].append(valid_count)
+        running_log["ratio"].append(valid_ratios.sum() / count)
+        running_log["ratio_weight"].append(count)
 
         return running_log
 
     def train_critic(
         self,
         batch: Union[EpisodeBatch, Dict[str, Any]],
-        running_log: Optional[Dict[str, List[float]]],
-    ) -> Dict[str, List[float]]:
+        running_log: Optional[Dict[str, List[Tensor]]],
+        collect_stats: bool = True,
+    ) -> Dict[str, List[Tensor]]:
         """Fit this agent's critic to valid return targets in the selected units.
 
         Both loss branches compare predictions with returns from the same
@@ -720,21 +832,13 @@ class happoAgentLearner:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
                 time, agent, and feature axes; the final observation is reserved for
                 bootstrapping.
-            running_log: Per-update diagnostic lists, or None on the first critic minibatch.
+            running_log: Detached scalar diagnostics from earlier critic minibatches.
+            collect_stats: Whether this rollout is due for logging.
 
         Returns:
-            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
-                and returned for subsequent averaging.
+            Updated diagnostics on the learner device, or an empty mapping between
+            log intervals. Value normalization and optimization always run.
         """
-
-        if running_log is None:
-            running_log = {
-                "critic_loss": [],
-                "critic_grad_norm": [],
-                "td_error_abs": [],
-                "returns_mean": [],
-                "q_taken_mean": [],
-            }
 
         returns = batch["returns"].squeeze(2)
         old_values = batch["values"].squeeze(2).squeeze(2)
@@ -743,10 +847,21 @@ class happoAgentLearner:
         if self.mac.critic.use_rnn_critic is True:
             hidden_states = batch["hidden_states_critic"]
 
-        critic_returns = self.critic(batch, t=0, hidden_states=hidden_states, masks=mask)
-        # Recurrent chunks need padding for the unroll, but only real rows should
-        # contribute to the statistics, the loss and the reported minibatch means.
-        valid = mask.squeeze(-1).bool()
+        # Prepared dictionaries include CPU indexing metadata. Standalone
+        # EpisodeBatch callers can still supply the recurrent mask alone.
+        metadata = batch if isinstance(batch, dict) else {}
+        critic_returns = self.critic(
+            batch,
+            t=0,
+            hidden_states=hidden_states,
+            masks=mask,
+            boundaries=metadata.get("boundaries"),
+        )
+        # Share the selected positions across all three tensors. Indexing
+        # each one by a CUDA boolean mask would rediscover the same rows.
+        valid = metadata.get("valid_rows")
+        if valid is None:
+            valid = mask.reshape(-1).nonzero(as_tuple=True)[0]
         values = critic_returns[0][valid]
         old_values = old_values[valid]
         returns = returns[valid]
@@ -787,40 +902,56 @@ class happoAgentLearner:
         grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
         self.critic_optimiser.step()
 
-        running_log["critic_loss"].append(value_loss.item())
-        running_log["critic_grad_norm"].append(grad_norm.item())
-        running_log["q_taken_mean"].append(values.mean().item())
-        running_log["returns_mean"].append(returns.mean().item())
-        running_log["td_error_abs"].append(error_original.abs().mean().item())
+        if not collect_stats:
+            return {}
+        if not running_log:
+            running_log = {
+                "critic_loss": [],
+                "critic_grad_norm": [],
+                "td_error_abs": [],
+                "returns_mean": [],
+                "q_taken_mean": [],
+            }
+
+        running_log["critic_loss"].append(value_loss.detach())
+        running_log["critic_grad_norm"].append(grad_norm.detach())
+        running_log["q_taken_mean"].append(values.detach().mean())
+        running_log["returns_mean"].append(returns.detach().mean())
+        running_log["td_error_abs"].append(error_original.detach().abs().mean())
 
         return running_log
 
-    def minibatch_indices(self, batch: Union[EpisodeBatch, Dict[str, Any]]) -> List[ndarray]:
-        """Shuffle valid transitions or within-episode chunks without dropping short tails.
+    def minibatch_indices(
+        self, batch: Union[EpisodeBatch, Dict[str, Any]], layout: Optional[_RolloutLayout] = None
+    ) -> List[Tensor]:
+        """Draw a fresh permutation of the rollout's fixed population each PPO epoch.
 
         Args:
-            batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
-                time, agent, and feature axes; the final observation is reserved for
-                bootstrapping.
+            batch: Collected transitions including the last bootstrap observation.
+            layout: Cached valid transitions or chunks. Standalone calls derive it
+                from the batch.
 
         Returns:
-            List[ndarray]: Shuffled index partitions, including the final remainder; an empty
-                valid population returns an empty list.
+            Nonempty partitions in shuffle order. Chunk IDs stay on the CPU for
+            Python slicing. Feed-forward indices reside on the rollout device.
+
+        Raises:
+            ValueError: Minibatch count or chunk length is not positive.
         """
         if self.num_mini_batch < 1 or self.data_chunk_length < 1:
             raise ValueError("Minibatch count and recurrent chunk length must be positive")
-        mask = transition_mask(batch).squeeze(-1)
-        if self.mac.agent.use_rnn:
-            # Pad only the time axis so the final short chunk stays within
-            # its episode. One batched reduction avoids a GPU sync per chunk.
-            width = self.data_chunk_length
-            padded = th.nn.functional.pad(mask, (0, (-mask.size(1)) % width))
-            mask = padded.reshape(mask.size(0), padded.size(1) // width, width).any(dim=-1)
-        valid = mask.reshape(-1).nonzero(as_tuple=True)[0].cpu().numpy()
-        if len(valid) == 0:
+        if layout is None:
+            width = self.data_chunk_length if self.mac.agent.use_rnn else None
+            layout = _RolloutLayout(batch, width)
+        valid = layout.valid
+        if valid.numel() == 0:
             return []
-        shuffled = valid[th.randperm(len(valid)).numpy()]
-        return np.array_split(shuffled, min(self.num_mini_batch, len(valid)))
+        # HAPPO also shuffles one full minibatch. Keep the CPU draw in the
+        # per-agent epoch loop so all later agents see the same RNG stream.
+        shuffled = valid[th.randperm(len(valid), device="cpu")]
+        if layout.chunks is None:
+            shuffled = shuffled.to(layout.mask.device, non_blocking=True)
+        return list(th.tensor_split(shuffled, min(self.num_mini_batch, len(valid))))
 
     def create_mini_batch(
         self,
@@ -830,6 +961,7 @@ class happoAgentLearner:
         factor: Tensor,
         indices: Union[Sequence[int], ndarray, Tensor],
         mini_batch_size: int,
+        layout: Optional[_RolloutLayout] = None,
     ) -> Dict[str, Any]:
         """Select agent transitions or contiguous chunks and their exact initial recurrent states.
 
@@ -852,6 +984,8 @@ class happoAgentLearner:
             mini_batch_size (int): Number of episodes, samples, or recurrent chunks in the
                 selected batch. Accepted for interface compatibility; this implementation does
                 not read it directly.
+            layout: Validity metadata for this rollout. The actor and critic
+                share the selected chunks' segment endpoints.
 
         Returns:
             Dict[str, Any]: Named minibatch tensors and metadata. Recurrent batches preserve
@@ -876,12 +1010,15 @@ class happoAgentLearner:
         if self.args.obs_individual_obs:
             # The centralized critic consumes all observations, the actor only its own.
             fields["team_obs"] = batch["obs"][:, :max_ts]
-        fields.update(
-            mask=transition_mask(batch), returns=returns, advantages=advantages, factor=factor
-        )
+        mask = layout.mask if layout is not None else transition_mask(batch)
+        fields.update(mask=mask, returns=returns, advantages=advantages, factor=factor)
         mini_batch = {"max_seq_length": 1, "device": batch["device"]}
 
         if not self.mac.agent.use_rnn:
+            indices = th.as_tensor(indices, dtype=th.long, device=mask.device)
+            if layout is not None:
+                # The feed-forward sampler has already excluded every invalid row.
+                mini_batch["valid_rows"] = slice(None)
             mini_batch.update(
                 {
                     key: value.reshape(-1, 1, *value.shape[2:])[indices]
@@ -893,10 +1030,17 @@ class happoAgentLearner:
 
         chunk_length = self.data_chunk_length
         chunks_per_episode = (max_ts + chunk_length - 1) // chunk_length
+        chunk_ids = th.as_tensor(indices, dtype=th.long, device="cpu")
         starts = [
-            (int(index) // chunks_per_episode, (int(index) % chunks_per_episode) * chunk_length)
-            for index in indices
+            (index // chunks_per_episode, (index % chunks_per_episode) * chunk_length)
+            for index in chunk_ids.tolist()
         ]
+        if layout is not None and layout.chunks is not None:
+            # Mirror the time-major stacking below using only CPU metadata.
+            # Both GRUs see these same resets, even for a short final chunk.
+            selected = layout.chunks[chunk_ids].transpose(0, 1)
+            mini_batch["boundaries"] = recurrent_boundaries(selected)
+            mini_batch["valid_rows"] = layout.valid_rows(selected)
         for key, value in fields.items():
             chunks = []
             for episode, start in starts:
@@ -913,6 +1057,10 @@ class happoAgentLearner:
             mini_batch[key] = th.stack(
                 [batch[key][episode, start, self.agent_id] for episode, start in starts]
             ).unsqueeze(1)
+        if layout is None:
+            # A standalone minibatch has no rollout metadata to reuse.
+            selected = mini_batch["mask"].reshape(chunk_length, len(indices))
+            mini_batch["boundaries"] = recurrent_boundaries(selected)
         mini_batch["batch_size"] = chunk_length * len(indices)
         return mini_batch
 

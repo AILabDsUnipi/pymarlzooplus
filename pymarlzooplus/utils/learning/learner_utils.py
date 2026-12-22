@@ -15,6 +15,49 @@ if TYPE_CHECKING:
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
     from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
+    from pymarlzooplus.utils.logger_utils import Logger
+
+
+def log_minibatch_stats(
+    logger: Logger,
+    t_env: int,
+    stats: Dict[str, List[Tensor]],
+    weights: Optional[Dict[str, List[Tensor]]] = None,
+) -> None:
+    """Reduce detached PPO diagnostics before copying them to the host.
+
+    Args:
+        logger: Receives one Python float per populated metric, in insertion order.
+        t_env: Environment step associated with this rollout.
+        stats: Scalar tensors per minibatch. Each metric stays on its own device,
+            including gradient norms from a GPU encoder feeding a CPU learner.
+        weights: Optional positive counts aligned with a metric's minibatches.
+            Unweighted metrics give each update equal weight. Each optimizer can
+            contribute a different number of updates.
+
+    Returns:
+        None. Transfers one vector per device. Empty metrics are omitted.
+    """
+    # Match the precision of the previous Python float averages. In particular,
+    # reducing float32 losses in float32 can lose small differences between updates.
+    by_device: Dict[th.device, Dict[str, Tensor]] = {}
+    for key, values in stats.items():
+        if not values:
+            continue
+        samples = th.stack(values).double()
+        if weights is not None and key in weights:
+            counts = th.stack(weights[key]).double()
+            mean = (samples * counts).sum() / counts.sum()
+        else:
+            mean = samples.mean()
+        by_device.setdefault(mean.device, {})[key] = mean
+
+    results: Dict[str, float] = {}
+    for group in by_device.values():
+        results.update(zip(group, th.stack(list(group.values())).tolist()))
+    for key in stats:
+        if key in results:
+            logger.log_stat(key, results[key], t_env)
 
 
 class TargetUpdateSchedule:

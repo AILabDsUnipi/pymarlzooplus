@@ -8,16 +8,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.components.buffers.regular_buffer import (
-    EpisodeBatch,
-    transition_mask,
-)
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.learners.mat_learner import matLearner
 from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
+from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.torch_utils import get_grad_norm, preserve_optimizer_bindings
 
 if TYPE_CHECKING:
+    from torch import Tensor
+
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
@@ -99,11 +99,12 @@ class commformerLearner(matLearner):
     def ppo_update(
         self,
         sample: Dict[str, Any],
-        train_stats: Optional[Dict[str, List[float]]],
+        train_stats: Optional[Dict[str, List[Tensor]]],
         steps: int = 0,
         index: int = 0,
         total_step: int = 0,
-    ) -> Dict[str, List[float]]:
+        collect_stats: bool = True,
+    ) -> Dict[str, List[Tensor]]:
         r"""Apply one clipped PPO update and record its minibatch statistics.
 
         For a stored action :math:`a` and policy inputs :math:`x`, the denominator
@@ -152,21 +153,12 @@ class commformerLearner(matLearner):
                 the same epoch use the same optimizer. Defaults to zero.
             total_step (int): Current or total environment-step budget used to schedule
                 communication-graph learning. Defaults to ``0``.
+            collect_stats: Whether this rollout is due for logging. Model and edge
+                clipping still follow their own settings on every update.
 
         Returns:
-            Dict[str, List[float]]: Diagnostic lists updated with the current optimization step
-                and returned for subsequent averaging.
+            Detached diagnostics on the training device. Empty when logging is skipped.
         """
-        if train_stats is None:
-            train_stats = {
-                "value_loss": [],
-                "grad_norm": [],
-                "model_grad_norm": [],
-                "edge_grad_norm": [],
-                "policy_loss": [],
-                "entropy": [],
-                "ratio": [],
-            }
 
         # Flatten sampled transitions and agents to (M*N, 1), preserving the
         # same order for behavior values, returns, log probabilities, and advantages.
@@ -208,29 +200,40 @@ class commformerLearner(matLearner):
         # clip_grad_norm_ returns the norm before it rescales the gradients.
         if self.use_max_grad_norm:
             model_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
-        else:
+        elif collect_stats:
             model_norm = get_grad_norm(self.actor_critic_params)
 
         if update_edges:
             if self.use_max_grad_norm and self.clip_edge_gradients:
                 edge_norm = nn.utils.clip_grad_norm_(self.edge_params, self.grad_norm_clip)
-            else:
+            elif collect_stats:
                 edge_norm = get_grad_norm(self.edge_params)
             self.edge_optimizer.step()
         else:
             self.optimizer.step()
 
-        # Queue the optimizer step before collecting scalar diagnostics on the host.
-        model_norm_value = model_norm.item()
-        train_stats["grad_norm"].append(model_norm_value)
+        if not collect_stats:
+            return {}
+        if not train_stats:
+            train_stats = {
+                "value_loss": [],
+                "grad_norm": [],
+                "model_grad_norm": [],
+                "edge_grad_norm": [],
+                "policy_loss": [],
+                "entropy": [],
+                "ratio": [],
+            }
+
+        train_stats["grad_norm"].append(model_norm.detach())
         if update_edges:
-            train_stats["edge_grad_norm"].append(edge_norm.item())
+            train_stats["edge_grad_norm"].append(edge_norm.detach())
         else:
-            train_stats["model_grad_norm"].append(model_norm_value)
-        train_stats["value_loss"].append(value_loss.item())
-        train_stats["policy_loss"].append(policy_loss.item())
-        train_stats["entropy"].append(dist_entropy.item())
-        train_stats["ratio"].append(imp_weights.mean().item())
+            train_stats["model_grad_norm"].append(model_norm.detach())
+        train_stats["value_loss"].append(value_loss.detach())
+        train_stats["policy_loss"].append(policy_loss.detach())
+        train_stats["entropy"].append(dist_entropy.detach())
+        train_stats["ratio"].append(imp_weights.detach().mean())
 
         return train_stats
 
@@ -256,17 +259,19 @@ class commformerLearner(matLearner):
         Returns:
             None: No value is returned.
         """
-        if not transition_mask(batch).any():
-            return
         returns = self.compute_returns(batch)
         advantages = self.compute_advantages(batch, returns)
+        prepared_data = self.prepare_training_data(batch, returns, advantages)
+        rows = prepared_data["obs"]
+        if len(rows) == 0:
+            return
 
-        train_stats = None
+        collect_stats = t_env - self.log_stats_t >= self.args.learner_log_interval
+        train_stats = {}
         self.prep_training()
 
-        prepared_data = self.prepare_training_data(batch, returns, advantages)
         for epoch in range(self.epochs):
-            for indices in self.minibatch_indices(len(prepared_data["obs"])):
+            for indices in self.minibatch_indices(len(rows), rows.device):
                 mini_batch = self.create_mini_batch(
                     prepared_data, indices, len(indices), 1, batch["device"]
                 )
@@ -276,15 +281,13 @@ class commformerLearner(matLearner):
                     steps=t_env,
                     index=epoch,
                     total_step=self.args.t_max,
+                    collect_stats=collect_stats,
                 )
                 del mini_batch
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            # Dividing edge norms by every minibatch would dilute the measurement
-            # by a factor of five in a complete bilevel cycle.
-            for key, values in train_stats.items():
-                if values:
-                    self.logger.log_stat(key, sum(values) / len(values), t_env)
+        if collect_stats:
+            # Average edge norms over graph updates only and skip empty groups.
+            log_minibatch_stats(self.logger, t_env, train_stats)
             self.log_stats_t = t_env
 
         self.prep_rollout()

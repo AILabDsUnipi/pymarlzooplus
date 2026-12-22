@@ -10,6 +10,7 @@ from typing import (
     List,
     Optional,
     Protocol,
+    Tuple,
     TypeVar,
     Union,
     cast,
@@ -211,6 +212,55 @@ def soft_update(
         raise ValueError("Source and target parameter shapes must match")
     for target, source in zip(targets, sources):
         target.copy_(target * (1.0 - tau) + source * tau)
+
+
+def recurrent_boundaries(masks: Tensor) -> Tuple[int, ...]:
+    """Locate the timesteps where a batched GRU needs to apply a reset mask.
+
+    Args:
+        masks: Time-major validity indicators of shape (time, sequences). PPO
+            supplies CPU metadata so that forming Python slice bounds never
+            waits for the corresponding GPU computations.
+
+    Returns:
+        Zero, each later time at which any sequence resets, then the exclusive
+        end of the sequence. A reset on the first step is already covered by zero.
+    """
+    resets = (masks[1:] == 0).any(dim=1).tolist()
+    return (0, *(step for step, reset in enumerate(resets, 1) if reset), masks.size(0))
+
+
+def masked_gru(
+    gru: nn.GRU,
+    inputs: Tensor,
+    hidden_states: Tensor,
+    masks: Tensor,
+    boundaries: Optional[Tuple[int, ...]] = None,
+) -> Tuple[Tensor, Tensor]:
+    """Unroll a single-layer GRU in the same segments for policy and value updates.
+
+    Args:
+        gru: Time-major GRU owned by the caller.
+        inputs: Features of shape (time, sequences, features).
+        hidden_states: Stored chunk-start states of shape (sequences, 1, hidden).
+        masks: Matching (time, sequences) reset masks on the input device.
+        boundaries: Slice endpoints computed from these masks, shared by actor
+            and critic. Standalone calls may omit them and derive them here.
+
+    Returns:
+        Time-major outputs and final states in the original hidden-state layout.
+        Multiplication by the device mask cuts recurrent gradients only for the
+        sequences that reset, even when other sequences share the same segment.
+    """
+    if boundaries is None:
+        boundaries = recurrent_boundaries(masks)
+    hidden = hidden_states.transpose(0, 1)
+    outputs = []
+    for start, end in zip(boundaries, boundaries[1:]):
+        initial = (hidden * masks[start].view(1, -1, 1)).contiguous()
+        output, hidden = gru(inputs[start:end], initial)
+        outputs.append(output)
+    return th.cat(outputs, dim=0), hidden.transpose(0, 1)
 
 
 def get_grad_norm(parameters: Iterable[Tensor]) -> Tensor:

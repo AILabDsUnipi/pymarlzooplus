@@ -12,7 +12,7 @@ import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.torch_utils import init, to_cuda
+from pymarlzooplus.utils.torch_utils import init, masked_gru, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -150,6 +150,7 @@ class happoCritic(nn.Module):
         t: Optional[int] = None,
         hidden_states: Optional[Tensor] = None,
         masks: Optional[Tensor] = None,
+        boundaries: Optional[Tuple[int, ...]] = None,
     ) -> List[Tensor]:
         """Evaluate centralized values with optional recurrent state and boundary masks.
 
@@ -170,6 +171,8 @@ class happoCritic(nn.Module):
             masks (Optional[Tensor]): Validity or recurrent-boundary indicators. Zero entries
                 suppress padded transitions or reset the corresponding hidden state. Defaults to
                 ``None``.
+            boundaries: GRU slice endpoints shared with the actor when processing
+                the same chunks. If omitted, sequence calls derive them from masks.
 
         Returns:
             List[Tensor]: Value estimates followed by the updated critic hidden state when
@@ -228,50 +231,15 @@ class happoCritic(nn.Module):
                 x = x.squeeze(0)
                 h = h.transpose(0, 1)
             else:  # Used in training
-                # x is a (T, N, -1) tensor that has been flattened to (T * N, -1)
-                N = hidden_states.size(0)
-                T = int(x.size(0) / N)
-
-                # unflatten
-                x = x.view(T, N, x.size(1))
-
-                # Same deal with masks
-                masks = masks.view(T, N)
-
-                # Let's figure out which steps in the sequence have a zero for any agent
-                # We will always assume t=0 has a zero in it as that makes the logic cleaner
-                # Stored chunk-start states preserve rollout history. Boundary masks clear
-                # that history before recurrent computation for the next episode.
-                has_zeros = (masks[1:] == 0.0).any(dim=-1).nonzero().squeeze().cpu()
-
-                # +1 to correct the masks[1:]
-                if has_zeros.dim() == 0:
-                    # Deal with scalar
-                    has_zeros = [has_zeros.item() + 1]
-                else:
-                    has_zeros = (has_zeros + 1).numpy().tolist()
-
-                # add t=0 and t=T to the list
-                has_zeros = [0] + has_zeros + [T]
-
-                h = hidden_states.transpose(0, 1)
-
-                outputs = []
-                for i in range(len(has_zeros) - 1):
-                    # We can now process steps that don't have any zeros in masks together!
-                    # This is much faster
-                    start_idx = has_zeros[i]
-                    end_idx = has_zeros[i + 1]
-                    temp = (h * masks[start_idx].view(1, -1, 1).repeat(1, 1, 1)).contiguous()
-                    rnn_scores, h = self.rnn(x[start_idx:end_idx], temp)
-                    outputs.append(rnn_scores)
-
-                # x is a (T, N, -1) tensor
-                x = th.cat(outputs, dim=0)
-
-                # flatten
-                x = x.reshape(T * N, -1)
-                h = h.transpose(0, 1)
+                sequences = hidden_states.size(0)
+                x, h = masked_gru(
+                    self.rnn,
+                    x.view(-1, sequences, x.size(1)),
+                    hidden_states,
+                    masks.view(-1, sequences),
+                    boundaries,
+                )
+                x = x.reshape(-1, x.size(-1))
 
             x = self.after_rnn_norm(x)
 

@@ -143,6 +143,7 @@ class happoController(basicController):
         masks: Optional[Tensor] = None,
         agent_id: Optional[int] = None,
         hidden_states: Optional[Tensor] = None,
+        boundaries: Optional[Tuple[int, ...]] = None,
     ) -> Tensor:
         """Evaluate a selected agent at one step or over a training sequence.
 
@@ -168,6 +169,8 @@ class happoController(basicController):
             hidden_states (Optional[Tensor]): Recurrent state at the beginning of the step or
                 chunk. The controller supplies batch/agent axes and the network uses hidden_dim
                 features. Defaults to ``None``.
+            boundaries: GRU segment endpoints shared across evaluations of these
+                masks. Omitted during ordinary single-step rollout collection.
 
         Returns:
             Tensor: Per-agent action outputs of shape (batch, agents, actions), with an
@@ -203,7 +206,9 @@ class happoController(basicController):
         if hidden_states is None:
             hidden_states = self.hidden_states
 
-        agent_outs, self.hidden_states = self.agent(agent_inputs, hidden_states, masks)
+        agent_outs, self.hidden_states = self.agent(
+            agent_inputs, hidden_states, masks, boundaries=boundaries
+        )
 
         # Softmax the agent outputs if they're policy logits
         if self.agent_output_type == "pi_logits":
