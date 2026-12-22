@@ -316,6 +316,29 @@ def validate_magic_graph_reuse_mode(mode: str) -> None:
     )
 
 
+def validate_magic_config(args: SimpleNamespace) -> None:
+    """Validate how MAGIC constructs communication links and propagates gradients.
+
+    Args:
+        args: Merged settings for the launcher or directly constructed controller.
+
+    Returns:
+        None. All three graph choices support either rollout recovery path.
+
+    Raises:
+        AssertionError: A mode is unknown or the interval is not a nonnegative integer.
+    """
+    validate_magic_graph_reuse_mode(args.graph_reuse_mode)
+    _require(
+        args.communication_graph_mode in ("independent", "shared", "complete"),
+        "MAGIC communication_graph_mode must be 'independent', 'shared' or 'complete'",
+    )
+    _require(
+        type(args.detach_gap) is int and args.detach_gap >= 0,
+        "MAGIC detach_gap must be a nonnegative integer (0 disables truncation)",
+    )
+
+
 def resolve_eoi_mode(learner: str, mode: str) -> str:
     """Resolve the EOI preset after the learner and mode overrides have been merged.
 
@@ -641,7 +664,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_commformer_graph(args)
         validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
     elif args.learner == "magic_learner":
-        validate_magic_graph_reuse_mode(args.graph_reuse_mode)
+        validate_magic_config(args)
     _require(
         set(args.extra_in_buffer) == expected_fields,
         f"{args.learner} requires extra_in_buffer={sorted(expected_fields)}",

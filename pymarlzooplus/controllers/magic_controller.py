@@ -7,7 +7,7 @@ import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
-from pymarlzooplus.utils.runtime.config_utils import validate_magic_graph_reuse_mode
+from pymarlzooplus.utils.runtime.config_utils import validate_magic_config
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -20,8 +20,9 @@ class magicController(basicController):
     """MAGIC controller carrying LSTM state and communication features for the critic.
 
     In original mode, training rollouts retain differentiable policy and value outputs until
-    the next on-policy update. Only integer indices and detached Gumbel draws enter replay.
-    In replay_noise mode the learner rebuilds the two communication rounds from those draws.
+    the next on-policy update. Only indices and any detached Gumbel draws enter replay.
+    In replay_noise mode the learner reconstructs both rounds, including deterministic
+    complete graphs, with the same recurrent gradient boundaries.
 
     Args:
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -34,6 +35,7 @@ class magicController(basicController):
 
     Attributes:
         graph_reuse_mode: How to preserve communication decisions across the update.
+        detach_gap: Steps between LSTM gradient boundaries. Zero keeps the full history.
         critic: Value head shared with the learner for original-mode collection.
     """
 
@@ -58,15 +60,16 @@ class magicController(basicController):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The action selector, policy output or graph mode is incompatible.
+            AssertionError: The action selector, policy output, interval or graph mode is invalid.
         """
         assert args.agent_output_type == "pi_logits", (
             "MAGIC requires agent_output_type='pi_logits'"
         )
-        validate_magic_graph_reuse_mode(args.graph_reuse_mode)
+        validate_magic_config(args)
         # The shared controller enforces soft_policies for all policy logits.
         super().__init__(scheme, groups, args)
         self.graph_reuse_mode: str = args.graph_reuse_mode
+        self.detach_gap: int = args.detach_gap
         self._rollout_outputs: List[Tensor] = []
         self._output_base: int = 1  # Zero marks padding and restored transitions.
         self._output_rows: int = 0
@@ -80,7 +83,7 @@ class magicController(basicController):
         bs: Union[int, slice, Sequence[int], ndarray, Tensor] = slice(None),
         test_mode: bool = False,
     ) -> Tuple[Tensor, Dict[str, Any]]:
-        """Sample both communication graphs once and select actions for active rows.
+        """Sample the required communication links and select actions for active rows.
 
         The authors' trainer keeps the policy and value computations that produced
         the rollout. Both PyMARL runners normally disable gradients, so original mode
@@ -98,10 +101,12 @@ class magicController(basicController):
             Tuple: Selected action indices and an empty runner metadata dictionary.
                 Live outputs stay on the model device until the learner consumes them.
         """
-        noise = ep_batch["magic_noise"][:, t_ep]
-        # If X is unit exponential then -log(X) is a standard Gumbel.
-        selected = noise[bs]
-        noise[bs] = selected.new_empty(selected.shape).exponential_().log_().neg_()
+        if self.args.communication_graph_mode != "complete":
+            # The replay field has one scheduler axis entry per distinct draw.
+            # If X is unit exponential then -log(X) is a standard Gumbel.
+            noise = ep_batch["magic_noise"][:, t_ep]
+            selected = noise[bs]
+            noise[bs] = selected.new_empty(selected.shape).exponential_().log_().neg_()
         if test_mode or self.graph_reuse_mode == "replay_noise":
             return super().select_actions(ep_batch, t_ep, t_env, bs=bs, test_mode=test_mode)
 
@@ -140,7 +145,7 @@ class magicController(basicController):
         """Consume the live outputs in the order of the learner's sampled transitions.
 
         Graphs cannot survive a replay checkpoint. If a valid transition predates
-        this collection, reconstruct the batch from its saved noise instead. Padding
+        this collection, reconstruct the batch from observations and any saved draws. Padding
         and final observation-only slots never require a live index.
 
         Args:
@@ -200,9 +205,26 @@ class magicController(basicController):
             agent_inputs = [agent_inputs[0].clone(), agent_inputs[1]]
         avail_actions = ep_batch["avail_actions"][:, t]
 
-        agent_outs, self.hidden_states, critic_inputs = self.agent(
-            agent_inputs, self.hidden_states, ep_batch["magic_noise"][:, t]
+        graph_noise = None
+        if self.args.communication_graph_mode != "complete":
+            graph_noise = ep_batch["magic_noise"][:, t]
+        agent_outs, next_state, critic_inputs = self.agent(
+            agent_inputs,
+            self.hidden_states,
+            graph_noise,
         )
+
+        # Match Trainer.get_episode in CORE-Robotics-Lab/MAGIC. With a gap of
+        # 10, t=9 finishes the first segment. Preserve h and c numerically for
+        # t=10 while cutting both paths back into steps 0..9. The current policy
+        # and critic still need the attached h, so never detach it in place.
+        # Both live collection and reconstruction call this method with the
+        # episode-relative timestep. Evaluation cannot shift the next boundary.
+        if self.detach_gap and (t + 1) % self.detach_gap == 0:
+            hidden, cell = next_state
+            self.hidden_states = (hidden.detach(), cell.detach())
+        else:
+            self.hidden_states = next_state
 
         if self.agent_output_type == "pi_logits":
             agent_outs = legal_policy(agent_outs, avail_actions, self.args.mask_before_softmax)

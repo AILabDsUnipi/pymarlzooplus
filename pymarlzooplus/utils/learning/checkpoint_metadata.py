@@ -40,8 +40,6 @@ _MODEL_FIELDS = (
     "gat_hidden_dim",
     "gat_num_heads",
     "gat_num_heads_out",
-    "graph_encoder_output_dim",
-    "graph_encoder_num_heads",
 )
 
 
@@ -90,6 +88,17 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
     # has no use_rnn setting and value-based learners have no critic_type.
     preset = vars(args)
     fields.update({key: preset[key] for key in _MODEL_FIELDS if key in preset})
+    if args.name == "magic":
+        # Version 1 already describes the two-scheduler model. Keep its exact
+        # representation for existing independent checkpoints. Other modes
+        # change the parameter set and must fail validation before loading.
+        # The training options detach_gap and graph_reuse_mode leave the
+        # model architecture unchanged.
+        if args.communication_graph_mode != "independent":
+            fields["communication_graph_mode"] = args.communication_graph_mode
+        if args.communication_graph_mode != "complete":
+            fields["graph_encoder_output_dim"] = args.graph_encoder_output_dim
+            fields["graph_encoder_num_heads"] = args.graph_encoder_num_heads
     if "critic_type" in preset and args.learner != "q_learner":
         fields["critic_type"] = args.critic_type
 

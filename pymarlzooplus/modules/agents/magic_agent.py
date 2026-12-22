@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
 import torch as th
 import torch.nn as nn
@@ -18,7 +18,11 @@ if TYPE_CHECKING:
 
 
 class magicAgent(nn.Module):
-    """MAGIC recurrent policy with learned communication graphs and graph-attention messages.
+    """Recurrent MAGIC policy with two rounds of graph-attention messages.
+
+    The communication graph chooses which edges are present in each round.
+    Each round has its own message processor even when both use the same edges.
+    The controller independently chooses how to recover outputs for learning.
 
     Args:
         input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -30,7 +34,8 @@ class magicAgent(nn.Module):
     def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
-        MAGIC recurrent policy with learned communication graphs and graph-attention messages.
+        Construct only the schedulers used by the selected graph mode so the
+        optimizer and checkpoint contain exactly the active network parameters.
 
         Args:
             input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -47,6 +52,7 @@ class magicAgent(nn.Module):
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
         self.hidden_dim = args.hidden_dim
+        self.communication_graph_mode: str = args.communication_graph_mode
         self.input_shape = input_shape
 
         # Use CNN to encode image observations
@@ -78,16 +84,21 @@ class magicAgent(nn.Module):
             average=True,
         )
 
-        gat_encoder_out_dim = args.graph_encoder_output_dim
-        self.gat_encoder = magicGraphAttention(
-            self.hidden_dim,
-            gat_encoder_out_dim,
-            num_heads=args.graph_encoder_num_heads,
-            self_loop_type=1,
-            average=True,
-        )
-        self.sub_scheduler_mlp1 = self._build_scheduler(gat_encoder_out_dim)
-        self.sub_scheduler_mlp2 = self._build_scheduler(gat_encoder_out_dim)
+        self.gat_encoder: Optional[magicGraphAttention] = None
+        self.sub_scheduler_mlp1: Optional[Module] = None
+        self.sub_scheduler_mlp2: Optional[Module] = None
+        if self.communication_graph_mode != "complete":
+            gat_encoder_out_dim = args.graph_encoder_output_dim
+            self.gat_encoder = magicGraphAttention(
+                self.hidden_dim,
+                gat_encoder_out_dim,
+                num_heads=args.graph_encoder_num_heads,
+                self_loop_type=1,
+                average=True,
+            )
+            self.sub_scheduler_mlp1 = self._build_scheduler(gat_encoder_out_dim)
+            if self.communication_graph_mode == "independent":
+                self.sub_scheduler_mlp2 = self._build_scheduler(gat_encoder_out_dim)
         self.message_encoder = nn.Linear(self.hidden_dim, self.hidden_dim)
         self.message_decoder = nn.Linear(self.hidden_dim, self.hidden_dim)
 
@@ -131,7 +142,7 @@ class magicAgent(nn.Module):
         self,
         inputs: Union[Tensor, Sequence[Any]],
         hidden_state: Tuple[Tensor, Tensor],
-        graph_noise: Tensor,
+        graph_noise: Optional[Tensor],
     ) -> Tuple[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor]]:
         """Return policy logits, updated LSTM state, and features for the MAGIC critic.
 
@@ -143,8 +154,10 @@ class magicAgent(nn.Module):
                 Image-capable paths accept image tensors plus appended scalar features.
             hidden_state (Tuple[Tensor, Tensor]): LSTM hidden and cell states, each with a final
                 hidden-feature axis.
-            graph_noise: Detached Gumbel draws on the model device, with axes
-                (batch, round, sender, receiver, edge class).
+            graph_noise: Detached Gumbel draws on the model device with axes
+                (batch, scheduler, receiver, sender, edge class). Complete graphs
+                supply None. Independent and shared graphs use two and one draws
+                respectively for every ordered pair of agents.
 
         Returns:
             Tuple[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor]]: Action logits, updated
@@ -168,7 +181,8 @@ class magicAgent(nn.Module):
         h_batched = h.view(batch_size, n_agents, self.hidden_dim)
         comm_outputs = []
         for batch_idx in range(batch_size):
-            comm_outputs.append(self._communicate(h_batched[batch_idx], graph_noise[batch_idx]))
+            noise = None if graph_noise is None else graph_noise[batch_idx]
+            comm_outputs.append(self._communicate(h_batched[batch_idx], noise))
         comm = th.stack(comm_outputs, dim=0)
 
         features = th.cat([h_batched, comm], dim=-1)
@@ -181,31 +195,55 @@ class magicAgent(nn.Module):
 
         return logits.view(batch_size * n_agents, -1), hidden_state, critic_inputs
 
-    def _communicate(self, hidden_state: Tensor, graph_noise: Tensor) -> Tensor:
+    def _communicate(self, hidden_state: Tensor, graph_noise: Optional[Tensor]) -> Tensor:
         """Run both communication rounds for one environment.
+
+        Following the authors' MAGIC.forward, independent schedulers score
+        the same initial message encoding with separate MLPs and Gumbel draws.
+        In shared mode the exact first adjacency enters both processors. Keeping
+        its straight-through derivative lets both rounds train one scheduler.
+        Complete mode skips scheduling. Both attention processors still learn
+        how strongly to weight each sender, including the receiving agent itself.
 
         Args:
             hidden_state: Per-agent recurrent features, shaped (agents, hidden).
-            graph_noise: Independent edge noise for each round, shaped (2, N, N, 2).
+            graph_noise: Draws shaped (schedulers, agents, agents, 2), or None.
 
         Returns:
             Tensor: Differentiable messages shaped (agents, hidden).
+
+        Raises:
+            ValueError: A learned scheduler has no saved Gumbel draws.
         """
         agent_mask = hidden_state.new_ones(self.n_agents, 1)
 
         comm = self.message_encoder(hidden_state)
         comm = comm * agent_mask
 
-        encoded_state = self.gat_encoder(comm, self._complete_graph(agent_mask))
-        adj1 = self._sub_scheduler(
-            self.sub_scheduler_mlp1, encoded_state, agent_mask, graph_noise[0]
-        )
+        complete = self._complete_graph(agent_mask)
+        if self.communication_graph_mode == "complete":
+            adj1 = adj2 = complete
+        else:
+            if graph_noise is None:
+                raise ValueError("MAGIC learned communication graphs require magic_noise")
+            encoded_state = self.gat_encoder(comm, complete)
+            adj1 = self._sub_scheduler(
+                self.sub_scheduler_mlp1,
+                encoded_state,
+                agent_mask,
+                graph_noise[0],
+            )
+            if self.communication_graph_mode == "shared":
+                adj2 = adj1
+            else:
+                adj2 = self._sub_scheduler(
+                    self.sub_scheduler_mlp2,
+                    encoded_state,
+                    agent_mask,
+                    graph_noise[1],
+                )
 
         comm = F.elu(self.sub_processor1(comm, adj1))
-        adj2 = self._sub_scheduler(
-            self.sub_scheduler_mlp2, encoded_state, agent_mask, graph_noise[1]
-        )
-
         comm = self.sub_processor2(comm, adj2)
         comm = comm * agent_mask
         return self.message_decoder(comm)

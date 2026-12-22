@@ -29,6 +29,11 @@ mask_before_softmax: True  # Mask unavailable actions before converting logits t
 
 # --- Policy and critic networks ---
 hidden_dim: 128  # Hidden width of policy and critic networks using this setting
+# The authors' six experiment scripts set --detach_gap 10. Their parser defaults
+# to 10000. After each interval, carry the LSTM hidden and cell values forward
+# and stop later losses from backpropagating into the preceding interval.
+# The current step still trains both heads. The count restarts with each episode.
+detach_gap: 10  # Positive interval in environment steps. 0 enables full-episode gradients.
 
 # --- Optimization ---
 optimizer: "rmsprop"  # Options: rmsprop, adam
@@ -45,16 +50,28 @@ entropy_coef: 0.0      # Entropy bonus coefficient encouraging policy exploratio
 value_loss_coef: 0.01  # Coefficient multiplying the value-function regression loss
 
 # --- MAGIC graph communication ---
-# Both modes keep the authors' default uniform initialization and use the same sampled
-# links for action selection and learning in both communication rounds.
+# Choose how the two message-passing rounds connect agents at a single step.
+# "independent" learns two schedulers and samples each graph separately
+# (Predator-Prey Medium). Both use the same encoding of the initial messages.
+# "shared" samples once and reuses the first graph in both rounds
+# (Predator-Prey Hard and Google Research Football).
+# "complete" connects all agents including themselves in both rounds, with
+# learned attention but no scheduler or graph sampling (Traffic Junction).
+# These settings match the graph choices in CORE-Robotics-Lab/MAGIC at 0ad3a61.
+# Keep this mode fixed when resuming a checkpoint. It changes the network.
+communication_graph_mode: "independent"  # Options: independent, shared, complete
+
+# Separately, choose how learning recovers the rollout policy and values.
+# Both paths apply detach_gap at the same steps and preserve the rollout links.
 # "original" (default) retains the rollout policy and value outputs with gradients until
 # the update, as in the authors' trainer. This uses more memory for long episodes.
-# "replay_noise" saves the Gumbel draws and repeats the forward pass during training.
-# A restored replay batch has no live gradients, so it also uses the saved draws.
+# "replay_noise" repeats the forward pass during training with any saved Gumbel
+# draws. A restored replay batch also uses this path. Complete graphs need no noise.
 graph_reuse_mode: "original"  # Options: original, replay_noise
 
 gat_hidden_dim: 32            # Per-head width of the first graph-attention message processor
 gat_num_heads: 4              # Attention heads in the first message processor (concatenated)
 gat_num_heads_out: 1          # Attention heads in the output message processor (averaged)
+# The scheduler encoder is used only in independent and shared modes.
 graph_encoder_output_dim: 64  # Graph-encoder output width used by the communication schedulers
 graph_encoder_num_heads: 4    # Attention heads in the communication graph encoder

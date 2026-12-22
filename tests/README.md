@@ -330,6 +330,14 @@ previous sampling rule during evaluation. Training still samples in both modes.
 Greedy evaluation consumes no action draws, which can change later seeded rollouts
 when training and evaluation share a random stream.
 
+For MAGIC, `test_policy_consistency` traces gradients from the action and value
+heads across the LSTM detachment boundary. It checks full-episode gradients
+with `detach_gap=0` and the released experiments' ten-step interval. It inspects
+both processors' adjacency matrices for independent, shared and complete graphs.
+The tests compare live rollout outputs with reconstruction from saved Gumbel draws,
+including partial replay recovery, optimizer updates and graph-mode compatibility
+on resume. Complete graphs use no scheduler parameters or random graph draws.
+
 `test_algorithm_configs` checks that policy presets require `soft_policies` and
 that both COMA variants validate their exploration settings before collection.
 `test_policy_consistency` checks the paper's episode schedule, PyMARL's environment-step
@@ -1109,6 +1117,7 @@ reference implementation assumes a fixed action set or full trajectories.
 | [MASER](https://proceedings.mlr.press/v162/jeon22a/jeon22a.pdf) | [Jiwonjeon9603/MASER](https://github.com/Jiwonjeon9603/MASER/blob/70ae469fb6b78e40e1192e05b8d1093af102667e/learners/maser_q_learner.py#L234) | Compare reward allocation in the released code and Eq. 4. Use cosine dissimilarity of utility vectors with unavailable coordinates zeroed. |
 | [CDS](https://proceedings.neurips.cc/paper/2021/file/20aee3a5f4643755a79ee5f6a73050ac-Paper.pdf) | [lich14/CDS](https://github.com/lich14/CDS/blob/ad8b32ea5dc19ed858902a2701a5b7721c08f48d/CDS_SMAC/QPLEX-master-SC2/pymarl-master/src/learners/dmaq_qatten_learner.py) | Compare identity-scaled policies against the agent mixture. Normalize each policy over its legal actions before mixing. |
 | [CommFormer](https://proceedings.iclr.cc/paper_files/paper/2024/hash/37c6d0bc4d2917dcbea693b18504bd87-Abstract-Conference.html) | [charleshsc/CommFormer](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/mat_trainer.py) | In decentralized bilevel training, each fifth PPO epoch trains edge scores through the attention mask. The released trainer clips model gradients only. Edge clipping is an opt-in extension. |
+| [MAGIC](https://ifaamas.org/Proceedings/aamas2021/pdfs/p964.pdf) | [Trainer](https://github.com/CORE-Robotics-Lab/MAGIC/blob/0ad3a6126f46e475f8d46ab61e67fddbfe99e7d8/trainer.py#L52) and [communication rounds](https://github.com/CORE-Robotics-Lab/MAGIC/blob/0ad3a6126f46e475f8d46ab61e67fddbfe99e7d8/magic.py#L139) | Detach both recurrent states after each interval. The second round learns its own graph, reuses the first adjacency or uses all links when both graphs are complete. |
 | [HAPPO](https://arxiv.org/pdf/2109.11251) | [PKU-MARL/TRPO-PPO-in-MARL](https://github.com/PKU-MARL/TRPO-PPO-in-MARL/blob/7e2e4d85b6430482ab1a66b099a0f6ffc6876d9a/algorithms/happo_trainer.py) | Keep separate local actor inputs, centralized critic features and the time axis during sequential agent updates. |
 | [MAPPO](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract.html) | [marlbenchmark/on-policy](https://github.com/marlbenchmark/on-policy/blob/de66d7a4b23fac2513f56f96f73b3f5cb96695ac/onpolicy/algorithms/r_mappo/r_mappo.py) | Keep policy and value references fixed during optimization. Use clipped Huber loss by default, as in Table 4 of the supplement. |
 | [MADDPG](https://arxiv.org/pdf/1706.02275) | [openai/maddpg](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/trainer/maddpg.py) | Target actors supply the next joint action. `greedy` selects one legal action per agent by default. `gumbel_soft` uses OpenAI's discrete [soft categorical sample](https://github.com/openai/maddpg/blob/3ceefa0ada3ff31d633dd0bde8ff95213ce99be3/maddpg/common/distributions.py#L203-L205). |

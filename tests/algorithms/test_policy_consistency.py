@@ -273,23 +273,120 @@ class TestPolicyConsistency(unittest.TestCase):
             scores = module(torch.randn(32, module[0].in_features))
             self.assertGreater(scores.softmax(-1)[:, 1].std().item(), 0.0)
 
+    def test_magic_detaches_only_between_recurrent_segments(self) -> None:
+        """Trace the observations that can affect each head across step ten.
+
+        Returns:
+            None. Detachment preserves all forward results. Both the action and
+            value at a boundary still learn from the entire segment ending there.
+            No gradient through either the hidden or the cell state crosses it.
+        """
+        reference = None
+        for reuse, gap in product(("original", "replay_noise"), (0, 1, 2, 10)):
+            with self.subTest(reuse=reuse, gap=gap):
+                seed_everything(61)
+                case = make_case("magic", graph_reuse_mode=reuse, detach_gap=gap, episode_limit=12)
+                obs = case.batch["obs"].requires_grad_()
+                actions = collect_actions(case)
+                mask = transition_mask(case.batch)
+                policy, values = case.learner._policy_and_values(case.batch, mask)
+                if reference is None:
+                    reference = (actions, policy.detach(), values.detach())
+                torch.testing.assert_close((actions, policy, values), reference)
+
+                for t in (9, 10, 11):
+                    start = (t // gap) * gap if gap else 0
+                    for head in (policy[:, t, :, 0], values[:, t]):
+                        gradient = torch.autograd.grad(head.sum(), obs, retain_graph=True)[0]
+                        active = gradient.abs().sum(dim=(0, 2, 3)).nonzero().flatten()
+                        self.assertEqual(active.tolist(), list(range(start, t + 1)))
+
+    def test_magic_processors_receive_the_configured_graphs(self) -> None:
+        """Check the actual adjacencies consumed by both attention processors.
+
+        Returns:
+            None. Independent schedulers can disagree, shared rounds receive
+            the same differentiable tensor, and complete graphs require no
+            graph draws or scheduler parameters.
+        """
+        for mode, count in (("independent", 2), ("shared", 1), ("complete", 0)):
+            with self.subTest(mode=mode):
+                case = make_case("magic", communication_graph_mode=mode)
+                mac, batch = case.mac, case.batch
+                agent = mac.agent
+                self.assertEqual(agent.gat_encoder is not None, count > 0)
+                self.assertEqual(agent.sub_scheduler_mlp1 is not None, count > 0)
+                self.assertEqual(agent.sub_scheduler_mlp2 is not None, count == 2)
+                n = case.args.n_agents
+                if count:
+                    draws = batch["magic_noise"][:, 0]
+                    self.assertEqual(draws.shape[1:], (count, n, n, 2))
+                    # Force self-loops in round one and the opposite links in
+                    # round two wherever the second scheduler exists.
+                    draws.zero_()
+                    draws[:, 0, :, :, 1] = 100 * (2 * torch.eye(n) - 1)
+                    if count == 2:
+                        draws[:, 1] = -draws[:, 0]
+                else:
+                    self.assertNotIn("magic_noise", batch.scheme)
+                    rng = torch.get_rng_state()
+                    collect_actions(case, test_mode=True)
+                    self.assertTrue(torch.equal(torch.get_rng_state(), rng))
+
+                mac.init_hidden(batch.batch_size)
+                first, second = agent.sub_processor1, agent.sub_processor2
+                with patch.object(first, "forward", wraps=first.forward) as one, patch.object(
+                    second, "forward", wraps=second.forward
+                ) as two:
+                    mac.forward(batch, t=0)
+                adj1 = one.call_args.args[1]
+                adj2 = two.call_args.args[1]
+                torch.testing.assert_close(adj1, torch.eye(n) if count else torch.ones(n, n))
+                if mode == "independent":
+                    torch.testing.assert_close(adj2, 1 - torch.eye(n))
+                else:
+                    self.assertIs(adj1, adj2)
+                self.assertEqual(adj1.requires_grad, count > 0)
+                self.assertEqual(adj2.requires_grad, count > 0)
+
     def test_magic_modes_match_actions_gradients_and_updates(self) -> None:
         """Compare retained and reconstructed graphs under identical random draws.
 
         Returns:
             None: Only replay_noise reruns the policy and critic at training time.
-            Both paths update the two schedulers and agree on the joint optimizer step.
+            Both paths update every active scheduler and agree on the joint optimizer step.
         """
-        original = make_case("magic")
-        self.assertEqual(original.args.graph_reuse_mode, "original")
+        defaults = make_case("magic").args
+        self.assertEqual(defaults.graph_reuse_mode, "original")
+        self.assertEqual(defaults.communication_graph_mode, "independent")
+        self.assertEqual(defaults.detach_gap, 10)
+        for mode in ("independent", "shared", "complete"):
+            with self.subTest(mode=mode):
+                self._compare_magic_updates(mode)
+
+    def _compare_magic_updates(self, mode: str) -> None:
+        """Train identical policies with live and reconstructed recurrent segments.
+
+        Args:
+            mode: Communication pattern to hold fixed for both policies.
+
+        Returns:
+            None. Compare sampled actions, forward counts, gradients and parameters.
+        """
+        options = dict(communication_graph_mode=mode, detach_gap=2)
         seed_everything(61)
-        replay = make_case("magic", graph_reuse_mode="replay_noise")
+        original = make_case("magic", **options)
+        seed_everything(61)
+        replay = make_case("magic", graph_reuse_mode="replay_noise", **options)
         for step in (10, 20):
             torch.manual_seed(step)
             expected = collect_actions(original)
             torch.manual_seed(step)
             self.assertTrue(torch.equal(collect_actions(replay), expected))
-            self.assertTrue(torch.equal(original.batch["magic_noise"], replay.batch["magic_noise"]))
+            if mode != "complete":
+                self.assertTrue(
+                    torch.equal(original.batch["magic_noise"], replay.batch["magic_noise"])
+                )
 
             for case, calls in ((original, 0), (replay, replay.batch.max_seq_length - 1)):
                 policy_call = patch.object(case.mac, "forward", wraps=case.mac.forward)
@@ -307,6 +404,8 @@ class TestPolicyConsistency(unittest.TestCase):
                 torch.testing.assert_close(live, rebuilt)
             agent = original.mac.agent
             for scheduler in (agent.sub_scheduler_mlp1, agent.sub_scheduler_mlp2):
+                if scheduler is None:
+                    continue
                 gradient = scheduler[0].weight.grad
                 self.assertTrue(torch.isfinite(gradient).all())
                 self.assertTrue(torch.count_nonzero(gradient))
@@ -347,24 +446,47 @@ class TestPolicyConsistency(unittest.TestCase):
         """Restore partial replay and mix it with a new collection.
 
         Returns:
-            None: The saved Gumbel draws recover the whole sampled batch when
-            the old live graph is unavailable, even with new outputs pending.
+            None. Reconstruction works with zero, one or two sets of draws
+            even when the controller also holds newly collected outputs.
         """
-        case = make_case("magic", save_replay_buffer=True)
+        for mode in ("independent", "shared", "complete"):
+            with self.subTest(mode=mode):
+                self._check_magic_restored_batch(mode)
+
+    def _check_magic_restored_batch(self, mode: str) -> None:
+        """Verify that the replay archive preserves the sampled communication links.
+
+        Args:
+            mode: Communication pattern to restore after a partial collection.
+
+        Returns:
+            None. Rebuilt outputs match the original ones on valid transitions
+            and a subsequent mixed batch trains with finite parameters.
+        """
+        case = make_case("magic", communication_graph_mode=mode, save_replay_buffer=True)
         batch = case.batch
         scheme = {name: field for name, field in batch.scheme.items() if name != "filled"}
         ring = buffers.ReplayBuffer(scheme, batch.groups, 4, batch.max_seq_length)
         self.addCleanup(ring.close)
         collect_actions(case)
         ring.insert_episode_batch(batch)
+        # Keep the live outputs until load_models clears them. The fixture
+        # also collects an action at the final bootstrap observation.
+        retained = torch.stack(case.mac._rollout_outputs[:-1], dim=1).detach()
+        expected = (retained[..., :-1], retained[..., -1])
         with tempfile.TemporaryDirectory() as path:
             case.learner.save_models(path)
             save_replay_buffer(path, ring, case.args)
             ring.clear()
+            self.assertTrue(case.mac._rollout_outputs)
             case.learner.load_models(path)
             self.assertFalse(case.mac._rollout_outputs)
             load_replay_buffer(path, ring, case.args)
             self.assertFalse(ring["magic_output_index"][:2].any())
+        restored = ring[:2, :]
+        with torch.no_grad():
+            actual = case.learner._policy_and_values(restored, transition_mask(restored))
+        torch.testing.assert_close(actual, expected)
         collect_actions(case)
         ring.insert_episode_batch(batch)
         sample = ring[[2, 0], :]
@@ -374,14 +496,58 @@ class TestPolicyConsistency(unittest.TestCase):
         self.assertFalse(case.mac._rollout_outputs)
         self.assertTrue(all(torch.isfinite(p).all() for p in case.learner.params))
 
+    def test_magic_checkpoint_requires_matching_communication_graphs(self) -> None:
+        """Distinguish architecture changes from training controls on resume.
+
+        Returns:
+            None. A different scheduler count fails before loading weights.
+            Changing the gradient interval or rollout recovery preserves the
+            saved agent weights and optimizer moments.
+        """
+        modes = ("independent", "shared", "complete")
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as path:
+                case = make_case("magic", communication_graph_mode=mode)
+                collect_actions(case)
+                train_case(case)
+                case.learner.save_models(path)
+                for other in modes:
+                    resumed = make_case(
+                        "magic",
+                        communication_graph_mode=other,
+                        graph_reuse_mode="replay_noise",
+                        detach_gap=0,
+                    )
+                    if other != mode:
+                        with self.assertRaisesRegex(ValueError, "communication_graph_mode"):
+                            resumed.learner.load_models(path)
+                        continue
+                    resumed.learner.load_models(path)
+                    assert_nested_equal(
+                        self,
+                        resumed.mac.agent.state_dict(),
+                        case.mac.agent.state_dict(),
+                    )
+                    assert_nested_equal(
+                        self,
+                        resumed.learner.optimiser.state_dict(),
+                        case.learner.optimiser.state_dict(),
+                    )
+
     def test_magic_rejects_unknown_mode_without_launcher(self) -> None:
         """Check the controller's validation for direct registry construction.
 
         Returns:
-            None: A typo fails with a diagnostic naming the configuration key.
+            None. Invalid modes and gradient intervals identify the configuration key.
         """
-        with self.assertRaisesRegex(AssertionError, "graph_reuse_mode"):
-            make_case("magic", graph_reuse_mode="unknown")
+        for key, value in (
+            ("graph_reuse_mode", "unknown"),
+            ("communication_graph_mode", "unknown"),
+            ("detach_gap", -1),
+            ("detach_gap", False),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(AssertionError, key):
+                make_case("magic", **{key: value})
 
     def test_emc_curiosity_scale_stops_at_the_first_crossing(self) -> None:
         """Exercise a decreasing and an increasing schedule through real EMC updates.

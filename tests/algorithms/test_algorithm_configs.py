@@ -182,6 +182,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("commformer", {"obs_agent_id": True}, "obs_agent_id"),
             ("commformer", {"ppo_graph_mode": "unknown"}, "ppo_graph_mode"),
             ("magic", {"graph_reuse_mode": "unknown"}, "graph_reuse_mode"),
+            ("magic", {"communication_graph_mode": "unknown"}, "communication_graph_mode"),
+            ("magic", {"detach_gap": -1}, "detach_gap"),
+            ("magic", {"detach_gap": 1.5}, "detach_gap"),
+            ("magic", {"detach_gap": True}, "detach_gap"),
+            ("magic", {"detach_gap": "10"}, "detach_gap"),
             ("magic", {"test_greedy": "False"}, "test_greedy"),
             ("maddpg", {"critic_type": "maddpg_critic_ns"}, "critic_type"),
             ("maddpg", {"runner": "parallel"}, "episode"),
@@ -720,6 +725,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("maser", dict(mixer="vdn")),
             ("magic", dict(test_greedy=False)),
             ("magic", dict(graph_reuse_mode="replay_noise")),
+            ("magic", dict(communication_graph_mode="shared", detach_gap=1)),
+            ("magic", dict(communication_graph_mode="complete", detach_gap=0)),
         ]
         for name, changes in variants:
             with self.subTest(algorithm=name, changes=changes):

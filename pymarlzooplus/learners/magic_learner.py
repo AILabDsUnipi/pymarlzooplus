@@ -91,10 +91,11 @@ class magicLearner:
         once, so gradients follow the actual messages without a second network pass.
 
         In ``replay_noise`` mode, collection runs without gradients. Rebuild the LSTM
-        history and apply the stored Gumbel draws to both schedulers. With unchanged
-        weights this yields the same binary links and straight-through derivatives.
-        The same reconstruction handles batches restored without live autograd state.
-        Drawing fresh noise here could score an action under different messages.
+        history with the same detach_gap boundaries and replay one draw per learned
+        scheduler. With unchanged weights this recovers the binary links and their
+        straight-through derivatives. Complete graphs use no draws. The same path
+        recovers batches restored without live autograd state. Drawing fresh noise
+        could score a recorded action under different messages.
 
         Args:
             batch: Episodes on the model device, including a final observation.

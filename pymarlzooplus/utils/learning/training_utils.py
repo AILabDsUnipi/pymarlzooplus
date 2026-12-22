@@ -114,17 +114,20 @@ def add_policy_fields(scheme: Dict[str, Dict[str, Any]], args: SimpleNamespace) 
         args: Learner, algorithm preset, agent count and any algorithm-specific mode.
 
     Returns:
-        None. Adds COMA's per-episode exploration probability, MAGIC's Gumbel
-        draws and optional live output indices, or EOI's override flags or Q-vectors.
+        None. Adds COMA's per-episode exploration probability, MAGIC's optional
+        Gumbel draws and live output indices, or EOI's override flags or Q-vectors.
     """
     if args.learner == "coma_learner":
         # A learning batch can span several collections. Keep the actual mixing
         # weight with each row through replay sampling, trimming and checkpoints.
         scheme["coma_epsilon"] = {"vshape": (1,), "episode_const": True}
     elif args.name == "magic":
-        # Noise also makes partially collected replay checkpoints portable. A live
-        # autograd graph belongs to the collecting process and cannot be serialized.
-        scheme["magic_noise"] = {"vshape": (2, args.n_agents, args.n_agents, 2)}
+        # Save one pair of Gumbel draws per directed edge and learned scheduler.
+        # Even original mode needs these for partial replay checkpoints, which
+        # cannot retain autograd history. Complete graphs are deterministic.
+        if args.communication_graph_mode != "complete":
+            schedulers = 2 if args.communication_graph_mode == "independent" else 1
+            scheme["magic_noise"] = {"vshape": (schedulers, args.n_agents, args.n_agents, 2)}
         if args.graph_reuse_mode == "original":
             # One integer follows each transition through replay sampling and slicing.
             # The differentiable policy and value tensors stay on the controller.
