@@ -214,7 +214,7 @@ def validate_coma_returns(args: SimpleNamespace) -> None:
 
 
 def validate_commformer_graph(args: SimpleNamespace) -> None:
-    """Validate graph density and the environment-step schedule before sampling.
+    """Validate CommFormer graph density, update options and the freeze schedule.
 
     Args:
         args: CommFormer options shared by the launcher and the graph encoder.
@@ -236,6 +236,7 @@ def validate_commformer_graph(args: SimpleNamespace) -> None:
         "communication_graph_warmup_steps must be a nonnegative integer",
     )
     _require(type(args.use_bilevel) is bool, "use_bilevel must be a boolean")
+    _require(type(args.clip_edge_gradients) is bool, "clip_edge_gradients must be a boolean")
     _require(
         type(args.freeze_communication_graph) is bool,
         "freeze_communication_graph must be a boolean",

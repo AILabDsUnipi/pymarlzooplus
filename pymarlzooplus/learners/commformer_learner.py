@@ -3,7 +3,7 @@ from __future__ import annotations
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import torch as th
 import torch.nn as nn
@@ -27,9 +27,10 @@ if TYPE_CHECKING:
 class commformerLearner(matLearner):
     """Alternate model and communication-edge optimization within each PPO rollout.
 
-    All minibatches in every fifth epoch optimize the sparse graph. Other epochs
-    train the encoder, decoder and value head. The edge optimizer owns only the
-    score matrix, whose gradients come from the decentralized attention mask.
+    With bilevel training and a trainable graph, all minibatches in every fifth
+    epoch optimize the sparse graph. Other epochs train the encoder, decoder and
+    value head. The edge optimizer owns only the score matrix, whose gradients
+    come from the decentralized attention mask. Edge clipping is opt-in.
 
     Args:
         mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -85,6 +86,7 @@ class commformerLearner(matLearner):
         )
 
         self.use_bilevel: bool = args.use_bilevel and self.critic.dec_agent
+        self.clip_edge_gradients: bool = args.clip_edge_gradients
         if self.use_bilevel and self.epochs < self.EDGE_UPDATE_INTERVAL:
             warnings.warn(
                 "CommFormer needs at least 5 ppo_epochs to update edge scores. "
@@ -97,7 +99,7 @@ class commformerLearner(matLearner):
     def ppo_update(
         self,
         sample: Dict[str, Any],
-        train_stats: Dict[str, List[float]],
+        train_stats: Optional[Dict[str, List[float]]],
         steps: int = 0,
         index: int = 0,
         total_step: int = 0,
@@ -131,11 +133,19 @@ class commformerLearner(matLearner):
         reuses one rollout for both groups. Section 3.3.1 describes separate
         training and validation rollouts for the two optimization levels.
 
+        Gradient clipping acts after backpropagation, independently of PPO ratio
+        and value clipping. The released MATTrainer.ppo_update clips the L2 norm
+        of model_parameters() on every minibatch. CommFormer.model_parameters()
+        excludes the edge score matrix but includes the relation embeddings.
+        On graph steps the model optimizer is idle, so this leaves the edge
+        gradient unchanged. When both clipping flags are enabled, the graph
+        optimizer receives its own gradient scaled by min(1, limit / ||g_edge||).
+        A joint norm would let inactive model gradients shrink an edge update.
+
         Args:
             sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
                 keep their agent and feature axes.
-            train_stats (Dict[str, List[float]]): Per-update diagnostic lists accumulated for
-                later averaging and logging.
+            train_stats: Diagnostic lists for this rollout, or None on the first minibatch.
             steps (int): Current or total environment-step budget used to schedule
                 communication-graph learning. Defaults to ``0``.
             index: Zero-based PPO epoch within this rollout. All minibatches in
@@ -151,6 +161,8 @@ class commformerLearner(matLearner):
             train_stats = {
                 "value_loss": [],
                 "grad_norm": [],
+                "model_grad_norm": [],
+                "edge_grad_norm": [],
                 "policy_loss": [],
                 "entropy": [],
                 "ratio": [],
@@ -192,17 +204,30 @@ class commformerLearner(matLearner):
         self.edge_optimizer.zero_grad()
         loss.backward()
 
-        active_params = self.edge_params if update_edges else self.actor_critic_params
+        # Match the released trainer's model-only grad_norm even on edge steps.
+        # clip_grad_norm_ returns the norm before it rescales the gradients.
         if self.use_max_grad_norm:
-            grad_norm = nn.utils.clip_grad_norm_(active_params, self.grad_norm_clip)
+            model_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
         else:
-            grad_norm = get_grad_norm(active_params)
+            model_norm = get_grad_norm(self.actor_critic_params)
 
-        optimizer = self.edge_optimizer if update_edges else self.optimizer
-        optimizer.step()
+        if update_edges:
+            if self.use_max_grad_norm and self.clip_edge_gradients:
+                edge_norm = nn.utils.clip_grad_norm_(self.edge_params, self.grad_norm_clip)
+            else:
+                edge_norm = get_grad_norm(self.edge_params)
+            self.edge_optimizer.step()
+        else:
+            self.optimizer.step()
 
+        # Queue the optimizer step before collecting scalar diagnostics on the host.
+        model_norm_value = model_norm.item()
+        train_stats["grad_norm"].append(model_norm_value)
+        if update_edges:
+            train_stats["edge_grad_norm"].append(edge_norm.item())
+        else:
+            train_stats["model_grad_norm"].append(model_norm_value)
         train_stats["value_loss"].append(value_loss.item())
-        train_stats["grad_norm"].append(grad_norm.item())
         train_stats["policy_loss"].append(policy_loss.item())
         train_stats["entropy"].append(dist_entropy.item())
         train_stats["ratio"].append(imp_weights.mean().item())
@@ -216,6 +241,8 @@ class commformerLearner(matLearner):
         The last observation supplies the bootstrap. Compute per-agent GAE once
         from the rollout values, as in the released buffer and PPO trainer.
         Schedule edge steps by epoch within this call, regardless of batch splits.
+        Report pre-clipping norms for each optimizer over its own updates only.
+        Omit the edge metric if the rollout contains no graph updates.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -253,9 +280,11 @@ class commformerLearner(matLearner):
                 del mini_batch
 
         if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            ts_logged = len(train_stats["value_loss"])
-            for key in train_stats.keys():
-                self.logger.log_stat(key, sum(train_stats[key]) / ts_logged, t_env)
+            # Dividing edge norms by every minibatch would dilute the measurement
+            # by a factor of five in a complete bilevel cycle.
+            for key, values in train_stats.items():
+                if values:
+                    self.logger.log_stat(key, sum(values) / len(values), t_env)
             self.log_stats_t = t_env
 
         self.prep_rollout()

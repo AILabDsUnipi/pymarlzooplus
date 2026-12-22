@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from contextlib import contextmanager
+from functools import partial
 from itertools import product
 from pathlib import Path
 from typing import Any, Iterator, List, Optional, Tuple
@@ -210,6 +211,81 @@ class TestCommFormerGraphs(unittest.TestCase):
         self.assertTrue(torch.isfinite(gradient).all())
         self.assertGreater(gradient.abs().sum().item(), 0)
 
+    def test_edge_clipping_and_gradient_statistics(self) -> None:
+        """Supply known gradients to the two real optimizers in both PPO graph modes.
+
+        Returns:
+            None. Adam receives raw edge gradients by default. Opting in clips
+            them independently of the model, subject to the global switch.
+            Each logged norm uses its own minibatches and the pre-clipping scale.
+        """
+        def fixed_gradient(norms: Iterator[float], gradient: Tensor) -> Tensor:
+            """Set a single coordinate so the group's norm is easy to verify.
+
+            Args:
+                norms: Magnitudes in minibatch order.
+                gradient: Incoming gradient for the table or score matrix.
+
+            Returns:
+                A gradient of the same shape with the next requested norm.
+            """
+            result = torch.zeros_like(gradient)
+            result[0, 0] = next(norms)
+            return result
+
+        for mode, enabled, clip_edges in product(
+            ("original", "rollout_consistent"),
+            (True, False),
+            (False, True),
+        ):
+            with self.subTest(mode=mode, enabled=enabled, clip_edges=clip_edges):
+                seed_everything(61)
+                case = make_case(
+                    "commformer",
+                    ppo_graph_mode=mode,
+                    ppo_epochs=5,
+                    ppo_num_minibatches=2,
+                    use_grad_norm_clip=enabled,
+                    clip_edge_gradients=clip_edges,
+                )
+                learner = case.learner
+                learner.prep_rollout()
+                collect_actions(case)
+                edges = learner.critic.edges
+                table = learner.critic.edges_embed.weight
+                # The first eight minibatches update the model. The two in
+                # epoch five update the edges, with norms above and below 10.
+                model_norms = iter([15.0] * 8 + [30.0, 30.0])
+                edge_norms = iter([50.0] * 8 + [20.0, 4.0])
+
+                # Keep the actual forward and optimizer paths. Only the table
+                # contributes to the controlled model norm.
+                handles = [
+                    p.register_hook(torch.zeros_like)
+                    for p in learner.actor_critic_params
+                    if p is not table
+                ]
+                handles.append(table.register_hook(partial(fixed_gradient, model_norms)))
+                handles.append(edges.register_hook(partial(fixed_gradient, edge_norms)))
+                try:
+                    learner.train(case.batch, t_env=21, episode_num=0)
+                finally:
+                    for handle in handles:
+                        handle.remove()
+
+                stats = learner.logger.stats
+                self.assertAlmostEqual(stats["grad_norm"], 18.0)
+                self.assertAlmostEqual(stats["model_grad_norm"], 15.0)
+                self.assertAlmostEqual(stats["edge_grad_norm"], 12.0)
+                # The Adam first moment records what each optimizer received,
+                # even if rescaling leaves the first parameter change unchanged.
+                model_moment = learner.optimizer.state[table]["exp_avg"][0, 0].item()
+                edge_moment = learner.edge_optimizer.state[edges]["exp_avg"][0, 0].item()
+                model_input = 10.0 if enabled else 15.0
+                first_edge = 10.0 if enabled and clip_edges else 20.0
+                self.assertAlmostEqual(model_moment, model_input * (1 - 0.9**8), places=5)
+                self.assertAlmostEqual(edge_moment, 0.1 * (0.9 * first_edge + 4.0), places=5)
+
     def test_freezing_takes_precedence_over_dense_warmup(self) -> None:
         """Test the overlapping windows of a short training run.
 
@@ -228,6 +304,9 @@ class TestCommFormerGraphs(unittest.TestCase):
             torch.testing.assert_close(graph, torch.eye(2))
         torch.testing.assert_close(critic.edges, initial)
         self.assertFalse(case.learner.edge_optimizer.state)
+        stats = case.learner.logger.stats
+        self.assertNotIn("edge_grad_norm", stats)
+        self.assertEqual(stats["model_grad_norm"], stats["grad_norm"])
 
     def test_checkpoint_preserves_adam_slots_and_rejects_obsolete_layers(self) -> None:
         """Restore current weights and Adam moments for vector and image policies.

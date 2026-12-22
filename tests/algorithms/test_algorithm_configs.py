@@ -649,7 +649,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         make_learner(args, scheme, groups)
 
     def test_commformer_graph_configuration(self) -> None:
-        """Reject invalid graph budgets in the launcher and in direct construction.
+        """Check graph budgets and clipping flags in the launcher and direct construction.
 
         Returns:
             None. Assert the shipped sparsity and warmup and validate type and
@@ -659,11 +659,15 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertEqual(defaults.communication_graph_sparsity, 0.4)
         self.assertEqual(defaults.communication_graph_warmup_steps, 0)
         self.assertTrue(defaults.use_bilevel)
+        self.assertTrue(defaults.use_grad_norm_clip)
+        self.assertEqual(defaults.grad_norm_clip, 10.0)
+        self.assertIs(defaults.clip_edge_gradients, False)
         for key, invalid_values in (
             ("communication_graph_sparsity", (False, 0, -0.5, 1.1, float("nan"), "0.5")),
             ("communication_graph_warmup_steps", (True, -1, 0.5, "1")),
             ("communication_graph_freeze_fraction", (False, 0, 1.01, float("inf"))),
             ("use_bilevel", (1, "False")),
+            ("clip_edge_gradients", (0, 1, "False", None)),
         ):
             for invalid in invalid_values:
                 with self.subTest(key=key, invalid=invalid):
