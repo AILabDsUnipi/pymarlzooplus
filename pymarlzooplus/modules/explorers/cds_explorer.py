@@ -176,7 +176,7 @@ class cdsExplorer:
 
             Returns:
                 Detached history/pixel/action/ID inputs, next pixels and one-hot IDs.
-                Both predictors normalize their own pixel slices by 255. The ID
+                Each predictor's encoder scales only the raw pixel slice. The ID
                 predictor also consumes the identity again at its second layer.
             """
             sequences = rows // steps
@@ -428,8 +428,8 @@ class cdsObservationPredictor(nn.Module):
         Args:
             inputs (Tensor): Concatenated history, current observation, and action with shape
                 ``(..., hidden_dim + observation_width + n_actions)``. Image observations
-                occupy the observation slice as flattened raw pixels; the CNN receives
-                those pixels divided by 255.
+                occupy the observation slice as flattened raw pixels. The shared
+                encoder divides them by 255 before convolution.
 
         Returns:
             Tensor: Predicted next observation with shape ``(..., observation_width)``.
@@ -438,7 +438,7 @@ class cdsObservationPredictor(nn.Module):
         if self.image_shape is not None:
             start = self.obs_offset
             stop = start + self.obs_width
-            pixels = inputs[..., start:stop].reshape(*inputs.shape[:-1], *self.image_shape) / 255.0
+            pixels = inputs[..., start:stop].reshape(*inputs.shape[:-1], *self.image_shape)
             features = self.cnn(pixels)
             inputs = th.cat((inputs[..., :start], features, inputs[..., stop:]), dim=-1)
         h = F.relu(self.linear1(inputs))
@@ -584,8 +584,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
 
         Args:
             input (Tensor): Concatenated history, flattened observation, action, and identity
-                features with shape ``(..., num_inputs)``. Raw pixels are divided by 255
-                before convolution; the other conditioning features keep their scale.
+                features with shape ``(..., num_inputs)``. The shared encoder divides
+                raw pixels by 255. The other conditioning features keep their scale.
             add_id (Tensor): One-hot agent identities with shape ``(..., n_agents)``, also
                 injected at the second hidden layer.
 
@@ -596,7 +596,7 @@ class cdsAgentIdObservationPredictor(nn.Module):
         if self.image_shape is not None:
             start = self.obs_offset
             stop = start + self.obs_width
-            pixels = input[..., start:stop].reshape(*input.shape[:-1], *self.image_shape) / 255.0
+            pixels = input[..., start:stop].reshape(*input.shape[:-1], *self.image_shape)
             features = self.cnn(pixels)
             input = th.cat((input[..., :start], features, input[..., stop:]), dim=-1)
         h = F.relu(self.linear1(input))

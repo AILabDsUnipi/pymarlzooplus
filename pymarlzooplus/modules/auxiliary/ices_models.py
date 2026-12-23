@@ -19,6 +19,31 @@ if TYPE_CHECKING:
     from torch.nn import Module
 
 
+class _WorldImageEncoder(TrainableImageEncoder):
+    """Encode the ICES world model's normalized states and signed pixel changes.
+
+    ICES normalizes before forming prediction targets. The prior and recognition
+    networks also encode changes in those same units, including model predictions.
+    Keep the shared encoder's device placement, microbatching and parameter layout.
+
+    Args:
+        input_shape: Per-agent image shape and appended feature width.
+        args: ICES settings for the trainable CNN.
+    """
+
+    def _normalize_pixels(self, images: Tensor) -> Tensor:
+        """Preserve the units shared by the ICES encoders and decoders.
+
+        Args:
+            images: Float states in [0, 1] or changes in [-1, 1] with shape
+                (frames, channels, height, width) on the CNN device.
+
+        Returns:
+            The input tensor unchanged, including any gradient history.
+        """
+        return images
+
+
 class icesBaselineStatePredictor(nn.Module):
     """Deterministic next-state predictor conditioned on current state and joint actions.
 
@@ -47,7 +72,7 @@ class icesBaselineStatePredictor(nn.Module):
         self.is_image = isinstance(args.state_shape, tuple) and len(args.state_shape) == 4
         input_dim = state_dim
         if self.is_image:
-            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+            self.cnn = _WorldImageEncoder((args.state_shape[1:], 0), args)
             input_dim = args.state_shape[0] * args.cnn_features_dim
         self.embedding = nn.Embedding(n_actions + 1, embedding_dim, padding_idx=0)
         self.mlp = nn.Sequential(
@@ -138,7 +163,7 @@ class icesCvaeEncoder(nn.Module):
         )
         if self.is_image:
             self.state_shape = args.state_shape
-            self.cnn = TrainableImageEncoder((args.state_shape[1:], 0), args)
+            self.cnn = _WorldImageEncoder((args.state_shape[1:], 0), args)
             state_dim = args.state_shape[0] * args.cnn_features_dim
         self.embedding = nn.Embedding(n_actions + 1, embedding_dim, padding_idx=0)
         self.mlp = nn.Sequential(

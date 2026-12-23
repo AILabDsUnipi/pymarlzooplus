@@ -191,8 +191,8 @@ class ImageEncoder(nn.Module):
                 # Image transformations.
                 # Images will be downscaled to 224 max-size, reducing the complexity,
                 # and will be padded (if needed) to become square.
-                # Images will be normalized simply by dividing by 255 (as in the original Nature paper,
-                # but without converting to gray-scale).
+                # Keep RGB bytes for replay and transfer. TrainableImageEncoder divides
+                # each microbatch by 255 on the CNN device just before convolution.
                 import albumentations as A
                 from albumentations.pytorch import ToTensorV2
 
@@ -518,8 +518,8 @@ class TrainableImageEncoder(nn.Module):
         flattened for convolution and restored after the feature projection.
 
         Args:
-            observations (torch.Tensor): Floating-point or uint8 images with trailing
-                CHW axes. Only known centered zero padding may have been removed.
+            observations (torch.Tensor): Raw pixels in [0, 255] with trailing CHW axes.
+                Replay may store bytes or floats and omit centered zero padding.
 
         Returns:
             torch.Tensor: Features of shape ``(..., cnn_features_dim)`` on the learner
@@ -533,8 +533,24 @@ class TrainableImageEncoder(nn.Module):
             features = self._encode(images)
         return to_cuda(features, self.device).reshape(*leading_shape, self.features_dim)
 
+    def _normalize_pixels(self, images: Tensor) -> Tensor:
+        """Convert a raw microbatch to the unit scale used by NatureCNN.
+
+        Args:
+            images: Full-resolution (frames, channels, height, width) pixels on the
+                CNN device. A floating-point tensor can still hold raw intensities
+                after concatenation with actions or other conditioning features.
+
+        Returns:
+            Floating-point pixels in [0, 1]. Only the private buffer created by
+            converting bytes may be scaled in place. Float views can alias replay.
+        """
+        if images.dtype == torch.uint8:
+            return images.to(dtype=self.cnn[0].weight.dtype).div_(255.0)
+        return images / 255.0
+
     def _encode(self, images: Tensor) -> Tensor:
-        """Transfer bytes first, then restore model resolution and the original pixel scale.
+        """Restore and scale one microbatch after moving it to the CNN device.
 
         Args:
             images: One microbatch shaped (frames, channels, height, width).
@@ -544,9 +560,7 @@ class TrainableImageEncoder(nn.Module):
         """
         images = to_cuda(images, self.device_cnn_modules)
         images = restore_image_border(images, self.image_size)
-        if images.dtype == torch.uint8:
-            images = images.to(dtype=self.cnn[0].weight.dtype)
-        return self.linear(self.cnn(images))
+        return self.linear(self.cnn(self._normalize_pixels(images)))
 
 
 def encode_image_inputs(

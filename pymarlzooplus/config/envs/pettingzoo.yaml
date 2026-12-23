@@ -5,7 +5,9 @@ env_args:
   time_limit: null  # Episode horizon. Not used in "classic" environments except from: Rock Paper Scissors.
   render_mode: "rgb_array" # Environment rendering mode; human requires a display. Options: human, rgb_array
   partial_observation: False # Use agent-specific views; true is supported only for entombed_cooperative_v3 and space_invaders_v2. Options: true, false
-  trainable_cnn: False # True returns raw images for trainable NatureCNN modules; False uses the frozen pretrained 'image_encoder'. Options: true, false
+  # True keeps RGB bytes in replay. Trainable CNNs divide by 255 before convolution.
+  # False uses the frozen image_encoder and its own preprocessing.
+  trainable_cnn: False # Options: true, false
   image_encoder: "ResNet18" # Frozen pretrained image encoder used when trainable_cnn=false. Options: ResNet18, SlimSAM, CLIP
   image_encoder_batch_size: 1  # How many images to encode in a single pass.
   image_encoder_use_cuda: True  # Whether to load image-encoder(s) in GPU or not. Options: true, false

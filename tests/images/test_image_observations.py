@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -446,21 +447,81 @@ class TestImageObservations(unittest.TestCase):
                 self._check_update(path.stem, compact=True)
 
     def test_compact_encoder_matches_full_pixels_and_gradients(self) -> None:
-        """Verify identical inputs, outputs and gradients through odd zero padding."""
-        args, mac, _, _, _ = image_rollout("qmix")
+        """Check the input scale of the first convolution for both replay layouts.
+
+        Returns:
+            None. Full floats and cropped bytes must produce the same normalized
+            pixels, features and gradients while leaving the stored frames intact.
+        """
+        _, mac, _, _, _ = image_rollout("qmix")
         encoder = mac.agent.cnn
         frames = torch.randint(0, 256, (2, 3, 3, 33, 17), dtype=torch.uint8)
+        # A dark microbatch still holds raw pixels even if its maximum is one.
+        frames[0, :2].fill_(1)
+        frames[0, 2, 0, 0, :3] = torch.tensor([0, 128, 255])
         full = torch.nn.functional.pad(frames, (13, 14, 3, 4)).float()
-        reference = encoder(full)
+        original = full.clone()
+        expected = original.flatten(0, 1) / 255.0
+        conv = encoder.cnn[0]
+        with mock.patch.object(conv, "forward", wraps=conv.forward) as first:
+            reference = encoder(full)
+            torch.testing.assert_close(first.call_args.args[0], expected)
+        torch.testing.assert_close(full, original, rtol=0, atol=0)
         reference.sum().backward()
         gradients = [p.grad.clone() for p in encoder.parameters()]
         encoder.zero_grad()
         encoder.microbatch = 2
-        actual = encoder(frames)
+        with mock.patch.object(conv, "forward", wraps=conv.forward) as first:
+            actual = encoder(frames)
+            self.assertEqual(first.call_count, 3)
+            for call, pixels in zip(first.call_args_list, expected.split(2)):
+                torch.testing.assert_close(call.args[0], pixels)
+        torch.testing.assert_close(frames, original[..., 3:-4, 13:-14].byte())
         actual.sum().backward()
         torch.testing.assert_close(actual, reference)
         for parameter, expected in zip(encoder.parameters(), gradients):
             torch.testing.assert_close(parameter.grad, expected, rtol=1e-4, atol=1e-4)
+
+    def test_auxiliary_encoders_preserve_pixel_and_difference_scales(self) -> None:
+        """Trace the pixel conditions of both CDS predictors and the ICES world model.
+
+        Returns:
+            None. The first convolution sees unit-scale states and signed differences
+            even when the learner uses raw floating-point replay.
+        """
+        args, _, learner, batch, _ = image_rollout("cds")
+        cds = learner.explorer
+        raw = batch["obs"][0, 0]
+        history = torch.zeros(args.n_agents, args.hidden_dim)
+        actions = batch["actions_onehot"][0, 0]
+        inputs = torch.cat((history, raw.flatten(1), actions), dim=1)
+        ids = torch.eye(args.n_agents)
+        for predictor, conditions in (
+            (cds.eval_predict_without_id, (inputs,)),
+            (cds.eval_predict_with_id, (torch.cat((inputs, ids), dim=1), ids)),
+        ):
+            conv = predictor.cnn.cnn[0]
+            with mock.patch.object(conv, "forward", wraps=conv.forward) as first:
+                predictor(*conditions)
+                torch.testing.assert_close(first.call_args.args[0], raw / 255.0)
+
+        _, _, _, batch, ices = image_rollout("ices")
+        states = batch["state"]
+        source, change = ices._world_pair_inputs(states, torch.tensor([[0, 0]]), 1)
+        actions = batch["actions"][0, :1, :, 0]
+        pixels = states[0, 0] / 255.0
+        delta = (states[0, 1] - states[0, 0]) / 255.0
+        baseline = ices.world_bl_global
+        prior = ices.world_model.prior_net_global
+        conv = baseline.cnn.cnn[0]
+        with mock.patch.object(conv, "forward", wraps=conv.forward) as first:
+            baseline(source, actions)
+            torch.testing.assert_close(first.call_args.args[0], pixels)
+        conv = prior.cnn.cnn[0]
+        with mock.patch.object(conv, "forward", wraps=conv.forward) as first:
+            prior(source, actions, change)
+            torch.testing.assert_close(first.call_args_list[0].args[0], pixels)
+            torch.testing.assert_close(first.call_args_list[1].args[0], delta)
 
     def test_pixel_prediction_targets_and_gradients(self) -> None:
         """CDS and ICES reconstruct normalized pixels, with gradients through real decoders.
@@ -820,6 +881,26 @@ class TestImageObservations(unittest.TestCase):
                 self.assertEqual(pixels.shape, (2, *shape))
                 pixels.square().mean().backward()
                 self.assertGreater(features.grad.abs().sum().item(), 0)
+
+    def test_unscaled_image_checkpoints_fail_before_weights_load(self) -> None:
+        """Reject matching CNN shapes trained with a different intensity scale.
+
+        Returns:
+            None. Older checkpoints omitted pixel scaling from the model metadata.
+            No tensor may load if the scale is missing or incompatible.
+        """
+        _, _, learner, _, _ = image_rollout("qmix")
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data.pop("cnn_pixel_divisor", None), 255)
+            for saved in (data, dict(data, cnn_pixel_divisor=1)):
+                path.write_text(json.dumps(saved), encoding="utf-8")
+                with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                    with self.assertRaisesRegex(ValueError, "cnn_pixel_divisor"):
+                        learner.load_models(directory)
+                    read.assert_not_called()
 
     def test_image_networks_survive_checkpoint_roundtrip(self) -> None:
         """Reload every newly supported algorithm's CNNs into freshly initialized components.

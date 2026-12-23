@@ -133,6 +133,9 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
 
     if isinstance(args.unit_dim, tuple):
         fields["cnn_features_dim"] = args.cnn_features_dim
+        # Older CNNs learned from unscaled pixels with identical input shapes.
+        # Record the fixed preprocessing so validation catches that mismatch.
+        fields["cnn_pixel_divisor"] = 255
     options = args.env_args
     for key in ("obs_one_hot", "partial_observation", "trainable_cnn"):
         if key in options:
