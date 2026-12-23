@@ -847,8 +847,8 @@ def _group_completed_runs(
         hypergroup: Optional setting to select within a search.
 
     Returns:
-        Labels and their ordered run directories. Configurations differing only
-        in the run and environment seeds share a curve.
+        Labels and their ordered run directories. Runs that differ only in seeds
+        and W&B metadata share a curve. W&B enable and resume settings stay distinct.
 
     Raises:
         ValueError: No eligible training logs remain or a setting repeats a known seed.
@@ -887,6 +887,16 @@ def _group_completed_runs(
         seed = config.pop("seed", None)
         if isinstance(config.get("env_args"), dict):
             seed = config["env_args"].pop("seed", seed)
+
+        # Run labels and storage details can vary by seed. Remove them from this
+        # in-memory copy so renaming a retry cannot bypass duplicate seed detection.
+        wandb_config = config.get("wandb")
+        if isinstance(wandb_config, dict):
+            for field in ("run_name", "id", "notes", "tags", "project", "entity", "save_dir"):
+                wandb_config.pop(field, None)
+            if not wandb_config:
+                config.pop("wandb")
+
         group = str(config.get("hypergroup") or "manual")
         key = (group, json.dumps(config, sort_keys=True))
         # A retry must not give one seed extra weight.

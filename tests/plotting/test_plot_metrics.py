@@ -651,6 +651,83 @@ class TestPlotRendering(unittest.TestCase):
                 remaining = plot_utils._group_completed_runs(root, "A", "new", None)
             self.assertEqual(list(remaining.values()), [[root / "2"]])
 
+    def test_wandb_metadata_preserves_repetition_statistics(self) -> None:
+        """Pool distinct seeds even when each run has different W&B metadata.
+
+        Returns:
+            None. The curve and CSV summarize all three runs in one group.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "plots"
+            for seed in (1, 2, 3):
+                path = root / str(seed)
+                write_results(path, make_results(offset=seed))
+                config = {
+                    "seed": seed,
+                    "wandb": {
+                        "enable": True,
+                        "resume": False,
+                        "run_name": f"trial-{seed}",
+                        "id": f"id-{seed}",
+                        "notes": f"seed {seed}",
+                        "tags": [f"tag-{seed}"],
+                        "project": f"project-{seed}",
+                        "entity": f"team-{seed}",
+                        "save_dir": f"logs/{seed}",
+                    },
+                }
+                (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+            plot_utils.plot_multiple_experiment_results(
+                [root],
+                ["QMIX"],
+                "fixture",
+                str(output),
+                plot_train=False,
+                plot_legend_bool=True,
+            )
+            portable = output / "all_results_env=fixture.json"
+            payload = json.loads(portable.read_text(encoding="utf-8"))
+            self.assertEqual(payload["run_ids"], {"QMIX": ["1", "2", "3"]})
+            (series,) = payload["all_results_list"]
+            np.testing.assert_allclose(series[5], [6.0, 8.0, 14.0])
+            np.testing.assert_allclose(series[6], np.std([1.0, 2.0, 3.0]))
+            csv = pd.read_csv(output / "best_rewards_env=fixture.csv", index_col=0)
+            self.assertEqual(list(csv.columns), ["QMIX"])
+            self.assertEqual(csv.loc["test_overall_mean_max_reward", "QMIX"], 14.0)
+
+    def test_wandb_grouping_preserves_settings_and_rejects_retries(self) -> None:
+        """Reject a repeated seed even when a retry adds W&B notes.
+
+        Returns:
+            None. Logging controls and learning rates separate runs with the same seed.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = (
+                {},
+                {"lr": 0.0001},
+                {"wandb": {"enable": True, "resume": False}},
+                {"wandb": {"enable": False, "resume": False}},
+                {"wandb": {"enable": True, "resume": True}},
+            )
+            for run, overrides in enumerate(settings, 1):
+                path = root / str(run)
+                write_results(path, make_results())
+                config = {"seed": 42, "lr": 0.0005, **overrides}
+                (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            groups = plot_utils._group_completed_runs(root, "QMIX", None, None)
+            self.assertEqual(len(groups), len(settings))
+
+            # A metadata-only W&B section still describes a retry of the first run.
+            retry = root / "6"
+            write_results(retry, make_results())
+            config = {"seed": 42, "lr": 0.0005, "wandb": {"notes": "retry"}}
+            (retry / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate seed 42"):
+                plot_utils._group_completed_runs(root, "QMIX", None, None)
+
     def test_duplicate_effective_seed_cannot_bias_the_average(self) -> None:
         """A fixed environment seed overrides distinct launcher seeds in historical logs."""
         with tempfile.TemporaryDirectory() as tmp:
