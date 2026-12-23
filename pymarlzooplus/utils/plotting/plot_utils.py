@@ -337,7 +337,13 @@ def get_return_data(
     return (*train[:3], *test[:3], *train[3:], *test[3:])
 
 
-def plot_single_experiment_results(path_to_results: str, algo_name: str, env_name: str) -> None:
+def plot_single_experiment_results(
+    path_to_results: str,
+    algo_name: str,
+    env_name: str,
+    *,
+    results_data: Optional[Dict[str, Sequence[float]]] = None,
+) -> None:
     """Save raw and per-step returns for each available series in a single run.
 
     Training and evaluation share a figure when both are present. A standalone
@@ -346,9 +352,12 @@ def plot_single_experiment_results(path_to_results: str, algo_name: str, env_nam
     ``agent_0/critic_loss`` as single filenames while keeping their original log keys.
 
     Args:
-        path_to_results: Run directory containing Sacred's info.json or metrics.json.
+        path_to_results: Existing run directory in which to create the plots directory.
         algo_name: Algorithm label for the plot titles.
         env_name: Environment label for the plot titles.
+        results_data: Snapshot of scalar histories and matching ``<key>_T`` step lists.
+            Use the supplied histories as-is, even when empty. Omit this argument
+            to regenerate plots from Sacred's info.json or metrics.json on disk.
 
     Returns:
         None. Writes figures to the run's plots directory.
@@ -363,9 +372,8 @@ def plot_single_experiment_results(path_to_results: str, algo_name: str, env_nam
         f"The provided path to results does not exist! \n'path_to_results': {path_to_results}"
     )
 
-    # Get results
-    path_to_info_json = os.path.join(path_to_results, "info.json")
-    results_data = read_json(path_to_info_json)
+    if results_data is None:
+        results_data = read_json(os.path.join(path_to_results, "info.json"))
 
     plot_title = "Algo: " + algo_name + ", Env: " + env_name
     path_to_save_results = os.path.join(path_to_results, "plots")

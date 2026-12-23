@@ -352,6 +352,58 @@ class TestPlotRendering(unittest.TestCase):
                 ["critic_loss.png", "agent_0%2Fcritic_loss.png", "agent_1%2Fcritic_loss.png"],
             )
 
+    def test_automatic_plots_use_the_final_history_before_sacred_writes_it(self) -> None:
+        """Render a short evaluation and a training run whose last heartbeat is stale.
+
+        Returns:
+            None. Check the actual return timelines, per-step rewards and final duration
+            without reading Sacred files or changing the supplied snapshot.
+        """
+        for evaluation in (True, False):
+            with self.subTest(evaluation=evaluation), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if evaluation:
+                    data = {
+                        "test_return_mean": [np.float64(12)],
+                        "test_return_mean_T": [200],
+                        "test_ep_length_mean": [4.0],
+                        "test_ep_length_mean_T": [200],
+                    }
+                else:
+                    data = make_results()
+                    write_results(root, {key: values[:1] for key, values in data.items()})
+                    data.update(training_time_seconds=[1.5], training_time_seconds_T=[300])
+
+                original = copy.deepcopy(data)
+                with patch.object(plot_utils, "read_json") as read, patch.object(
+                    plot_utils, "create_plot", wraps=plot_utils.create_plot
+                ) as draw:
+                    plot_utils.plot_single_experiment_results(tmp, "QMIX", "env", results_data=data)
+                read.assert_not_called()
+                self.assertEqual(data, original)
+                plots = {Path(call.args[3]).name: call for call in draw.call_args_list}
+                steps = [[200]] if evaluation else [[100, 200, 300], [100, 200, 300]]
+                rewards = [[3.0]] if evaluation else [[1.0, 2.0, 2.0], [2.0, 2.0, 3.0]]
+                np.testing.assert_array_equal(plots["return_mean"].args[0], steps)
+                np.testing.assert_allclose(plots["normalized_return_mean"].args[1], rewards)
+                if not evaluation:
+                    np.testing.assert_array_equal(plots["training_time_seconds"].args[0], [[300]])
+                    self.assert_nonempty_files(root / "plots", ["training_time_seconds.png"])
+
+    def test_empty_snapshot_does_not_load_an_older_history(self) -> None:
+        """Keep an explicitly empty run distinct from a request to replot saved data.
+
+        Returns:
+            None. Only the manual call renders the saved metrics.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            write_results(Path(tmp), make_results())
+            with patch.object(plot_utils, "create_plot") as draw:
+                plot_utils.plot_single_experiment_results(tmp, "QMIX", "env", results_data={})
+                draw.assert_not_called()
+                plot_utils.plot_single_experiment_results(tmp, "QMIX", "env")
+                self.assertTrue(draw.called)
+
     def test_standalone_evaluation_draws_the_checkpoint_and_its_deviation(self) -> None:
         """Render a single checkpoint with and without a logged deviation.
 

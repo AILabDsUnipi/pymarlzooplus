@@ -321,8 +321,8 @@ class Logger:
 
         if self.use_sacred and to_sacred:
             if key in self.sacred_info:
-                # Keep metric timestamps aligned with values; plotting reads these paired
-                # histories from Sacred's saved result files.
+                # Automatic plots use these paired lists before Sacred's final write.
+                # Manual replotting reads the same histories from the saved files.
                 self.sacred_info["{}_T".format(key)].append(t)
                 self.sacred_info[key].append(value)
             else:

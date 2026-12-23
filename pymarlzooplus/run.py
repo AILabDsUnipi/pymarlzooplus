@@ -46,6 +46,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
 
     TensorBoard tokens use portable directory components and microsecond timestamps.
     Original experiment/environment labels remain in configuration and logging metadata.
+    Automatic plots use the completed training or evaluation history in memory.
     W&B reports success only after training or evaluation and plotting both complete.
     Exceptions and interrupts propagate to Sacred after the W&B run is closed.
 
@@ -127,10 +128,17 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         logger.setup_sacred(_run)
         run_sequential(args=args, logger=logger, model_path=model_path)
 
-        # Wait for Sacred to persist the last metrics before reading them back.
-        time.sleep(10)
+        # Sacred's final heartbeat runs after this callback returns. The files can
+        # still be missing or stale, but logging has finished for both training and
+        # standalone evaluation. Copy each list of scalars and its matching steps.
+        history = {key: values.copy() for key, values in logger.sacred_info.items()}
         _log.info("Creating plots ...")
-        plot_single_experiment_results(results_dir, algo_name=_config["name"], env_name=map_name)
+        plot_single_experiment_results(
+            results_dir,
+            algo_name=_config["name"],
+            env_name=map_name,
+            results_data=history,
+        )
         exit_code = 0
     finally:
         # Runner shutdown owns its workers. The caller may have unrelated live threads.

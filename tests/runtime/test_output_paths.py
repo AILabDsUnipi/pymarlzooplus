@@ -162,7 +162,8 @@ class TestOutputPaths(unittest.TestCase):
         Returns:
             None: Logging receives the exact safe directory, setup reaches training, clock
                 microseconds remain in the token, and configuration/metadata labels stay intact.
-                W&B receives the run outcome even when training or plotting raises.
+                Plots receive an independent snapshot without a delay. W&B receives
+                the run outcome even when training or plotting raises.
         """
         cases = (
             ("qmix", "map_name", "fixture"),
@@ -178,7 +179,7 @@ class TestOutputPaths(unittest.TestCase):
             for enabled in (False, True):
                 with self.subTest(case=index, enabled=enabled):
                     checkout = self.root / str(index) / str(enabled) / "root{literal}"
-                    logger = mock.Mock()
+                    logger = mock.Mock(sacred_info={"loss": [0.25], "loss_T": [42]})
                     logger.setup_tb.side_effect = os.makedirs
                     namespace: Dict[str, Any] = {
                         "__file__": str(checkout / "pymarlzooplus/run.py"),
@@ -226,9 +227,17 @@ class TestOutputPaths(unittest.TestCase):
                     self.assertEqual(args.name, name)
                     self.assertEqual(args.env_args, {field: environment})
                     self.assertEqual(logger.setup_wandb.call_args.args[2], environment)
-                    namespace["plot_single_experiment_results"].assert_called_once_with(
-                        observer.dir, algo_name=name, env_name=environment
+                    namespace["time"].sleep.assert_not_called()
+                    plot = namespace["plot_single_experiment_results"]
+                    plot.assert_called_once_with(
+                        observer.dir,
+                        algo_name=name,
+                        env_name=environment,
+                        results_data=logger.sacred_info,
                     )
+                    snapshot = plot.call_args.kwargs["results_data"]
+                    for key, history in logger.sacred_info.items():
+                        self.assertIsNot(snapshot[key], history)
                     if enabled:
                         path = Path(logger.setup_tb.call_args.args[0])
                         self.assertTrue(path.is_dir())
@@ -279,7 +288,7 @@ class TestOutputPaths(unittest.TestCase):
             save_video=False,
             wandb={"enable": True, "resume": False},
         )
-        logger = mock.Mock()
+        logger = mock.Mock(sacred_info={})
         namespace = {
             "prepare_sacred_import": mock.Mock(),
             "Logger": mock.Mock(return_value=logger),
