@@ -290,9 +290,11 @@ each parameter group against the new run while matching moments and step counter
 to the saved run. `test_checkpoint_regressions` compares the next QMIX update and
 resave with uninterrupted Adam after a deliberate learning rate change. It also
 checks distinct groups and override logs. `test_exploration_components` covers the
-EOI and MAVEN optimizers. `test_ices_explorer` checks the global and local learning
-rate schedules after unequal numbers of updates, including a resave before Pyro
-consumes the restored optimizer states.
+EOI and MAVEN optimizers. `test_ices_explorer` checks ICES's original per-horizon
+decay and the optional environment-step schedule. It verifies both logged rates
+through an in-memory W&B transport, warm-up, repeated updates at one step, short
+budgets, and unequal global and local optimizer histories. Checkpoint tests cover
+changed budgets and immediate resaves before Pyro consumes the restored moments.
 
 `test_checkpoint_evaluation` checks that incompatible inputs stop model-only and
 replay resumes, evaluation and recording before collection. It also loads trained

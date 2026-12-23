@@ -439,6 +439,27 @@ def validate_ices_kl_mode(mode: str) -> None:
     )
 
 
+def validate_ices_world_schedule(args: SimpleNamespace) -> None:
+    """Validate the ICES learning-rate schedule before creating Pyro optimizers.
+
+    Args:
+        args: Merged ICES settings for the variational world models.
+
+    Raises:
+        AssertionError: The mode is unknown or the exponential decay is invalid.
+    """
+    _require(
+        args.world_lr_decay_mode in ("original", "env_steps"),
+        "ICES world_lr_decay_mode must be 'original' or 'env_steps'",
+    )
+    if args.world_lr_decay_mode == "env_steps":
+        factor = args.world_lr_decay_factor
+        _require(
+            type(factor) in (float, int) and 0 < factor <= 1,
+            "ICES world_lr_decay_factor must be in (0, 1] for env_steps",
+        )
+
+
 def validate_maser_losses(args: SimpleNamespace) -> None:
     """Validate MASER's direct loss coefficients and independent reduction rule.
 
@@ -790,3 +811,4 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     elif args.learner == "ices_learner":
         _require(args.mixer == "qmix", "ICES requires mixer='qmix'")
         validate_ices_kl_mode(args.intrinsic_kl_mode)
+        validate_ices_world_schedule(args)

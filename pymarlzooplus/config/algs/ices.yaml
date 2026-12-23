@@ -70,12 +70,20 @@ world_latent_dim: 16         # Latent-variable width of the conditional variatio
 world_prediction_horizon: 1  # Maximum future-state offset; train prediction offsets 1 through this value
 world_train_steps: 2         # World-model updates per policy update, alternating global and local models
 world_baseline_lr: 0.0001    # Learning rate for deterministic world-model baselines
-# On resume, global and local models keep their own completed horizon counts.
-# Changing world_lr, the decay factor or the planned number of steps applies the new
-# schedule at those counts. The next update continues decay from there.
-world_lr: 0.0001             # Initial ClippedLearning rate for variational world models
+world_lr: 0.0001             # Initial ClippedAdam rate for the variational world models
 world_grad_clip: 0.1         # Gradient clipping threshold for variational world-model optimizers
-world_lr_decay_factor: 0.01  # Total decay factor used to derive per-step world-model learning-rate decay
+# "original" (default) follows the released SMAC and GRF code. Each branch decays
+# once per valid prediction horizon. The planned count uses full-length episodes,
+# so parallel collection and replay warm-up can change the final rate.
+# "env_steps" shares one exponential schedule across both branches. It starts at
+# the first valid world update after warm-up. At or beyond t_max the rate is
+# world_lr * world_lr_decay_factor, even if the first update is already that late.
+# Repeated updates at one environment step use the same rate in env_steps mode.
+# Checkpoints retain the schedule origin and each branch's last update time.
+# If an earlier checkpoint lacks these times, env_steps begins on the next fit.
+# The logger records world_lr_global and world_lr_local at learner_log_interval.
+world_lr_decay_mode: "original"  # Options: original, env_steps
+world_lr_decay_factor: 0.01      # Planned multiplier. Use (0, 1] for env_steps, 1 for no decay.
 
 # --- ICES intrinsic policy ---
 # "original" (default) matches the authors' SMAC and GRF code. It uses log2 only for the

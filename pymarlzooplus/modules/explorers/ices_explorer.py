@@ -5,7 +5,7 @@ import math
 import sys
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pyro
@@ -26,7 +26,10 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     restore_image_border,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_ices_kl_mode
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_ices_kl_mode,
+    validate_ices_world_schedule,
+)
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -88,9 +91,10 @@ class icesExplorer:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The requested intrinsic KL mode is unsupported.
+            AssertionError: The intrinsic KL mode or world-model schedule is invalid.
         """
         validate_ices_kl_mode(args.intrinsic_kl_mode)
+        validate_ices_world_schedule(args)
         self._use_original_kl: bool = args.intrinsic_kl_mode == "original"
         self.args = args
         self.logger = logger
@@ -114,6 +118,10 @@ class icesExplorer:
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
                 to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
+        # Record actual training times even in original mode so a resumed run
+        # can switch schedules. Logging intervals can skip many optimizer steps.
+        self._world_start_t: Optional[int] = None
+        self._world_last_t: Dict[str, int] = {}
         self.world_log_stats_t: Dict[str, int] = {
             "global": -args.learner_log_interval - 1,
             "local": -args.learner_log_interval - 1,
@@ -124,11 +132,10 @@ class icesExplorer:
         """Create deterministic-predictor optimizers and variational-inference optimizers for both
         world models.
 
-        The per-update decay reaches ``world_lr_decay_factor`` over the planned
-        episode count times the prediction horizon. Collection completes at least
-        one episode even when ``t_max`` is shorter than its limit, so the count is
-        floored at one before taking the reciprocal. Longer runs retain their
-        original schedule. Baseline optimizers use their separate fixed rate.
+        In original mode, each ClippedAdam step multiplies the branch's learning
+        rate by a constant before applying gradients. In env_steps mode we set
+        the absolute rate at collection time and disable that multiplication.
+        Baseline optimizers always use their separate fixed rate.
         Recreating optimizers clears any deferred state from a previous checkpoint.
 
         Returns:
@@ -154,12 +161,15 @@ class icesExplorer:
             self.world_model.baseline_net_local.parameters(),
             baseline_settings,
         )
-        # Pyro owns dynamic, per-parameter SVI optimizers and their decay schedule.
-        # These remain independent of both fixed-rate PyTorch optimizer selections.
-        # Collection completes at least one episode, including when t_max is shorter
-        # than the environment's limit. Keep the existing schedule for longer runs.
-        num_steps = max(1, args.t_max // self.episode_limit) * self.pred_s_len
-        lrd = args.world_lr_decay_factor ** (1 / num_steps)
+        lrd = 1.0
+        if args.world_lr_decay_mode == "original":
+            # LXXXXR/ICES estimates one update per horizon per full-length episode.
+            # Each branch actually steps once per nonempty horizon on its own turn.
+            # Parallel collection, replay warm-up and multiple learner calls can
+            # therefore change how much the rate decays by t_max. The one-episode
+            # floor also handles budgets shorter than the environment time limit.
+            num_steps = max(1, args.t_max // self.episode_limit) * self.pred_s_len
+            lrd = args.world_lr_decay_factor ** (1 / num_steps)
 
         self._world_settings: Dict[str, Any] = {
             "lr": args.world_lr,
@@ -182,6 +192,54 @@ class icesExplorer:
             self.world_optimizer_local,
             loss=Trace_ELBO(),
         )
+
+    def _world_env_lr(self, t_env: int) -> float:
+        """Evaluate the shared exponential schedule after replay warm-up.
+
+        Args:
+            t_env: Total training transitions collected across all environments.
+
+        Returns:
+            Absolute variational learning rate. The first valid update starts at
+            world_lr. A collection reaching or crossing t_max always uses the
+            final rate, even if warm-up consumed the entire budget.
+
+        Raises:
+            ValueError: A saved update time has no corresponding schedule origin.
+        """
+        start = self._world_start_t
+        if start is None:
+            raise ValueError("ICES world-model update lacks a schedule start time")
+        if t_env >= self.args.t_max:
+            progress = 1.0
+        elif t_env <= start:
+            progress = 0.0
+        else:
+            progress = (t_env - start) / (self.args.t_max - start)
+        return self.args.world_lr * self.args.world_lr_decay_factor**progress
+
+    def _set_world_env_lr(self, name: str, svi: SVI, t_env: int) -> None:
+        """Set one branch's rate before its first valid horizon at this step.
+
+        Args:
+            name: Global or local branch selected for this replay sample.
+            svi: Pyro inference object owning the branch's per-parameter optimizers.
+            t_env: Collection time shared by all horizons and repeated learner calls.
+
+        Returns:
+            None. Changes only learning rates, preserving moments and step counts.
+        """
+        lr = self._world_env_lr(t_env)
+        # Pyro creates an optimizer on first use of each parameter. A restored
+        # group overrides its constructor defaults when SVI consumes the state,
+        # so both the defaults and any still-pending groups need the current rate.
+        svi.optim.pt_optim_args["lr"] = lr
+        for optimizer in svi.optim.optim_objs.values():
+            for group in optimizer.param_groups:
+                group["lr"] = lr
+        for state in self._pending_optimizers[name].values():
+            for group in state["param_groups"]:
+                group["lr"] = lr
 
     def train(self, buffer: Union[ReplayBuffer, PrioritizedReplayBuffer], t_env: int) -> None:
         """Sample replay to update the world models for the configured number of iterations.
@@ -321,7 +379,7 @@ class icesExplorer:
         Args:
             batch: Replay observations [batch, time, ...] and joint actions. A final
                 observation can be a destination, including after a time limit.
-            t_env: Collection step for independent global and local metric intervals.
+            t_env: Collection step for the optional shared schedule and branch metrics.
 
         Returns:
             None: Update the baseline and conditional VAE once per nonempty horizon.
@@ -353,6 +411,13 @@ class icesExplorer:
             count = len(positions)
             if not count:
                 continue
+            if updates == 0:
+                # Empty samples cannot start decay. Global and local use the same
+                # origin even when an odd world_train_steps separates their turns.
+                if self._world_start_t is None:
+                    self._world_start_t = t_env
+                if self.args.world_lr_decay_mode == "env_steps":
+                    self._set_world_env_lr(name, svi, t_env)
             joint = to_cuda(actions[positions[:, 0], positions[:, 1]], self.args.device)
             if not self.world_flag:
                 # Sample the hidden agent once per pair, shared by both training passes.
@@ -387,7 +452,7 @@ class icesExplorer:
             # for a given seed. The distribution and objective stay the same.
             # All chunks visit the same Pyro parameters. Accumulate their gradients
             # with Trace_ELBO, leaving SVI.step to add the final contribution, apply
-            # ClippedAdam and decay its learning rate exactly once per horizon.
+            # ClippedAdam and advance the original schedule once per horizon.
             variational_loss = 0.0
             try:
                 for start in starts:
@@ -420,10 +485,17 @@ class icesExplorer:
                 totals += [baseline_loss, norm.item(), variational_loss, grad_norm]
             updates += 1
 
+        if updates:
+            self._world_last_t[name] = t_env
         if log_now and updates:
             metrics = ("pred_bl_loss", "world_bl_grad_norm", "pred_loss", "world_grad_norm")
             for metric, value in zip(metrics, totals / updates):
                 self.logger.log_stat(f"{metric}_{name}", float(value), t_env)
+            # All parameters of this branch step together. Read the actual rate
+            # after the final horizon, including ClippedAdam's own multiplication.
+            if svi.optim.optim_objs:
+                active = next(iter(svi.optim.optim_objs.values()))
+                self.logger.log_stat(f"world_lr_{name}", active.param_groups[0]["lr"], t_env)
             self.world_log_stats_t[name] = t_env
         self.world_flag = not self.world_flag
 
@@ -561,7 +633,7 @@ class icesExplorer:
         return div.mean(dim=-1).clamp_min(0.0)
 
     def save_models(self, path: str) -> None:
-        """Save world models and both active and deferred Pyro optimizer states.
+        """Save world models, schedule timestamps and live or deferred Pyro states.
 
         Args:
             path: Directory for the explorer checkpoint.
@@ -586,6 +658,8 @@ class icesExplorer:
                     },
                     "world_flag": self.world_flag,
                     "world_log_stats_t": self.world_log_stats_t,
+                    "world_start_t": self._world_start_t,
+                    "world_last_t": self._world_last_t,
                 },
                 f"{path}/ices_explorer.th",
             )
@@ -619,7 +693,13 @@ class icesExplorer:
         # Pyro moment counters can be absent or smaller than the branch's count.
         steps = max((int(slot["step"]) for slot in baseline.state.values()), default=0)
         settings = self._world_settings.copy()
-        settings["lr"] *= settings["lrd"] ** steps
+        if self.args.world_lr_decay_mode == "original":
+            settings["lr"] *= settings["lrd"] ** steps
+        elif branch in self._world_last_t:
+            # Recompute at the last actual update for an immediate resave, using
+            # the current budget and factor. On first use the next collection's
+            # rate replaces this one before Pyro consumes the saved moments.
+            settings["lr"] = self._world_env_lr(self._world_last_t[branch])
         changes = set()
         for state in pending.values():
             for group in state["param_groups"]:
@@ -646,8 +726,9 @@ class icesExplorer:
 
         Returns:
             None. Baselines use current fixed settings. The global and local Pyro
-            optimizers resume the configured schedule at their own completed
-            horizon counts and consume the restored moments on first use.
+            optimizers use their completed horizon counts in original mode or
+            the shared warm-up origin and their last update times in env_steps mode.
+            Both consume the restored moments on first use.
         """
         checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
         self.world_model.load_state_dict(checkpoint["world_model"])
@@ -657,6 +738,20 @@ class icesExplorer:
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
                 to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
+        # Checkpoints predating env_steps have only optimizer and logging counts.
+        # Neither identifies the first training transition. Preserve original
+        # decay, or start a newly requested env_steps schedule on the next update.
+        self._world_start_t = checkpoint.get("world_start_t")
+        self._world_last_t = checkpoint.get("world_last_t", {})
+        if (
+            self.args.world_lr_decay_mode == "env_steps"
+            and self._world_start_t is None
+            and (checkpoint["world_optimizer_global"] or checkpoint["world_optimizer_local"])
+        ):
+            logging.getLogger(__name__).warning(
+                "ICES checkpoint has no world-model start time. "
+                "Starting env_steps decay at the first resumed world update."
+            )
         self._restore_world_optimizers("global", self.world_bl_optimizer_global, checkpoint)
         self._restore_world_optimizers("local", self.world_bl_optimizer_local, checkpoint)
         self.world_optimizer_global.set_state(self._pending_optimizers["global"])

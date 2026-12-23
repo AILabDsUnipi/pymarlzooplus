@@ -365,6 +365,7 @@ class TestICESExplorer(unittest.TestCase):
         """
         args = config()
         self.assertTrue(args.has_explorer)
+        self.assertEqual(args.world_lr_decay_mode, "original")
         self.assertIs(EXPLORERS[args.explorer], icesExplorer)
         self.assertIn("eoi", EXPLORERS)
         self.assertIn("maven", EXPLORERS)
@@ -477,6 +478,88 @@ class TestICESExplorer(unittest.TestCase):
                 expected_decay = args.world_lr_decay_factor ** (1 / expected_steps)
                 for optimizer in (explorer.world_optimizer_global, explorer.world_optimizer_local):
                     self.assertAlmostEqual(optimizer.pt_optim_args["lrd"], expected_decay)
+
+    def test_world_lr_modes_and_logging(self) -> None:
+        """Check the rates used by real Pyro optimizers and forwarded to W&B.
+
+        Returns:
+            None. Every horizon steps each branch's optimizer in original mode.
+            In env_steps mode a second replay draw at the same time leaves the
+            rate unchanged. Baseline optimizers keep their own fixed rates.
+        """
+        from pymarlzooplus.utils.logger_utils import Logger as TrainingLogger
+
+        for mode in ("original", "env_steps"):
+            with self.subTest(mode=mode):
+                args = config(
+                    world_lr_decay_mode=mode,
+                    world_prediction_horizon=3,
+                    learner_log_interval=1,
+                )
+                scheme, groups, _, buffer = sample_data(args)
+                logger = TrainingLogger(mock.Mock())
+                logger.use_wandb = True
+                logger.wandb = mock.Mock()
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, logger)
+                before = snapshot(explorer.world_model)
+                # First fit at 20, midpoint at 60, then hit and exceed the budget.
+                draws = ((20, 0.0), (60, 0.5), (60, 0.5), (100, 1.0), (120, 1.0))
+                for draw, (step, progress) in enumerate(draws, start=1):
+                    explorer.train(buffer, step)
+                    # Three steps per branch out of 25 * 3 planned in original mode.
+                    exponent = draw / 25 if mode == "original" else progress
+                    expected = args.world_lr * args.world_lr_decay_factor**exponent
+                    for optimizer, branch in (
+                        (explorer.world_optimizer_global, "global"),
+                        (explorer.world_optimizer_local, "local"),
+                    ):
+                        self.assertTrue(optimizer.optim_objs)
+                        for live in optimizer.optim_objs.values():
+                            group = live.param_groups[0]
+                            self.assertAlmostEqual(group["lr"], expected, places=14)
+                        # The second draw at 60 is below the logging interval.
+                        if draw != 3:
+                            key = "world_lr_" + branch
+                            stamp, rate = logger.stats[key][-1]
+                            self.assertEqual(stamp, step)
+                            self.assertAlmostEqual(rate, expected, places=14)
+                            logger.wandb.log.assert_any_call({key: rate}, step=step)
+                for branch in ("global", "local"):
+                    self.assertEqual(len(logger.stats["world_lr_" + branch]), 4)
+                for baseline in (
+                    explorer.world_bl_optimizer_global,
+                    explorer.world_bl_optimizer_local,
+                ):
+                    self.assertEqual(baseline.param_groups[0]["lr"], args.world_baseline_lr)
+                self.assertTrue(changed(before, explorer.world_model))
+                self.assertTrue(
+                    all(torch.isfinite(p).all() for p in explorer.world_model.parameters())
+                )
+
+    def test_env_steps_ignores_empty_samples_and_clamps_short_budgets(self) -> None:
+        """Start the shared schedule on the first nonempty horizon, including short runs.
+
+        Returns:
+            None. Empty replay rows neither trigger logging nor consume warm-up.
+            If no training budget remains, even the first update uses the final rate.
+        """
+        for first in (20, 100, 110):
+            with self.subTest(first=first):
+                args = config(world_lr_decay_mode="env_steps")
+                scheme, groups, batch, buffer = sample_data(args)
+                logger = Logger()
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, logger)
+                empty = copy.deepcopy(batch)
+                empty["filled"].zero_()
+                with pyro.get_param_store().scope(explorer._param_store_state):
+                    explorer._train_world(empty, 5)
+                self.assertFalse(logger.stats)
+                explorer.train(buffer, first)
+                expected = args.world_lr
+                if first >= args.t_max:
+                    expected *= args.world_lr_decay_factor
+                rates = [value for key, value, _ in logger.stats if key.startswith("world_lr_")]
+                self.assertEqual(rates, [expected, expected])
 
     def test_short_budget_runs_real_world_and_policy_updates(self) -> None:
         """Exercise the exact ten-step budget and twelve-step limit used by simulator CI.
@@ -707,6 +790,106 @@ class TestICESExplorer(unittest.TestCase):
                     torch.testing.assert_close(
                         resumed.world_model.state_dict(), restored.world_model.state_dict()
                     )
+
+    def test_env_steps_resumes_after_unequal_branch_updates(self) -> None:
+        """Check lazy optimizer restoration and a change of budget after replay warm-up.
+
+        Returns:
+            None. Immediate resaves retain both branches' moments. Each branch uses
+            its own most recent update time and the same original start time, even
+            when logging is infrequent and the next update is on the other branch.
+        """
+        args = config(world_lr_decay_mode="env_steps", world_train_steps=1)
+        scheme, groups, _, buffer = sample_data(args)
+        trained = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+        for step in (20, 40, 60):
+            trained.train(buffer, step)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ices_explorer.th"
+            trained.save_models(directory)
+            saved = torch.load(path, weights_only=True)
+            resumed = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+            resumed.load_models(directory)
+            resumed.save_models(directory)
+            torch.testing.assert_close(torch.load(path, weights_only=True), saved)
+            for explorer in (trained, resumed):
+                pyro.set_rng_seed(72)
+                explorer.train(buffer, 80)
+            torch.testing.assert_close(
+                resumed.world_model.state_dict(), trained.world_model.state_dict()
+            )
+
+            # Reopen the step-60 file under a longer schedule. The last logged
+            # global step was 20, but its latest optimizer step was 60.
+            settings = config(
+                world_lr_decay_mode="env_steps",
+                world_train_steps=1,
+                world_lr=0.0008,
+                world_lr_decay_factor=0.0625,
+                t_max=180,
+            )
+            updated = icesExplorer(scheme, groups, settings, args.episode_limit, Logger())
+            with self.assertLogs("pymarlzooplus", level="WARNING"):
+                updated.load_models(directory)
+            updated.save_models(directory)
+            immediate = torch.load(path, weights_only=True)
+            for branch, progress in (("global", 0.25), ("local", 0.125)):
+                key = "world_optimizer_" + branch
+                expected = settings.world_lr * settings.world_lr_decay_factor**progress
+                for name, state in immediate[key].items():
+                    torch.testing.assert_close(state["state"], saved[key][name]["state"])
+                    group = state["param_groups"][0]
+                    self.assertAlmostEqual(group["lr"], expected, places=14)
+                    self.assertEqual(group["lrd"], 1.0)
+
+            # Local first consumes its pending moments at the midpoint. Global
+            # remains pending until its own first call three quarters of the way in.
+            for step, optimizer, rate in (
+                (100, updated.world_optimizer_local, 0.0002),
+                (140, updated.world_optimizer_global, 0.0001),
+            ):
+                updated.train(buffer, step)
+                self.assertTrue(optimizer.optim_objs)
+                for live in optimizer.optim_objs.values():
+                    self.assertAlmostEqual(live.param_groups[0]["lr"], rate, places=14)
+
+    def test_switch_from_original_decay_with_and_without_saved_times(self) -> None:
+        """Check the env_steps origin when switching modes at a checkpoint.
+
+        Returns:
+            None. New checkpoints retain the first update time across mode changes.
+            Earlier files lack that time, so the first resumed fit starts the schedule.
+        """
+        args = config()
+        scheme, groups, _, buffer = sample_data(args)
+        original = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+        original.train(buffer, 20)
+        settings = config(world_lr_decay_mode="env_steps")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ices_explorer.th"
+            original.save_models(directory)
+            for has_times, fraction in ((True, 0.1), (False, 1.0)):
+                with self.subTest(has_times=has_times):
+                    if not has_times:
+                        saved = torch.load(path, weights_only=True)
+                        del saved["world_start_t"], saved["world_last_t"]
+                        torch.save(saved, path)
+                    resumed = icesExplorer(scheme, groups, settings, args.episode_limit, Logger())
+                    with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                        resumed.load_models(directory)
+                    missing = "no world-model start time" in " ".join(logs.output)
+                    self.assertEqual(missing, not has_times)
+                    resumed.train(buffer, 60)
+                    expected = settings.world_lr * fraction
+                    for optimizer in (
+                        resumed.world_optimizer_global,
+                        resumed.world_optimizer_local,
+                    ):
+                        self.assertTrue(optimizer.optim_objs)
+                        for live in optimizer.optim_objs.values():
+                            group = live.param_groups[0]
+                            self.assertEqual(group["lrd"], 1.0)
+                            self.assertAlmostEqual(group["lr"], expected, places=14)
 
     def test_resume_applies_world_settings_after_unequal_branch_updates(self) -> None:
         """Check effective rates for live and deferred global and local Pyro slots.
