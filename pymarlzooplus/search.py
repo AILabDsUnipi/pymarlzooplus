@@ -19,11 +19,10 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Dict,
-    Iterable,
-    Iterator,
     List,
     Optional,
     Sequence,
+    Set,
     Tuple,
     Union,
 )
@@ -87,23 +86,6 @@ def _default_cpus() -> int:
     return max(1, (os.cpu_count() or 1) - 1)
 
 
-def _flatten_lists(_object: Iterable[Any]) -> Iterator[Any]:
-    """Yield leaves from nested lists, tuples, and sets while preserving traversal order.
-
-    Args:
-        _object (Iterable[Any]): Possibly nested list, tuple, or set of values to flatten
-            recursively.
-
-    Yields:
-        Any: Non-container leaf values yielded in depth-first input order.
-    """
-    for item in _object:
-        if isinstance(item, (list, tuple, set)):
-            yield from _flatten_lists(item)
-        else:
-            yield item
-
-
 def _search_seeds(config: Dict[str, Any], cli_count: Optional[int]) -> Sequence[int]:
     """Resolve the repetitions shared by every setting in a search.
 
@@ -161,6 +143,63 @@ def _grid_option(key: str, value: Any) -> str:
     return f"{key}={value}"
 
 
+def _exclusion_rules(config: Dict[str, Any], grid_keys: Set[str]) -> List[Dict[str, Any]]:
+    """Validate every rule before matching any candidate settings.
+
+    Args:
+        config: Search YAML with an optional list of parameter-to-value mappings.
+        grid_keys: Names explicitly declared in the shared grid or any group.
+            A key can be valid even when it is absent from some architectures.
+
+    Returns:
+        The rules in YAML order, or an empty list when filtering is disabled.
+
+    Raises:
+        click.BadParameter: A rule is malformed or names a key outside the grid.
+    """
+    rules = config.get("exclude")
+    if rules is None:
+        return []
+    if not isinstance(rules, list):
+        raise click.BadParameter("Expected a list of mappings or null.", param_hint="exclude")
+    for index, rule in enumerate(rules):
+        hint = f"exclude[{index}]"
+        # An empty condition would match every setting and erase the whole search.
+        if not isinstance(rule, dict) or not rule:
+            raise click.BadParameter("Expected a nonempty parameter mapping.", param_hint=hint)
+        for key in rule:
+            if not isinstance(key, str) or key not in grid_keys:
+                raise click.BadParameter(
+                    f"Unknown grid parameter {key!r}. Use a key from grid-search or "
+                    "grid-search-groups.",
+                    param_hint=hint,
+                )
+    return rules
+
+
+def _is_excluded(setting: Dict[str, Any], rules: Sequence[Dict[str, Any]]) -> bool:
+    """Match any complete rule against one setting's original YAML values.
+
+    Args:
+        setting: Explicit shared and grouped parameters before seed expansion.
+        rules: Validated partial mappings of parameter names to required values.
+
+    Returns:
+        True when all keys in at least one rule are present and equal. An absent
+        parameter differs from an explicit null. Compare booleans separately
+        because Python otherwise equates False with 0 and True with 1.
+    """
+    return any(
+        all(
+            key in setting
+            and isinstance(setting[key], bool) == isinstance(value, bool)
+            and setting[key] == value
+            for key, value in rule.items()
+        )
+        for rule in rules
+    )
+
+
 def _compute_combinations(
     config: Dict[str, Any],
     shuffle: bool,
@@ -168,51 +207,72 @@ def _compute_combinations(
 ) -> List[List[str]]:
     """Build command-line combinations for independent grids, groups, and seeds.
 
-    Each grouped mapping contributes one inseparable option bundle. Hypergroup
-    labels identify parameter combinations before seed expansion. When requested,
-    the final order is shuffled with the fixed seed 1337 for reproducibility.
+    Each group contributes one inseparable option bundle. Remove excluded settings
+    before assigning consecutive hypergroup labels and expanding seeds. Both CLI
+    modes validate and index the same remaining runs, optionally shuffled with
+    the fixed seed 1337 for reproducibility.
 
     Args:
-        config (Dict[str, Any]): Search configuration or expanded parameter combinations
-            passed between Click subcommands.
-        shuffle (bool): Whether to randomize the order of generated experiment combinations.
+        config: Search YAML with shared options, grouped alternatives and optional
+            exclusion rules and seeds.
+        shuffle: Whether to randomize the order of generated experiment combinations.
         seeds: Explicit CLI repetition count, or None to use YAML seeds or the default.
 
     Returns:
-        List[List[str]]: Cartesian products of the search option values, optionally
-            shuffled.
+        One list of command arguments per retained setting and seed.
 
     Raises:
-        click.BadParameter: Seed values conflict or violate the repetition contract.
+        click.BadParameter: An exclusion rule or seed selection is invalid.
     """
     repetitions = _search_seeds(config, seeds)
-    combinations = []
-    for k, v in config["grid-search"].items():
-        if type(v) is not list:
-            v = [v]
-        combinations.append([_grid_option(k, v_i) for v_i in v])
+    grid = config["grid-search"]
 
-    group_comb = []
-    for _, v in config["grid-search-groups"].items():
-        d = {}
-        for d_i in v:
-            d.update(d_i)
+    # Pair each YAML choice with its arguments. Match the original values and
+    # share the formatted strings across all settings that use the same choice.
+    dimensions = []
+    preview = []
+    for key, values in grid.items():
+        if not isinstance(values, list):
+            values = [values]
+        flags = [_grid_option(key, value) for value in values]
+        dimensions.append([({key: value}, (flag,)) for value, flag in zip(values, flags)])
+        preview.append(str(flags))
 
-        group_comb.append(tuple(_grid_option(k, v_i) for k, v_i in d.items()))
-    if group_comb:
-        combinations.append(group_comb)
+    # All options in a group vary together along one dimension, regardless of
+    # how many mappings the group contains.
+    groups = []
+    bundles = []
+    for entries in config["grid-search-groups"].values():
+        group = {}
+        for entry in entries:
+            group.update(entry)
+        groups.append(group)
+        bundles.append(tuple(_grid_option(key, value) for key, value in group.items()))
+    if groups:
+        dimensions.append(list(zip(groups, bundles)))
+        preview.append(str(bundles))
 
+    rules = _exclusion_rules(config, set(grid).union(*groups))
     click.echo("Found following combinations: ")
-    click.echo(click.style(" X ", fg="red", bold=True).join([str(s) for s in combinations]))
+    click.echo(click.style(" X ", fg="red", bold=True).join(preview))
 
-    # Form the parameter grid before adding seeds, so repetitions of the same
-    # setting share a hypergroup label in downstream result aggregation.
-    configs = list(product(*combinations)) if combinations else []
-    configs = [list(_flatten_lists(c)) for c in configs]
+    retained = []
+    excluded = 0
+    candidates = product(*dimensions) if dimensions else ()
+    for parts in candidates:
+        if rules:
+            # The last override of a key wins as in _validate_combinations.
+            setting = {key: value for values, _ in parts for key, value in values.items()}
+            if _is_excluded(setting, rules):
+                excluded += 1
+                continue
+        # Preserve argument order and duplicate selectors for preset validation.
+        arguments = [arg for _, bundle in parts for arg in bundle]
+        retained.append([f"hypergroup=hp_grp_{len(retained)}", *arguments])
 
-    configs = [[f"hypergroup=hp_grp_{i}"] + c for i, c in enumerate(configs)]
-
-    configs = [[*setting, f"seed={seed}"] for setting in configs for seed in repetitions]
+    if rules:
+        click.echo(f"Excluded {excluded} settings ({excluded * len(repetitions)} runs).")
+    configs = [[*setting, f"seed={seed}"] for setting in retained for seed in repetitions]
 
     if shuffle:
         random.Random(1337).shuffle(configs)
@@ -714,8 +774,8 @@ def run(
         None: Stores an explicitly typed SearchContext for the selected subcommand.
 
     Raises:
-        click.BadParameter: Invalid YAML, grid mappings, seeds, preset selectors or
-            incompatible training settings.
+        click.BadParameter: Invalid YAML, grid mappings, exclusions, seeds, preset
+            selectors or incompatible training settings in the remaining grid.
         click.ClickException: The grid produces no experiments.
     """
     try:

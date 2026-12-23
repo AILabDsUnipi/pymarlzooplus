@@ -91,6 +91,81 @@ class TestSearchPreflight(unittest.TestCase):
             ["IQL", "IQL_ns", "UPDeT"],
         )
 
+    def test_example_exclusions_keep_complete_seed_groups_and_stable_indices(self) -> None:
+        """Apply overlapping rules across the shared grid and the architecture groups.
+
+        Returns:
+            None. Every remaining setting gets all three seeds and a consecutive
+            label. Both CLI modes select the same experiment after shuffling.
+        """
+        example = REPO_ROOT / "pymarlzooplus" / "config" / "search.config.example.yaml"
+        settings = yaml.safe_load(example.read_text(encoding="utf-8"))
+        settings["exclude"] = [
+            {"--config": "updet", "lr": 0.0005},
+            {"--config": "iql", "hidden_dim": 128, "evaluation_epsilon": 0.05},
+            {"transformer_embed_dim": 64, "lr": 0.0005},
+        ]
+        # The third rule is already covered by the first. Remove 16 UPDeT
+        # and 12 IQL settings from the original 144, counting each only once.
+        source = yaml.safe_dump(settings, sort_keys=False)
+        runner = CliRunner()
+        args = ["run", "--config", "-", "--yes", "--no-plot"]
+        with mock.patch.object(search, "_run_commands", return_value=[]) as launch:
+            result = runner.invoke(search.cli, [*args, "locally"], input=source)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Excluded 28 settings (84 runs)", result.output)
+        commands = launch.call_args.args[0]
+        self.assertEqual(len(commands), 348)
+        groups = {}
+        for command in commands:
+            options = dict(arg.split("=", 1) for arg in command[2:] if arg != "with")
+            group = options.pop("hypergroup")
+            seed = options.pop("seed")
+            options.pop("search_id")
+            if options["--config"] == "updet":
+                self.assertNotEqual(options["lr"], "0.0005")
+            if options["--config"] == "iql" and options["hidden_dim"] == "128":
+                self.assertEqual(options["evaluation_epsilon"], "0.0")
+            values, seeds = groups.setdefault(group, (options, []))
+            self.assertEqual(options, values)
+            seeds.append(seed)
+        self.assertEqual(set(groups), {f"hp_grp_{index}" for index in range(116)})
+        for _, seeds in groups.values():
+            self.assertEqual(sorted(seeds), ["0", "1", "2"])
+
+        with mock.patch.object(search, "work", return_value=0) as single:
+            result = runner.invoke(search.cli, [*args, "single", "347"], input=source)
+            self.assertEqual(result.exit_code, 0, result.output)
+            single.assert_called_once_with(commands[347][:-1])  # Only locally adds search_id.
+            result = runner.invoke(search.cli, [*args, "single", "348"], input=source)
+            self.assertEqual(result.exit_code, 2, result.output)
+            self.assertIn("below 348", result.output)
+            single.assert_called_once()
+
+    def test_excluded_settings_are_removed_before_preset_validation(self) -> None:
+        """Exclude an incompatible algorithm before checking the remaining settings.
+
+        Returns:
+            None. Both commands permit IQL. The unsupported UPDeT settings would
+            otherwise stop the entire grid before either command could run.
+        """
+        settings = {
+            "grid-search": {"--config": ["updet", "iql"], "hidden_dim": 64, "use_rnn": False},
+            "grid-search-groups": {},
+            "exclude": [{"--config": "updet"}],
+        }
+        source = yaml.safe_dump(settings)
+        args = ["run", "--config", "-", "--no-shuffle", "--yes", "--no-plot"]
+        with mock.patch.object(search, "work", return_value=0) as single, mock.patch.object(
+            search, "_run_commands", return_value=[]
+        ) as launch:
+            for command in (["locally"], ["single", "0"]):
+                result = CliRunner().invoke(search.cli, [*args, *command], input=source)
+                self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(len(launch.call_args.args[0]), 3)
+        self.assertIn("--config=iql", single.call_args.args[0])
+        self.assertIn("hypergroup=hp_grp_0", single.call_args.args[0])
+
     def test_mixed_grid_reports_both_unsupported_keys_before_launch(self) -> None:
         """Reproduce the original search with a valid IQL entry preceding UPDeT.
 
@@ -552,6 +627,65 @@ class TestSearchLauncher(unittest.TestCase):
                         self.assertIn("top-level seeds", result.output)
             launch.assert_not_called()
 
+    def test_exclusion_errors_and_empty_search_stop_before_launch(self) -> None:
+        """Reject malformed rules, unknown keys and searches with no survivors.
+
+        Returns:
+            None. Each CLI command reports the cause without starting any process.
+        """
+        settings = self.write_config()
+        cases = (
+            (False, "exclude"),
+            ({"--config": "qmix"}, "exclude"),
+            (["qmix"], "exclude"),
+            ([{}], "exclude"),
+            ([{12: "qmix"}], "exclude"),
+            ([{"--config": "vdn"}, {"env_args.typo": 1}], "env_args.typo"),
+            ([{"seed": 0}], "seed"),
+            ([{"env_args.key": "fixture"}], "No valid combinations"),
+        )
+        with mock.patch.object(search, "_run_commands") as launch, mock.patch.object(
+            search, "work"
+        ) as single:
+            for rules, message in cases:
+                settings["exclude"] = rules
+                self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+                for command in (["locally"], ["single", "0"]):
+                    with self.subTest(rules=rules, command=command):
+                        result = self.invoke(command)
+                        self.assertNotEqual(result.exit_code, 0, result.output)
+                        self.assertIn(message, result.output.split("Error:")[-1])
+            launch.assert_not_called()
+            single.assert_not_called()
+
+    def test_exclusions_preserve_exact_values_and_missing_group_keys(self) -> None:
+        """Keep absent options distinct from null and boolean values distinct from zero.
+
+        Returns:
+            None. Disabled filters preserve order. Filtering applies to whole
+            settings while keeping literal strings and custom seeds intact.
+        """
+        settings = {
+            "grid-search": {"label": "a=b", "flag": [False, 0]},
+            "grid-search-groups": {
+                "first": [{"--config": "qmix"}, {"mixer": None}],
+                "second": [{"--config": "vdn"}],
+            },
+            "seeds": [17, 3],
+        }
+        original = search._compute_combinations(settings, False)
+        for disabled in (None, []):
+            settings["exclude"] = disabled
+            self.assertEqual(search._compute_combinations(settings, False), original)
+        settings["exclude"] = [{"mixer": None}, {"flag": False, "label": "a=b"}]
+        self.assertEqual(
+            search._compute_combinations(settings, False),
+            [
+                ["hypergroup=hp_grp_0", "label=a=b", "flag=0", "--config=vdn", f"seed={seed}"]
+                for seed in (17, 3)
+            ],
+        )
+
     def test_grid_only_repeats_each_setting_for_every_seed(self) -> None:
         """Omitting grouped alternatives leaves the independent grid intact."""
         settings = {"grid-search": {"lr": [0.1, 0.2]}, "grid-search-groups": {}}
@@ -584,6 +718,34 @@ class TestSearchLauncher(unittest.TestCase):
                 result = self.invoke(["locally"])
                 self.assertNotEqual(result.exit_code, 0)
                 launch.assert_not_called()
+
+    def test_excluded_algorithm_is_absent_from_children_and_plots(self) -> None:
+        """Filter a shared algorithm selector using a dotted option from a group.
+
+        Returns:
+            None. Only VDN runs in the child processes and reaches the plotter.
+        """
+        settings = self.write_config()
+        settings["exclude"] = [{"--config": "qmix", "env_args.key": "fixture"}]
+        settings["plotting"] = {
+            "env_name": "fixture",
+            "base_save_path": str(self.root / "plots"),
+        }
+        self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+        plots = ModuleType("pymarlzooplus.utils.plotting.plot_utils")
+        plots.plot_multiple_experiment_results = mock.Mock()
+        with mock.patch.dict(sys.modules, {plots.__name__: plots}):
+            result = self.invoke(["locally", "--cpus", "1"], plot=True)
+        self.assertEqual(result.exit_code, 0, result.output)
+        records = self.records()
+        self.assertEqual(len(records), 2)
+        for seed, record in enumerate(records):
+            self.assertIn("--config=vdn", record["arguments"])
+            self.assertIn("hypergroup=hp_grp_0", record["arguments"])
+            self.assertIn(f"seed={seed}", record["arguments"])
+        plots.plot_multiple_experiment_results.assert_called_once()
+        kwargs = plots.plot_multiple_experiment_results.call_args.kwargs
+        self.assertEqual(kwargs["algo_names"], ["VDN"])
 
     def test_plotting_uses_scalar_algorithm_only_after_success(self) -> None:
         """Keep aggregate plotting functional for a scalar algorithm selection.

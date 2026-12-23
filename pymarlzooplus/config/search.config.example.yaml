@@ -4,7 +4,21 @@
 # seeds: 3                          # Count, starting at zero
 # Keep seed and env_args.seed out of both grid sections.
 
+# Omit exclude or use null or [] to keep every setting. To filter the grid,
+# replace the line below with a list like the commented example. Each rule must
+# match ALL its keys. ANY matching rule removes that setting for every seed.
+# Use the exact keys in either grid section (including dotted names like env_args.key).
+# Preset defaults, group names and seeds are outside the grid and cannot be matched.
 exclude: null
+# exclude:
+#   - "--config": updet
+#     lr: 0.0005
+#   - "--config": iql
+#     hidden_dim: 128
+#     evaluation_epsilon: 0.05
+# These two rules remove 28 settings (84 runs), leaving 116 settings (348 runs)
+# with the default three seeds. Both locally and single use the filtered indices.
+
 grid-search:
 
   # These settings apply to every architecture group below. Choose the environment
@@ -50,8 +64,8 @@ grid-search:
     - false
 
 # Each group pairs one preset from config/algs with its own architecture settings.
-# Both locally and single validate the entire grid before launching any experiments.
-# Six groups x 24 shared settings x 3 seeds = 432 runs.
+# Both locally and single validate all remaining settings before launching experiments.
+# Without exclusions, six groups x 24 shared settings x 3 seeds = 432 runs.
 grid-search-groups:
   # Both IQL variants use feed-forward layers at the selected hidden width.
   iql_64:
