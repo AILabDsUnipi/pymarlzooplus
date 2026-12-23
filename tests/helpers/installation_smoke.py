@@ -74,6 +74,15 @@ def verify_installation(
     assert len(setuptools_requirements) == 1
     assert not setuptools_requirements[0].specifier.contains("81")
     assert Version(importlib.metadata.version("setuptools")) < Version("81")
+    # Every Python in the installation matrix needs the same run isolation contract.
+    (wandb_requirement,) = (
+        Requirement(item) for item in installed if Requirement(item).name == "wandb"
+    )
+    assert wandb_requirement.marker is None, wandb_requirement
+    assert not wandb_requirement.specifier.contains("0.19.10"), wandb_requirement
+    wandb_version = Version(importlib.metadata.version("wandb"))
+    assert wandb_version > Version("0.19.10"), wandb_version
+    assert wandb_version in wandb_requirement.specifier, wandb_requirement
     opencv_names = {
         "opencv-python",
         "opencv-python-headless",
@@ -91,6 +100,7 @@ def verify_installation(
         "display_independent_metadata": True,
         "opencv_distributions": opencv,
         "setuptools": importlib.metadata.version("setuptools"),
+        "wandb": str(wandb_version),
         "opencv": cv2.__version__,
         "numpy": importlib.metadata.version("numpy"),
         "torch": torch.__version__,

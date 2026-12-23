@@ -5,11 +5,92 @@ import logging
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from threading import Lock
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Set, Tuple
 
 if TYPE_CHECKING:
     from wandb.sdk.wandb_run import Run
+
+
+# create_new leaves wandb.run pointing at the caller's run. Track our own live
+# (entity, project, ID) paths too. The same ID can occur in different projects.
+_owned_run_paths: Set[Tuple[Optional[str], str, str]] = set()
+_run_lock = Lock()
+
+
+def init_wandb_run(sdk: ModuleType, options: Dict[str, Any], config: dict) -> Run:
+    """Open an independent handle for a new experiment or a verified continuation.
+
+    Args:
+        sdk: Lazily imported W&B client.
+        options: SDK initialization options, including the desired history policy.
+        config: Sacred configuration recorded with this run.
+
+    Returns:
+        A handle owned by this logger until finish_wandb_run releases it.
+
+    Raises:
+        ValueError: The requested or returned run is already active, or no run was opened.
+        Exception: SDK initialization errors propagate to the optional logging boundary.
+    """
+    # Serialize the check and init so another logger cannot claim the same ID while
+    # the SDK connects. A manual ID may come from the environment as well as YAML.
+    with _run_lock:
+        active = _owned_run_paths.copy()
+        parent = sdk.run
+        if parent is not None:
+            active.add((parent.entity, parent.project, parent.id))
+        requested = options.get("id") or os.environ.get("WANDB_RUN_ID")
+        project = options.get("project") or os.environ.get("WANDB_PROJECT")
+        entity = options.get("entity") or os.environ.get("WANDB_ENTITY")
+        # An unspecified project or entity might resolve to the active one.
+        if requested and any(
+            requested == run_id
+            and (not project or not active_project or project == active_project)
+            and (not entity or not owner or entity == owner)
+            for owner, active_project, run_id in active
+        ):
+            raise ValueError(f"W&B run {requested} is already active in this process")
+
+        # resume selects the remote history. reinit controls how the SDK treats
+        # other live handles in this process, even when resuming with "must".
+        # The SDK's TensorBoard hook targets the global run and can discard explicit
+        # steps. Logger.log_stat sends each scalar directly to both enabled backends.
+        run = sdk.init(**options, config=config, reinit="create_new", sync_tensorboard=False)
+        if run is None:
+            raise ValueError("W&B did not return a run")
+        path = (run.entity, run.project, run.id)
+        if run is parent or path in active:
+            # Never finish an existing run, even on a failed resume or fallback.
+            raise ValueError(f"W&B returned an already active run {run.id}")
+        _owned_run_paths.add(path)
+        return run
+
+
+def finish_wandb_run(run: Run, exit_code: int, console: logging.Logger) -> None:
+    """Close an owned handle and release its ID even if the SDK reports an error.
+
+    Args:
+        run: Handle returned by init_wandb_run.
+        exit_code: Zero for success, nonzero for a failed or rejected run.
+        console: Receives shutdown warnings without masking a training or resume error.
+
+    Returns:
+        None. Another logger may claim the ID after shutdown completes.
+    """
+    path = (run.entity, run.project, run.id)
+    try:
+        run.finish(exit_code=exit_code)
+    except Exception as error:
+        console.warning(
+            f"Failed to finalize W&B run with exit code {exit_code} "
+            f"({type(error).__name__}: {error}).",
+            extra={"markup": False},
+        )
+    finally:
+        with _run_lock:
+            _owned_run_paths.discard(path)
 
 
 @dataclass(frozen=True)
@@ -134,7 +215,7 @@ class WandbCheckpoint:
         if last > self.t_env:
             raise ValueError(f"{path} has step {last} beyond checkpoint {self.t_env}")
 
-        run = sdk.init(**dict(options, id=self.id, resume="must"), config=config)
+        run = init_wandb_run(sdk, dict(options, id=self.id, resume="must"), config)
         try:
             # The history could advance between the API read and init. The live SDK
             # exposes the NEXT step, so N+1 is expected for a checkpoint logged at N.
@@ -151,8 +232,8 @@ class WandbCheckpoint:
             if last > self.t_env:
                 raise ValueError(f"{path} advanced to step {last} beyond checkpoint {self.t_env}")
         except Exception:
-            # Release the SDK's active run before initializing a replacement.
-            run.finish(exit_code=1)
+            # Only a handle we opened can reach this cleanup.
+            finish_wandb_run(run, exit_code=1, console=console)
             raise
 
         if last < self.t_env:

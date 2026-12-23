@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional, Union
+from uuid import uuid4
 
 import numpy as np
 from rich.logging import RichHandler
@@ -15,12 +16,17 @@ from rich.traceback import install as install_rich_traceback
 from torch import Tensor
 
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
-from pymarlzooplus.utils.runtime.wandb_utils import WandbCheckpoint
+from pymarlzooplus.utils.runtime.wandb_utils import (
+    WandbCheckpoint,
+    finish_wandb_run,
+    init_wandb_run,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
     from rich.console import Console
     from sacred.run import Run
+    from wandb.sdk.wandb_run import Run as WandbRun
 
 
 class Logger:
@@ -52,7 +58,7 @@ class Logger:
         self._run_obj = None
         self.sacred_info = None
         self.wandb = None
-        self._wandb_run = None
+        self._wandb_run: Optional[WandbRun] = None
         self._wandb_min_step: int = 0
         self._wandb_log_failures: int = 0
         self._wandb_consecutive_failures: int = 0
@@ -103,7 +109,9 @@ class Logger:
 
         Evaluation and recording always start separately. Training resumes use the
         checkpoint's actual ID and step, independent of the new Sacred output directory.
-        Unusable history falls back to a new run. SDK failures cannot stop training.
+        Unusable or already active history falls back to a new run. All metrics,
+        checkpoint metadata and cleanup use the handle opened by this logger.
+        Repeated setup keeps the current handle until finish_wandb releases it.
 
         Args:
             args (SimpleNamespace): SimpleNamespace produced from the experiment config.
@@ -122,10 +130,19 @@ class Logger:
         wandb_cfg = args.wandb
         if not isinstance(wandb_cfg, dict) or not wandb_cfg.get("enable", False):
             return
+        if self._wandb_run is not None:
+            self.console_logger.warning("This logger already has an active W&B run.")
+            return
 
         saved = None
         if checkpoint is not None and not (args.evaluate or args.save_replay or args.save_video):
             saved = WandbCheckpoint.load(checkpoint, wandb_cfg, self.console_logger)
+
+        # W&B 0.19.11 installs a global dummy run in disabled mode even with
+        # create_new. Skip init so the caller keeps its handle and no dummy ID
+        # can enter a model checkpoint. Offline runs still have real local logs.
+        if os.environ.get("WANDB_MODE", "").lower() == "disabled":
+            return
 
         try:
             import wandb
@@ -149,16 +166,10 @@ class Logger:
             wandb_kwargs["name"] = f"{exp_name}_{map_name}_{alg_name}{seed_str}"
 
         # Scalar optional fields
-        for cfg_key, wb_key in [
-            ("project", "project"),
-            ("entity", "entity"),
-            ("notes", "notes"),
-            ("tags", "tags"),
-            ("sync_tensorboard", "sync_tensorboard"),
-        ]:
-            value = wandb_cfg.get(cfg_key)
+        for key in ("project", "entity", "notes", "tags"):
+            value = wandb_cfg.get(key)
             if value is not None and value != "" and value != []:
-                wandb_kwargs[wb_key] = value
+                wandb_kwargs[key] = value
 
         if checkpoint is not None:
             # Never pass a training ID to evaluation or to a fallback run, even when
@@ -205,10 +216,16 @@ class Logger:
 
         if run is None:
             try:
-                run = wandb.init(**wandb_kwargs, config=config)
+                # Omitting id lets the SDK inherit a launcher's training ID. Override
+                # it only for separate runs without changing the caller's environment.
+                if checkpoint is not None and os.environ.get("WANDB_RUN_ID"):
+                    wandb_kwargs["id"] = uuid4().hex
+                run = init_wandb_run(wandb, wandb_kwargs, config)
                 if checkpoint is not None and (run.resumed or (saved and run.id == saved.id)):
                     raise ValueError("The SDK returned an existing run for a separate experiment")
             except Exception as error:
+                if run is not None:
+                    finish_wandb_run(run, exit_code=1, console=self.console_logger)
                 self.console_logger.warning(
                     f"Failed to initialize wandb ({error}). Continuing without wandb.",
                     extra={"markup": False},
@@ -257,13 +274,7 @@ class Logger:
         """
         if self.use_wandb and self._wandb_run is not None:
             try:
-                self._wandb_run.finish(exit_code=exit_code)
-            except Exception as error:
-                self.console_logger.warning(
-                    f"Failed to finalize W&B run with exit code {exit_code} "
-                    f"({type(error).__name__}: {error}).",
-                    extra={"markup": False},
-                )
+                finish_wandb_run(self._wandb_run, exit_code, self.console_logger)
             finally:
                 self.use_wandb = False
                 self.wandb = None
@@ -322,7 +333,10 @@ class Logger:
 
         # Count failed calls across all metrics. A single training step can emit many
         # metrics, so warning per key would flood the console during a service outage.
-        if self.use_wandb and self.wandb is not None:
+        # create_new leaves wandb.log bound to the caller's global run. Send each
+        # metric to the same handle used for checkpoint identity and finalization.
+        run = self._wandb_run
+        if self.use_wandb and run is not None:
             try:
                 # With no remaining training budget even the duration can target a
                 # committed row. Keep it local without inventing a later model step.
@@ -334,7 +348,7 @@ class Logger:
                         extra={"markup": False},
                     )
                     return
-                self.wandb.log({key: float(self._to_float(value))}, step=step)
+                run.log({key: float(self._to_float(value))}, step=step)
             except Exception as error:
                 self._wandb_log_failures += 1
                 self._wandb_consecutive_failures += 1

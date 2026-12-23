@@ -37,7 +37,8 @@ shimmy[openspiel]>=1.2.0; python_version >= "3.12"
 pymunk>=6.11.1,<7; python_version >= "3.12"
 box2d-py==2.3.8; python_version >= "3.12"
 rich
-wandb
+# Dedicated run handles for training, checkpoint resume and standalone evaluation.
+wandb>=0.19.11
 
 # For MPE
 seaborn

@@ -45,6 +45,28 @@ def optional_module(name: str, module: Optional[ModuleType]) -> Iterator[None]:
             sys.modules.pop(name, None)
 
 
+def wandb_run(run_id: str, *, resumed: bool = False, step: int = 0) -> SimpleNamespace:
+    """Build an in-memory SDK handle with independent metric and shutdown calls.
+
+    Args:
+        run_id: Identifier within the fixture's team and project.
+        resumed: Whether the SDK reopened existing history.
+        step: Next writable environment step.
+
+    Returns:
+        A mutable handle whose calls can be checked separately from the global client.
+    """
+    return SimpleNamespace(
+        id=run_id,
+        entity="team",
+        project="marl",
+        resumed=resumed,
+        step=step,
+        log=Mock(),
+        finish=Mock(),
+    )
+
+
 class TestWandbCheckpoint(unittest.TestCase):
     """Check run identity and step boundaries with local files and an in-memory SDK."""
 
@@ -70,15 +92,13 @@ class TestWandbCheckpoint(unittest.TestCase):
             save_replay=False,
             save_video=False,
         )
-        self.run = SimpleNamespace(
-            id="abc", entity="team", project="marl", resumed=True, step=51, finish=Mock()
-        )
-        self.fresh = SimpleNamespace(
-            id="new", entity="team", project="marl", resumed=False, step=0, finish=Mock()
-        )
+        self.run = wandb_run("abc", resumed=True, step=51)
+        self.fresh = wandb_run("new")
+        self.parent = wandb_run("parent")
         self.service = ModuleType("wandb")
+        self.service.run = self.parent
         self.service.init = Mock(return_value=self.run)
-        self.service.log = Mock()
+        self.service.log = self.parent.log
         self.service.Api = Mock()
         self.history = self.service.Api.return_value.run
         self.history.return_value.lastHistoryStep = 50
@@ -86,21 +106,171 @@ class TestWandbCheckpoint(unittest.TestCase):
         self.logger = Logger(self.console)
         self.addCleanup(self.logger.finish_wandb)
 
-    def start(self) -> None:
-        """Initialize the production logger for the selected checkpoint.
+    def start(self, *, fresh: bool = False, mode: str = "online") -> None:
+        """Initialize the production logger alongside a caller's active run.
+
+        Args:
+            fresh: Start training from scratch instead of loading the selected checkpoint.
+            mode: W&B environment mode simulated by the in-memory service.
 
         Returns:
             None. The client and public API are both local doubles.
         """
         with optional_module("wandb", self.service):
-            with patch.dict(os.environ, {"WANDB_MODE": "online"}):
+            with patch.dict(os.environ, WANDB_MODE=mode, WANDB_RUN_ID=""):
                 self.logger.setup_wandb(
                     self.args,
                     {"name": "qmix"},
                     "fixture",
                     str(self.root),
-                    checkpoint=str(self.model),
+                    checkpoint=None if fresh else str(self.model),
                 )
+        for request in self.service.init.call_args_list:
+            self.assertEqual(request.kwargs.get("reinit"), "create_new")
+            self.assertIs(request.kwargs.get("sync_tensorboard"), False)
+
+    def test_disabled_sdk_leaves_parent_and_checkpoint_untouched(self) -> None:
+        """Skip SDK initialization when disabled mode would install a global dummy run.
+
+        Returns:
+            None. Local logging continues without publishing a dummy checkpoint ID.
+        """
+        self.start(mode="disabled")
+        self.logger.log_stat("loss", 4, 51)
+        self.logger.save_wandb_checkpoint(str(self.root), 51)
+        self.assertEqual(self.logger.stats["loss"], [(51, 4)])
+        self.assertFalse((self.root / "wandb.json").exists())
+        self.service.Api.assert_not_called()
+        self.service.init.assert_not_called()
+        self.assertFalse(self.logger.use_wandb)
+
+    def test_tensorboard_writes_and_direct_metrics_stay_separate(self) -> None:
+        """Keep SDK global TensorBoard hooks away from a caller's run.
+
+        Returns:
+            None. Each backend receives the original scalar and environment step once.
+        """
+        self.logger.use_tb = True
+        self.logger.tb_logger = Mock()
+        with patch.object(self.console, "warning") as warn:
+            self.start()
+        warn.assert_not_called()
+        self.logger.log_stat("loss", 1, 51)
+        self.logger.tb_logger.assert_called_once_with("loss", 1, 51)
+        self.run.log.assert_called_once_with({"loss": 1.0}, step=51)
+        self.parent.log.assert_not_called()
+
+    def test_existing_run_is_never_adopted_or_finished(self) -> None:
+        """Refuse a caller's handle even if the SDK ignores the isolation request.
+
+        Returns:
+            None. Neither failed training resume nor its fallback can affect the parent.
+        """
+        self.service.init.return_value = self.parent
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start()
+        self.assertEqual(self.service.init.call_count, 2)
+        self.assertFalse(self.logger.use_wandb)
+        self.logger.log_stat("loss", 4, 51)
+        self.logger.save_wandb_checkpoint(str(self.root), 51)
+        self.logger.finish_wandb(exit_code=1)
+        self.assertEqual(self.logger.stats["loss"], [(51, 4)])
+        self.assertFalse((self.root / "wandb.json").exists())
+        self.parent.log.assert_not_called()
+        self.parent.finish.assert_not_called()
+
+    def test_checkpoint_already_active_in_caller_starts_separately(self) -> None:
+        """Avoid opening a second writer to an active training timeline.
+
+        Returns:
+            None. Only the independent fallback run is opened, written to and closed.
+        """
+        self.parent.id = self.run.id
+        self.service.init.return_value = self.fresh
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start()
+        self.service.init.assert_called_once()
+        self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+        self.assertNotIn("id", self.service.init.call_args.kwargs)
+        self.logger.log_stat("loss", 2, 51)
+        self.logger.finish_wandb(exit_code=1)
+        self.fresh.log.assert_called_once_with({"loss": 2.0}, step=51)
+        self.fresh.finish.assert_called_once_with(exit_code=1)
+        self.parent.log.assert_not_called()
+        self.parent.finish.assert_not_called()
+
+    def test_two_loggers_cannot_write_the_same_run_until_released(self) -> None:
+        """Track independent SDK handles that never become the module's global run.
+
+        Returns:
+            None. A second logger can claim the same ID only after the first finishes.
+        """
+        self.options.update(id=self.fresh.id, project="marl", entity="team")
+        self.service.init.return_value = self.fresh
+        self.start(fresh=True)
+        other = Logger(self.console)
+        self.addCleanup(other.finish_wandb)
+        with optional_module("wandb", self.service), patch.dict(os.environ, WANDB_MODE="online"):
+            with self.assertLogs(self.console, level="WARNING"):
+                other.setup_wandb(self.args, {}, "map", str(self.root))
+            self.assertFalse(other.use_wandb)
+            self.service.init.assert_called_once()
+            self.logger.finish_wandb()
+            other.setup_wandb(self.args, {}, "map", str(self.root))
+            self.assertTrue(other.use_wandb)
+        self.assertEqual(self.service.init.call_count, 2)
+        self.parent.finish.assert_not_called()
+
+    def test_evaluation_ignores_inherited_training_id(self) -> None:
+        """An SDK ID inherited from the launcher cannot redirect evaluation to training.
+
+        Returns:
+            None. Evaluation gets a separate ID without modifying the caller's environment.
+        """
+        self.args.evaluate = True
+        self.service.init.return_value = self.fresh
+        with optional_module("wandb", self.service):
+            with patch.dict(os.environ, WANDB_MODE="online", WANDB_RUN_ID=self.parent.id):
+                self.logger.setup_wandb(
+                    self.args, {}, "map", str(self.root), checkpoint=str(self.model),
+                )
+                self.assertEqual(os.environ["WANDB_RUN_ID"], self.parent.id)
+        self.service.init.assert_called_once()
+        sent = self.service.init.call_args.kwargs
+        self.assertEqual(sent["resume"], "never")
+        self.assertTrue(sent["id"])
+        self.assertNotIn(sent["id"], (self.parent.id, self.run.id))
+        self.assertTrue(self.logger.use_wandb)
+
+    def test_same_id_in_another_project_can_resume(self) -> None:
+        """Scope active run conflicts to the actual W&B project and entity.
+
+        Returns:
+            None. A separate project with the same ID leaves verified resume available.
+        """
+        self.parent.id = self.run.id
+        self.parent.project = "another-project"
+        self.start()
+        self.service.init.assert_called_once()
+        self.assertEqual(self.service.init.call_args.kwargs["resume"], "must")
+        self.logger.log_stat("loss", 1, 51)
+        self.run.log.assert_called_once_with({"loss": 1.0}, step=51)
+        self.parent.log.assert_not_called()
+
+    def test_repeated_setup_keeps_the_owned_handle(self) -> None:
+        """Avoid leaking a handle if setup is called twice on one logger.
+
+        Returns:
+            None. The original handle receives the metric and is finished once.
+        """
+        self.start()
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start(fresh=True)
+        self.service.init.assert_called_once()
+        self.logger.log_stat("loss", 1, 51)
+        self.run.log.assert_called_once_with({"loss": 1.0}, step=51)
+        self.logger.finish_wandb()
+        self.run.finish.assert_called_once_with(exit_code=0)
 
     def test_matched_history_and_next_step(self) -> None:
         """Accept the next writable step and protect already committed history.
@@ -121,9 +291,13 @@ class TestWandbCheckpoint(unittest.TestCase):
         self.logger.log_stat("loss", 1, 52)
         self.logger.log_stat("reward", 2, 52)
         self.assertEqual(
-            self.service.log.call_args_list,
+            self.run.log.call_args_list,
             [call({"loss": 1.0}, step=52), call({"reward": 2.0}, step=52)],
         )
+        self.logger.finish_wandb()
+        self.run.finish.assert_called_once_with(exit_code=0)
+        self.parent.log.assert_not_called()
+        self.parent.finish.assert_not_called()
 
     def test_sparse_history_resumes_with_warning(self) -> None:
         """Allow gaps between the last logged metric and the actual checkpoint.
@@ -139,7 +313,7 @@ class TestWandbCheckpoint(unittest.TestCase):
         self.assertIn("50", messages.output[0])
         self.assertEqual(self.service.init.call_args.kwargs["resume"], "must")
         self.logger.log_stat("loss", 3, 54)
-        self.service.log.assert_called_once_with({"loss": 3.0}, step=54)
+        self.run.log.assert_called_once_with({"loss": 3.0}, step=54)
 
     def test_advanced_history_never_opens_old_run(self) -> None:
         """Keep newer history untouched when training restarts from an earlier checkpoint.
@@ -223,7 +397,12 @@ class TestWandbCheckpoint(unittest.TestCase):
                 self.start()
                 self.assertNotIn("id", self.service.init.call_args.kwargs)
                 self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+                self.logger.log_stat("test_return_mean", 3, 0)
                 self.logger.finish_wandb()
+        expected = call({"test_return_mean": 3.0}, step=0)
+        self.assertEqual(self.fresh.log.call_args_list, [expected] * 3)
+        self.parent.log.assert_not_called()
+        self.parent.finish.assert_not_called()
         self.service.Api.assert_not_called()
 
     def test_offline_resume_skips_remote_history(self) -> None:
@@ -233,15 +412,8 @@ class TestWandbCheckpoint(unittest.TestCase):
             None. The logging client starts a fresh offline run without a public API query.
         """
         self.service.init.return_value = self.fresh
-        with optional_module("wandb", self.service), patch.dict(os.environ, WANDB_MODE="offline"):
-            with self.assertLogs(self.console, level="WARNING"):
-                self.logger.setup_wandb(
-                    self.args,
-                    {},
-                    "fixture",
-                    str(self.root),
-                    checkpoint=str(self.model),
-                )
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start(mode="offline")
         self.service.Api.assert_not_called()
         self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
         self.assertTrue(self.logger.use_wandb)
@@ -310,6 +482,10 @@ class TestLoggerUtils(unittest.TestCase):
         self.console_logger = logging.Logger("logger-contract")
         self.console_logger.addHandler(RichHandler(console=self.console))
         self.logger = Logger(self.console_logger)
+        environment = patch.dict(os.environ, WANDB_MODE="offline", WANDB_RUN_ID="")
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.addCleanup(self.logger.finish_wandb)
 
     def test_histories_and_optional_backend_routing(self) -> None:
         """Keep values and steps aligned while respecting the Sacred-only opt-out.
@@ -348,9 +524,10 @@ class TestLoggerUtils(unittest.TestCase):
             None: Temporary run directories and the module substitution are cleaned up.
         """
         service = ModuleType("wandb")
-        run = SimpleNamespace(finish=Mock())
+        service.run = wandb_run("parent")
+        run = wandb_run("trial")
         service.init = Mock(return_value=run)
-        service.log = Mock()
+        service.log = service.run.log
         options = {
             "enable": True,
             "project": "benchmarks",
@@ -358,7 +535,6 @@ class TestLoggerUtils(unittest.TestCase):
             "id": None,
             "notes": "test run",
             "tags": [],
-            "sync_tensorboard": False,
             "resume": "allow",
             "save_dir": "logs with spaces",
         }
@@ -374,15 +550,18 @@ class TestLoggerUtils(unittest.TestCase):
                 notes="test run",
                 sync_tensorboard=False,
                 resume="allow",
+                reinit="create_new",
                 dir=expected_directory,
                 config=config,
             )
             self.assertTrue(Path(expected_directory).is_dir())
             self.logger.log_stat("reward", torch.tensor(3.5), 17)
-            service.log.assert_called_once_with({"reward": 3.5}, step=17)
+            run.log.assert_called_once_with({"reward": 3.5}, step=17)
             self.logger.finish_wandb()
             self.logger.finish_wandb()
         run.finish.assert_called_once_with(exit_code=0)
+        service.run.log.assert_not_called()
+        service.run.finish.assert_not_called()
         self.assertFalse(self.logger.use_wandb)
         self.assertIsNone(self.logger.wandb)
         self.assertIsNone(self.logger._wandb_run)
@@ -395,13 +574,20 @@ class TestLoggerUtils(unittest.TestCase):
             None: Initialization is recorded by an in-memory service.
         """
         service = ModuleType("wandb")
-        service.init = Mock(return_value=SimpleNamespace(finish=Mock()))
+        service.run = None
+        service.init = Mock(return_value=wandb_run("named"))
         with tempfile.TemporaryDirectory() as directory:
             options = {"enable": True, "run_name": "named run", "save_dir": directory}
             args = SimpleNamespace(wandb=options, learner="learner")
             with optional_module("wandb", service):
                 self.logger.setup_wandb(args, {}, "map", "unused relative base")
-            service.init.assert_called_once_with(name="named run", dir=directory, config={})
+            service.init.assert_called_once_with(
+                name="named run",
+                dir=directory,
+                reinit="create_new",
+                sync_tensorboard=False,
+                config={},
+            )
             self.logger.finish_wandb()
 
     def test_disabled_or_missing_wandb_does_not_prevent_local_logging(self) -> None:
@@ -427,7 +613,8 @@ class TestLoggerUtils(unittest.TestCase):
             None: The in-memory service receives a usable run without a directory override.
         """
         service = ModuleType("wandb")
-        service.init = Mock(return_value=SimpleNamespace(finish=Mock()))
+        service.run = None
+        service.init = Mock(return_value=wandb_run("trial"))
         with tempfile.TemporaryDirectory() as directory:
             blocked = Path(directory) / "blocked"
             blocked.touch()
@@ -437,7 +624,12 @@ class TestLoggerUtils(unittest.TestCase):
                 with self.assertLogs(self.console_logger, level="WARNING") as captured:
                     self.logger.setup_wandb(args, {}, "map", directory)
             self.assertTrue(self.logger.use_wandb)
-            service.init.assert_called_once_with(name="exp_map_learner", config={})
+            service.init.assert_called_once_with(
+                name="exp_map_learner",
+                reinit="create_new",
+                sync_tensorboard=False,
+                config={},
+            )
             self.logger.finish_wandb()
         self.assertEqual(len(captured.records), 1)
         warning = captured.records[0].getMessage()
@@ -452,8 +644,10 @@ class TestLoggerUtils(unittest.TestCase):
             None: Every metric reaches local history and Sacred, including failed W&B calls.
         """
         service = ModuleType("wandb")
-        service.init = Mock(return_value=SimpleNamespace(finish=Mock()))
-        service.log = Mock(side_effect=RuntimeError("transport unavailable"))
+        service.run = None
+        run = wandb_run("trial")
+        service.init = Mock(return_value=run)
+        run.log.side_effect = RuntimeError("transport unavailable")
         args = SimpleNamespace(wandb={"enable": True}, learner="learner")
         sacred = SimpleNamespace(info={}, log_scalar=Mock())
         self.logger.setup_sacred(sacred)
@@ -463,21 +657,21 @@ class TestLoggerUtils(unittest.TestCase):
                 for step in range(1, 202):
                     key = "loss" if step % 2 else "reward"
                     self.logger.log_stat(key, 1.0, step)
-                service.log.side_effect = None
+                run.log.side_effect = None
                 self.logger.log_stat("reward", 2.0, 202)
                 self.logger.log_stat("reward", 3.0, 203)
-                service.log.side_effect = ValueError("second failure")
+                run.log.side_effect = ValueError("second failure")
                 self.logger.log_stat("loss", 4.0, 204)
                 self.logger.finish_wandb()
                 self.logger.finish_wandb()
 
                 # Reusing the logger must not produce another recovery or summary.
-                service.log.side_effect = None
+                run.log.side_effect = None
                 self.logger.setup_wandb(args, {}, "map", directory)
                 self.logger.log_stat("reward", 5.0, 205)
                 self.logger.finish_wandb()
 
-        self.assertEqual(service.log.call_count, 205)
+        self.assertEqual(run.log.call_count, 205)
         self.assertEqual(sacred.log_scalar.call_count, 205)
         self.assertEqual(self.logger.stats["loss"][-1], (204, 4.0))
         self.assertEqual(sacred.info["loss_T"], list(range(1, 202, 2)) + [204])
@@ -502,6 +696,7 @@ class TestLoggerUtils(unittest.TestCase):
             None: Failed transports leave the local logger usable and the run cleared.
         """
         service = ModuleType("wandb")
+        service.run = None
         service.init = Mock(side_effect=RuntimeError("initialization failed"))
         args = SimpleNamespace(wandb={"enable": True}, learner="learner")
         with tempfile.TemporaryDirectory() as directory:
@@ -509,9 +704,10 @@ class TestLoggerUtils(unittest.TestCase):
                 self.logger.setup_wandb(args, {}, "map", directory)
             self.assertFalse(self.logger.use_wandb)
             self.assertIsNone(self.logger.wandb)
-            run = SimpleNamespace(finish=Mock(side_effect=RuntimeError("finish failed")))
+            run = wandb_run("trial")
+            run.log.side_effect = RuntimeError("logging failed")
+            run.finish.side_effect = RuntimeError("finish failed")
             service.init = Mock(return_value=run)
-            service.log = Mock(side_effect=RuntimeError("logging failed"))
             with optional_module("wandb", service):
                 self.logger.setup_wandb(args, {}, "map", directory)
             self.logger.log_stat("reward", 9, 10)

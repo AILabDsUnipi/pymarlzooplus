@@ -112,6 +112,9 @@ class TestPackageMetadata(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
         reference, expected_requirements = self.generate_metadata(readme, requirements, "utf-8")
+        # Dependencies before the first marker section apply to every supported Python.
+        unconditional = expected_requirements.partition("\n[")[0].splitlines()
+        self.assertIn("wandb>=0.19.11", unconditional)
         self.assert_description(reference, readme)
         self.assertEqual(reference["Name"], "pymarlzooplus")
         self.assertEqual(reference["Description-Content-Type"], "text/markdown")

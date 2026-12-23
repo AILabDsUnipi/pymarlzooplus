@@ -499,7 +499,7 @@ class TestICESExplorer(unittest.TestCase):
                 scheme, groups, _, buffer = sample_data(args)
                 logger = TrainingLogger(mock.Mock())
                 logger.use_wandb = True
-                logger.wandb = mock.Mock()
+                logger._wandb_run = mock.Mock()
                 explorer = icesExplorer(scheme, groups, args, args.episode_limit, logger)
                 before = snapshot(explorer.world_model)
                 # First fit at 20, midpoint at 60, then hit and exceed the budget.
@@ -523,7 +523,7 @@ class TestICESExplorer(unittest.TestCase):
                             stamp, rate = logger.stats[key][-1]
                             self.assertEqual(stamp, step)
                             self.assertAlmostEqual(rate, expected, places=14)
-                            logger.wandb.log.assert_any_call({key: rate}, step=step)
+                            logger._wandb_run.log.assert_any_call({key: rate}, step=step)
                 for branch in ("global", "local"):
                     self.assertEqual(len(logger.stats["world_lr_" + branch]), 4)
                 for baseline in (

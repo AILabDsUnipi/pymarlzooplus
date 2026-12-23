@@ -115,6 +115,9 @@ search_id: null  # Set by the local search launcher to isolate repeated grids.
 search_sacred_path: "" # Automatic plotting passes the same absolute directory to every child.
 
 # --- Weights & Biases (wandb) logging ---
+# The logger opens its own W&B run and leaves a caller's active run open.
+# If the checkpoint run is already active here, metrics go to a separate run.
+# Set use_tensorboard=True to record the same scalars locally alongside W&B.
 wandb:
   enable: False # Enable W&B logging. Options: true, false
   project: "" # W&B project name
@@ -123,7 +126,6 @@ wandb:
   notes: "" # Optional notes/description for the run
   tags: [] # Optional list of tags
   save_dir: "results/wandb" # Directory where W&B will store run files (overrides wandb default dir)
-  sync_tensorboard: False # Whether to enable wandb's tensorboard sync. Options: true, false
   # false starts a new run. Continuing training from checkpoint_path with W&B
   # enabled requires true. New training, evaluation and recording start separately.
   # true uses the selected model's wandb.json (run ID, project, entity and t_env).
@@ -132,5 +134,6 @@ wandb:
   resume: False
   # Optional ID for new training. On resume, leave this null to inherit the saved
   # ID. Explicit id, project and entity must agree with the checkpoint. Evaluation
-  # and fallback runs ignore the training ID. SDK failures never stop training.
+  # and fallback runs ignore training IDs, including WANDB_RUN_ID from a launcher.
+  # SDK failures never stop training.
   id: null

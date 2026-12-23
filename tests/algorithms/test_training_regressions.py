@@ -824,7 +824,7 @@ class TestTrainingRegressions(unittest.TestCase):
         logger.use_tb = True
         logger.tb_logger = mock.Mock()
         logger.use_wandb = True
-        logger.wandb = mock.Mock()
+        logger._wandb_run = mock.Mock()
         with mock.patch.dict(make_learner.__globals__, Logger=mock.Mock(return_value=logger)):
             args, _, learner, batch = rollout(
                 "happo",
@@ -888,13 +888,13 @@ class TestTrainingRegressions(unittest.TestCase):
         keys = metrics | {f"agent_{i}/{key}" for i in agents for key in metrics}
         self.assertEqual(set(logger.stats), keys)
         self.assertEqual(logger.tb_logger.call_count, 2 * len(keys))
-        self.assertEqual(logger.wandb.log.call_count, 2 * len(keys))
+        self.assertEqual(logger._wandb_run.log.call_count, 2 * len(keys))
         for key in keys:
             self.assertEqual(logger.sacred_info[key + "_T"], [10, 20])
             self.assertEqual(logger.stats[key], list(zip([10, 20], logger.sacred_info[key])))
             for step, value in logger.stats[key]:
                 logger.tb_logger.assert_any_call(key, value, step)
-                logger.wandb.log.assert_any_call({key: value}, step=step)
+                logger._wandb_run.log.assert_any_call({key: value}, step=step)
         for key in metrics:
             individual = [logger.sacred_info[f"agent_{i}/{key}"] for i in agents]
             np.testing.assert_allclose(logger.sacred_info[key], np.mean(individual, axis=0))

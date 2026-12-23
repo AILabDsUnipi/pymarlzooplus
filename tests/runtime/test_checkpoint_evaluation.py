@@ -843,12 +843,18 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 buffer_REGISTRY=buffer_REGISTRY,
             )
             sdk = ModuleType("wandb")
-            run = SimpleNamespace(id="abc", entity="team", project="marl", finish=mock.Mock())
+            sdk.run = SimpleNamespace(
+                id="parent", entity="team", project="marl", log=mock.Mock(), finish=mock.Mock(),
+            )
+            run = SimpleNamespace(
+                id="abc", entity="team", project="marl", log=mock.Mock(), finish=mock.Mock(),
+            )
             sdk.init = mock.Mock(return_value=run)
-            sdk.log = mock.Mock()
+            sdk.log = sdk.run.log
             logger = Logger(mock.Mock())
             with mock.patch.dict(sys.modules, {"wandb": sdk}):
-                logger.setup_wandb(args, {}, "map", root)
+                with mock.patch.dict(os.environ, WANDB_MODE="offline", WANDB_RUN_ID=""):
+                    logger.setup_wandb(args, {}, "map", root)
             self.addCleanup(logger.finish_wandb)
             save = logger.save_wandb_checkpoint
             final = Path(root) / "models" / "2"
@@ -869,6 +875,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
 
             with mock.patch.object(logger, "save_wandb_checkpoint", save_in_staging):
                 self.namespace["run_sequential"](args, logger)
+            sdk.run.log.assert_not_called()
+            sdk.run.finish.assert_not_called()
             self.assertEqual(
                 json.loads((final / "wandb.json").read_text(encoding="utf-8")),
                 {"id": "abc", "project": "marl", "entity": "team", "t_env": 2},

@@ -975,7 +975,6 @@ wandb:
   notes: ""                  # optional notes/description for the run
   tags: []                   # optional list of tags
   save_dir: "results/wandb"  # directory where W&B stores run files
-  sync_tensorboard: False
   resume: False              # whether to attempt to resume a previous run
   id: null                   # if provided and resume is True, use this run id
 ```
