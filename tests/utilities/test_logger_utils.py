@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import math
+import os
 import sys
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Iterator, Optional
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 import torch
@@ -41,6 +43,257 @@ def optional_module(name: str, module: Optional[ModuleType]) -> Iterator[None]:
             sys.modules[name] = original
         else:
             sys.modules.pop(name, None)
+
+
+class TestWandbCheckpoint(unittest.TestCase):
+    """Check run identity and step boundaries with local files and an in-memory SDK."""
+
+    def setUp(self) -> None:
+        """Create a checkpoint with an explicit run identity and an isolated W&B client.
+
+        Returns:
+            None. No SDK requests or experiment files escape this test.
+        """
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.model = self.root / "00050"
+        self.model.mkdir()
+        self.path = self.model / "wandb.json"
+        self.metadata = {"entity": "team", "project": "marl", "id": "abc", "t_env": 50}
+        self.path.write_text(json.dumps(self.metadata), encoding="utf-8")
+        self.options = {"enable": True, "resume": True, "id": None, "entity": "", "project": ""}
+        self.args = SimpleNamespace(
+            learner="q_learner",
+            wandb=self.options,
+            evaluate=False,
+            save_replay=False,
+            save_video=False,
+        )
+        self.run = SimpleNamespace(
+            id="abc", entity="team", project="marl", resumed=True, step=51, finish=Mock()
+        )
+        self.fresh = SimpleNamespace(
+            id="new", entity="team", project="marl", resumed=False, step=0, finish=Mock()
+        )
+        self.service = ModuleType("wandb")
+        self.service.init = Mock(return_value=self.run)
+        self.service.log = Mock()
+        self.service.Api = Mock()
+        self.history = self.service.Api.return_value.run
+        self.history.return_value.lastHistoryStep = 50
+        self.console = logging.Logger("resume")
+        self.logger = Logger(self.console)
+        self.addCleanup(self.logger.finish_wandb)
+
+    def start(self) -> None:
+        """Initialize the production logger for the selected checkpoint.
+
+        Returns:
+            None. The client and public API are both local doubles.
+        """
+        with optional_module("wandb", self.service):
+            with patch.dict(os.environ, {"WANDB_MODE": "online"}):
+                self.logger.setup_wandb(
+                    self.args,
+                    {"name": "qmix"},
+                    "fixture",
+                    str(self.root),
+                    checkpoint=str(self.model),
+                )
+
+    def test_matched_history_and_next_step(self) -> None:
+        """Accept the next writable step and protect already committed history.
+
+        Returns:
+            None. Metrics at an older step remain local while new keys share a writable step.
+        """
+        self.start()
+        self.history.assert_called_once_with("team/marl/abc")
+        sent = self.service.init.call_args.kwargs
+        self.assertEqual(sent["resume"], "must")
+        for field in ("entity", "project", "id"):
+            self.assertEqual(sent[field], self.metadata[field])
+        self.assertIsNone(self.options["id"])
+        with self.assertLogs(self.console, level="WARNING"):
+            self.logger.log_stat("training_time_seconds", 0.1, 50)
+        self.assertEqual(self.logger.stats["training_time_seconds"], [(50, 0.1)])
+        self.logger.log_stat("loss", 1, 52)
+        self.logger.log_stat("reward", 2, 52)
+        self.assertEqual(
+            self.service.log.call_args_list,
+            [call({"loss": 1.0}, step=52), call({"reward": 2.0}, step=52)],
+        )
+
+    def test_sparse_history_resumes_with_warning(self) -> None:
+        """Allow gaps between the last logged metric and the actual checkpoint.
+
+        Returns:
+            None. A sparse run keeps its identity and environment clock.
+        """
+        self.history.return_value.lastHistoryStep = 40
+        self.run.step = 41
+        with self.assertLogs(self.console, level="WARNING") as messages:
+            self.start()
+        self.assertIn("40", messages.output[0])
+        self.assertIn("50", messages.output[0])
+        self.assertEqual(self.service.init.call_args.kwargs["resume"], "must")
+        self.logger.log_stat("loss", 3, 54)
+        self.service.log.assert_called_once_with({"loss": 3.0}, step=54)
+
+    def test_advanced_history_never_opens_old_run(self) -> None:
+        """Keep newer history untouched when training restarts from an earlier checkpoint.
+
+        Returns:
+            None. The next checkpoint follows the replacement run's actual identity.
+        """
+        self.options["id"] = "abc"
+        self.history.return_value.lastHistoryStep = 51
+        self.service.init.return_value = self.fresh
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start()
+        self.service.init.assert_called_once()
+        self.assertNotIn("id", self.service.init.call_args.kwargs)
+        self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+        self.logger.save_wandb_checkpoint(str(self.root), 53)
+        saved = json.loads((self.root / "wandb.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved, dict(self.metadata, id="new", t_env=53))
+
+    def test_history_race_or_ignored_resume_closes_candidate(self) -> None:
+        """Check the SDK's actual run even after a successful history lookup.
+
+        Returns:
+            None. Only the replacement run receives metrics or successful finalization.
+        """
+        for change in ({"step": 52}, {"resumed": False}, {"id": "wrong"}):
+            with self.subTest(change=change):
+                candidate = SimpleNamespace(**dict(vars(self.run), **change, finish=Mock()))
+                self.service.init.side_effect = [candidate, self.fresh]
+                with self.assertLogs(self.console, level="WARNING"):
+                    self.start()
+                candidate.finish.assert_called_once_with(exit_code=1)
+                self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+                self.logger.finish_wandb()
+                self.fresh.finish.assert_called_once_with(exit_code=0)
+                self.fresh.finish.reset_mock()
+
+    def test_invalid_or_missing_metadata_starts_separately(self) -> None:
+        """Avoid guessing a run from a manual ID, working directory or damaged file.
+
+        Returns:
+            None. A mismatched checkpoint step is treated as untrusted metadata.
+        """
+        self.options["id"] = "manual"
+        self.service.init.return_value = self.fresh
+        self.path.unlink()
+        for data in (None, "{", "[]", "{}", json.dumps(dict(self.metadata, t_env=51))):
+            with self.subTest(data=data):
+                if data is not None:
+                    self.path.write_text(data, encoding="utf-8")
+                with self.assertLogs(self.console, level="WARNING"):
+                    self.start()
+                self.assertNotIn("id", self.service.init.call_args.kwargs)
+                self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+                self.logger.finish_wandb()
+        self.service.Api.assert_not_called()
+
+    def test_configured_identity_conflicts_fail_before_contacting_wandb(self) -> None:
+        """Refuse to redirect an existing checkpoint to another project or run.
+
+        Returns:
+            None. Explicit conflicts are configuration errors even if W&B is unreachable.
+        """
+        for field in ("id", "project", "entity"):
+            with self.subTest(field=field), patch.dict(self.options, {field: "different"}):
+                with self.assertRaisesRegex(ValueError, "wandb." + field):
+                    self.start()
+        self.service.Api.assert_not_called()
+        self.service.init.assert_not_called()
+
+    def test_standalone_evaluation_never_resumes_training_history(self) -> None:
+        """Keep evaluation, video and trajectory collection separate from training.
+
+        Returns:
+            None. Even an explicit training ID cannot redirect evaluation to the saved run.
+        """
+        self.options["id"] = "abc"
+        self.service.init.return_value = self.fresh
+        for flag in ("evaluate", "save_video", "save_replay"):
+            with self.subTest(flag=flag), patch.object(self.args, flag, True):
+                self.start()
+                self.assertNotIn("id", self.service.init.call_args.kwargs)
+                self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+                self.logger.finish_wandb()
+        self.service.Api.assert_not_called()
+
+    def test_offline_resume_skips_remote_history(self) -> None:
+        """Respect offline mode even when a checkpoint has a valid run ID.
+
+        Returns:
+            None. The logging client starts a fresh offline run without a public API query.
+        """
+        self.service.init.return_value = self.fresh
+        with optional_module("wandb", self.service), patch.dict(os.environ, WANDB_MODE="offline"):
+            with self.assertLogs(self.console, level="WARNING"):
+                self.logger.setup_wandb(
+                    self.args,
+                    {},
+                    "fixture",
+                    str(self.root),
+                    checkpoint=str(self.model),
+                )
+        self.service.Api.assert_not_called()
+        self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+        self.assertTrue(self.logger.use_wandb)
+
+    def test_resume_init_failure_falls_back_without_reusing_id(self) -> None:
+        """Handle a run deleted or made inaccessible between lookup and initialization.
+
+        Returns:
+            None. The replacement run uses its own ID and a fresh timeline.
+        """
+        self.service.init.side_effect = [RuntimeError("gone"), self.fresh]
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start()
+        first, second = self.service.init.call_args_list
+        self.assertEqual(first.kwargs["resume"], "must")
+        self.assertEqual(second.kwargs["resume"], "never")
+        self.assertNotIn("id", second.kwargs)
+        self.assertTrue(self.logger.use_wandb)
+
+    def test_metadata_write_failure_preserves_model_files(self) -> None:
+        """Report an optional metadata failure without publishing a partial identity.
+
+        Returns:
+            None. The model writer can still publish its existing files.
+        """
+        self.start()
+        weights = self.root / "agent.th"
+        weights.write_bytes(b"weights")
+        with patch.object(Path, "replace", side_effect=OSError("read only")):
+            with self.assertLogs(self.console, level="WARNING") as messages:
+                self.logger.save_wandb_checkpoint(str(self.root), 55)
+        self.assertIn("read only", messages.output[0])
+        self.assertEqual(weights.read_bytes(), b"weights")
+        self.assertFalse((self.root / "wandb.json").exists())
+        self.assertFalse((self.root / "wandb.json.tmp").exists())
+
+    def test_transport_failures_do_not_prevent_training(self) -> None:
+        """Keep local logging available when remote history or startup fails.
+
+        Returns:
+            None. An unavailable SDK cannot create misleading checkpoint metadata.
+        """
+        self.history.side_effect = RuntimeError("unavailable")
+        self.service.init.side_effect = RuntimeError("offline")
+        with self.assertLogs(self.console, level="WARNING"):
+            self.start()
+        self.assertFalse(self.logger.use_wandb)
+        self.assertEqual(self.service.init.call_args.kwargs["resume"], "never")
+        self.logger.log_stat("loss", 1.0, 51)
+        self.assertEqual(self.logger.stats["loss"], [(51, 1.0)])
+        self.logger.save_wandb_checkpoint(str(self.root), 51)
+        self.assertFalse((self.root / "wandb.json").exists())
 
 
 class TestLoggerUtils(unittest.TestCase):

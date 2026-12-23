@@ -8,7 +8,7 @@ import sys
 import time
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
-from typing import TYPE_CHECKING, Any, Dict, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 import torch as th
 
@@ -24,8 +24,12 @@ from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.plotting.plot_utils import plot_single_experiment_results
-from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
-from pymarlzooplus.utils.runtime.path_utils import safe_path_component
+from pymarlzooplus.utils.runtime.config_utils import (
+    ON_POLICY_LEARNERS,
+    validate_algorithm_config,
+    validate_wandb_resume,
+)
+from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
@@ -52,6 +56,9 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
 
     Returns:
         None: No value is returned.
+
+    Raises:
+        ValueError: The requested checkpoint or W&B continuation is invalid.
     """
 
     # Direct users of run() need the same import preparation as the public API.
@@ -82,6 +89,13 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     args.device_cnn_modules = "cuda" if args.use_cuda_cnn_modules else "cpu"
     args.results_path = results_dir
 
+    # Resolve once before starting W&B. A newer checkpoint might be published while
+    # the SDK connects, and the learner must load the same one as the logger.
+    model_path = None
+    if args.checkpoint_path:
+        validate_wandb_resume(args)
+        model_path = select_checkpoint(args.checkpoint_path, args.load_step)
+
     # Print out config
     _log.info("Experiment Parameters:")
     experiment_params = pprint.pformat(_config, indent=4, width=1)
@@ -109,9 +123,9 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     # including KeyboardInterrupt, without catching or replacing the original exception.
     exit_code = 1
     try:
-        logger.setup_wandb(args, _config, map_name, results_dir)
+        logger.setup_wandb(args, _config, map_name, results_dir, checkpoint=model_path)
         logger.setup_sacred(_run)
-        run_sequential(args=args, logger=logger)
+        run_sequential(args=args, logger=logger, model_path=model_path)
 
         # Wait for Sacred to persist the last metrics before reading them back.
         time.sleep(10)
@@ -188,7 +202,11 @@ def evaluate_sequential(
     return len(passes) * n_test_runs * runner.batch_size
 
 
-def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
+def run_sequential(
+    args: SimpleNamespace,
+    logger: Logger,
+    model_path: Optional[str] = None,
+) -> None:
     """Assemble the PyMARL components and drive collection and optimization.
 
     On normal completion, log ``training_time_seconds`` for this invocation's training
@@ -207,6 +225,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
             one importance weight per sampled episode and return replacement priorities. EMC
             additionally receives episodic memory. Checkpoint-only evaluation exits before
             the training loop.
+        model_path: Numeric checkpoint directory resolved by run() for W&B and the learner.
+            Direct callers can leave this unset to resolve the requested step here.
 
     Returns:
         None: Every runner created by this invocation is closed on exit.
@@ -236,24 +256,13 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
         raise ValueError("save_replay_buffer requires save_model or a checkpoint_path to resume")
 
     # ---------------- Checkpoint selection ---------------- #
-    # Resolve the original directory name, including any leading zeroes, before
-    # starting workers or allocating replay. Invalid resumes must fail in Sacred.
     episode = 0
     if args.checkpoint_path:
-        if not os.path.isdir(args.checkpoint_path):
-            raise ValueError(f"Invalid checkpoint_path directory: {args.checkpoint_path}")
-        steps = sorted(
-            (int(name), name)
-            for name in os.listdir(args.checkpoint_path)
-            if name.isdecimal() and os.path.isdir(os.path.join(args.checkpoint_path, name))
-        )
-        if not steps:
-            raise ValueError("checkpoint_path contains no numeric timestep directories")
-        if args.load_step == 0:
-            timestep_to_load, directory = steps[-1]
-        else:
-            timestep_to_load, directory = min(steps, key=lambda x: abs(x[0] - args.load_step))
-        model_path = os.path.join(args.checkpoint_path, directory)
+        if model_path is None:
+            from pymarlzooplus.utils.runtime.path_utils import select_checkpoint
+
+            model_path = select_checkpoint(args.checkpoint_path, args.load_step)
+        timestep_to_load = int(os.path.basename(model_path))
         if not evaluating:
             counter = os.path.join(model_path, "episodes.txt")
             with open(counter, encoding="ascii") as saved:
@@ -545,6 +554,8 @@ def run_sequential(args: SimpleNamespace, logger: Logger) -> None:
                         from pymarlzooplus.components.buffers import replay_checkpoint
 
                         replay_checkpoint.save_replay_buffer(staging, buffer, args, ec_buffer)
+                    if args.wandb["enable"]:
+                        logger.save_wandb_checkpoint(staging, runner.t_env)
                 model_save_time = runner.t_env
 
             # ------------------------------ End Checkpoint saving ------------------------------- #

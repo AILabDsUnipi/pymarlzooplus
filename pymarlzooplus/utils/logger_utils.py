@@ -15,6 +15,7 @@ from rich.traceback import install as install_rich_traceback
 from torch import Tensor
 
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
+from pymarlzooplus.utils.runtime.wandb_utils import WandbCheckpoint
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -52,6 +53,7 @@ class Logger:
         self.sacred_info = None
         self.wandb = None
         self._wandb_run = None
+        self._wandb_min_step: int = 0
         self._wandb_log_failures: int = 0
         self._wandb_consecutive_failures: int = 0
 
@@ -89,12 +91,19 @@ class Logger:
         self.use_sacred = True
 
     def setup_wandb(
-        self, args: SimpleNamespace, config: dict, map_name: str, results_dir: str
+        self,
+        args: SimpleNamespace,
+        config: dict,
+        map_name: str,
+        results_dir: str,
+        *,
+        checkpoint: Optional[str] = None,
     ) -> None:
-        """Initialize a wandb run if ``args.wandb.enable`` is truthy.
+        """Start W&B for a new experiment or continue the selected training checkpoint.
 
-        If the requested output directory is unavailable, warn and let the SDK choose
-        its default. Import or initialization failures disable W&B for this run.
+        Evaluation and recording always start separately. Training resumes use the
+        checkpoint's actual ID and step, independent of the new Sacred output directory.
+        Unusable history falls back to a new run. SDK failures cannot stop training.
 
         Args:
             args (SimpleNamespace): SimpleNamespace produced from the experiment config.
@@ -102,13 +111,21 @@ class Logger:
             map_name (str): environment / map identifier used in the run name.
             results_dir (str): path to the Sacred results directory (used as the default base
                 for wandb file storage).
+            checkpoint: Resolved numeric model directory, or None for a fresh experiment.
 
         Returns:
-            None: No value is returned.
+            None. Owns the active SDK run until finish_wandb is called.
+
+        Raises:
+            ValueError: Explicit run identity options conflict with a training checkpoint.
         """
         wandb_cfg = args.wandb
         if not isinstance(wandb_cfg, dict) or not wandb_cfg.get("enable", False):
             return
+
+        saved = None
+        if checkpoint is not None and not (args.evaluate or args.save_replay or args.save_video):
+            saved = WandbCheckpoint.load(checkpoint, wandb_cfg, self.console_logger)
 
         try:
             import wandb
@@ -135,15 +152,30 @@ class Logger:
         for cfg_key, wb_key in [
             ("project", "project"),
             ("entity", "entity"),
-            ("id", "id"),
             ("notes", "notes"),
             ("tags", "tags"),
             ("sync_tensorboard", "sync_tensorboard"),
-            ("resume", "resume"),
         ]:
             value = wandb_cfg.get(cfg_key)
             if value is not None and value != "" and value != []:
                 wandb_kwargs[wb_key] = value
+
+        if checkpoint is not None:
+            # Never pass a training ID to evaluation or to a fallback run, even when
+            # the user supplied one. The verified continuation overrides these locally.
+            wandb_kwargs["resume"] = "never"
+            if saved is not None:
+                wandb_kwargs.update(entity=saved.entity, project=saved.project)
+        else:
+            if wandb_cfg.get("id"):
+                wandb_kwargs["id"] = wandb_cfg["id"]
+            resume = wandb_cfg.get("resume")
+            if isinstance(resume, str):
+                wandb_kwargs["resume"] = resume
+            elif isinstance(resume, bool):
+                # With no saved model, automatic SDK resume could append step zero
+                # to a different experiment left in the same working directory.
+                wandb_kwargs["resume"] = "never"
 
         # Keep the requested path available even if it cannot be resolved or created.
         wandb_dir = wandb_cfg.get("save_dir", "results/wandb")
@@ -160,17 +192,55 @@ class Logger:
             )
 
         # ---- init ----
+        run = None
+        first_step = 0
+        if saved is not None:
+            try:
+                run, first_step = saved.resume(wandb, wandb_kwargs, config, self.console_logger)
+            except Exception as error:
+                self.console_logger.warning(
+                    f"Cannot resume W&B run {saved.id} ({error}). Starting a separate W&B run.",
+                    extra={"markup": False},
+                )
+
+        if run is None:
+            try:
+                run = wandb.init(**wandb_kwargs, config=config)
+                if checkpoint is not None and (run.resumed or (saved and run.id == saved.id)):
+                    raise ValueError("The SDK returned an existing run for a separate experiment")
+            except Exception as error:
+                self.console_logger.warning(
+                    f"Failed to initialize wandb ({error}). Continuing without wandb.",
+                    extra={"markup": False},
+                )
+                return
+
+        self._wandb_min_step = first_step
+        self.wandb = wandb
+        self.use_wandb = True
+        self._wandb_run = run
+
+    def save_wandb_checkpoint(self, staging: str, step: int) -> None:
+        """Publish the active run identity with the model's actual training step.
+
+        Args:
+            staging: Private directory shared with the model and replay writers.
+            step: Environment transitions completed at this checkpoint.
+
+        Returns:
+            None. A missing client or metadata failure leaves the model usable.
+        """
+        run = self._wandb_run
+        if not self.use_wandb or run is None:
+            return
         try:
-            run = wandb.init(**wandb_kwargs, config=config)
-            self.wandb = wandb
-            self.use_wandb = True
-            self._wandb_run = run
-        except Exception as e:
+            WandbCheckpoint(run.id, run.project, run.entity, step).save(staging)
+        except Exception as error:
             self.console_logger.warning(
-                f"Failed to initialize wandb ({e}). Continuing without wandb."
+                f"Cannot save wandb.json at step {step} ({error}). "
+                "The model checkpoint will be saved without W&B continuation.",
+                extra={"markup": False},
             )
-            self.use_wandb = False
-            self.wandb = None
 
     def finish_wandb(self, exit_code: int = 0) -> None:
         """Flush the active W&B run once and report the experiment outcome.
@@ -198,6 +268,7 @@ class Logger:
                 self.use_wandb = False
                 self.wandb = None
                 self._wandb_run = None
+                self._wandb_min_step = 0
                 failures = self._wandb_log_failures
                 self._wandb_log_failures = 0
                 self._wandb_consecutive_failures = 0
@@ -253,7 +324,17 @@ class Logger:
         # metrics, so warning per key would flood the console during a service outage.
         if self.use_wandb and self.wandb is not None:
             try:
-                self.wandb.log({key: float(self._to_float(value))}, step=int(t))
+                # With no remaining training budget even the duration can target a
+                # committed row. Keep it local without inventing a later model step.
+                step = int(t)
+                if step < self._wandb_min_step:
+                    self.console_logger.warning(
+                        f"Keeping '{key}' at step {step} local. The resumed W&B run accepts "
+                        f"steps from {self._wandb_min_step} onward.",
+                        extra={"markup": False},
+                    )
+                    return
+                self.wandb.log({key: float(self._to_float(value))}, step=step)
             except Exception as error:
                 self._wandb_log_failures += 1
                 self._wandb_consecutive_failures += 1

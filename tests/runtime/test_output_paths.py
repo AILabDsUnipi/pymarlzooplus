@@ -15,7 +15,8 @@ from typing import IO, Any, Dict
 from unittest import mock
 from urllib.parse import unquote
 
-from pymarlzooplus.utils.runtime.path_utils import safe_path_component
+from pymarlzooplus.utils.runtime.config_utils import validate_wandb_resume
+from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
 from tests.helpers.import_helpers import load_functions
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -203,6 +204,7 @@ class TestOutputPaths(unittest.TestCase):
                         name=name,
                         seed=7,
                         env_args={field: environment},
+                        checkpoint_path="",
                         use_cuda=False,
                         use_cuda_cnn_modules=False,
                         use_tensorboard=enabled,
@@ -248,6 +250,65 @@ class TestOutputPaths(unittest.TestCase):
                                 namespace["run"](run, config, mock.Mock())
                             self.assertIs(raised.exception, error)
                             logger.finish_wandb.assert_called_once_with(exit_code=1)
+
+    def test_wandb_and_learner_receive_one_resolved_checkpoint(self) -> None:
+        """Bind both consumers to a single selection even if a newer model appears.
+
+        Returns:
+            None. Invalid W&B flags stop startup before contacting any logging service.
+        """
+        models = self.root / "models"
+        (models / "00050").mkdir(parents=True)
+        (models / "100").mkdir()
+        (models / ".saving-150").mkdir()
+        observer = DirectoryObserver(str(self.root / "observer"))
+        observers = ModuleType("sacred.observers")
+        observers.FileStorageObserver = DirectoryObserver
+        modules = {"sacred": ModuleType("sacred"), "sacred.observers": observers}
+        config = dict(
+            name="qmix",
+            seed=7,
+            env_args={"key": "fixture"},
+            use_cuda=False,
+            use_cuda_cnn_modules=False,
+            use_tensorboard=False,
+            checkpoint_path=str(models),
+            load_step=0,
+            evaluate=False,
+            save_replay=False,
+            save_video=False,
+            wandb={"enable": True, "resume": False},
+        )
+        logger = mock.Mock()
+        namespace = {
+            "prepare_sacred_import": mock.Mock(),
+            "Logger": mock.Mock(return_value=logger),
+            "args_sanity_check": mock.Mock(return_value=config),
+            "SN": SimpleNamespace,
+            "pprint": pprint,
+            "datetime": datetime,
+            "safe_path_component": safe_path_component,
+            "validate_wandb_resume": validate_wandb_resume,
+            "select_checkpoint": mock.Mock(wraps=select_checkpoint),
+            "run_sequential": mock.Mock(),
+            "time": mock.Mock(),
+            "plot_single_experiment_results": mock.Mock(),
+        }
+        load_functions(ROOT / "pymarlzooplus/run.py", ("run",), namespace)
+        run = SimpleNamespace(observers=[observer])
+        with mock.patch.dict(sys.modules, modules):
+            with self.assertRaisesRegex(ValueError, "wandb.resume=True"):
+                namespace["run"](run, config, mock.Mock())
+            logger.setup_wandb.assert_not_called()
+            namespace["run_sequential"].assert_not_called()
+            config["wandb"]["resume"] = True
+            for requested, selected in ((0, "100"), (51, "00050")):
+                config["load_step"] = requested
+                namespace["run"](run, config, mock.Mock())
+                actual = str(models / selected)
+                self.assertEqual(logger.setup_wandb.call_args.kwargs["checkpoint"], actual)
+                self.assertEqual(namespace["run_sequential"].call_args.kwargs["model_path"], actual)
+            self.assertEqual(namespace["select_checkpoint"].call_count, 2)
 
     def test_sacred_api_and_cli_paths_preserve_original_environment_identifiers(self) -> None:
         """Execute complete API/CLI configuration loading with real observer-directory creation.

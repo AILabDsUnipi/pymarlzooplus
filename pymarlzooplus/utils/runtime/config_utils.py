@@ -541,6 +541,27 @@ def validate_simple_advantage_depth(depth: int) -> None:
     )
 
 
+def validate_wandb_resume(args: SimpleNamespace) -> None:
+    """Require explicit W&B continuation for a training checkpoint.
+
+    Args:
+        args: Merged settings before SDK initialization or worker startup.
+
+    Returns:
+        None. Evaluation and recording use separate runs, even with a model checkpoint.
+
+    Raises:
+        ValueError: Training would silently split the W&B history across runs.
+    """
+    if not args.checkpoint_path or args.evaluate or args.save_replay or args.save_video:
+        return
+    if args.wandb["enable"] and args.wandb["resume"] is not True:
+        raise ValueError(
+            "Resuming training with W&B enabled requires wandb.resume=True. "
+            "Set wandb.resume=True or disable W&B with wandb.enable=False."
+        )
+
+
 def validate_algorithm_config(args: SimpleNamespace) -> None:
     """Check component contracts before constructing environments or networks.
 
@@ -559,9 +580,10 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     Raises:
         AssertionError: A setting violates a supported component contract.
         AttributeError: A required configuration field is missing.
-        ValueError: An optimizer, PPO epoch count or policy update schedule is invalid.
+        ValueError: An optimizer, PPO epoch count, update schedule or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
+    validate_wandb_resume(args)
     optimizer_spec(args.optimizer)
     if args.name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
         optimizer_spec(args.aux_optimizer, "aux_optimizer")

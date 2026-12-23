@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import json
 import os
 import sys
 import tempfile
@@ -9,7 +10,7 @@ import time
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from unittest import mock
 
@@ -19,6 +20,7 @@ import torch
 from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
 from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
 from pymarlzooplus.utils.torch_utils import to_cuda
@@ -796,6 +798,81 @@ class TestCheckpointEvaluation(unittest.TestCase):
                             read.assert_not_called()
                         collect.assert_not_called()
                     self.assertTrue(runner._closed)
+
+    def test_wandb_resume_required_only_for_training(self) -> None:
+        """Validate the W&B resume flag before creating any training resources.
+
+        Returns:
+            None. Standalone evaluation modes can keep W&B resume disabled.
+        """
+        with runner_case("qmix") as (case, runner):
+            args = case.args
+            args.checkpoint_path = "unused"
+            args.wandb.update(enable=True, resume=False)
+            factory = mock.Mock(return_value=runner)
+            self.namespace.update(
+                r_REGISTRY={args.runner: factory},
+                le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+            )
+            with self.assertRaisesRegex(ValueError, "wandb.resume=True"):
+                self.namespace["run_sequential"](args, mock.Mock())
+            factory.assert_not_called()
+            self.buffer_factory.assert_not_called()
+            for flag in ("evaluate", "save_video", "save_replay"):
+                with self.subTest(flag=flag), mock.patch.object(args, flag, True):
+                    validate_algorithm_config(args)
+            args.wandb["enable"] = False
+            validate_algorithm_config(args)
+
+    def test_wandb_identity_is_published_with_model(self) -> None:
+        """Save real QMIX weights alongside the resolved identity of the SDK run.
+
+        Returns:
+            None. Identity is present in staging before the checkpoint is published.
+        """
+        with tempfile.TemporaryDirectory() as root, runner_case("qmix") as (case, runner):
+            args = case.args
+            args.t_max = 2
+            args.results_path = root
+            args.save_model = True
+            args.wandb.update(enable=True, resume=False)
+            self.namespace.update(
+                r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                buffer_REGISTRY=buffer_REGISTRY,
+            )
+            sdk = ModuleType("wandb")
+            run = SimpleNamespace(id="abc", entity="team", project="marl", finish=mock.Mock())
+            sdk.init = mock.Mock(return_value=run)
+            sdk.log = mock.Mock()
+            logger = Logger(mock.Mock())
+            with mock.patch.dict(sys.modules, {"wandb": sdk}):
+                logger.setup_wandb(args, {}, "map", root)
+            self.addCleanup(logger.finish_wandb)
+            save = logger.save_wandb_checkpoint
+            final = Path(root) / "models" / "2"
+
+            def save_in_staging(path: str, step: int) -> None:
+                """Verify both writers use the same private checkpoint directory.
+
+                Args:
+                    path: Existing staging directory.
+                    step: Actual runner step after collection.
+
+                Returns:
+                    None. Writes through the real optional metadata writer.
+                """
+                self.assertFalse(final.exists())
+                self.assertTrue((Path(path) / "checkpoint_metadata.json").is_file())
+                save(path, step)
+
+            with mock.patch.object(logger, "save_wandb_checkpoint", save_in_staging):
+                self.namespace["run_sequential"](args, logger)
+            self.assertEqual(
+                json.loads((final / "wandb.json").read_text(encoding="utf-8")),
+                {"id": "abc", "project": "marl", "entity": "team", "t_env": 2},
+            )
 
     def test_checkpoint_resumes_training_with_saved_episodes(self) -> None:
         """Train a real QMIX learner on the first new episode after a checkpoint.
