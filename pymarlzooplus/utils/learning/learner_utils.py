@@ -18,17 +18,13 @@ if TYPE_CHECKING:
     from pymarlzooplus.utils.logger_utils import Logger
 
 
-def log_minibatch_stats(
-    logger: Logger,
-    t_env: int,
+def reduce_minibatch_stats(
     stats: Dict[str, List[Tensor]],
     weights: Optional[Dict[str, List[Tensor]]] = None,
-) -> None:
+) -> Dict[str, float]:
     """Reduce detached PPO diagnostics before copying them to the host.
 
     Args:
-        logger: Receives one Python float per populated metric, in insertion order.
-        t_env: Environment step associated with this rollout.
         stats: Scalar tensors per minibatch. Each metric stays on its own device,
             including gradient norms from a GPU encoder feeding a CPU learner.
         weights: Optional positive counts aligned with a metric's minibatches.
@@ -36,7 +32,8 @@ def log_minibatch_stats(
             contribute a different number of updates.
 
     Returns:
-        None. Transfers one vector per device. Empty metrics are omitted.
+        One Python float per populated metric in input order. Transfers one
+        vector per device so callers can combine agents without further GPU reads.
     """
     # Match the precision of the previous Python float averages. In particular,
     # reducing float32 losses in float32 can lose small differences between updates.
@@ -55,9 +52,28 @@ def log_minibatch_stats(
     results: Dict[str, float] = {}
     for group in by_device.values():
         results.update(zip(group, th.stack(list(group.values())).tolist()))
-    for key in stats:
-        if key in results:
-            logger.log_stat(key, results[key], t_env)
+    return {key: results[key] for key in stats if key in results}
+
+
+def log_minibatch_stats(
+    logger: Logger,
+    t_env: int,
+    stats: Dict[str, List[Tensor]],
+    weights: Optional[Dict[str, List[Tensor]]] = None,
+) -> None:
+    """Log the reduced PPO minibatch diagnostics for a single learner.
+
+    Args:
+        logger: Receives one Python float per populated metric in input order.
+        t_env: Environment step associated with this rollout.
+        stats: Detached scalar tensors collected across minibatches and epochs.
+        weights: Optional counts aligned with each weighted metric's samples.
+
+    Returns:
+        None. Empty metrics are omitted.
+    """
+    for key, value in reduce_minibatch_stats(stats, weights).items():
+        logger.log_stat(key, value, t_env)
 
 
 class TargetUpdateSchedule:

@@ -65,6 +65,9 @@ use_huber_loss: True  # Use Huber loss instead of squared error for value regres
 huber_delta: 10.0     # Error threshold where Huber loss changes from quadratic to linear
 
 # --- PPO updates ---
+# Each learner_log_interval records the mean across agents under each metric name
+# and individual values under agent_<id>/<metric>. IDs are zero-based and stay
+# attached to the same agents when HAPPO shuffles the update order.
 ppo_epochs: 5           # Number of PPO optimization passes over each sampled episode batch
 ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
 ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch

@@ -332,6 +332,26 @@ class TestPlotRendering(unittest.TestCase):
             ):
                 self.assertEqual(names.count(key), 1, names)
 
+    def test_happo_agent_metrics_are_distinct_plot_files(self) -> None:
+        """Render the team loss and both agent losses from the same Sacred step.
+
+        Returns:
+            None. Each metric produces one file directly under the plots directory.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            data = {}
+            losses = (("critic_loss", 2), ("agent_0/critic_loss", 1), ("agent_1/critic_loss", 3))
+            for key, loss in losses:
+                data[key] = [float(loss)]
+                data[key + "_T"] = [100]
+            write_results(path, data)
+            plot_utils.plot_single_experiment_results(directory, "HAPPO", "fixture")
+            self.assert_nonempty_files(
+                path / "plots",
+                ["critic_loss.png", "agent_0%2Fcritic_loss.png", "agent_1%2Fcritic_loss.png"],
+            )
+
     def test_standalone_evaluation_draws_the_checkpoint_and_its_deviation(self) -> None:
         """Render a single checkpoint with and without a logged deviation.
 

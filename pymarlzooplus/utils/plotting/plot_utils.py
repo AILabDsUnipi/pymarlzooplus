@@ -342,7 +342,8 @@ def plot_single_experiment_results(path_to_results: str, algo_name: str, env_nam
 
     Training and evaluation share a figure when both are present. A standalone
     checkpoint has only evaluation statistics at the restored training step.
-    Other metrics are saved individually.
+    Other metrics are saved individually. Encode grouped names such as
+    ``agent_0/critic_loss`` as single filenames while keeping their original log keys.
 
     Args:
         path_to_results: Run directory containing Sacred's info.json or metrics.json.
@@ -414,7 +415,7 @@ def plot_single_experiment_results(path_to_results: str, algo_name: str, env_nam
             [x_data],
             [mean_data],
             [std_data],
-            os.path.join(path_to_save_results, results_type),
+            os.path.join(path_to_save_results, safe_path_component(results_type)),
             "Steps",
             ylabel,
             plot_title,

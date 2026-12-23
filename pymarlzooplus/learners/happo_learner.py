@@ -17,7 +17,7 @@ from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
-from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
+from pymarlzooplus.utils.learning.learner_utils import reduce_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
@@ -160,6 +160,7 @@ class happoLearner:
         """
         validate_ppo_epochs(args.ppo_epochs)
         self.args = args
+        self.logger = logger
         self.current_episode = 0
         self.n_agents = args.n_agents
         self.device = "cuda" if args.use_cuda else "cpu"
@@ -312,6 +313,8 @@ class happoLearner:
         The batch includes a final state for bootstrapping.
         Only the per-agent training calls track gradients. The before/after policy
         evaluations provide fixed importance ratios for the remaining agents.
+        At each logging interval the coordinator records one mean per metric
+        and each agent's own value under its stable, zero-based ID.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -336,17 +339,33 @@ class happoLearner:
         # One correction per episode transition, shape (B, T, 1). The product
         # accumulates likelihood ratios only for agents already updated in this pass.
         factor = th.ones((bs, max_t - 1, 1), device=self.device)
+        agent_stats: Dict[int, Dict[str, float]] = {}
 
         for agent_id in order.tolist():
             learner = self.learners[agent_id]
             with th.no_grad():
                 old_log_pi_taken = learner.evaluate_actions(batch, layout=layout)[0]
-            learner.train(batch, t_env, factor, layout=layout)
+            stats = learner.train(batch, t_env, factor, layout=layout)
+            if stats:
+                agent_stats[learner.agent_id] = stats
             # Later agents need the updated ratio without retaining either forward graph.
             with th.no_grad():
                 log_pi_taken = learner.evaluate_actions(batch, layout=layout)[0]
                 ratio = th.exp(log_pi_taken - old_log_pi_taken)
                 factor = factor * th.prod(ratio, dim=-1, keepdim=True)
+
+        # W&B has one slot per metric at a given step. Reduce in ID order so a
+        # shuffle cannot change the summation order or the identity of a series.
+        # Advance the logging interval only after collecting the entire team.
+        if len(agent_stats) == self.n_agents:
+            for key in agent_stats[0]:
+                total = sum(agent_stats[i][key] for i in range(self.n_agents))
+                self.logger.log_stat(key, total / self.n_agents, t_env)
+            for learner in self.learners:
+                agent_id = learner.agent_id
+                for key, value in agent_stats[agent_id].items():
+                    self.logger.log_stat(f"agent_{agent_id}/{key}", value, t_env)
+                learner.log_stats_t = t_env
 
     def cuda(self) -> None:
         """Move this learner's networks and associated training components to CUDA.
@@ -633,7 +652,7 @@ class happoAgentLearner:
         t_env: int,
         factor: Tensor,
         layout: Optional[_RolloutLayout] = None,
-    ) -> None:
+    ) -> Dict[str, float]:
         """Run this agent's PPO updates with the current sequential-policy correction.
 
         GAE uses the statistics that decoded the collected predictions. PopArt then
@@ -654,14 +673,16 @@ class happoAgentLearner:
                 prepare these once for this agent's PPO epochs.
 
         Returns:
-            None: No value is returned.
+            Detached scalar diagnostics for this agent when logging is due, or
+            an empty mapping. The coordinator publishes the full team together.
+            Standalone calls retain the original single-learner logging behavior.
         """
-
+        standalone = layout is None
         if layout is None:
             width = self.data_chunk_length if self.mac.agent.use_rnn else None
             layout = _RolloutLayout(batch, width)
         if layout.valid.numel() == 0:
-            return
+            return {}
 
         returns = self.compute_returns(batch, layout.mask)
         advantages = self.compute_advantages(batch, returns, layout.mask)
@@ -696,17 +717,21 @@ class happoAgentLearner:
 
             self.training_steps += 1
 
-        if collect_stats:
-            # Weight the ratio by valid decisions, including short chunks. Keep
-            # per-update means for all other metrics and the critic-first log order.
-            weights = actor_train_stats.pop("ratio_weight")
-            log_minibatch_stats(
-                self.logger,
-                t_env,
-                {**critic_train_stats, **actor_train_stats},
-                weights={"ratio": weights},
-            )
+        if not collect_stats:
+            return {}
+
+        # Weight the ratio by valid decisions, including short chunks. Keep
+        # per-update means for all other metrics and the critic-first log order.
+        weights = actor_train_stats.pop("ratio_weight")
+        stats = reduce_minibatch_stats(
+            {**critic_train_stats, **actor_train_stats},
+            weights={"ratio": weights},
+        )
+        if standalone:
+            for key, value in stats.items():
+                self.logger.log_stat(key, value, t_env)
             self.log_stats_t = t_env
+        return stats
 
     def train_actor(
         self,

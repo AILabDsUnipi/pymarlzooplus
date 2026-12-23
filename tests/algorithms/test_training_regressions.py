@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import logging
 import os
 import tempfile
 import unittest
@@ -808,6 +809,98 @@ class TestTrainingRegressions(unittest.TestCase):
             )[0]
             torch.testing.assert_close(log_prob, sample["log_probs"].squeeze(3))
             torch.testing.assert_close(values, sample["values"].reshape(-1, 1))
+
+    def test_happo_logs_each_agent_and_one_team_mean_per_metric(self) -> None:
+        """Check agent identities, equal team weights and the shared logging interval.
+
+        Returns:
+            None. Every backend receives each key once per logged rollout. Known
+            likelihood ratios distinguish agent IDs even when update order changes.
+        """
+        from pymarlzooplus.utils.logger_utils import Logger
+
+        logger = Logger(logging.Logger("happo"))
+        logger.setup_sacred(SimpleNamespace(info={}, log_scalar=mock.Mock()))
+        logger.use_tb = True
+        logger.tb_logger = mock.Mock()
+        logger.use_wandb = True
+        logger.wandb = mock.Mock()
+        with mock.patch.dict(make_learner.__globals__, Logger=mock.Mock(return_value=logger)):
+            args, _, learner, batch = rollout(
+                "happo",
+                n_agents=3,
+                learner_log_interval=10,
+                data_chunk_length=4,
+                ppo_num_minibatches=2,
+                ppo_epochs=2,
+                lr=0.0,
+            )
+
+        # Two decisions in the first chunk, four in the second. Change only
+        # the short chunk's behavior probabilities and freeze the actors.
+        batch["filled"][0, 3:] = 0
+        batch["terminated"][0].zero_()
+        batch["terminated"][0, 1] = 1
+        ratios = (1.2, 1.5, 1.8)
+        with torch.no_grad():
+            for agent in learner.learners:
+                i = agent.agent_id
+                current, _, _ = agent.evaluate_actions(batch)
+                batch["log_probs"][:, :-1, i].copy_(current)
+                batch["log_probs"][0, :2, i] -= np.log(ratios[i])
+
+        # Each epoch shuffles two chunks. Force only the three-agent permutation.
+        randperm = torch.randperm
+        orders = iter(((2, 0, 1), (0, 1, 2), (1, 2, 0)))
+
+        def permute(size: int, *, device: str) -> torch.Tensor:
+            """Choose the update order while retaining real minibatch shuffles.
+
+            Args:
+                size: Number of agents or chunks to shuffle.
+                device: CPU device used for HAPPO permutations.
+
+            Returns:
+                Indices for the next joint pass or an ordinary chunk permutation.
+            """
+            if size == args.n_agents:
+                return torch.tensor(next(orders), device=device)
+            return randperm(size, device=device)
+
+        with mock.patch.object(torch, "randperm", side_effect=permute):
+            for step in (10, 11, 20):
+                learner.train(batch, step, 0)
+
+        metrics = {
+            "critic_loss",
+            "critic_grad_norm",
+            "td_error_abs",
+            "returns_mean",
+            "q_taken_mean",
+            "advantage_mean",
+            "pg_loss",
+            "agent_grad_norm",
+            "pi_max",
+            "entropy",
+            "ratio",
+        }
+        agents = range(args.n_agents)
+        keys = metrics | {f"agent_{i}/{key}" for i in agents for key in metrics}
+        self.assertEqual(set(logger.stats), keys)
+        self.assertEqual(logger.tb_logger.call_count, 2 * len(keys))
+        self.assertEqual(logger.wandb.log.call_count, 2 * len(keys))
+        for key in keys:
+            self.assertEqual(logger.sacred_info[key + "_T"], [10, 20])
+            self.assertEqual(logger.stats[key], list(zip([10, 20], logger.sacred_info[key])))
+            for step, value in logger.stats[key]:
+                logger.tb_logger.assert_any_call(key, value, step)
+                logger.wandb.log.assert_any_call({key: value}, step=step)
+        for key in metrics:
+            individual = [logger.sacred_info[f"agent_{i}/{key}"] for i in agents]
+            np.testing.assert_allclose(logger.sacred_info[key], np.mean(individual, axis=0))
+        for i, ratio in enumerate(ratios):
+            expected = (2 * ratio + 4) / 6
+            np.testing.assert_allclose(logger.sacred_info[f"agent_{i}/ratio"], expected, atol=1e-6)
 
     def test_happo_ratio_weights_minibatches_by_valid_decisions(self) -> None:
         """Give two recurrent minibatches different sizes and known policy ratios.
