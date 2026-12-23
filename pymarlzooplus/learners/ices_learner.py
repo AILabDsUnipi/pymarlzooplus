@@ -331,9 +331,10 @@ class icesLearner:
             self.logger.log_stat("loss", loss.item(), t_env)
             self.logger.log_stat("int_loss", int_loss.item(), t_env)
             self.logger.log_stat("loss_int_c", loss_int_c.item(), t_env)
-            self.logger.log_stat("grad_norm", grad_norm, t_env)
-            self.logger.log_stat("int_grad_norm", int_grad_norm, t_env)
-            self.logger.log_stat("int_c_grad_norm", int_c_grad_norm, t_env)
+            # Sacred needs numeric scalars here to keep the pre-clipping norms plottable.
+            self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
+            self.logger.log_stat("int_grad_norm", int_grad_norm.item(), t_env)
+            self.logger.log_stat("int_c_grad_norm", int_c_grad_norm.item(), t_env)
             mask_elems = td_mask.sum().item()
             self.logger.log_stat(
                 "td_error_abs", (td_error.detach().abs() * td_mask).sum().item() / mask_elems, t_env

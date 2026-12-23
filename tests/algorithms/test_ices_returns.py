@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import copy
+import logging
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 from unittest import mock
 
@@ -286,7 +290,48 @@ class TestICESReturns(unittest.TestCase):
 
 
 class TestICESReturnUpdates(unittest.TestCase):
-    """Exercise endpoint-aware returns inside real ICES learning after parallel collection."""
+    """Check ICES optimizer updates, endpoint-aware returns and logged training metrics."""
+
+    def test_gradient_norms_reach_sacred_and_the_plotter(self) -> None:
+        """Check that all three optimizer norms survive both Sacred storage formats.
+
+        Returns:
+            None. The plotter must recover the numeric norms at the original environment step.
+        """
+        from pymarlzooplus.utils.logger_utils import Logger
+        from pymarlzooplus.utils.plotting.plot_utils import get_mean_and_std_data, read_json
+        from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
+
+        prepare_sacred_import()
+        from sacred.metrics_logger import MetricsLogger, linearize_metrics
+        from sacred.observers import FileStorageObserver
+
+        seed_everything()
+        case = make_case("ices")
+        logger = Logger(logging.Logger("ices"))
+        metrics = MetricsLogger()
+        logger.setup_sacred(SimpleNamespace(info={}, log_scalar=metrics.log_scalar_metric))
+        case.learner.logger = logger
+        case.learner.train(case.batch, 10, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            observer = FileStorageObserver(directory, copy_sources=False)
+            observer.dir = directory
+            info_path = str(Path(directory) / "info.json")
+            # Read the metrics.json fallback before info.json takes precedence.
+            observer.log_metrics(linearize_metrics(metrics.get_last_metrics()), logger.sacred_info)
+            metrics_data = read_json(info_path)
+            observer.save_json(logger.sacred_info, "info.json")
+            info_data = read_json(info_path)
+
+        for key in ("grad_norm", "int_grad_norm", "int_c_grad_norm"):
+            for source, data in (("info.json", info_data), ("metrics.json", metrics_data)):
+                with self.subTest(key=key, source=source):
+                    self.assertIs(type(data[key][0]), float)
+                    steps, values, _ = get_mean_and_std_data(data, key)
+                    self.assertEqual(steps, [10])
+                    self.assertTrue(np.isfinite(values).all())
+                    np.testing.assert_array_equal(values, [logger.stats[key][0][1]])
 
     def _update(
         self, case: AlgorithmCase, batch: EpisodeBatch
