@@ -133,6 +133,7 @@ class TestLoggerUtils(unittest.TestCase):
         self.assertFalse(self.logger.use_wandb)
         self.assertIsNone(self.logger.wandb)
         self.assertIsNone(self.logger._wandb_run)
+        self.assertEqual(self.output.getvalue(), "")
 
     def test_explicit_run_name_and_absolute_directory(self) -> None:
         """Preserve explicit names and absolute output locations without adding a seed suffix.
@@ -166,8 +167,83 @@ class TestLoggerUtils(unittest.TestCase):
         self.assertEqual(self.logger.stats["reward"], [(5, 3)])
         self.assertIn("wandb not available", self.output.getvalue())
 
+    def test_wandb_directory_failure_warns_and_uses_sdk_default(self) -> None:
+        """Report a blocked output path and still let W&B choose its own directory.
+
+        Returns:
+            None: The in-memory service receives a usable run without a directory override.
+        """
+        service = ModuleType("wandb")
+        service.init = Mock(return_value=SimpleNamespace(finish=Mock()))
+        with tempfile.TemporaryDirectory() as directory:
+            blocked = Path(directory) / "blocked"
+            blocked.touch()
+            options = {"enable": True, "save_dir": blocked.name}
+            args = SimpleNamespace(wandb=options, learner="learner")
+            with optional_module("wandb", service):
+                with self.assertLogs(self.console_logger, level="WARNING") as captured:
+                    self.logger.setup_wandb(args, {}, "map", directory)
+            self.assertTrue(self.logger.use_wandb)
+            service.init.assert_called_once_with(name="exp_map_learner", config={})
+            self.logger.finish_wandb()
+        self.assertEqual(len(captured.records), 1)
+        warning = captured.records[0].getMessage()
+        self.assertIn(str(blocked), warning)
+        self.assertIn("FileExistsError", warning)
+        self.assertIn("default", warning)
+
+    def test_wandb_reports_consecutive_failures_recovery_and_run_total(self) -> None:
+        """Limit warnings across metrics while keeping each run's failure count independent.
+
+        Returns:
+            None: Every metric reaches local history and Sacred, including failed W&B calls.
+        """
+        service = ModuleType("wandb")
+        service.init = Mock(return_value=SimpleNamespace(finish=Mock()))
+        service.log = Mock(side_effect=RuntimeError("transport unavailable"))
+        args = SimpleNamespace(wandb={"enable": True}, learner="learner")
+        sacred = SimpleNamespace(info={}, log_scalar=Mock())
+        self.logger.setup_sacred(sacred)
+        with tempfile.TemporaryDirectory() as directory, optional_module("wandb", service):
+            self.logger.setup_wandb(args, {}, "map", directory)
+            with self.assertLogs(self.console_logger, level="INFO") as captured:
+                for step in range(1, 202):
+                    key = "loss" if step % 2 else "reward"
+                    self.logger.log_stat(key, 1.0, step)
+                service.log.side_effect = None
+                self.logger.log_stat("reward", 2.0, 202)
+                self.logger.log_stat("reward", 3.0, 203)
+                service.log.side_effect = ValueError("second failure")
+                self.logger.log_stat("loss", 4.0, 204)
+                self.logger.finish_wandb()
+                self.logger.finish_wandb()
+
+                # Reusing the logger must not produce another recovery or summary.
+                service.log.side_effect = None
+                self.logger.setup_wandb(args, {}, "map", directory)
+                self.logger.log_stat("reward", 5.0, 205)
+                self.logger.finish_wandb()
+
+        self.assertEqual(service.log.call_count, 205)
+        self.assertEqual(sacred.log_scalar.call_count, 205)
+        self.assertEqual(self.logger.stats["loss"][-1], (204, 4.0))
+        self.assertEqual(sacred.info["loss_T"], list(range(1, 202, 2)) + [204])
+        self.assertEqual(
+            [record.levelname for record in captured.records],
+            ["WARNING", "WARNING", "WARNING", "INFO", "WARNING", "WARNING"],
+        )
+        messages = [record.getMessage() for record in captured.records]
+        for message, step in zip(messages[:3], (1, 100, 200)):
+            self.assertIn("loss" if step == 1 else "reward", message)
+            self.assertIn(f"step {step}", message)
+            self.assertIn("transport unavailable", message)
+        self.assertIn("recovered after 201", messages[3])
+        self.assertIn("step 204", messages[4])
+        self.assertIn("second failure", messages[4])
+        self.assertIn("202 metric updates", messages[5])
+
     def test_service_failures_preserve_metrics_and_repeatable_cleanup(self) -> None:
-        """Contain initialization, transport and finish errors at the optional boundary.
+        """Report initialization, transport and finish errors at the optional boundary.
 
         Returns:
             None: Failed transports leave the local logger usable and the run cleared.
@@ -186,8 +262,16 @@ class TestLoggerUtils(unittest.TestCase):
             with optional_module("wandb", service):
                 self.logger.setup_wandb(args, {}, "map", directory)
             self.logger.log_stat("reward", 9, 10)
-            self.logger.finish_wandb(exit_code=1)
-            self.logger.finish_wandb()
+            with self.assertLogs(self.console_logger, level="WARNING") as captured:
+                with self.assertRaisesRegex(ValueError, "training failed"):
+                    try:
+                        raise ValueError("training failed")
+                    finally:
+                        self.logger.finish_wandb(exit_code=1)
+                self.logger.finish_wandb()
+        self.assertEqual(len(captured.records), 2)
+        self.assertIn("finish failed", captured.records[0].getMessage())
+        self.assertIn("1 metric update", captured.records[1].getMessage())
         self.assertEqual(self.logger.stats["reward"], [(10, 9)])
         run.finish.assert_called_once_with(exit_code=1)
         self.assertFalse(self.logger.use_wandb)

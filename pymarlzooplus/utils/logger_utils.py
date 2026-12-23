@@ -52,6 +52,8 @@ class Logger:
         self.sacred_info = None
         self.wandb = None
         self._wandb_run = None
+        self._wandb_log_failures: int = 0
+        self._wandb_consecutive_failures: int = 0
 
         self.stats = defaultdict(lambda: [])
 
@@ -91,8 +93,8 @@ class Logger:
     ) -> None:
         """Initialize a wandb run if ``args.wandb.enable`` is truthy.
 
-        All config-to-kwargs translation lives here so callers only need to
-        forward the raw objects.
+        If the requested output directory is unavailable, warn and let the SDK choose
+        its default. Import or initialization failures disable W&B for this run.
 
         Args:
             args (SimpleNamespace): SimpleNamespace produced from the experiment config.
@@ -143,16 +145,19 @@ class Logger:
             if value is not None and value != "" and value != []:
                 wandb_kwargs[wb_key] = value
 
-        # Save directory
+        # Keep the requested path available even if it cannot be resolved or created.
+        wandb_dir = wandb_cfg.get("save_dir", "results/wandb")
         try:
-            wb_base = wandb_cfg.get("save_dir", "results/wandb")
-            wandb_dir = (
-                wb_base if os.path.isabs(wb_base) else os.path.join(results_dir, wb_base)
-            )
+            if not os.path.isabs(wandb_dir):
+                wandb_dir = os.path.join(results_dir, wandb_dir)
             os.makedirs(wandb_dir, exist_ok=True)
             wandb_kwargs["dir"] = wandb_dir
-        except Exception:
-            pass
+        except Exception as error:
+            self.console_logger.warning(
+                f"Failed to create W&B directory '{wandb_dir}' "
+                f"({type(error).__name__}: {error}). Using the SDK default directory.",
+                extra={"markup": False},
+            )
 
         # ---- init ----
         try:
@@ -170,6 +175,9 @@ class Logger:
     def finish_wandb(self, exit_code: int = 0) -> None:
         """Flush the active W&B run once and report the experiment outcome.
 
+        Report the total number of failed metric calls, including failures before recovery.
+        Warn on SDK shutdown errors so the original experiment exception can propagate.
+
         Args:
             exit_code (int): Zero for successful completion, nonzero for a failed or
                 interrupted experiment.
@@ -180,13 +188,24 @@ class Logger:
         if self.use_wandb and self._wandb_run is not None:
             try:
                 self._wandb_run.finish(exit_code=exit_code)
-            except Exception:
-                # A reporting error must not mask the experiment's original exception.
-                pass
+            except Exception as error:
+                self.console_logger.warning(
+                    f"Failed to finalize W&B run with exit code {exit_code} "
+                    f"({type(error).__name__}: {error}).",
+                    extra={"markup": False},
+                )
             finally:
                 self.use_wandb = False
                 self.wandb = None
                 self._wandb_run = None
+                failures = self._wandb_log_failures
+                self._wandb_log_failures = 0
+                self._wandb_consecutive_failures = 0
+                if failures:
+                    self.console_logger.warning(
+                        f"W&B logging failed for {failures} metric "
+                        f"{'update' if failures == 1 else 'updates'} during this run."
+                    )
 
     def log_stat(
         self,
@@ -197,16 +216,16 @@ class Logger:
     ) -> None:
         """Record a scalar at environment step t and forward it to enabled backends.
 
-        Sacred stores values and their matching key_T timestamps. W&B conversion/logging
-        failures are contained so optional telemetry cannot stop training.
+        Sacred stores values and their matching key_T timestamps. If a W&B call fails,
+        keep logging locally and try the next metric as usual. Report the first failure,
+        every 100th consecutive failure and the first subsequent successful call.
 
         Args:
             key (str): Statistic name identifying the time series in each enabled logging
                 backend.
             value (Union[float, int, Tensor, ndarray]): Scalar statistic, converted from tensor
                 or NumPy representation before logging.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            t (int): Step associated with the metric.
             to_sacred (bool): Whether this statistic is also copied to the Sacred run
                 information. Defaults to ``True``.
 
@@ -230,14 +249,29 @@ class Logger:
 
             self._run_obj.log_scalar(key, value, t)
 
-        # Log to wandb if configured
+        # Count failed calls across all metrics. A single training step can emit many
+        # metrics, so warning per key would flood the console during a service outage.
         if self.use_wandb and self.wandb is not None:
             try:
-                # wandb.log expects a dict and optionally a step
                 self.wandb.log({key: float(self._to_float(value))}, step=int(t))
-            except Exception:
-                # Don't propagate wandb logging errors
-                pass
+            except Exception as error:
+                self._wandb_log_failures += 1
+                self._wandb_consecutive_failures += 1
+                count = self._wandb_consecutive_failures
+                if count == 1 or count % 100 == 0:
+                    self.console_logger.warning(
+                        f"W&B failed to log '{key}' at step {t} (consecutive failure #{count}). "
+                        f"{type(error).__name__}: {error}. Training will continue.",
+                        extra={"markup": False},
+                    )
+            else:
+                if self._wandb_consecutive_failures:
+                    count = self._wandb_consecutive_failures
+                    self._wandb_consecutive_failures = 0
+                    self.console_logger.info(
+                        f"W&B logging recovered after {count} failed "
+                        f"{'call' if count == 1 else 'calls'}."
+                    )
 
     @staticmethod
     def _to_float(x: Union[float, int, Tensor, ndarray]) -> Optional[float]:
