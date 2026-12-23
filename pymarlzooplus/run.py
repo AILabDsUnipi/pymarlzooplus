@@ -42,13 +42,13 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
 
     TensorBoard tokens use portable directory components and microsecond timestamps.
     Original experiment/environment labels remain in configuration and logging metadata.
+    W&B reports success only after training or evaluation and plotting both complete.
+    Exceptions and interrupts propagate to Sacred after the W&B run is closed.
 
     Args:
         _run (Run): Sacred run with a FileStorageObserver for persistent results.
         _config (Dict[str, Any]): Experiment settings, adjusted by ``args_sanity_check``.
-        _log (logging.Logger): Console logger supplied by Sacred. Training or evaluation is
-            delegated to ``run_sequential``. Afterwards this function generates result
-            plots and finalizes its own W&B session even if training fails.
+        _log (logging.Logger): Console logger supplied by Sacred.
 
     Returns:
         None: No value is returned.
@@ -105,6 +105,9 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     # ------------------------- End Experiment configuration and logging ------------------------- #
 
     # --------------------------- Training and output finalization --------------------------- #
+    # Cleanup runs before Sacred records the outcome. Keep a failure code on any early exit,
+    # including KeyboardInterrupt, without catching or replacing the original exception.
+    exit_code = 1
     try:
         logger.setup_wandb(args, _config, map_name, results_dir)
         logger.setup_sacred(_run)
@@ -114,9 +117,10 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         time.sleep(10)
         _log.info("Creating plots ...")
         plot_single_experiment_results(results_dir, algo_name=_config["name"], env_name=map_name)
+        exit_code = 0
     finally:
         # Runner shutdown owns its workers. The caller may have unrelated live threads.
-        logger.finish_wandb()
+        logger.finish_wandb(exit_code=exit_code)
     # ------------------------- End Training and output finalization ------------------------- #
 
 

@@ -161,6 +161,7 @@ class TestOutputPaths(unittest.TestCase):
         Returns:
             None: Logging receives the exact safe directory, setup reaches training, clock
                 microseconds remain in the token, and configuration/metadata labels stay intact.
+                W&B receives the run outcome even when training or plotting raises.
         """
         cases = (
             ("qmix", "map_name", "fixture"),
@@ -171,6 +172,7 @@ class TestOutputPaths(unittest.TestCase):
         sacred = ModuleType("sacred")
         observers = ModuleType("sacred.observers")
         observers.FileStorageObserver = DirectoryObserver
+        modules = {"sacred": sacred, "sacred.observers": observers}
         for index, (name, field, environment) in enumerate(cases):
             for enabled in (False, True):
                 with self.subTest(case=index, enabled=enabled):
@@ -209,12 +211,11 @@ class TestOutputPaths(unittest.TestCase):
                     original = copy.deepcopy(config)
                     namespace["args_sanity_check"].return_value = config
                     observer = DirectoryObserver(str(checkout / "observer"))
-                    with mock.patch.dict(
-                        sys.modules, {"sacred": sacred, "sacred.observers": observers}
-                    ):
-                        namespace["run"](SimpleNamespace(observers=[observer]), config, mock.Mock())
+                    run = SimpleNamespace(observers=[observer])
+                    with mock.patch.dict(sys.modules, modules):
+                        namespace["run"](run, config, mock.Mock())
                     namespace["threading"].enumerate.assert_not_called()
-                    logger.finish_wandb.assert_called_once_with()
+                    logger.finish_wandb.assert_called_once_with(exit_code=0)
                     namespace["run_sequential"].assert_called_once()
                     args = namespace["run_sequential"].call_args.kwargs["args"]
                     self.assert_component(args.unique_token)
@@ -231,19 +232,22 @@ class TestOutputPaths(unittest.TestCase):
                         self.assertTrue(path.is_dir())
                         self.assertEqual(path.parent, checkout / "results/tb_logs")
                         self.assertEqual(path.name, args.unique_token)
-                    else:
-                        logger.setup_tb.assert_not_called()
-                        namespace["run_sequential"].side_effect = RuntimeError("update failed")
-                        with mock.patch.dict(
-                            sys.modules,
-                            {"sacred": sacred, "sacred.observers": observers},
-                        ), self.assertRaisesRegex(RuntimeError, "update failed"):
-                            namespace["run"](
-                                SimpleNamespace(observers=[observer]),
-                                config,
-                                mock.Mock(),
-                            )
-                        self.assertEqual(logger.finish_wandb.call_count, 2)
+                        continue
+
+                    logger.setup_tb.assert_not_called()
+                    for phase, error in (
+                        ("run_sequential", RuntimeError("update failed")),
+                        ("run_sequential", KeyboardInterrupt()),
+                        ("plot_single_experiment_results", OSError("plot failed")),
+                    ):
+                        with self.subTest(phase=phase, error=type(error).__name__):
+                            logger.finish_wandb.reset_mock()
+                            with mock.patch.dict(sys.modules, modules), mock.patch.dict(
+                                namespace, {phase: mock.Mock(side_effect=error)}
+                            ), self.assertRaises(type(error)) as raised:
+                                namespace["run"](run, config, mock.Mock())
+                            self.assertIs(raised.exception, error)
+                            logger.finish_wandb.assert_called_once_with(exit_code=1)
 
     def test_sacred_api_and_cli_paths_preserve_original_environment_identifiers(self) -> None:
         """Execute complete API/CLI configuration loading with real observer-directory creation.

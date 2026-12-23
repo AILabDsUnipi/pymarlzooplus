@@ -167,20 +167,26 @@ class Logger:
             self.use_wandb = False
             self.wandb = None
 
-    def finish_wandb(self) -> None:
-        """Gracefully close the wandb run, flushing any buffered data.
+    def finish_wandb(self, exit_code: int = 0) -> None:
+        """Flush the active W&B run once and report the experiment outcome.
+
+        Args:
+            exit_code (int): Zero for successful completion, nonzero for a failed or
+                interrupted experiment.
 
         Returns:
-            None: No value is returned.
+            None: Releases the run even if the SDK fails. Repeated calls are harmless.
         """
         if self.use_wandb and self._wandb_run is not None:
             try:
-                self._wandb_run.finish()
+                self._wandb_run.finish(exit_code=exit_code)
             except Exception:
+                # A reporting error must not mask the experiment's original exception.
                 pass
-            self.use_wandb = False
-            self.wandb = None
-            self._wandb_run = None
+            finally:
+                self.use_wandb = False
+                self.wandb = None
+                self._wandb_run = None
 
     def log_stat(
         self,

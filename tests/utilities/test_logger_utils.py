@@ -129,7 +129,7 @@ class TestLoggerUtils(unittest.TestCase):
             service.log.assert_called_once_with({"reward": 3.5}, step=17)
             self.logger.finish_wandb()
             self.logger.finish_wandb()
-        run.finish.assert_called_once_with()
+        run.finish.assert_called_once_with(exit_code=0)
         self.assertFalse(self.logger.use_wandb)
         self.assertIsNone(self.logger.wandb)
         self.assertIsNone(self.logger._wandb_run)
@@ -186,11 +186,12 @@ class TestLoggerUtils(unittest.TestCase):
             with optional_module("wandb", service):
                 self.logger.setup_wandb(args, {}, "map", directory)
             self.logger.log_stat("reward", 9, 10)
-            self.logger.finish_wandb()
+            self.logger.finish_wandb(exit_code=1)
             self.logger.finish_wandb()
         self.assertEqual(self.logger.stats["reward"], [(10, 9)])
-        run.finish.assert_called_once_with()
+        run.finish.assert_called_once_with(exit_code=1)
         self.assertFalse(self.logger.use_wandb)
+        self.assertIsNone(self.logger.wandb)
         self.assertIsNone(self.logger._wandb_run)
         self.assertIn("Failed to initialize wandb", self.output.getvalue())
 
