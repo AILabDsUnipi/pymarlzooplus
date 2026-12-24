@@ -8,7 +8,7 @@ import sys
 import time
 from types import SimpleNamespace
 from types import SimpleNamespace as SN
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Union
 
 import torch as th
 
@@ -47,7 +47,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     TensorBoard tokens use portable directory components and microsecond timestamps.
     Original experiment/environment labels remain in configuration and logging metadata.
     Automatic plots use the completed training or evaluation history in memory.
-    W&B reports success only after training or evaluation and plotting both complete.
+    W&B resumes a saved training run only after local checkpoint restoration succeeds.
+    It reports success only after training or evaluation and plotting both complete.
     Exceptions and interrupts propagate to Sacred after the W&B run is closed.
 
     Args:
@@ -90,8 +91,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     args.device_cnn_modules = "cuda" if args.use_cuda_cnn_modules else "cpu"
     args.results_path = results_dir
 
-    # Resolve once before starting W&B. A newer checkpoint might be published while
-    # the SDK connects, and the learner must load the same one as the logger.
+    # Pin one directory for the learner and logger. Another process can publish a
+    # newer checkpoint between selecting the model and opening its W&B history.
     model_path = None
     if args.checkpoint_path:
         validate_wandb_resume(args)
@@ -120,13 +121,34 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     # ------------------------- End Experiment configuration and logging ------------------------- #
 
     # --------------------------- Training and output finalization --------------------------- #
-    # Cleanup runs before Sacred records the outcome. Keep a failure code on any early exit,
-    # including KeyboardInterrupt, without catching or replacing the original exception.
+    def start_wandb() -> None:
+        """Open the run associated with this invocation's selected checkpoint.
+
+        Returns:
+            None. The logger owns any opened handle through plotting and finalization.
+        """
+        logger.setup_wandb(args, _config, map_name, results_dir, checkpoint=model_path)
+
+    # Fresh training and standalone evaluation own separate runs from the start.
+    # Reopening an existing run changes its status even before the first metric.
+    # Keep it closed until the learner, explorer and any replay have all loaded.
     exit_code = 1
     try:
-        logger.setup_wandb(args, _config, map_name, results_dir, checkpoint=model_path)
+        resume_wandb = None
+        if model_path is None or args.evaluate or args.save_replay or args.save_video:
+            start_wandb()
+        elif args.wandb["enable"]:
+            # A parallel runner can add runtime objects to env_args. Keep the original
+            # Sacred configuration available to the delayed SDK initialization.
+            args.env_args = args.env_args.copy()
+            resume_wandb = start_wandb
         logger.setup_sacred(_run)
-        run_sequential(args=args, logger=logger, model_path=model_path)
+        run_sequential(
+            args=args,
+            logger=logger,
+            model_path=model_path,
+            resume_wandb=resume_wandb,
+        )
 
         # Sacred's final heartbeat runs after this callback returns. The files can
         # still be missing or stale, but logging has finished for both training and
@@ -141,7 +163,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         )
         exit_code = 0
     finally:
-        # Runner shutdown owns its workers. The caller may have unrelated live threads.
+        # A rejected restoration leaves no handle to finish. Once opened, any early
+        # exit, including KeyboardInterrupt, reports failure without hiding the error.
         logger.finish_wandb(exit_code=exit_code)
     # ------------------------- End Training and output finalization ------------------------- #
 
@@ -214,6 +237,8 @@ def run_sequential(
     args: SimpleNamespace,
     logger: Logger,
     model_path: Optional[str] = None,
+    *,
+    resume_wandb: Optional[Callable[[], None]] = None,
 ) -> None:
     """Assemble the PyMARL components and drive collection and optimization.
 
@@ -235,6 +260,8 @@ def run_sequential(
             the training loop.
         model_path: Numeric checkpoint directory resolved by run() for W&B and the learner.
             Direct callers can leave this unset to resolve the requested step here.
+        resume_wandb: Open the selected training history after local restoration and
+            before collection. Direct callers can supply an already configured logger.
 
     Returns:
         None: Every runner created by this invocation is closed on exit.
@@ -405,6 +432,7 @@ def run_sequential(
             EvaluationStreams,
             evaluation_batch_count,
             evaluation_passes,
+            preserve_training_rng,
         )
 
         # A separate runner per pass isolates environment-local randomness as
@@ -414,6 +442,12 @@ def run_sequential(
             for uniform in evaluation_passes(args)
         ]
         n_test_runs = evaluation_batch_count(args.test_nepisode, runner.batch_size)
+
+        if model_path is not None and resume_wandb is not None:
+            # Replay and MAVEN can restore process-wide RNGs. SDK startup must not
+            # consume their next samples or count toward measured training time.
+            with preserve_training_rng():
+                resume_wandb()
 
         # Training-loop counters and clocks exclude setup and checkpoint restoration.
         last_test_T = -args.test_interval - 1

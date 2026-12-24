@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import ast
 import copy
+import datetime
 import json
 import os
+import pprint
+import random
 import sys
 import tempfile
 import time
@@ -21,8 +23,14 @@ from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.logger_utils import Logger
-from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS, validate_algorithm_config
+from pymarlzooplus.utils.runtime.config_utils import (
+    ON_POLICY_LEARNERS,
+    validate_algorithm_config,
+    validate_wandb_resume,
+)
+from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
 from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
+from pymarlzooplus.utils.runtime.wandb_utils import WandbCheckpoint
 from pymarlzooplus.utils.torch_utils import to_cuda
 from tests.components.test_prioritized_replay import buffers, per_buffers
 from tests.helpers.component_helpers import (
@@ -33,6 +41,7 @@ from tests.helpers.component_helpers import (
     seed_everything,
     train_case,
 )
+from tests.helpers.import_helpers import load_functions
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
@@ -54,18 +63,28 @@ class TestCheckpointEvaluation(unittest.TestCase):
         """
         seed_everything()
         path = ROOT / "pymarlzooplus/run.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        names = {"args_sanity_check", "evaluate_sequential", "resolve_devices", "run_sequential"}
-        functions = [
-            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
-        ]
-        self.assertEqual({node.name for node in functions}, names)
+        names = (
+            "args_sanity_check",
+            "evaluate_sequential",
+            "resolve_devices",
+            "run",
+            "run_sequential",
+        )
         self.buffer_factory = mock.Mock(side_effect=AssertionError("Unexpected replay allocation"))
         self.namespace: Dict[str, Any] = {
+            "datetime": datetime,
             "os": os,
+            "pprint": pprint,
             "sys": sys,
             "time": time,
             "th": torch,
+            "SN": SimpleNamespace,
+            "Logger": Logger,
+            "prepare_sacred_import": mock.Mock(),
+            "plot_single_experiment_results": mock.Mock(),
+            "safe_path_component": safe_path_component,
+            "select_checkpoint": select_checkpoint,
+            "validate_wandb_resume": validate_wandb_resume,
             "EpisodeBatch": buffers.EpisodeBatch,
             "buffer_REGISTRY": dict.fromkeys(buffer_REGISTRY, self.buffer_factory),
             "replay_beta": per_buffers.replay_beta,
@@ -78,12 +97,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             "time_str": time_str,
             "time_left": time_left,
         }
-        # Preserve production annotations without importing Sacred or plotting backends.
-        future = ast.ImportFrom(
-            module="__future__", names=[ast.alias(name="annotations")], level=0
-        )
-        module = ast.fix_missing_locations(ast.Module(body=[future, *functions], type_ignores=[]))
-        exec(compile(module, str(path), "exec"), self.namespace)
+        load_functions(path, names, self.namespace)
 
     def check_checkpoint_evaluation(
         self,
@@ -844,6 +858,103 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     validate_algorithm_config(args)
             args.wandb["enable"] = False
             validate_algorithm_config(args)
+
+    def test_wandb_resume_waits_for_local_restoration(self) -> None:
+        """Exercise the entry point with real QMIX checkpoint validation and an in-memory SDK.
+
+        Returns:
+            None. Failed restoration leaves the saved run untouched. After restoration,
+            the first rollout already belongs to that run and its outcome is reported once.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            models = Path(root) / "models"
+            step = models / "12"
+            step.mkdir(parents=True)
+            with runner_case("qmix", obs_agent_id=True) as (source, _):
+                train_case(source)
+                source.learner.save_models(str(step))
+            (step / "episodes.txt").write_text("6", encoding="ascii")
+            WandbCheckpoint("original", "marl", "team", 12).save(str(step))
+
+            sdk = mock.Mock(run=None)
+            sdk.Api.return_value.run.return_value.lastHistoryStep = 12
+            resumed = sdk.init.return_value
+            resumed.id = "original"
+            resumed.entity = "team"
+            resumed.project = "marl"
+            resumed.resumed = True
+            resumed.step = 13
+            sdk_draws: List[Tuple[float, float, float]] = []
+
+            def open_history(*, timeout: int) -> mock.Mock:
+                """Simulate a history lookup that consumes training randomness.
+
+                Args:
+                    timeout: The logger's SDK timeout in seconds.
+
+                Returns:
+                    The in-memory API client reporting the last committed step.
+                """
+                sdk_draws.append((random.random(), np.random.random(), torch.rand(()).item()))
+                return sdk.Api.return_value
+
+            sdk.Api.side_effect = open_history
+            modules = {
+                "sacred": ModuleType("sacred"),
+                "sacred.observers": SimpleNamespace(FileStorageObserver=SimpleNamespace),
+                "wandb": sdk,
+            }
+            outcomes = {
+                "model": self.assertRaisesRegex(ValueError, "obs_agent_id"),
+                "replay": self.assertRaisesRegex(FileNotFoundError, "replay_buffer.npz"),
+                "rollout": self.assertRaisesRegex(RuntimeError, "rollout failed"),
+                "success": nullcontext(),
+            }
+            for phase, outcome in outcomes.items():
+                with self.subTest(phase=phase), runner_case(
+                    "qmix", obs_agent_id=phase != "model"
+                ) as (case, runner):
+                    sdk.reset_mock()
+                    args = case.args
+                    args.checkpoint_path = str(models)
+                    args.save_replay_buffer = phase == "replay"
+                    args.env_args["key"] = "fixture"
+                    args.seed = 7
+                    args.t_max = 14
+                    args.wandb.update(enable=True, resume=True)
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        buffer_REGISTRY=buffer_REGISTRY,
+                    )
+                    sacred = mock.Mock(observers=[SimpleNamespace(dir=root)], info={})
+                    with mock.patch.object(runner, "run", wraps=runner.run) as collect:
+                        if phase == "rollout":
+                            collect.side_effect = RuntimeError("rollout failed")
+                        with mock.patch.dict(sys.modules, modules), mock.patch.dict(
+                            os.environ, WANDB_MODE="online", WANDB_RUN_ID=""
+                        ), outcome:
+                            self.namespace["run"](sacred, vars(args).copy(), mock.Mock())
+
+                    self.assertTrue(runner._closed)
+                    if phase in ("model", "replay"):
+                        collect.assert_not_called()
+                        sdk.Api.assert_not_called()
+                        sdk.init.assert_not_called()
+                        resumed.finish.assert_not_called()
+                    else:
+                        sdk.Api.return_value.run.assert_called_once_with("team/marl/original")
+                        sdk.init.assert_called_once()
+                        self.assertEqual(sdk.init.call_args.kwargs["resume"], "must")
+                        self.assertEqual(sdk.init.call_args.kwargs["id"], "original")
+                        resumed.finish.assert_called_once_with(exit_code=int(phase == "rollout"))
+                        if phase == "rollout":
+                            # The first rollout raised before consuming any draws.
+                            actual = (random.random(), np.random.random(), torch.rand(()).item())
+                            self.assertEqual(actual, sdk_draws[-1])
+                        else:
+                            self.assertEqual(resumed.log.call_args.kwargs["step"], 14)
 
     def test_wandb_identity_is_published_with_model(self) -> None:
         """Save real QMIX weights alongside the resolved identity of the SDK run.

@@ -313,10 +313,21 @@ class TestOutputPaths(unittest.TestCase):
             config["wandb"]["resume"] = True
             for requested, selected in ((0, "100"), (51, "00050")):
                 config["load_step"] = requested
+                logger.setup_wandb.reset_mock()
                 namespace["run"](run, config, mock.Mock())
                 actual = str(models / selected)
+                # The mocked learner has yet to confirm restoration. A newer step
+                # becoming visible before that confirmation must not change the ID.
+                logger.setup_wandb.assert_not_called()
+                execution = namespace["run_sequential"].call_args.kwargs
+                self.assertEqual(execution["model_path"], actual)
+                execution["args"].env_args["given_observation_space"] = object()
+                (models / "150").mkdir(exist_ok=True)
+                execution["resume_wandb"]()
+                logger.setup_wandb.assert_called_once()
+                recorded = logger.setup_wandb.call_args.args[1]
+                self.assertEqual(recorded["env_args"], {"key": "fixture"})
                 self.assertEqual(logger.setup_wandb.call_args.kwargs["checkpoint"], actual)
-                self.assertEqual(namespace["run_sequential"].call_args.kwargs["model_path"], actual)
             self.assertEqual(namespace["select_checkpoint"].call_count, 2)
 
     def test_sacred_api_and_cli_paths_preserve_original_environment_identifiers(self) -> None:

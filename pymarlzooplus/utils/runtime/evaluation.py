@@ -84,6 +84,27 @@ def evaluation_passes(args: SimpleNamespace) -> Tuple[bool, ...]:
     return (False,)
 
 
+@contextmanager
+def preserve_training_rng() -> Iterator[bool]:
+    """Keep synchronous evaluation or logger startup from changing training draws.
+
+    Yields:
+        True when CUDA generators are included. CPU-only runs leave CUDA uninitialized.
+        Python, NumPy and PyTorch states are restored even if the operation raises.
+    """
+    python_state = random.getstate()
+    numpy_state = np.random.get_state()
+    # fork_rng always saves the CPU generator. An explicit empty device list
+    # avoids touching CUDA when the learner and encoders are entirely on CPU.
+    devices = range(th.cuda.device_count()) if th.cuda.is_initialized() else []
+    with th.random.fork_rng(devices=devices):
+        try:
+            yield bool(devices)
+        finally:
+            random.setstate(python_state)
+            np.random.set_state(numpy_state)
+
+
 class EvaluationStreams:
     """Keep periodic evaluation from advancing training random streams.
 
@@ -148,29 +169,20 @@ class EvaluationStreams:
             the evaluation streams, so successive stochastic tests get fresh samples.
             Training keeps the same next draws even if a test raises or is interrupted.
         """
-        python_state = random.getstate()
-        numpy_state = np.random.get_state()
-        # The learner and encoders are already constructed. Avoid initializing
-        # CUDA in CPU-only runs. fork_rng always saves and restores the CPU RNG.
-        devices = range(th.cuda.device_count()) if th.cuda.is_initialized() else []
-        with th.random.fork_rng(devices=devices):
-            try:
-                random.setstate(self._python)
-                np.random.set_state(self._numpy)
-                th.set_rng_state(self._cpu)
-                if devices:
-                    if self._cuda is None:
-                        th.cuda.manual_seed_all(self._policy_seed)
-                    else:
-                        th.cuda.set_rng_state_all(self._cuda)
+        with preserve_training_rng() as use_cuda:
+            random.setstate(self._python)
+            np.random.set_state(self._numpy)
+            th.set_rng_state(self._cpu)
+            if use_cuda:
+                if self._cuda is None:
+                    th.cuda.manual_seed_all(self._policy_seed)
+                else:
+                    th.cuda.set_rng_state_all(self._cuda)
 
-                yield
+            yield
 
-                self._python = random.getstate()
-                self._numpy = np.random.get_state()
-                self._cpu = th.get_rng_state()
-                if devices:
-                    self._cuda = th.cuda.get_rng_state_all()
-            finally:
-                random.setstate(python_state)
-                np.random.set_state(numpy_state)
+            self._python = random.getstate()
+            self._numpy = np.random.get_state()
+            self._cpu = th.get_rng_state()
+            if use_cuda:
+                self._cuda = th.cuda.get_rng_state_all()

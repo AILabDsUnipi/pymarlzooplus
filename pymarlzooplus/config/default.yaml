@@ -135,6 +135,8 @@ wandb:
   # false starts a new run. Continuing training from checkpoint_path with W&B
   # enabled requires true. New training, evaluation and recording start separately.
   # true uses the selected model's wandb.json (run ID, project, entity and t_env).
+  # W&B opens the saved run only after the learner, explorer and any requested
+  # replay buffer load successfully. A failed restore leaves that run untouched.
   # A history behind the model resumes with a warning. A newer history, missing
   # metadata or an unverifiable run starts a separate run without rewriting history.
   resume: False
