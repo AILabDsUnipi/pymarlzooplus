@@ -17,7 +17,10 @@ worker_shutdown_timeout: 5 # Shared shutdown grace period (seconds), before forc
 # Periodic tests use separate environments and random streams derived from the run seed.
 # After the first test, parallel runs keep a second group of batch_size_run workers alive.
 # Changing the test frequency or episode count leaves training randomness unchanged.
-test_nepisode: 20 # Number of episodes to test for
+# Episodes requested per evaluation pass. Use a multiple of batch_size_run for an exact count.
+# Sacred and W&B record the original request as requested_test_nepisode and the effective
+# count as test_nepisode (rounded down to whole batches, with at least one batch).
+test_nepisode: 20
 test_interval: 2000 # Test after {} timesteps have passed
 log_interval: 2000 # Log summary of stats after every {} timesteps
 runner_log_interval: 2000 # Log runner stats (not test stats) every {} timesteps

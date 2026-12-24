@@ -843,6 +843,39 @@ class TestPlotRendering(unittest.TestCase):
                 remaining = plot_utils._group_completed_runs(root, "A", "new", None)
             self.assertEqual(list(remaining.values()), [[root / "2"]])
 
+    def test_grouping_uses_effective_evaluation_counts(self) -> None:
+        """Group repetitions by how many episodes they actually evaluate.
+
+        Returns:
+            None. Equivalent requests share a curve and duplicate-seed checks.
+            A larger evaluation sample still represents a different setting.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for run, seed, requested, effective in (
+                (1, 42, 100, 96),
+                (2, 43, 96, 96),
+                (3, 42, 112, 112),
+            ):
+                path = root / str(run)
+                write_results(path, make_results())
+                config = {
+                    "seed": seed,
+                    "batch_size_run": 16,
+                    "test_nepisode": effective,
+                    "requested_test_nepisode": requested,
+                }
+                (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            groups = plot_utils._group_completed_runs(root, "MAGIC", None, None)
+            self.assertCountEqual(list(groups.values()), [[root / "1", root / "2"], [root / "3"]])
+
+            retry = root / "2" / "config.json"
+            config = json.loads(retry.read_bytes())
+            config["seed"] = 42
+            retry.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate seed 42"):
+                plot_utils._group_completed_runs(root, "MAGIC", None, None)
+
     def test_wandb_metadata_preserves_repetition_statistics(self) -> None:
         """Pool distinct seeds even when each run has different W&B metadata.
 

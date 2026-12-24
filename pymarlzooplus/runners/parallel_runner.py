@@ -33,6 +33,7 @@ from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.environments.worker_utils import WorkerChannel, WorkerError
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.runtime.evaluation import evaluation_batch_count
 from pymarlzooplus.utils.torch_utils import to_cuda, validate_torch_num_threads
 
 if TYPE_CHECKING:
@@ -796,8 +797,11 @@ class ParallelRunner:
         cur_returns.extend(episode_returns)
         cur_lengths.extend(episode_lengths)
 
-        n_test_runs = max(1, self.args.test_nepisode // self.batch_size) * self.batch_size
-        log_test = test_mode and len(cur_returns) >= n_test_runs
+        # Each completed collection contributes exactly one return per worker.
+        log_test = test_mode and len(cur_returns) // self.batch_size >= evaluation_batch_count(
+            self.args.test_nepisode,
+            self.batch_size,
+        )
         log_train = (
             not test_mode and self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
         )

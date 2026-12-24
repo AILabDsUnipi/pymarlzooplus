@@ -62,7 +62,7 @@ def prepare_sacred_import() -> None:
 
 
 def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
-    """Make device, path and learner-dependent EOI options adjustable by Sacred's hook.
+    """Let Sacred's hook resolve device, path, evaluation and EOI options.
 
     Args:
         config: Presets and API settings already merged before experiment creation.
@@ -75,7 +75,9 @@ def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
     if "with" not in params:
         return
     start = params.index("with") + 1
-    options = {"use_cuda", "use_cuda_cnn_modules", "local_results_path"}
+    # Sacred reapplies explicit overrides after the hook. Move the requested
+    # count here so it cannot overwrite the effective multiple of batch_size_run.
+    options = {"use_cuda", "use_cuda_cnn_modules", "local_results_path", "test_nepisode"}
     if "eoi_mode" in config:
         # Otherwise Sacred reapplies an explicit "auto" after the hook and
         # records a different mode from the learner and checkpoint.

@@ -344,6 +344,8 @@ class TestOutputPaths(unittest.TestCase):
                             "search_id": None,
                             "search_sacred_path": "",
                             "seed": 7,
+                            "batch_size_run": 1,
+                            "test_nepisode": 20,
                             "use_cuda": False,
                             "use_cuda_cnn_modules": False,
                         }
@@ -375,6 +377,13 @@ class TestOutputPaths(unittest.TestCase):
                             "resolve_devices": mock.Mock(),
                             "safe_path_component": safe_path_component,
                         }
+                        # The Windows path checks run without NumPy and PyTorch.
+                        # Load the count logic separately from the random streams.
+                        load_functions(
+                            ROOT / "pymarlzooplus/utils/runtime/evaluation.py",
+                            ("evaluation_batch_count", "resolve_evaluation_episodes"),
+                            namespace,
+                        )
                         load_functions(
                             ROOT / "pymarlzooplus/utils/runtime/presets.py",
                             (

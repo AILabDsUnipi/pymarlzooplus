@@ -141,6 +141,21 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     logger.console_logger,
                 )
                 self.assertEqual(settings["test_nepisode"], expected)
+                self.assertEqual(settings["requested_test_nepisode"], requested)
+                # The public entry point validates the already resolved settings
+                # again. Keep the original request and issue at most one warning.
+                self.namespace["args_sanity_check"](settings, logger.console_logger)
+                self.assertEqual(settings["requested_test_nepisode"], requested)
+                self.assertEqual(settings["test_nepisode"], expected)
+                warning = logger.console_logger.warning
+                if requested == expected:
+                    warning.assert_not_called()
+                else:
+                    warning.assert_called_once()
+                    message = warning.call_args.args[0]
+                    self.assertIn(f"test_nepisode={requested}", message)
+                    self.assertIn(f"batch_size_run={batch_size}", message)
+                    self.assertIn(f"{expected} episodes", message)
                 case.args.test_nepisode = settings["test_nepisode"]
                 case.args.results_path = str(Path(directory) / "evaluation")
                 case.args.checkpoint_path = directory

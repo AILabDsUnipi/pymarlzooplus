@@ -875,8 +875,9 @@ def _group_completed_runs(
         hypergroup: Optional setting to select within a search.
 
     Returns:
-        Labels and their ordered run directories. Runs that differ only in seeds
-        and W&B metadata share a curve. W&B enable and resume settings stay distinct.
+        Labels and their ordered run directories. Runs that differ only in seeds,
+        requested evaluation counts or W&B metadata share a curve. Effective
+        episode counts and W&B enable and resume settings stay distinct.
 
     Raises:
         ValueError: No eligible training logs remain or a setting repeats a known seed.
@@ -915,6 +916,9 @@ def _group_completed_runs(
         seed = config.pop("seed", None)
         if isinstance(config.get("env_args"), dict):
             seed = config["env_args"].pop("seed", seed)
+
+        # Only the effective test_nepisode changes the evaluation sample size.
+        config.pop("requested_test_nepisode", None)
 
         # Run labels and storage details can vary by seed. Remove them from this
         # in-memory copy so renaming a retry cannot bypass duplicate seed detection.

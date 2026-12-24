@@ -152,8 +152,8 @@ def evaluate_sequential(
 ) -> int:
     """Collect evaluation episodes and optionally record each trajectory or video.
 
-    The episode budget is normalized by ``args_sanity_check`` to at least one full
-    collection batch. Each runner call collects ``runner.batch_size`` episodes,
+    The episode budget is resolved before logging to at least one full collection
+    batch. Each runner call collects ``runner.batch_size`` episodes,
     using ``test_mode=True`` for evaluation statistics and action selection.
     MAVEN optionally repeats the full budget with uniform skills. The ordinary
     pass finishes first, so the same checkpoint runner can be reused without
@@ -175,9 +175,9 @@ def evaluate_sequential(
 
     from copy import copy
 
-    from pymarlzooplus.utils.runtime.evaluation import evaluation_passes
+    from pymarlzooplus.utils.runtime.evaluation import evaluation_batch_count, evaluation_passes
 
-    n_test_runs = max(1, args.test_nepisode // runner.batch_size)
+    n_test_runs = evaluation_batch_count(args.test_nepisode, runner.batch_size)
     passes = evaluation_passes(args)
     for uniform_skills in passes:
         options = {"uniform_skills": True} if uniform_skills else {}
@@ -401,7 +401,11 @@ def run_sequential(
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
-        from pymarlzooplus.utils.runtime.evaluation import EvaluationStreams, evaluation_passes
+        from pymarlzooplus.utils.runtime.evaluation import (
+            EvaluationStreams,
+            evaluation_batch_count,
+            evaluation_passes,
+        )
 
         # A separate runner per pass isolates environment-local randomness as
         # well as process-wide generators. All passes share the current policy.
@@ -409,6 +413,7 @@ def run_sequential(
             EvaluationStreams(args, uniform_skills=uniform)
             for uniform in evaluation_passes(args)
         ]
+        n_test_runs = evaluation_batch_count(args.test_nepisode, runner.batch_size)
 
         # Training-loop counters and clocks exclude setup and checkpoint restoration.
         last_test_T = -args.test_interval - 1
@@ -498,7 +503,6 @@ def run_sequential(
 
             # ------------------------------- Periodic evaluation -------------------------------- #
             # Evaluation episodes do not advance the training interaction count.
-            n_test_runs = max(1, args.test_nepisode // runner.batch_size)
             if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
                 logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
                 logger.console_logger.info(
@@ -648,12 +652,13 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
             supported keys depend on that component.
 
     Raises:
-        ValueError: The collection size is not positive.
+        ValueError: The episode count or collection size is invalid.
     """
+    from pymarlzooplus.utils.runtime.evaluation import resolve_evaluation_episodes
 
-    if config["batch_size_run"] <= 0:
-        raise ValueError("batch_size_run must be positive")
-
+    # Direct callers of run() bypass Sacred's hook. Both resolvers are
+    # idempotent when the public entry point already applied them.
+    resolve_evaluation_episodes(config, _log)
     resolve_devices(config, _log)
 
     # Set 'centralized_image_encoding' arg
@@ -666,12 +671,5 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
             _log.warning(
                 "'centralized_image_encoding' was turned to False since only 1 env process is running!"
             )
-
-    if config["test_nepisode"] < config["batch_size_run"]:
-        config["test_nepisode"] = config["batch_size_run"]
-    else:
-        config["test_nepisode"] = (config["test_nepisode"] // config["batch_size_run"]) * config[
-            "batch_size_run"
-        ]
 
     return config

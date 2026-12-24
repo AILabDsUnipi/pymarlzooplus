@@ -128,6 +128,74 @@ class TestSacredLookup(unittest.TestCase):
 class TestSacredRuntime(unittest.TestCase):
     """Exercise first imports and persistent experiments in fresh bounded processes."""
 
+    def test_evaluation_counts_match_sacred_and_logger_configuration(self) -> None:
+        """Check effective evaluation counts after preset, API and CLI overrides.
+
+        Returns:
+            None. The real Sacred observer, W&B setup and experiment arguments agree
+            on the number of episodes per pass and retain the original request.
+        """
+        child = """
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+from pymarlzooplus import main
+
+commands = [
+    ["main.py", "--config=commformer", "--env-config=gymma"],
+    ["main.py", "--config=magic", "--env-config=gymma"],
+    ["main.py", "--config=ices", "--env-config=gymma"],
+    ["main.py", "--config=ices", "with", "test_nepisode=27", "batch_size_run=10"],
+    {"config": "magic", "algo_args": {"test_nepisode": 3, "batch_size_run": 8}},
+    ["main.py", "--config=commformer", "with", "test_nepisode=32"],
+]
+with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch(
+    "pymarlzooplus.run.run_sequential"
+) as execute, patch("pymarlzooplus.run.Logger.setup_wandb") as setup:
+    for command in commands:
+        main.pymarlzooplus(command)
+    assert execute.call_count == setup.call_count == len(commands)
+    for call, backend in zip(execute.call_args_list, setup.call_args_list):
+        args = call.kwargs["args"]
+        config = backend.args[1]
+        saved = json.loads((Path(args.results_path) / "config.json").read_bytes())
+        assert args.test_nepisode == config["test_nepisode"] == saved["test_nepisode"]
+        requested = saved["requested_test_nepisode"]
+        assert args.requested_test_nepisode == config["requested_test_nepisode"] == requested
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-c", child, directory],
+                capture_output=True,
+                encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            paths = Path(directory).rglob("config.json")
+            configs = [json.loads(path.read_bytes()) for path in paths]
+            self.assertCountEqual(
+                [
+                    (
+                        config["name"],
+                        config["batch_size_run"],
+                        config["requested_test_nepisode"],
+                        config["test_nepisode"],
+                    )
+                    for config in configs
+                ],
+                [
+                    ("commformer", 16, 100, 96),
+                    ("magic", 16, 100, 96),
+                    ("ices", 8, 100, 96),
+                    ("ices", 10, 27, 20),
+                    ("magic", 8, 3, 8),
+                    ("commformer", 16, 32, 32),
+                ],
+            )
+
     def test_logger_first_import_and_lazy_package(self) -> None:
         """Exercise the logger as the first Sacred user with the old API removed.
 

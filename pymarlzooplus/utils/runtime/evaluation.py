@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import copy
+import logging
 import random
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Iterator, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 import torch as th
@@ -12,6 +13,55 @@ import torch as th
 if TYPE_CHECKING:
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.runners.parallel_runner import ParallelRunner
+
+
+def evaluation_batch_count(requested: int, batch_size: int) -> int:
+    """Return the number of complete collections in one evaluation pass.
+
+    Args:
+        requested: Number of episodes requested for this pass.
+        batch_size: Number of episodes completed by one runner call.
+
+    Returns:
+        The number of whole batches that fit the request, with a minimum of
+        one batch. All workers finish their episodes together as a collection.
+
+    Raises:
+        ValueError: The episode count is not an integer or the batch size is
+            not a positive integer.
+    """
+    if type(batch_size) is not int or batch_size <= 0:
+        raise ValueError("batch_size_run must be a positive integer")
+    if type(requested) is not int:
+        raise ValueError("test_nepisode must be an integer")
+    return max(1, requested // batch_size)
+
+
+def resolve_evaluation_episodes(config: Dict[str, Any], logger: logging.Logger) -> None:
+    """Record the effective per-pass evaluation count before observers start.
+
+    Args:
+        config: Merged settings with the final test_nepisode and batch_size_run.
+        logger: Experiment logger that reports adjustments to the requested count.
+
+    Returns:
+        None. Store the request as generated metadata and replace test_nepisode
+        with the count collected by the runner. A second call during runtime
+        validation preserves the request and does not repeat the warning.
+
+    Raises:
+        ValueError: The episode count or collection size is invalid.
+    """
+    requested = config["test_nepisode"]
+    workers = config["batch_size_run"]
+    effective = evaluation_batch_count(requested, workers) * workers
+    config.setdefault("requested_test_nepisode", requested)
+    if effective != requested:
+        logger.warning(
+            f"Requested test_nepisode={requested} with batch_size_run={workers}. "
+            f"Using {effective} episodes per evaluation pass to collect complete batches."
+        )
+        config["test_nepisode"] = effective
 
 
 def evaluation_passes(args: SimpleNamespace) -> Tuple[bool, ...]:

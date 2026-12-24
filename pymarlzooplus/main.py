@@ -15,6 +15,7 @@ import torch as th
 from pymarlzooplus.run import resolve_devices, run
 from pymarlzooplus.utils.logger_utils import captured_filter, get_logger
 from pymarlzooplus.utils.runtime.config_utils import resolve_eoi_mode
+from pymarlzooplus.utils.runtime.evaluation import resolve_evaluation_episodes
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component
 from pymarlzooplus.utils.runtime.presets import load_presets, recursive_dict_update
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
@@ -242,21 +243,30 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         def resolve_run(
             config: Dict[str, Any], command_name: str, logger: logging.Logger
         ) -> Dict[str, Any]:
-            """Resolve seeds, devices, EOI defaults and the observer directory.
+            """Resolve seeds, devices, evaluation counts, EOI defaults and output paths.
 
             Args:
                 config: Sacred's merged copy of the experiment configuration.
                 command_name: Command selected by Sacred.
-                logger: Experiment logger used to report device fallbacks.
+                logger: Command logger for device and evaluation adjustments.
 
             Returns:
                 Effective settings for both the stored configuration and training.
                 An explicit environment seed takes precedence over the experiment seed.
+
+            Raises:
+                ValueError: The evaluation settings are invalid or an input attempts
+                    to override the generated episode-count metadata.
             """
             env_args = config["env_args"]
             seed = env_args.get("seed", config.get("seed"))
             if seed is None:
                 seed = generate_seed()
+            # Only test_nepisode is an input. An explicit metadata override would
+            # allow Sacred to store a request different from the one we received.
+            if "requested_test_nepisode" in config:
+                raise ValueError("requested_test_nepisode is generated. Set test_nepisode instead.")
+            resolve_evaluation_episodes(config, logger)
             resolve_devices(config, logger)
 
             # Local search children can run a main.py outside the launch directory.
@@ -284,6 +294,8 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
                 "seed": seed,
                 "env_args": env_updates,
                 "local_results_path": root,
+                "test_nepisode": config["test_nepisode"],
+                "requested_test_nepisode": config["requested_test_nepisode"],
                 "use_cuda": config["use_cuda"],
                 "use_cuda_cnn_modules": config["use_cuda_cnn_modules"],
             }
