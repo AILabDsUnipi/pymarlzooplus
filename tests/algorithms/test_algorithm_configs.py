@@ -816,7 +816,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         scores = torch.tensor([[[9.0, 0.0, -1.0], [9.0, 0.0, -1.0]]])
         intrinsic = scores.flip(-1)
         available = torch.ones_like(scores)
-        actions, _ = selector.select_action(
+        actions = selector.select_action(
             scores, available, 20, test_mode=True, int_agent_inputs=intrinsic, int_ratio=1.0
         )
         self.assertTrue(torch.equal(actions, torch.zeros(1, 2, dtype=torch.long)))

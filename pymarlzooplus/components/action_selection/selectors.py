@@ -114,11 +114,12 @@ class EpsilonGreedyActionSelector:
         *,
         int_agent_inputs: Optional[Tensor] = None,
         int_ratio: float = 0.0,
-    ) -> Union[Tensor, Tuple[Tensor, Tensor]]:
+    ) -> Tensor:
         """Choose actions from Q values, optionally mixing the ICES intrinsic policy.
 
-        Greedy decisions consume no random draws. ICES still reports the
-        intrinsic policy entropy even when its action probability is zero.
+        Greedy decisions consume no random draws. ICES samples its intrinsic
+        policy only during training with a positive mixing probability. Its
+        learner computes the entropy bonus from differentiable replay logits.
 
         Args:
             agent_inputs (Tensor): Extrinsic action scores shaped [batch, agents, actions].
@@ -126,18 +127,17 @@ class EpsilonGreedyActionSelector:
             t_env (int): Cumulative environment steps used by the epsilon schedule.
             test_mode (bool): Select the configured evaluation exploration rate. Defaults to
                 ``False``.
-            int_agent_inputs (Optional[Tensor]): ICES intrinsic-policy logits with the same
-                action axes. Defaults to ``None``.
+            int_agent_inputs (Optional[Tensor]): Intrinsic logits with the same action
+                axes, required for ICES. Defaults to ``None``.
             int_ratio (float): Probability of using intrinsic actions before epsilon mixing.
                 Defaults to ``0.0``.
 
         Returns:
-            Union[Tensor, Tuple[Tensor, Tensor]]: Selected integer actions of shape (batch,
-                agents); with intrinsic-policy inputs, also return its categorical entropy on
-                the same batch/agent axes.
-        """
+            Tensor: Integer action indices of shape (batch, agents) on the scores' device.
 
-        # Assuming agent_inputs is a batch of Q-Values for each agent bav
+        Raises:
+            ValueError: ICES was called without intrinsic policy inputs.
+        """
         self.epsilon = self.schedule.eval(t_env)
 
         if test_mode:
@@ -148,15 +148,13 @@ class EpsilonGreedyActionSelector:
         # mask actions that are excluded from selection
         masked_q_values = masked_action_scores(agent_inputs, avail_actions)
 
-        use_intrinsic = self.algo_name == "ices" and int_ratio > 0
+        int_actions = None
         if self.algo_name == "ices":
             if int_agent_inputs is None:
                 raise ValueError("ICES requires intrinsic policy inputs.")
-            masked_int_q_values = masked_action_scores(int_agent_inputs, avail_actions)
-            masked_int_q_values = F.softmax(masked_int_q_values, dim=-1)
-            int_policy = Categorical(masked_int_q_values)
-            if use_intrinsic:
-                int_actions = int_policy.sample()
+            if int_ratio > 0:
+                masked_logits = masked_action_scores(int_agent_inputs, avail_actions)
+                int_actions = Categorical(F.softmax(masked_logits, dim=-1)).sample()
 
         # Keep the existing draw order when both exploration policies are active.
         # Sampling a discarded candidate still advances the generator.
@@ -165,7 +163,7 @@ class EpsilonGreedyActionSelector:
             random_actions = Categorical(avail_actions.float()).sample()
 
         picked_actions = masked_q_values.argmax(dim=2)
-        if use_intrinsic:
+        if int_actions is not None:
             pick_int = th.rand_like(agent_inputs[:, :, 0]) < int_ratio
             picked_actions = th.where(pick_int, int_actions, picked_actions)
         if self.epsilon > 0:
@@ -184,9 +182,6 @@ class EpsilonGreedyActionSelector:
                     int_agent_inputs=int_agent_inputs,
                     int_ratio=int_ratio,
                 )
-
-        if self.algo_name == "ices":
-            return picked_actions, int_policy.entropy()
 
         return picked_actions
 

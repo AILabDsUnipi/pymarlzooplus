@@ -93,9 +93,8 @@ class happoController(basicController):
 
         Returns:
             Tuple[Tensor, Dict[str, Any]]: Chosen action indices of shape (selected_batch,
-                agents), possibly with a final singleton axis, and extra rollout fields or ICES
-                diagnostics. On-policy fields include behavior log probabilities and value
-                estimates.
+                agents) and a dictionary containing behavior log probabilities, values
+                and any recurrent states needed for training.
         """
 
         extra_returns = {}

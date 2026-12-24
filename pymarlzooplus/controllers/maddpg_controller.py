@@ -101,9 +101,7 @@ class maddpgController:
 
         Returns:
             Tuple[Tensor, Dict[str, Any]]: Chosen action indices of shape (selected_batch,
-                agents), possibly with a final singleton axis, and extra rollout fields or ICES
-                diagnostics. On-policy fields include behavior log probabilities and value
-                estimates.
+                agents) and an empty rollout metadata dictionary.
         """
 
         # Just for compatibility

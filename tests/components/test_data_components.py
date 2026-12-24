@@ -64,7 +64,7 @@ class TestSelection(unittest.TestCase):
                         torch.testing.assert_close(actions, torch.full_like(actions, 2))
 
     def test_greedy_q_selection_leaves_the_random_stream_untouched(self) -> None:
-        """Check deterministic Q selection and ICES entropy without action sampling.
+        """Check deterministic Q selection with intrinsic exploration disabled.
 
         Returns:
             None. Greedy evaluation leaves the next draw unchanged. Positive
@@ -80,10 +80,7 @@ class TestSelection(unittest.TestCase):
                 result = selector.select_action(
                     q, available, 10, test_mode=True, int_agent_inputs=-q, int_ratio=1.0
                 )
-                if name == "ices":
-                    result, entropy = result
-                    self.assertTrue((entropy > 0).all())
-                self.assertTrue((result == 2).all())
+                torch.testing.assert_close(result, torch.full((32, 2), 2, dtype=torch.long))
                 self.assertTrue(torch.equal(before, torch.get_rng_state()))
 
                 args.evaluation_epsilon = 0.5
@@ -126,23 +123,57 @@ class TestSelection(unittest.TestCase):
                             actions = result
                         torch.testing.assert_close(actions, expected)
 
-    def test_ices_intrinsic_selection_and_evaluation_use_distinct_policies(self):
+    def test_ices_intrinsic_selection_and_evaluation_use_distinct_policies(self) -> None:
+        """Make the two policies prefer different actions with epsilon disabled.
+
+        Returns:
+            None. Training follows the intrinsic policy at probability one and
+            evaluation follows the extrinsic policy even with the same inputs.
+        """
         args = small_args("ices", epsilon_start=0, epsilon_finish=0, evaluation_epsilon=0)
         selector = selectors.EpsilonGreedyActionSelector(args)
         q = torch.tensor([[[10.0, 0.0, -10.0]]]).expand(32, 2, -1)
         intrinsic = torch.tensor([[[-100.0, 100.0, -100.0]]]).expand_as(q)
         available = torch.ones_like(q)
-        actions, entropy = selector.select_action(
+        actions = selector.select_action(
             q, available, 0, int_agent_inputs=intrinsic, int_ratio=1
         )
         torch.testing.assert_close(actions, torch.ones_like(actions))
-        self.assertTrue(torch.isfinite(entropy).all())
-        actions, _ = selector.select_action(
+        actions = selector.select_action(
             q, available, 0, test_mode=True, int_agent_inputs=intrinsic, int_ratio=1
         )
         torch.testing.assert_close(actions, torch.zeros_like(actions))
         with self.assertRaisesRegex(ValueError, "intrinsic"):
             selector.select_action(q, available, 0)
+
+    def test_ices_mixed_exploration_preserves_draw_order(self) -> None:
+        """Reproduce the masked intrinsic and epsilon draws from one RNG state.
+
+        Returns:
+            None. The random action overrides either policy. The chosen actions
+            and the random state available to the next step must both match.
+        """
+        args = small_args("ices", epsilon_start=0.3, epsilon_finish=0.3)
+        selector = selectors.EpsilonGreedyActionSelector(args)
+        scores = torch.tensor([[[9.0, 3.0, 4.0]]]).expand(32, 2, -1)
+        logits = torch.tensor([[[9.0, 1.0, 0.0]]]).expand_as(scores)
+        available = torch.tensor([[[0, 1, 1]]]).expand_as(scores)
+        before = torch.get_rng_state()
+        policy = logits.masked_fill(available == 0, -torch.inf).softmax(dim=-1)
+        intrinsic = torch.distributions.Categorical(policy).sample()
+        random_mask = torch.rand_like(scores[..., 0]) < 0.3
+        random_actions = torch.distributions.Categorical(available.float()).sample()
+        intrinsic_mask = torch.rand_like(scores[..., 0]) < 0.6
+        expected = torch.where(intrinsic_mask, intrinsic, torch.full_like(intrinsic, 2))
+        expected = torch.where(random_mask, random_actions, expected)
+        after = torch.get_rng_state()
+
+        torch.set_rng_state(before)
+        actions = selector.select_action(
+            scores, available, 0, int_agent_inputs=logits, int_ratio=0.6
+        )
+        torch.testing.assert_close(actions, expected)
+        self.assertTrue(torch.equal(torch.get_rng_state(), after))
 
     def test_schedules_end_at_the_floor_and_remain_monotonic(self):
         for mode in ("linear", "exp"):

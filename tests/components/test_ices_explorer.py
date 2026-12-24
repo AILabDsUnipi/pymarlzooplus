@@ -4,7 +4,6 @@ import ast
 import copy
 import importlib
 import importlib.util
-import math
 import sys
 import tempfile
 import types
@@ -582,6 +581,33 @@ class TestICESExplorer(unittest.TestCase):
         self.assertTrue(changed(before_policy, mac.agent))
         self.assertTrue(all(torch.isfinite(p).all() for p in explorer.world_model.parameters()))
 
+    def test_controller_schedules_exploration_without_rollout_diagnostics(self) -> None:
+        """Exercise the real selector through decay, its floor and evaluation.
+
+        Returns:
+            None. The selector receives the scheduled probability without the
+            controller reading tensor scalars or calculating rollout entropy.
+        """
+        args = config(intrinsic_action_prob_start=0.8, intrinsic_action_prob_finish=0.1)
+        scheme, groups, batch, _ = sample_data(args)
+        mac = icesController(scheme, groups, args)
+        selector = mac.action_selector
+        cases = ((0, False, 0.8), (50, False, 0.4), (100, False, 0.1), (50, True, 0.0))
+        with mock.patch.object(selector, "select_action", wraps=selector.select_action) as select:
+            for step, evaluation, expected in cases:
+                with self.subTest(step=step, evaluation=evaluation):
+                    mac.init_hidden(batch.batch_size)
+                    with torch.no_grad(), mock.patch.object(
+                        torch.Tensor, "item", side_effect=AssertionError("Rollout scalar read")
+                    ), mock.patch.object(
+                        torch.distributions.Categorical,
+                        "entropy",
+                        side_effect=AssertionError("Rollout entropy"),
+                    ):
+                        _, extras = mac.select_actions(batch, 0, step, test_mode=evaluation)
+                    self.assertEqual(extras, {})
+                    self.assertAlmostEqual(select.call_args.kwargs["int_ratio"], expected)
+
     def test_policy_training_reads_shared_explorer_without_updating_it(self) -> None:
         """Verify policy training reads shared explorer without updating it.
 
@@ -631,7 +657,7 @@ class TestICESExplorer(unittest.TestCase):
                     mac.init_hidden(batch.batch_size)
                     modes = mac.agent.training, mac.int_agent.training
                     with torch.no_grad():
-                        actions, logs = mac.select_actions(
+                        actions, extras = mac.select_actions(
                             batch, 0, 20, bs=slice(0, 2), test_mode=test_mode
                         )
                     self.assertEqual(tuple(actions.shape), (2, args.n_agents))
@@ -646,11 +672,7 @@ class TestICESExplorer(unittest.TestCase):
                     available = batch["avail_actions"][:2, 0].gather(-1, actions.unsqueeze(-1))
                     self.assertTrue(available.all())
                     self.assertEqual((mac.agent.training, mac.int_agent.training), modes)
-                    if test_mode:
-                        self.assertEqual(logs, {})
-                    else:
-                        self.assertTrue(all(math.isfinite(value) for value in logs.values()))
-                        self.assertAlmostEqual(logs["int_ratio"], args.intrinsic_action_prob_finish)
+                    self.assertEqual(extras, {})
 
     def test_actual_per_training_dispatch(self) -> None:
         """Verify actual per training dispatch.

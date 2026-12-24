@@ -75,16 +75,16 @@ class icesController(basicController):
     ) -> Tuple[Tensor, Dict[str, Any]]:
         """Mix extrinsic action selection with the scheduled intrinsic exploration policy.
 
-        Evaluation sets the intrinsic mixing ratio to zero and restores both
-        networks' previous training modes before returning. Training diagnostics
-        include intrinsic entropy and the current mixing ratio.
+        Both recurrent states advance on each call. Evaluation disables intrinsic
+        exploration and restores both networks' previous training modes. Neither
+        runner consumes ICES diagnostics, so collection avoids reducing action
+        scores and synchronizing the GPU to extract Python scalars.
 
         Args:
             ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
                 including the final observation used for bootstrapping.
             t_ep (int): Zero-based timestep within the current episode.
-            t_env (int): Total environment interactions collected so far; used for schedules and
-                logging rather than gradient-update counts.
+            t_env (int): Total environment interactions used by both exploration schedules.
             bs (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous slice, or
                 explicit index collection selecting batch/time entries. Defaults to
                 ``slice(None)``.
@@ -92,10 +92,8 @@ class icesController(basicController):
                 training-time exploration. Defaults to ``False``.
 
         Returns:
-            Tuple[Tensor, Dict[str, Any]]: Chosen action indices of shape (selected_batch,
-                agents), possibly with a final singleton axis, and extra rollout fields or ICES
-                diagnostics. On-policy fields include behavior log probabilities and value
-                estimates.
+            Tuple[Tensor, Dict[str, Any]]: Action indices of shape (selected_batch, agents)
+                and an empty rollout metadata dictionary in both modes.
         """
         # Only select actions for the selected batch elements in bs
         avail_actions = ep_batch["avail_actions"][:, t_ep]
@@ -115,12 +113,11 @@ class icesController(basicController):
             # Evaluation disables the learned intrinsic exploration mixture; the
             # action selector still applies its own configured evaluation behavior.
             int_ratio = 0.0
-            log_info = {}
         else:
             int_ratio = self.int_ratio * (1.0 - t_env / self.t_max)
             int_ratio = max(int_ratio, self.int_finish)
 
-        chosen_actions, int_entropy = self.action_selector.select_action(
+        chosen_actions = self.action_selector.select_action(
             qvals[bs],
             avail_actions[bs],
             t_env,
@@ -128,14 +125,7 @@ class icesController(basicController):
             int_agent_inputs=int_qvals[bs],
             int_ratio=int_ratio,
         )
-        if not test_mode:
-            log_info = {
-                "ext_value_estimation_m": qvals.detach().mean().item(),
-                "ext_value_estimation_v": qvals.detach().var().item(),
-                "int_entropy": int_entropy.detach().mean().item(),
-                "int_ratio": int_ratio,
-            }
-        return chosen_actions, log_info
+        return chosen_actions, {}
 
     def forward(self, ep_batch: EpisodeBatch, t: int, test_mode: bool = False) -> Tensor:
         """Return extrinsic action values [batch, agents, actions] and retain extrinsic recurrent

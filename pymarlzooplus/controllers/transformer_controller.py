@@ -43,9 +43,8 @@ class TransformerController(basicController):
 
         Returns:
             Tuple[Tensor, Dict[str, Any]]: Chosen action indices of shape (selected_batch,
-                agents), possibly with a final singleton axis, and extra rollout fields or ICES
-                diagnostics. On-policy fields include behavior log probabilities and value
-                estimates.
+                agents), possibly with a final singleton axis, and a dictionary of
+                detached behavior log probabilities and value estimates.
         """
 
         extra_returns = {}
