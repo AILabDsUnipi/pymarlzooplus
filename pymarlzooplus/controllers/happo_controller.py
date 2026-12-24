@@ -7,6 +7,7 @@ import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -236,8 +237,12 @@ class happoController(basicController):
         return
 
     def _build_inputs(
-        self, batch: Union[EpisodeBatch, Dict[str, Any]], t: int, batch_inf: bool, agent_id: int
-    ) -> Union[Tensor, List[Union[Tensor, List[Any]]]]:
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        t: int,
+        batch_inf: bool,
+        agent_id: Optional[int],
+    ) -> Union[Tensor, List[Union[Tensor, IndexedFrames, List[Any]]]]:
         """Select agent_id when provided and assemble one-step or time-sequence actor inputs.
 
         Sequence features are arranged as [batch * agents, time, features]; previous actions are
@@ -251,18 +256,23 @@ class happoController(basicController):
                 operation; None selects the complete sequence where supported.
             batch_inf (bool): Whether to evaluate an episode sequence in one call instead of a
                 single timestep.
-            agent_id (int): Zero-based index identifying the selected agent or player.
+            agent_id: Zero-based index of the selected agent, or None for all slots.
 
         Returns:
-            Union[Tensor, List[Union[Tensor, List[Any]]]]: Concatenated observation,
-                previous-action, and identity features; image paths return image tensors and a
-                separate auxiliary-feature tensor or empty list. Leading dimensions follow the
-                rollout or sequence-inference mode.
+            Vector inputs or a pair of dense or indexed frames and optional identity
+            features. Indexed training rows already select this policy's observations.
+            Full episode evaluation keeps the batch and time axes until the GRU.
         """
-
-        # Assumes homogenous agents.
-        # Other MACs might want to, e.g., delegate building inputs to each agent
         bs = batch["batch_size"]
+        if self.args.obs_agent_id:
+            # The policy ID stays fixed even in a minibatch with a single agent slot.
+            device = batch["actions_onehot"].device
+            identity = th.eye(self.args.n_agents, device=device)[self.policy_id]
+
+        if isinstance(batch["obs"], IndexedFrames):
+            # HAPPO disables last-action inputs. The prepared coordinates already
+            # match the flattened time-major rows, including recurrent padding.
+            return [batch["obs"], identity.expand(bs, -1) if self.args.obs_agent_id else []]
 
         # Keep only the values corresponding to agent_id
         if agent_id is not None:
@@ -271,10 +281,6 @@ class happoController(basicController):
         else:
             batch_obs = batch["obs"]
             batch_actions_onehot = batch["actions_onehot"]
-
-        if self.args.obs_agent_id:
-            # Each actor owns a single slot even when replay contains the entire team.
-            identity = th.eye(self.args.n_agents, device=batch_obs.device)[self.policy_id]
 
         if batch_inf is False:
             inputs = [batch_obs[:, t]]
@@ -309,11 +315,19 @@ class happoController(basicController):
 
             if self.is_image:
                 # Keep the sequence axis: each agent's CNN features feed its own recurrent history.
-                images = (
-                    inputs[0]
-                    .transpose(1, 2)
-                    .reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
-                )
+                if self.agent.cnn.microbatch and self.n_agents == 1:
+                    # The bootstrap observation creates a gap between episodes.
+                    # Flattening this view would copy every selected frame. Supply
+                    # row coordinates into the single-agent view for both ratio passes.
+                    rows = th.arange(bs * t, device=batch_obs.device).view(bs, t)
+                    positions = th.stack((rows // t, rows % t, th.zeros_like(rows)), dim=-1)
+                    images = IndexedFrames(batch_obs, positions)
+                else:
+                    images = (
+                        inputs[0]
+                        .transpose(1, 2)
+                        .reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
+                    )
                 extras = (
                     []
                     if len(inputs) == 1

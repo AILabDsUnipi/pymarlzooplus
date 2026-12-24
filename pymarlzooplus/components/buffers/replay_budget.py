@@ -24,6 +24,44 @@ class _Sizes(NamedTuple):
     replay_cache_size_mib: int
 
 
+class _HappoWorkspace(NamedTuple):
+    """Image staging shared by sequential HAPPO agents on the learner device.
+
+    Attributes:
+        horizon: Maximum transitions per episode, excluding the bootstrap row.
+        chunk: Recurrent chunk length, or one for feed-forward updates.
+        partitions: Requested PPO minibatches per epoch.
+        agents: Number of image frames in a joint observation.
+        frame_bytes: Physical size of one compact image or frozen feature vector.
+        limit: Maximum frames per indexed CNN call, or zero for dense preparation.
+    """
+
+    horizon: int
+    chunk: int
+    partitions: int
+    agents: int
+    frame_bytes: int
+    limit: int
+
+    def required(self, episodes: int) -> int:
+        """Bound the larger of full policy evaluation and one shuffled minibatch.
+
+        Args:
+            episodes: Learning batch size, including a candidate size in a suggestion.
+
+        Returns:
+            Bytes of temporary observation storage. The full actor pass uses one
+            agent's sequence. Training can use every view in each selected chunk,
+            including the padded tail. The two allocations do not overlap.
+        """
+        chunks = episodes * math.ceil(self.horizon / self.chunk)
+        rows = math.ceil(chunks / self.partitions) * self.chunk
+        frames = max(episodes * self.horizon, rows * self.agents)
+        if self.limit:
+            frames = min(frames, self.limit)
+        return frames * self.frame_bytes
+
+
 class _Budget(NamedTuple):
     """One resource constraint, with byte costs per episode and a fixed reserve."""
 
@@ -34,12 +72,32 @@ class _Budget(NamedTuple):
     collected: int
     fixed: int = 0
     cache: bool = False
+    happo: Optional[_HappoWorkspace] = None
+
+    def sampling_bytes(self, episodes: int) -> int:
+        """Account for sampling and any learner-side image preparation.
+
+        Args:
+            episodes: Requested or suggested learning batch size.
+
+        Returns:
+            Bytes reserved on this resource during a learner update.
+        """
+        workspace = self.happo.required(episodes) if self.happo is not None else 0
+        return self.sampled * episodes + workspace
 
     def required(self, sizes: _Sizes) -> int:
-        """Count simultaneous observation allocations for the supplied configuration."""
+        """Count simultaneous observation allocations for the supplied configuration.
+
+        Args:
+            sizes: Episode counts and cache capacity under consideration.
+
+        Returns:
+            Total bytes charged against this resource.
+        """
         return (
             self.stored * sizes.buffer_size
-            + self.sampled * sizes.batch_size
+            + self.sampling_bytes(sizes.batch_size)
             + self.collected * sizes.batch_size_run
             + self.fixed
             + (sizes.replay_cache_size_mib * MIB if self.cache else 0)
@@ -221,6 +279,10 @@ def plan_memory(
     Returns:
         Full-length bytes per episode, remaining configured RAM payload allowance,
         and host bytes reserved for sampling and codec work during insertion.
+
+    Raises:
+        ValueError: A memory limit or HAPPO preparation size is invalid, or the
+            required observation storage exceeds a configured or physical limit.
     """
     obs = scheme["obs"]
     image = "image_layout" in obs
@@ -232,8 +294,26 @@ def plan_memory(
     # partitioned, one indexed minibatch on the learner device. Charge whole
     # episodes conservatively so size suggestions also cover uneven splits.
     prepared = 0
+    happo = None
     if image and args.learner in ("mat_learner", "commformer_learner"):
         prepared = args.episode_limit * width * (1 + int(args.ppo_num_minibatches > 1))
+    elif image and args.learner == "happo_learner":
+        # Size suggestions must recompute the largest partition after changing the
+        # batch size. A fixed per-episode charge would overcount a shared frame cap.
+        chunk = args.data_chunk_length if args.use_rnn else 1
+        limit = args.cnn_microbatch_size if obs["image_layout"] == "pixels" else 0
+        if args.ppo_num_minibatches < 1 or chunk < 1:
+            raise ValueError("Minibatch count and recurrent chunk length must be positive")
+        if type(limit) is not int or limit < 0:
+            raise ValueError("cnn_microbatch_size must be a nonnegative integer")
+        happo = _HappoWorkspace(
+            args.episode_limit,
+            chunk,
+            args.ppo_num_minibatches,
+            args.n_agents,
+            _field_bytes(obs, 1),
+            limit,
+        )
     scratch = 0
     if external:
         scratch = episode * (3 + int(disk and args.replay_prefetch))
@@ -255,6 +335,7 @@ def plan_memory(
             episode,
             reserve,
             True,
+            happo=happo,
         )
         budgets.append(configured)
         remaining = limit * MIB - configured.required(sizes) + (reserve - scratch)
@@ -270,6 +351,7 @@ def plan_memory(
         0 if gpu else episode,
         reserve,
         True,
+        happo=None if gpu else happo,
     )
     budgets.append(host)
     # A CPU replay sample and its CUDA copy coexist during transfer. If only
@@ -287,7 +369,8 @@ def plan_memory(
                 sample + prepared if gpu else 0,
                 episode if gpu else 0,
                 frame,
+                happo=happo if gpu else None,
             )
         )
     _check(args, budgets, cache, direct, on_policy)
-    return episode, remaining, scratch + host.sampled * sizes.batch_size
+    return episode, remaining, scratch + host.sampling_bytes(sizes.batch_size)

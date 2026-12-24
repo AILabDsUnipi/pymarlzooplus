@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+import weakref
 from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
@@ -17,9 +18,11 @@ import pyro
 import torch
 
 from pymarlzooplus.components.buffers.replay_storage import replay_scheme
-from tests.helpers.import_helpers import isolated_project_imports
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+
 from tests.algorithms import test_checkpoint_regressions as checkpoints
 from tests.algorithms.test_algorithm_configs import configured_args
+from tests.algorithms.test_training_regressions import rollout
 from tests.components.test_ices_explorer import EXPLORERS
 from tests.components.test_prioritized_replay import (
     ROOT,
@@ -30,7 +33,7 @@ from tests.components.test_prioritized_replay import (
     per_buffers,
     make_learner,
 )
-from tests.algorithms.test_training_regressions import rollout
+from tests.helpers.import_helpers import isolated_project_imports
 
 
 def image_rollout(name: str, **overrides: Any) -> Tuple[Any, Any, Any, Any, Any]:
@@ -228,6 +231,192 @@ class TestImageObservations(unittest.TestCase):
             mac.init_hidden(batch.batch_size)
             after = mac.forward(batch, 0)
             torch.testing.assert_close(before[:, 0], after[:, 0], rtol=0, atol=0)
+
+    def test_happo_shares_image_rows_and_preserves_independent_states(self) -> None:
+        """Check storage and order for shuffled, padded and feed-forward HAPPO batches.
+
+        Returns:
+            None. Local and team views share one allocation only for declared layouts.
+        """
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+
+        for recurrent in (True, False):
+            for layout in ("pixels", "features", None):
+                with self.subTest(recurrent=recurrent, layout=layout):
+                    pixels = layout == "pixels"
+                    args = configured_args(
+                        "happo",
+                        state_shape=(2, 3, 40, 44) if pixels else 6,
+                        unit_dim=(3, 40, 44) if pixels else 3,
+                        use_rnn=recurrent,
+                        use_rnn_critic=recurrent,
+                        use_orthogonal_init_rnn=recurrent,
+                        use_orthogonal_init_rnn_critic=recurrent,
+                        obs_individual_obs=not pixels,
+                        data_chunk_length=2,
+                    )
+                    info = {
+                        "image_layout": layout,
+                        "state_shape": args.state_shape,
+                        "obs_shape": args.unit_dim,
+                        "n_actions": args.n_actions,
+                    }
+                    scheme, groups, prep = build_episode_scheme(args, info)
+                    batch = buffers.EpisodeBatch(scheme, groups, 2, 4, preprocess=prep)
+                    _, learner, _ = make_learner(args, batch.scheme, groups)
+                    unit = learner.learners[1]
+                    batch["filled"].fill_(1)
+                    batch["obs"][:, :, 0].fill_(9)
+                    batch["obs"][:, :, 1].copy_(
+                        torch.arange(8).view(2, 4, *([1] * (batch["obs"].ndim - 3)))
+                    )
+                    if layout is None:
+                        batch["state"].fill_(13)
+                    zeros = torch.zeros(2, 3, 1)
+                    indices = [3, 0] if recurrent else [5, 0]
+                    sample = unit.create_mini_batch(batch, zeros, zeros, zeros, indices, 2)
+                    obs, state = sample["obs"], sample["state"]
+                    expected = [6, 0, 0, 1] if recurrent else [6, 0]
+                    self.assertEqual(obs.flatten(1)[:, 0].tolist(), expected)
+                    shared = obs.untyped_storage().data_ptr() == state.untyped_storage().data_ptr()
+                    self.assertEqual(shared, layout is not None)
+                    if layout is None:
+                        self.assertTrue(state[0].eq(13).all())
+                    else:
+                        team = state.reshape(len(expected), 1, 2, -1)
+                        if layout == "features":
+                            self.assertEqual(sample["team_obs"].data_ptr(), state.data_ptr())
+                            self.assertEqual(state.shape, (len(expected), 1, 6))
+                        self.assertTrue(team[0, 0, 0].eq(9).all())
+                        torch.testing.assert_close(team[:, :, 1], obs.flatten(2))
+                        if recurrent:
+                            self.assertTrue(state[2].eq(0).all())
+
+    def test_happo_indexed_pixels_match_dense_values_and_gradients(self) -> None:
+        """Compare shuffled actor and critic coordinates with explicit frame selection.
+
+        Returns:
+            None. Check probabilities, values and CNN gradients for the second
+            agent, including a partial chunk and independent state pixels.
+        """
+        _, _, learner, batch, _ = image_rollout(
+            "happo",
+            episode_limit=3,
+            data_chunk_length=2,
+            cnn_microbatch_size=3,
+            obs_agent_id=True,
+        )
+        unit = learner.learners[1]
+        batch["state"].copy_(255 - batch["obs"])
+        targets = torch.zeros(2, 3, 1)
+        indexed = unit.create_mini_batch(batch, targets, targets, targets, [3, 0], 2)
+        # Chunk 3 starts at (episode 1, step 2). Its second position is padding.
+        # Chunk 0 contributes the first two steps from episode 0, interleaved by time.
+        dense = indexed.copy()
+        for key in ("obs", "state"):
+            frames = batch[key][[1, 0, 1, 0], [2, 0, 3, 1]]
+            frames[2].zero_()
+            dense[key] = (frames[:, 1:2] if key == "obs" else frames).unsqueeze(1)
+
+        weights = (unit.mac.agent.cnn.cnn[0].weight, unit.critic.cnn.cnn[0].weight)
+        results = []
+        for sample in (dense, indexed):
+            logs, _, policy = unit.evaluate_actions(sample, during_training=True)
+            values = unit.critic(
+                sample,
+                t=0,
+                hidden_states=sample["hidden_states_critic"],
+                masks=sample["mask"].squeeze(2),
+                boundaries=sample["boundaries"],
+            )[0]
+            gradients = torch.autograd.grad(logs.sum() + values.sum(), weights)
+            results.append((policy.detach(), values.detach(), *gradients))
+        for actual, expected in zip(results[1], results[0]):
+            torch.testing.assert_close(actual, expected)
+
+    def test_happo_limits_pixel_storage_before_encoding_and_backward(self) -> None:
+        """Follow real actor and critic CNN calls through two epochs with short chunks.
+
+        Returns:
+            None. Every gathered frame group has bounded backing storage, including
+            full-episode probability evaluations and checkpoint recomputation. Both
+            CNNs train, and consecutive minibatches do not overlap.
+        """
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+
+        args, _, learner, _, _ = image_rollout(
+            "happo",
+            episode_limit=5,
+            data_chunk_length=3,
+            ppo_epochs=2,
+            ppo_num_minibatches=2,
+            cnn_microbatch_size=1,
+            obs_agent_id=True,
+        )
+        info = {
+            "obs_shape": args.unit_dim,
+            "state_shape": args.state_shape,
+            "image_layout": "pixels",
+            "image_content_shape": (40, 13),
+            "n_actions": args.n_actions,
+        }
+        scheme, groups, prep = build_episode_scheme(args, info)
+        batch = buffers.EpisodeBatch(scheme, groups, 2, 6, preprocess=prep)
+        batch["obs"].random_(0, 256)
+        batch["avail_actions"].fill_(1)
+        batch["filled"].fill_(1)
+        batch["filled"][0, 3:] = 0
+        batch["reward"].normal_()
+        batch["log_probs"].fill_(-np.log(args.n_actions))
+        original = batch["obs"].clone()
+        unit = learner.learners[1]
+        actor, critic = unit.mac.agent.cnn, unit.critic.cnn
+        params = [net.cnn[0].weight for net in (actor, critic)]
+        before = [p.detach().clone() for p in params]
+        previous = []
+        make_batch = unit.create_mini_batch
+        encode = type(actor)._encode
+        calls = []
+
+        def watch_batch(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            """Observe the learner's normal positional and keyword batch arguments.
+
+            Args:
+                *args: Rollout, targets, corrections and shuffled chunk IDs.
+                **kwargs: Shared rollout layout.
+
+            Returns:
+                The original minibatch, retaining only a weak reference to its mask.
+            """
+            if previous:
+                self.assertIsNone(previous[-1]())
+            sample = make_batch(*args, **kwargs)
+            previous.append(weakref.ref(sample["mask"]))
+            return sample
+
+        def watch_pixels(encoder: TrainableImageEncoder, images: torch.Tensor) -> torch.Tensor:
+            """Record storage before padding or conversion to floating point.
+
+            Args:
+                encoder: Actor or critic CNN receiving this group.
+                images: Selected compact frames on the rollout device.
+
+            Returns:
+                Features computed by the original encoder with gradients preserved.
+            """
+            calls.append((torch.is_grad_enabled(), images.untyped_storage().nbytes()))
+            return encode(encoder, images)
+
+        with mock.patch.object(unit, "create_mini_batch", watch_batch):
+            with mock.patch.object(type(actor), "_encode", watch_pixels):
+                learner.train(batch, 10, 0)
+        self.assertEqual(len(previous), 4)
+        self.assertEqual({training for training, _ in calls}, {True, False})
+        self.assertLessEqual(max(size for _, size in calls), 3 * 40 * 13)
+        torch.testing.assert_close(batch["obs"], original)
+        for old, new in zip(before, params):
+            self.assertTrue(torch.isfinite(new.grad).all())
+            self.assertFalse(torch.equal(old, new))
 
     def test_transformer_batches_share_only_declared_image_layouts(self) -> None:
         """Retain one storage block for raw or frozen images through minibatch indexing."""

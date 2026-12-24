@@ -23,6 +23,11 @@ action_selector: "soft_policies"  # Required for the log probabilities recorded 
 test_greedy: True  # Evaluate with the most probable legal action. False samples the policy.
 
 # --- Observations ---
+# Raw images use cnn_microbatch_size from default.yaml. A positive limit counts
+# individual agent frames, including during full-episode policy evaluation.
+# HAPPO selects only those frames from the rollout and recomputes them during
+# backward. Zero prepares one shared set of images per PPO minibatch.
+# The frame limit does not split a GRU sequence or add optimizer steps.
 obs_agent_id: False        # Append a one-hot agent identifier to network inputs. Options: true, false
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
 obs_individual_obs: False  # Append each agent's local observation to critic inputs; must be false for image states. Options: true, false

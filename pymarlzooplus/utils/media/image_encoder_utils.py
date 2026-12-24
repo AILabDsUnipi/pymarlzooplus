@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, NamedTuple, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -435,6 +435,21 @@ def restore_image_border(images: Tensor, size: Tuple[int, int]) -> Tensor:
     return images
 
 
+class IndexedFrames(NamedTuple):
+    """A selection of rollout frames that can be split before gathering pixels.
+
+    Attributes:
+        pixels: Original (episode, time, agent, C, H, W) tensor, possibly a
+            strided view. Keep it unchanged until the corresponding backward pass.
+        indices: Long tensor on the same device, with trailing (episode, time,
+            agent) coordinates. Leading axes specify the output feature layout.
+            A time of -1 represents a zero-padded recurrent position.
+    """
+
+    pixels: Tensor
+    indices: Tensor
+
+
 class TrainableImageEncoder(nn.Module):
     """NatureCNN network, or in other words,
     CNN from DQN Nature paper:
@@ -511,7 +526,7 @@ class TrainableImageEncoder(nn.Module):
             self.device_cnn_modules,
         )
 
-    def forward(self, observations: torch.Tensor) -> torch.Tensor:
+    def forward(self, observations: Union[Tensor, IndexedFrames]) -> Tensor:
         """Encode images while preserving their batch, time, and agent dimensions.
 
         Device transfers remain differentiable so the learner can optimize the CNN end to end.
@@ -520,16 +535,23 @@ class TrainableImageEncoder(nn.Module):
         also trades extra computation in backward for fewer saved CNN activations.
 
         Args:
-            observations (torch.Tensor): Raw pixels in [0, 255] with trailing CHW axes.
-                Replay may store bytes or floats and omit centered zero padding.
+            observations: Raw pixels in [0, 255] with trailing CHW axes or coordinates
+                into the original rollout. Replay can omit centered zero padding.
 
         Returns:
             torch.Tensor: Features of shape ``(..., cnn_features_dim)`` on the learner
                 device. Gradients propagate through the convolutional network.
         """
-        leading_shape = observations.shape[:-3]
-        images = observations.reshape(-1, *observations.shape[-3:])
-        encode = self._encode
+        if isinstance(observations, IndexedFrames):
+            # Flatten coordinates only. Reshaping strided episode slices or gathering
+            # shuffled frames here could copy a complete rollout before splitting.
+            leading_shape = observations.indices.shape[:-1]
+            rows = observations.indices.reshape(-1, 3)
+            encode = partial(self._encode_indexed, observations.pixels)
+        else:
+            leading_shape = observations.shape[:-3]
+            rows = observations.reshape(-1, *observations.shape[-3:])
+            encode = self._encode
         if self.microbatch and torch.is_grad_enabled():
             from torch.utils.checkpoint import checkpoint
 
@@ -539,13 +561,33 @@ class TrainableImageEncoder(nn.Module):
             # rebuild each chunk from the original, potentially compact replay pixels.
             # Non-reentrant checkpointing trains the CNN even with uint8 inputs that
             # cannot require gradients.
-            encode = partial(checkpoint, self._encode, use_reentrant=False)
+            # Indexed inputs save coordinates and a reference to the original rollout.
+            # Gathering outside this boundary would pin every pixel group for backward.
+            encode = partial(checkpoint, encode, use_reentrant=False)
 
-        if self.microbatch and len(images) > self.microbatch:
-            features = torch.cat([encode(x) for x in images.split(self.microbatch)])
+        if self.microbatch and len(rows) > self.microbatch:
+            features = torch.cat([encode(x) for x in rows.split(self.microbatch)])
         else:
-            features = encode(images)
+            features = encode(rows)
         return to_cuda(features, self.device).reshape(*leading_shape, self.features_dim)
+
+    def _encode_indexed(self, pixels: Tensor, indices: Tensor) -> Tensor:
+        """Gather a bounded group of compact frames inside the checkpoint boundary.
+
+        Args:
+            pixels: Unmodified rollout with episode, time, agent and CHW axes.
+            indices: One row per requested frame, with three coordinates per row.
+
+        Returns:
+            Trainable features in request order. Padding is encoded as a black
+            image just as in a dense, zero-padded recurrent chunk.
+        """
+        episode, step, agent = indices.unbind(-1)
+        images = pixels[episode, step, agent]
+        # Advanced indexing owns its result. A sentinel can safely select the last
+        # observation because we zero that private row before any CNN operation.
+        images.masked_fill_(step.view(-1, 1, 1, 1) < 0, 0)
+        return self._encode(images)
 
     def _normalize_pixels(self, images: Tensor) -> Tensor:
         """Convert a raw microbatch to the unit scale used by NatureCNN.
@@ -579,7 +621,7 @@ class TrainableImageEncoder(nn.Module):
 
 def encode_image_inputs(
     encoder: TrainableImageEncoder,
-    inputs: Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]],
+    inputs: Sequence[Union[Tensor, IndexedFrames, Sequence[Tensor]]],
 ) -> torch.Tensor:
     """Join trainable image features with the controller's optional vector inputs.
 
@@ -590,9 +632,8 @@ def encode_image_inputs(
 
     Args:
         encoder (TrainableImageEncoder): CNN owned and optimized by the consuming network.
-        inputs (Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]]): Pair containing
-            images with shape ``(..., C, H, W)`` and vector features with shape
-            ``(..., D)``. An empty sequence denotes no appended vector features.
+        inputs: Pair containing dense images or indexed frames and matching vector
+            features with shape ``(..., D)``. An empty sequence denotes no extras.
 
     Returns:
         torch.Tensor: Concatenated features of shape ``(..., cnn_features_dim + D)``.

@@ -11,7 +11,7 @@ import numpy as np
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
 from pymarlzooplus.utils.torch_utils import init, masked_gru, to_cuda
 
 if TYPE_CHECKING:
@@ -155,8 +155,9 @@ class happoCritic(nn.Module):
         """Evaluate centralized values with optional recurrent state and boundary masks.
 
         Return [values, next_hidden_state] for recurrent critics or [values] otherwise. Training
-        chunks supply their initial hidden state and masks; collection evaluates one timestep at
-        a time.
+        chunks supply their initial hidden state and masks. Collection evaluates one
+        timestep at a time. Indexed image rows retain the source agent order even
+        when the encoder processes fewer than one joint state's worth of frames.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -179,30 +180,12 @@ class happoCritic(nn.Module):
                 recurrent critic inference is enabled; feed-forward mode returns only values.
         """
         inputs, bs, max_t = self._build_inputs(batch, t=t)
-
-        if self.is_image is True:
-            channels = inputs[0].shape[3]
-            height = inputs[0].shape[4]
-            width = inputs[0].shape[5]
-            # Reshape the states
-            # from [batch size, max steps, real_n_agents, channels, height, width]
-            # to [batch size x max steps x real_n_agents, channels, height, width]
-            inputs[0] = inputs[0].reshape(-1, channels, height, width)
-            # to [batch size x max steps x real_n_agents, cnn features dim]
-            inputs[0] = self.cnn(inputs[0])
-            # to [batch size x max steps, real_n_agents x cnn features dim]
-            inputs[0] = inputs[0].view(bs * max_t, self.real_n_agents * self.cnn_features_dim)
-            # to [batch size x max steps, n_agents, real_n_agents x cnn features dim]
-            inputs[0] = inputs[0].unsqueeze(1).repeat(1, self.n_agents, 1)
-            # to [batch size, max steps, n_agents, real_n_agents x cnn features dim]
-            inputs[0] = inputs[0].view(
-                bs, max_t, self.n_agents, self.real_n_agents * self.cnn_features_dim
-            )
-            # to [batch size, max steps, n_agents, cnn features dim x real_n_agents + extra features]
-            inputs = th.cat(inputs, dim=-1)
-
-            x = self.fc1(inputs)
-
+        if self.is_image:
+            # One independent critic consumes every agent's features in team order.
+            # Combine the agent axis after the CNN, so a frame limit can split it.
+            features = self.cnn(inputs[0])
+            inputs[0] = features.reshape(bs, max_t, 1, self.real_n_agents * self.cnn_features_dim)
+            x = self.fc1(th.cat(inputs, dim=-1))
         else:
             x = self.fc2(self.fc1(inputs))
 
@@ -255,11 +238,11 @@ class happoCritic(nn.Module):
 
     def _build_inputs(
         self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
-    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
+    ) -> Tuple[Union[Tensor, List[Union[Tensor, IndexedFrames]]], int, int]:
         """Build centralized state features, optional observations, and shifted previous actions.
 
-        Return inputs with batch/time metadata; image states remain separate until CNN encoding
-        in forward.
+        Image states remain separate until CNN encoding in forward. An indexed
+        minibatch already carries the time positions selected by the learner.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -270,9 +253,7 @@ class happoCritic(nn.Module):
                 Defaults to ``None``.
 
         Returns:
-            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
-                number of selected time positions. Image inputs remain separate from appended
-                scalar features until encoding.
+            Critic inputs, batch size and number of selected time positions.
         """
         bs = batch["batch_size"]
         max_t = batch["max_seq_length"] if t is None else 1
@@ -284,6 +265,8 @@ class happoCritic(nn.Module):
             else:
                 inputs = batch["state"][:, ts]
             inputs = [inputs.unsqueeze(2).repeat(1, 1, self.n_agents, 1)]
+        elif isinstance(batch["state"], IndexedFrames):
+            inputs = [batch["state"]]
         else:
             inputs = [batch["state"][:, ts]]
 

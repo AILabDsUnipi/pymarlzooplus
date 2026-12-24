@@ -19,6 +19,7 @@ from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.learner_utils import reduce_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
     huber_loss,
@@ -660,6 +661,7 @@ class happoAgentLearner:
         ValueNorm updates only during critic fitting. Raw returns need no conversion.
         The logged policy ratio averages all valid decisions across PPO epochs,
         including each decision once per epoch in which it was evaluated.
+        The actor and critic finish backward before releasing each minibatch.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -714,6 +716,9 @@ class happoAgentLearner:
                 critic_train_stats = self.train_critic(
                     mini_batch, critic_train_stats, collect_stats=collect_stats
                 )
+                # Assignment evaluates the next gather while the old value is still
+                # live. Release its image storage before constructing the next batch.
+                del mini_batch
 
             self.training_steps += 1
 
@@ -978,6 +983,68 @@ class happoAgentLearner:
             shuffled = shuffled.to(layout.mask.device, non_blocking=True)
         return list(th.tensor_split(shuffled, min(self.num_mini_batch, len(valid))))
 
+    def _select_image_rows(
+        self,
+        batch: Union[EpisodeBatch, Dict[str, Any]],
+        indices: Tensor,
+        max_ts: int,
+        indexed: bool,
+    ) -> Dict[str, Union[Tensor, IndexedFrames]]:
+        """Select local and joint images in exactly the order used for PPO targets.
+
+        Args:
+            batch: Rollout with original observation and state tensors. Only a
+                declared image layout guarantees that they share storage.
+            indices: Shuffled CPU chunk IDs or flat transition IDs on the learner.
+            max_ts: Number of transition slots per episode, excluding bootstrap.
+            indexed: Defer selection to the CNN. Independent image tensors can
+                also use indexed calls without assuming they share storage.
+
+        Returns:
+            Actor and critic image fields. With a positive CNN limit both refer to
+            rollout storage and only coordinates are shuffled. Otherwise the actor
+            views one agent of the gathered joint tensor. Frozen features can also
+            provide the centralized critic's optional team observations as a view.
+        """
+        device = batch["obs"].device
+        if self.mac.agent.use_rnn:
+            length = self.data_chunk_length
+            per_episode = (max_ts + length - 1) // length
+            # Match the time-major stack of chunks used for actions and hidden
+            # states. Keep the CPU sampler and transfer only integer coordinates.
+            start = (indices % per_episode) * length
+            steps = start + th.arange(length, device="cpu").unsqueeze(1)
+            episodes = (indices // per_episode).expand_as(steps)
+            positions = th.stack((episodes, steps.masked_fill(steps >= max_ts, -1)))
+            episodes, steps = positions.reshape(2, -1).to(device, non_blocking=True)
+        else:
+            episodes, steps = indices // max_ts, indices % max_ts
+
+        if indexed:
+            # The actor and critic have independent CNNs. Share the coordinates,
+            # never their learned features. The critic may split a team across
+            # CNN calls and joins its features before the recurrent update.
+            agents = th.arange(self.n_agents, device=device)
+            rows = th.broadcast_tensors(episodes[:, None], steps[:, None], agents)
+            joint = th.stack(rows, dim=-1)
+            return {
+                "obs": IndexedFrames(batch["obs"], joint[:, self.agent_id]),
+                "state": IndexedFrames(batch["state"], joint),
+            }
+
+        # Advanced indexing allocates one shared tensor. Only synthetic tail
+        # positions are zeroed. Existing masked rollout rows remain unchanged.
+        team = batch["obs"][episodes, steps].unsqueeze(1)
+        if self.mac.agent.use_rnn and max_ts % self.data_chunk_length:
+            team.masked_fill_((steps < 0).view(-1, *([1] * (team.ndim - 1))), 0)
+        result: Dict[str, Union[Tensor, IndexedFrames]] = {
+            "obs": team[:, :, self.agent_id : self.agent_id + 1],
+            "state": team if self.critic.is_image else team.flatten(2),
+        }
+        if self.args.obs_individual_obs:
+            result["team_obs"] = team
+        return result
+
     def create_mini_batch(
         self,
         batch: Union[EpisodeBatch, Dict[str, Any]],
@@ -992,7 +1059,8 @@ class happoAgentLearner:
 
         Chunk identifiers use episode-major order. Selected chunks are then stacked in time-major
         order for the GRU. A short final chunk is zero-padded and masked, never joined to another
-        episode or silently dropped.
+        episode or silently dropped. Image fields follow the same ordering through a
+        shared gather or deferred frame coordinates.
 
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Sampled episode fields with batch,
@@ -1021,7 +1089,6 @@ class happoAgentLearner:
         fields = {
             key: batch[key][:, :max_ts, agent_slice]
             for key in (
-                "obs",
                 "actions",
                 "actions_onehot",
                 "avail_actions",
@@ -1029,18 +1096,27 @@ class happoAgentLearner:
                 "values",
             )
         }
-        fields.update(
-            {key: batch[key][:, :max_ts] for key in ("state", "reward", "terminated", "filled")}
-        )
-        if self.args.obs_individual_obs:
-            # The centralized critic consumes all observations, the actor only its own.
-            fields["team_obs"] = batch["obs"][:, :max_ts]
+        fields.update({key: batch[key][:, :max_ts] for key in ("reward", "terminated", "filled")})
         mask = layout.mask if layout is not None else transition_mask(batch)
         fields.update(mask=mask, returns=returns, advantages=advantages, factor=factor)
         mini_batch = {"max_seq_length": 1, "device": batch["device"]}
 
-        if not self.mac.agent.use_rnn:
-            indices = th.as_tensor(indices, dtype=th.long, device=mask.device)
+        recurrent = self.mac.agent.use_rnn
+        indices = th.as_tensor(indices, dtype=th.long, device="cpu" if recurrent else mask.device)
+        image_layout = (
+            batch.get("image_layout") if isinstance(batch, dict) else batch.image_layout
+        )
+        indexed = self.mac.is_image and self.critic.is_image and self.mac.agent.cnn.microbatch > 0
+        if image_layout is not None or indexed:
+            mini_batch.update(self._select_image_rows(batch, indices, max_ts, indexed))
+        else:
+            # Independent vector states and observations must never be aliased.
+            fields["obs"] = batch["obs"][:, :max_ts, agent_slice]
+            fields["state"] = batch["state"][:, :max_ts]
+            if self.args.obs_individual_obs:
+                fields["team_obs"] = batch["obs"][:, :max_ts]
+
+        if not recurrent:
             if layout is not None:
                 # The feed-forward sampler has already excluded every invalid row.
                 mini_batch["valid_rows"] = slice(None)
@@ -1055,15 +1131,14 @@ class happoAgentLearner:
 
         chunk_length = self.data_chunk_length
         chunks_per_episode = (max_ts + chunk_length - 1) // chunk_length
-        chunk_ids = th.as_tensor(indices, dtype=th.long, device="cpu")
         starts = [
             (index // chunks_per_episode, (index % chunks_per_episode) * chunk_length)
-            for index in chunk_ids.tolist()
+            for index in indices.tolist()
         ]
         if layout is not None and layout.chunks is not None:
             # Mirror the time-major stacking below using only CPU metadata.
             # Both GRUs see these same resets, even for a short final chunk.
-            selected = layout.chunks[chunk_ids].transpose(0, 1)
+            selected = layout.chunks[indices].transpose(0, 1)
             mini_batch["boundaries"] = recurrent_boundaries(selected)
             mini_batch["valid_rows"] = layout.valid_rows(selected)
         for key, value in fields.items():

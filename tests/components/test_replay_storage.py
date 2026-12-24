@@ -265,6 +265,53 @@ class TestReplayStorage(unittest.TestCase):
                 args.image_memory_limit_mib = 2
                 replay_scheme(args, scheme, on_policy=True, direct=True)
 
+    def test_happo_image_budget_tracks_the_largest_live_gather(self) -> None:
+        """Charge one shared joint minibatch or a bounded number of agent frames.
+
+        Returns:
+            None. Check padding, split minibatches, full actor evaluation, and the
+            same storage constraint on a simulated CUDA device.
+        """
+        args = self.args
+        args.learner = "happo_learner"
+        args.use_rnn = True
+        args.data_chunk_length = 4
+        args.ppo_num_minibatches = 1
+        args.batch_size_run = args.batch_size = 2
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        args.image_memory_limit_mib = 1
+        info = {
+            "image_layout": "pixels",
+            "obs_shape": (3, 128, 128),
+            "state_shape": (2, 3, 128, 128),
+            "n_actions": 3,
+        }
+        scheme, _, _ = build_episode_scheme(args, info)
+        # Sixteen rollout frames take 768 KiB. Each frame costs another 48 KiB.
+        # With three transitions per episode the last position in each chunk is padding.
+        args.cnn_microbatch_size = 0
+        with self.assertRaisesRegex(ValueError, "1.50 MiB required"):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.ppo_num_minibatches = 2
+        with self.assertRaisesRegex(ValueError, "1.12 MiB required"):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.use_rnn = False
+        args.ppo_num_minibatches = 6
+        # Each minibatch now has two frames, but the actor evaluates all six steps.
+        with self.assertRaisesRegex(ValueError, "1.03 MiB required"):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.cnn_microbatch_size = 5
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.device = args.device_cnn_modules = "cuda"
+        args.image_memory_limit_mib = 2
+        with mock.patch("torch.cuda.mem_get_info", return_value=(1152 * 1024, 2**30)):
+            # The GPU check also reserves one 192 KiB floating-point input frame.
+            with self.assertRaisesRegex(ValueError, "VRAM on cuda"):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+            args.cnn_microbatch_size = 4
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+
     def test_actual_ram_and_configured_limit(self) -> None:
         """Recheck the suggested maximum against both bounds without allocating the ring."""
         args = self.args

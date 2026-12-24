@@ -66,7 +66,8 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 
 # --- Replay storage ---
 # Disk replay uses temporary files for observations and states. Checkpoints are separate.
-# The image budget covers rollout, replay, sampling and cache. Allow extra room for the model.
+# The image budget includes rollout, replay, sampling, cache and HAPPO image preparation.
+# Allow extra room for the model, gradients and CNN activations.
 replay_storage: "ram"          # ram or disk. Only off-policy learners support disk.
 replay_storage_path: null      # Parent directory for disk replay. null uses system temp.
 image_memory_limit_mib: 8192   # Budget for raw pixels or frozen features in RAM and VRAM.
@@ -78,6 +79,7 @@ replay_compression: "auto"     # auto compresses off-policy pixels. Options: aut
 # value limits agent frames per CNN pass and enables activation checkpointing.
 # Training uses less memory by recomputing CNN features during backward, even
 # when one step fits the limit. Inference with gradients off only splits batches.
+# HAPPO also applies a positive limit before gathering actor and critic pixels.
 # With raw images, ICES world models and CDS observation predictors also use this
 # limit for reward inference and training. Zero gives these paths 32 agent frames.
 # ICES keeps whole joint states together. CDS processes individual agent transitions.
