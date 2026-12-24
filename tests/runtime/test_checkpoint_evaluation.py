@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import copy
 import datetime
+import io
 import json
+import logging
 import os
 import pprint
 import random
@@ -18,6 +20,8 @@ from unittest import mock
 
 import numpy as np
 import torch
+from rich.console import Console
+from rich.logging import RichHandler
 
 from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
@@ -48,6 +52,19 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.utils.media.recording import FrameSink
+
+
+def checkpoint_console() -> Tuple[logging.Logger, io.StringIO]:
+    """Capture the same Rich summaries that training prints at checkpoint boundaries.
+
+    Returns:
+        An isolated logger and its output stream. No global handlers are changed.
+    """
+    output = io.StringIO()
+    console = Console(file=output, width=120, force_terminal=False)
+    logger = logging.Logger("checkpoint-evaluation")
+    logger.addHandler(RichHandler(console=console))
+    return logger, output
 
 
 class TestCheckpointEvaluation(unittest.TestCase):
@@ -937,7 +954,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
 
         Returns:
             None. Failed restoration leaves the saved run untouched. After restoration,
-            the first rollout already belongs to that run and its outcome is reported once.
+            the first rollout belongs to that run. Only success prints a final summary
+            and reports the cumulative training episode count.
         """
         with tempfile.TemporaryDirectory() as root:
             models = Path(root) / "models"
@@ -1002,15 +1020,18 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         buffer_REGISTRY=buffer_REGISTRY,
                     )
                     sacred = mock.Mock(observers=[SimpleNamespace(dir=root)], info={})
+                    console_logger, output = checkpoint_console()
                     with mock.patch.object(runner, "run", wraps=runner.run) as collect:
                         if phase == "rollout":
                             collect.side_effect = RuntimeError("rollout failed")
                         with mock.patch.dict(sys.modules, modules), mock.patch.dict(
                             os.environ, WANDB_MODE="online", WANDB_RUN_ID=""
                         ), outcome:
-                            self.namespace["run"](sacred, vars(args).copy(), mock.Mock())
+                            self.namespace["run"](sacred, vars(args).copy(), console_logger)
 
                     self.assertTrue(runner._closed)
+                    summaries = output.getvalue().count("Recent Stats")
+                    self.assertEqual(summaries, 1 if phase == "success" else 0)
                     if phase in ("model", "replay"):
                         collect.assert_not_called()
                         sdk.Api.assert_not_called()
@@ -1028,12 +1049,15 @@ class TestCheckpointEvaluation(unittest.TestCase):
                             self.assertEqual(actual, sdk_draws[-1])
                         else:
                             self.assertEqual(resumed.log.call_args.kwargs["step"], 14)
+                            resumed.log.assert_any_call({"episode": 7.0}, step=14)
+                            self.assertIn("t_env: 14", output.getvalue())
 
     def test_wandb_identity_is_published_with_model(self) -> None:
         """Save real QMIX weights alongside the resolved identity of the SDK run.
 
         Returns:
-            None. Identity is present in staging before the checkpoint is published.
+            None. Identity is present in staging before publication. The single
+            training episode produces one summary and reaches the owned W&B run.
         """
         with tempfile.TemporaryDirectory() as root, runner_case("qmix") as (case, runner):
             args = case.args
@@ -1056,7 +1080,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
             )
             sdk.init = mock.Mock(return_value=run)
             sdk.log = sdk.run.log
-            logger = Logger(mock.Mock())
+            console_logger, output = checkpoint_console()
+            logger = Logger(console_logger)
             with mock.patch.dict(sys.modules, {"wandb": sdk}):
                 with mock.patch.dict(os.environ, WANDB_MODE="offline", WANDB_RUN_ID=""):
                     logger.setup_wandb(args, {}, "map", root)
@@ -1080,6 +1105,9 @@ class TestCheckpointEvaluation(unittest.TestCase):
 
             with mock.patch.object(logger, "save_wandb_checkpoint", save_in_staging):
                 self.namespace["run_sequential"](args, logger)
+            self.assertEqual(output.getvalue().count("Recent Stats"), 1)
+            self.assertIn("t_env: 2", output.getvalue())
+            run.log.assert_any_call({"episode": 1.0}, step=2)
             sdk.run.log.assert_not_called()
             sdk.run.finish.assert_not_called()
             self.assertEqual(
