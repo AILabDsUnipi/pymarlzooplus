@@ -24,7 +24,6 @@ from tests.helpers.paths import REPO_ROOT
 
 if TYPE_CHECKING:
     from numpy import ndarray
-    from torch import Tensor
 
 
 def load_plot_utils(path: str, name: str) -> ModuleType:
@@ -53,33 +52,26 @@ plot_utils = load_plot_utils(
 
 
 def make_results(style: str = "plain", offset: float = 0) -> Dict[str, Any]:
-    """Create representative metric histories in the requested plain or serialized format.
+    """Create a run with equal episode lengths within each logging window.
 
     Args:
-        style (str): Rendering or plotting style selected for the current figure. Defaults
-            to ``'plain'``. Accepted for interface compatibility; this implementation does
-            not read it directly.
-        offset (float): Additive offset distinguishing synthetic metric series in the
-            plotting fixture. Defaults to ``0``.
+        style: Plain numbers, typed or untyped Sacred records, mixed records or arrays.
+        offset: Amount added to every episode's raw return to distinguish runs.
 
     Returns:
-        Dict[str, Any]: Structured value whose concrete fields or element types are
-            determined by the calling code.
+        Raw and normalized histories with matching step arrays for both streams.
     """
 
     def encode(
-        values: Tensor,
-    ) -> Union[List[Dict[str, Any]], List[Union[Tensor, Dict[str, Any]]], ndarray, Tensor]:
+        values: List[float],
+    ) -> Union[Sequence[Union[float, Dict[str, Any]]], ndarray]:
         """Encode synthetic metric values in the requested test representation.
 
         Args:
-            values (Tensor): Value estimates aligned with the batch transitions; stored behavior
-                values anchor clipped value updates.
+            values: Three scalar observations in time order.
 
         Returns:
-            Union[List[Dict[str, Any]], List[Union[Tensor, Dict[str, Any]]], ndarray, Tensor]: Value
-                estimates aligned with the batch transitions; stored behavior values anchor
-                clipped value updates.
+            Values encoded according to the requested style.
         """
         if style == "typed":
             return [{"value": value, "dtype": "float32"} for value in values]
@@ -94,8 +86,12 @@ def make_results(style: str = "plain", offset: float = 0) -> Dict[str, Any]:
     series = {
         "return_mean": [2.0 + offset, 4.0 + offset, 8.0 + offset],
         "return_std": [0.2, 0.4, 0.8],
+        "normalized_return_mean": [1.0 + offset / 2, 2.0 + offset / 2, 2.0 + offset / 4],
+        "normalized_return_std": [0.1, 0.2, 0.2],
         "test_return_mean": [4.0 + offset, 6.0 + offset, 12.0 + offset],
         "test_return_std": [0.4, 0.6, 1.2],
+        "test_normalized_return_mean": [2.0 + offset / 2, 2.0 + offset / 3, 3.0 + offset / 4],
+        "test_normalized_return_std": [0.2, 0.2, 0.3],
         "ep_length_mean": [2.0, 2.0, 4.0],
         "test_ep_length_mean": [2.0, 3.0, 4.0],
         "loss": [3.0, 2.0, 1.0],
@@ -229,34 +225,93 @@ class TestMetricParsing(unittest.TestCase):
                 np.testing.assert_allclose(values[8], [2.0, 2.0, 3.0])
                 np.testing.assert_allclose(values[9], [0.2, 0.2, 0.3])
 
-    def test_return_normalization_without_valid_standard_deviations(self) -> None:
-        """Verify return normalization without valid standard deviations.
+    def test_raw_and_normalized_deviations_are_independent(self) -> None:
+        """Omit only the band whose measurements are missing or misaligned.
 
         Returns:
-            None: Assertions raise if the expected behavior is violated.
+            None. All means and the remaining deviations retain their logged values.
         """
-        for key, raw_index, normalized_index in (("return_std", 2, 7), ("test_return_std", 5, 9)):
-            for invalid in (None, [], [{}], [0.2], [0.2] * 4):
+        bands = {
+            "return_std": 2,
+            "test_return_std": 5,
+            "normalized_return_std": 7,
+            "test_normalized_return_std": 9,
+        }
+        for key, index in bands.items():
+            for invalid in (None, [], [{}], [0.2], [0.2] * 4, "misaligned"):
                 with self.subTest(key=key, invalid=invalid):
                     data = make_results()
-                    data[key] = invalid
+                    if invalid == "misaligned":
+                        data[key + "_T"] = [100, 200, 400]
+                    else:
+                        data[key] = invalid
                     values = plot_utils.get_return_data(data)
-                    self.assertIsNone(values[raw_index])
-                    self.assertIsNone(values[normalized_index])
+                    self.assertIsNone(values[index])
+                    for other, position in bands.items():
+                        if position != index:
+                            np.testing.assert_allclose(values[position], data[other])
                     np.testing.assert_allclose(values[6], [1.0, 2.0, 2.0])
                     np.testing.assert_allclose(values[8], [2.0, 2.0, 3.0])
         data = make_results()
-        del data["return_std"], data["test_return_std"]
+        for key in bands:
+            del data[key], data[key + "_T"]
         values = plot_utils.get_return_data(data)
-        for index in (2, 5, 7, 9):
+        for index in bands.values():
             self.assertIsNone(values[index])
+
+    def test_return_histories_require_aligned_normalized_means(self) -> None:
+        """Reject legacy or incomplete streams even when training is optional.
+
+        Returns:
+            None. Episode length averages cannot substitute for a missing series.
+        """
+        for prefix in ("", "test_"):
+            key = prefix + "normalized_return_mean"
+            for field, value in (
+                (key, None),
+                (key, []),
+                (key, [1.0]),
+                (key + "_T", None),
+                (key + "_T", [100, 250, 300]),
+            ):
+                with self.subTest(field=field, value=value):
+                    data = make_results()
+                    if value is None:
+                        del data[field]
+                    else:
+                        data[field] = value
+                    with self.assertRaises(ValueError):
+                        plot_utils.get_return_data(data, require_train=False)
+
+    def test_older_sacred_logs_are_rejected_by_both_plot_modes(self) -> None:
+        """Reject each Sacred file format when it only contains raw returns and lengths.
+
+        Returns:
+            None. Plotting fails with a message identifying the required metric.
+        """
+        for metrics_format in (False, True):
+            with self.subTest(metrics=metrics_format), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                data = {k: v for k, v in make_results().items() if "normalized_" not in k}
+                write_results(root / "1", data, metrics_format=metrics_format)
+                with self.assertRaisesRegex(ValueError, "normalized_return_mean"):
+                    plot_utils.plot_single_experiment_results(str(root / "1"), "QMIX", "fixture")
+                with self.assertRaisesRegex(ValueError, "normalized_return_mean"):
+                    plot_utils.plot_multiple_experiment_results(
+                        [root],
+                        ["QMIX"],
+                        "fixture",
+                        str(root / "plots"),
+                        plot_train=False,
+                        plot_legend_bool=False,
+                    )
 
     @unittest.skipUnless(
         os.environ.get("PYMARLZOOPLUS_PLOT_BASELINE"),
         "Set PYMARLZOOPLUS_PLOT_BASELINE to compare against main",
     )
     def test_valid_logs_match_main(self) -> None:
-        """Verify valid logs match main.
+        """Verify equal-length episode windows still match the original calculation.
 
         Returns:
             None: Assertions raise if the expected behavior is violated.
@@ -314,7 +369,11 @@ class TestPlotRendering(unittest.TestCase):
                 dispatch.assert_called_once_with(mode, str(preset), expected)
 
     def test_auxiliary_returns_have_distinct_plot_names(self) -> None:
-        """Generate each train/test reward plot once and keep both learner metrics."""
+        """Generate each train/test reward plot once and keep both learner metrics.
+
+        Returns:
+            None. No individual evaluation plot replaces or duplicates a combined figure.
+        """
         with tempfile.TemporaryDirectory() as directory:
             data = make_results()
             for key in ("magic_target_return_mean", "returns_mean"):
@@ -331,6 +390,37 @@ class TestPlotRendering(unittest.TestCase):
                 "returns_mean",
             ):
                 self.assertEqual(names.count(key), 1, names)
+            self.assertNotIn("test_return_mean", names)
+            self.assertNotIn("test_normalized_return_mean", names)
+
+    def test_uniform_skill_evaluation_has_separate_return_plots(self) -> None:
+        """Check the MAVEN uniform pass independently of ordinary evaluation.
+
+        Returns:
+            None. The uniform policy gets its own pair of plots and must supply
+            its own normalized history even when ordinary evaluation has one.
+        """
+        data = make_results()
+        for key, value in (
+            ("return_mean", 15.0),
+            ("return_std", 5.0),
+            ("normalized_return_mean", 1.25),
+            ("normalized_return_std", 0.75),
+        ):
+            data["test_uni_" + key] = [value]
+            data["test_uni_" + key + "_T"] = [300]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(plot_utils, "create_plot") as draw:
+            plot_utils.plot_single_experiment_results(tmp, "MAVEN", "env", results_data=data)
+            plots = {Path(call.args[3]).name: call for call in draw.call_args_list}
+            labels = plots["normalized_return_mean"].kwargs["legend_labels"]
+            self.assertEqual(labels, ["Train", "Test"])
+            np.testing.assert_allclose(plots["test_uni_return_mean"].args[1], [[15.0]])
+            uniform = plots["test_uni_normalized_return_mean"]
+            np.testing.assert_allclose(uniform.args[1], [[1.25]])
+            np.testing.assert_allclose(uniform.args[2], [[0.75]])
+            del data["test_uni_normalized_return_mean"]
+            with self.assertRaisesRegex(ValueError, "test_uni_normalized_return_mean"):
+                plot_utils.plot_single_experiment_results(tmp, "MAVEN", "env", results_data=data)
 
     def test_happo_agent_metrics_are_distinct_plot_files(self) -> None:
         """Render the team loss and both agent losses from the same Sacred step.
@@ -366,8 +456,8 @@ class TestPlotRendering(unittest.TestCase):
                     data = {
                         "test_return_mean": [np.float64(12)],
                         "test_return_mean_T": [200],
-                        "test_ep_length_mean": [4.0],
-                        "test_ep_length_mean_T": [200],
+                        "test_normalized_return_mean": [3.5],
+                        "test_normalized_return_mean_T": [200],
                     }
                 else:
                     data = make_results()
@@ -383,7 +473,7 @@ class TestPlotRendering(unittest.TestCase):
                 self.assertEqual(data, original)
                 plots = {Path(call.args[3]).name: call for call in draw.call_args_list}
                 steps = [[200]] if evaluation else [[100, 200, 300], [100, 200, 300]]
-                rewards = [[3.0]] if evaluation else [[1.0, 2.0, 2.0], [2.0, 2.0, 3.0]]
+                rewards = [[3.5]] if evaluation else [[1.0, 2.0, 2.0], [2.0, 2.0, 3.0]]
                 np.testing.assert_array_equal(plots["return_mean"].args[0], steps)
                 np.testing.assert_allclose(plots["normalized_return_mean"].args[1], rewards)
                 if not evaluation:
@@ -414,16 +504,24 @@ class TestPlotRendering(unittest.TestCase):
         for with_std in (True, False):
             with self.subTest(with_std=with_std), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
+                # The two episodes earn 20 in 10 steps and 10 in 20 steps.
                 data = {
-                    "test_return_mean": [12.0],
+                    "test_return_mean": [15.0],
                     "test_return_mean_T": [50000],
-                    "test_ep_length_mean": [4.0],
+                    "test_normalized_return_mean": [1.25],
+                    "test_normalized_return_mean_T": [50000],
+                    "test_ep_length_mean": [15.0],
                     "test_ep_length_mean_T": [50000],
                     "episode": [20],
                     "episode_T": [50000],
                 }
                 if with_std:
-                    data.update(test_return_std=[2.0], test_return_std_T=[50000])
+                    data.update(
+                        test_return_std=[5.0],
+                        test_return_std_T=[50000],
+                        test_normalized_return_std=[0.75],
+                        test_normalized_return_std_T=[50000],
+                    )
                 write_results(root, data, metrics_format=not with_std)
                 axes = {}
                 save = plot_utils.plt.savefig
@@ -446,10 +544,11 @@ class TestPlotRendering(unittest.TestCase):
                     root / "plots", ["return_mean.png", "normalized_return_mean.png"]
                 )
                 self.assertNotIn("test_return_mean", axes)
+                self.assertNotIn("test_normalized_return_mean", axes)
                 self.assertEqual(plot_utils.plt.get_fignums(), [])
                 for metric, mean, width in (
-                    ("return_mean", 12.0, 2.3),
-                    ("normalized_return_mean", 3.0, 0.575),
+                    ("return_mean", 15.0, 5.0 * 1.15),
+                    ("normalized_return_mean", 1.25, 0.75 * 1.15),
                 ):
                     axis = axes[metric]
                     self.assertEqual(axis.get_legend_handles_labels()[1], ["Test"])
@@ -568,6 +667,45 @@ class TestPlotRendering(unittest.TestCase):
                 ["source"], ["QMIX"], "fixture", "output", "false", False
             )
 
+    def test_comparison_uses_normalized_means_and_spread_across_runs(self) -> None:
+        """Distinguish variation between runs from variation within each run.
+
+        Returns:
+            None. Identical raw summaries give different per-step curves when the
+            same two returns are paired with different episode lengths.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "plots"
+            # Run 1 earns 10/10 and 20/20. Run 2 earns 20/10 and 10/20.
+            for run, mean, std in (("1", 1.0, 0.0), ("2", 1.25, 0.75)):
+                data = make_results()
+                for prefix in ("", "test_"):
+                    data[prefix + "return_mean"] = [15.0] * 3
+                    data[prefix + "return_std"] = [5.0] * 3
+                    data[prefix + "ep_length_mean"] = [15.0] * 3
+                    data[prefix + "normalized_return_mean"] = [mean] * 3
+                    data[prefix + "normalized_return_std"] = [std] * 3
+                write_results(root / run, data, metrics_format=run == "2")
+            with patch.object(plot_utils, "create_multiple_exps_plot"):
+                plot_utils.plot_multiple_experiment_results(
+                    [root],
+                    ["QMIX"],
+                    "paired",
+                    str(output),
+                    plot_train=True,
+                    plot_legend_bool=False,
+                )
+            path = output / "all_results_env=paired.json"
+            curves = json.loads(path.read_text(encoding="utf-8"))["all_results_list"][0]
+            csv = pd.read_csv(output / "best_rewards_env=paired.csv", index_col=0)["QMIX"]
+            for split, index in (("train", 2), ("test", 7)):
+                self.assertEqual(curves[index], [1.125] * 3)
+                self.assertEqual(curves[index + 1], [0.125] * 3)
+                # The CSV reports two decimal places. JSON retains full precision.
+                self.assertEqual(csv[f"{split}_norm_overall_mean_max_reward"], 1.12)
+                self.assertEqual(csv[f"{split}_norm_overall_std_max_reward"], 0.12)
+
     def test_normalized_maximum_and_value_at_raw_maximum_are_separate(self) -> None:
         """Check distinct raw and normalized peaks through the whole CSV pipeline.
 
@@ -580,8 +718,10 @@ class TestPlotRendering(unittest.TestCase):
             results = make_results()
             results["return_mean"] = [5.0, 12.0, 4.0]
             results["ep_length_mean"] = [1.0, 6.0, 2.0]
+            results["normalized_return_mean"] = [5.0, 2.5, 2.0]
             results["test_return_mean"] = [10.0, 9.0, 3.0]
             results["test_ep_length_mean"] = [10.0, 1.0, 1.0]
+            results["test_normalized_return_mean"] = [1.25, 9.0, 3.0]
             write_results(root / "1", results)
             output = root / "plots"
             with patch.object(plot_utils, "create_multiple_exps_plot"):
@@ -594,8 +734,8 @@ class TestPlotRendering(unittest.TestCase):
                 self.assertEqual(csv[f"train_{window}_mean_max_reward"], 12)
                 self.assertEqual(csv[f"test_norm_{window}_mean_max_reward"], 9)
                 self.assertEqual(csv[f"train_norm_{window}_mean_max_reward"], 5)
-                self.assertEqual(csv[f"test_norm_{window}_mean_reward_at_raw_max"], 1)
-                self.assertEqual(csv[f"train_norm_{window}_mean_reward_at_raw_max"], 2)
+                self.assertEqual(csv[f"test_norm_{window}_mean_reward_at_raw_max"], 1.25)
+                self.assertEqual(csv[f"train_norm_{window}_mean_reward_at_raw_max"], 2.5)
 
     def test_last_window_selects_each_runs_raw_peak_before_aggregation(self) -> None:
         """Check per-run selection, tie breaking and statistics on a shorter tail.
@@ -848,7 +988,13 @@ class TestPlotRendering(unittest.TestCase):
                 output = root / "plots"
                 for seed in (1, 2):
                     data = make_results(offset=seed)
-                    for metric in ("return_mean", "ep_length_mean"):
+                    for metric in (
+                        "return_mean",
+                        "return_std",
+                        "normalized_return_mean",
+                        "normalized_return_std",
+                        "ep_length_mean",
+                    ):
                         if missing and seed == 2:
                             del data[metric], data[metric + "_T"]
                         else:
@@ -965,6 +1111,12 @@ class TestPlotRendering(unittest.TestCase):
                     )
                     results["test_return_std"] = [0.0] * len(steps)
                     results["test_return_std_T"] = steps
+                    results["test_normalized_return_mean"] = [
+                        score / 25 for score in results["test_return_mean"]
+                    ]
+                    results["test_normalized_return_mean_T"] = steps
+                    results["test_normalized_return_std"] = [0.0] * len(steps)
+                    results["test_normalized_return_std_T"] = steps
                     results["test_ep_length_mean"] = [25.0] * len(steps)
                     results["test_ep_length_mean_T"] = steps
                     results["training_time_seconds"] = [10.0]

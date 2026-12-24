@@ -28,6 +28,7 @@ from torch.multiprocessing import get_context
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
+from pymarlzooplus.runners.episode_stats import log_episode_stats
 from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.environments.worker_utils import WorkerChannel, WorkerError
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
@@ -36,8 +37,6 @@ from pymarlzooplus.utils.torch_utils import to_cuda, validate_torch_num_threads
 
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
-
-    from torch import Tensor
 
     from pymarlzooplus.components.data_processing.transforms import Transform
     from pymarlzooplus.controllers.basic_controller import basicController
@@ -247,10 +246,12 @@ class ParallelRunner:
 
         self.t = 0
         self.t_env = 0
-        self.train_returns = []
-        self.test_returns = []
-        self.train_stats = {}
-        self.test_stats = {}
+        self.train_returns: List[float] = []
+        self.test_returns: List[float] = []
+        self.train_lengths: List[int] = []
+        self.test_lengths: List[int] = []
+        self.train_stats: Dict[str, float] = {}
+        self.test_stats: Dict[str, float] = {}
         self.log_train_stats_t = -100000
 
     @staticmethod
@@ -626,6 +627,9 @@ class ParallelRunner:
     ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect the existing synchronized rollout under run's cleanup boundary.
 
+        Track each worker's executed transitions alongside its raw return. Only
+        logging uses the per-step rates. Replay and callers retain the raw rewards.
+
         Args:
             test_mode: Select evaluation actions/statistics without advancing t_env.
             video: Optional sink for reset and post-step frames from active workers.
@@ -780,24 +784,33 @@ class ParallelRunner:
 
         cur_stats = self.test_stats if test_mode else self.train_stats
         cur_returns = self.test_returns if test_mode else self.train_returns
+        cur_lengths = self.test_lengths if test_mode else self.train_lengths
         test_prefix = "test_uni_" if uniform_skills else "test_"
         log_prefix = test_prefix if test_mode else ""
         infos = [cur_stats] + final_env_infos
         cur_stats.update(
             {k: sum(d.get(k, 0) for d in infos) for k in set.union(*[set(d) for d in infos])}
         )
-        cur_stats["n_episodes"] = self.batch_size + cur_stats.get("n_episodes", 0)
-        cur_stats["ep_length"] = sum(episode_lengths) + cur_stats.get("ep_length", 0)
 
+        # Both lists use worker order, even when workers finish out of order.
         cur_returns.extend(episode_returns)
+        cur_lengths.extend(episode_lengths)
 
         n_test_runs = max(1, self.args.test_nepisode // self.batch_size) * self.batch_size
-        if test_mode and (len(self.test_returns) >= n_test_runs):
-            self._log(cur_returns, cur_stats, log_prefix)
-        elif (
+        log_test = test_mode and len(cur_returns) >= n_test_runs
+        log_train = (
             not test_mode and self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
-        ):
-            self._log(cur_returns, cur_stats, log_prefix)
+        )
+        if log_test or log_train:
+            log_episode_stats(
+                self.logger,
+                self.t_env,
+                log_prefix,
+                cur_returns,
+                cur_lengths,
+                cur_stats,
+            )
+        if log_train:
             if (
                 self.mac.action_selector is not None
                 and self.mac.action_selector.epsilon is not None
@@ -806,28 +819,6 @@ class ParallelRunner:
             self.log_train_stats_t = self.t_env
 
         return self.batch, episode_returns
-
-    def _log(self, returns: Tensor, stats: Dict[str, float], prefix: str) -> None:
-        """Log accumulated return/statistic means and clear the corresponding aggregation buffers.
-
-        Args:
-            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
-                observations and padding are excluded from the training objective.
-            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
-                totals by the number of completed episodes when logging.
-            prefix (str): Prefix attached to generated paths, labels, or logged statistic names.
-
-        Returns:
-            None: No value is returned.
-        """
-        self.logger.log_stat(prefix + "return_mean", np.mean(returns), self.t_env)
-        self.logger.log_stat(prefix + "return_std", np.std(returns), self.t_env)
-        returns.clear()
-
-        for k, v in stats.items():
-            if k != "n_episodes":
-                self.logger.log_stat(prefix + k + "_mean", v / stats["n_episodes"], self.t_env)
-        stats.clear()
 
 
 def _worker_observation(

@@ -6,7 +6,18 @@ import weakref
 from contextlib import contextmanager
 from multiprocessing import Pipe
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 from unittest import mock
 
 import numpy as np
@@ -661,8 +672,65 @@ class TestRunners(unittest.TestCase):
                 self.assertEqual(runner.t_env, 0)
                 self.assertFalse(runner.test_returns)
                 self.assertFalse(runner.test_stats)
+                for prefix in ("test_", "test_uni_"):
+                    self.assertEqual(runner.logger.stats[prefix + "normalized_return_mean"], 1.0)
+                    self.assertEqual(runner.logger.stats[prefix + "normalized_return_std"], 0.0)
                 training, _ = runner.run()
                 self.assertTrue((training["noise"][:, 0, 0] == 1).all())
+
+    def test_return_per_step_weights_each_episode_equally(self) -> None:
+        """Check paired episode rates in both runner types and logging windows.
+
+        Returns:
+            None. Episodes earn 4 over two steps and 2 over four steps. Their
+            rates average to 1.25, whereas pooling all six steps would give 1.
+        """
+        original_step = ContractEnvironment.step
+
+        def step(
+            env: ContractEnvironment,
+            actions: Union[np.ndarray, torch.Tensor, Sequence[int]],
+        ) -> Tuple[float, bool, Dict[str, bool]]:
+            """Set different reward rates while retaining real episode boundaries.
+
+            Args:
+                env: Short or long worker environment.
+                actions: Actions chosen by the controller for this transition.
+
+            Returns:
+                Reward per step, termination flag and original environment info.
+            """
+            _, done, info = original_step(env, actions)
+            return (2.0 if env.length == 2 else 0.5), done, info
+
+        with mock.patch.object(ContractEnvironment, "step", step):
+            for parallel in (False, True):
+                # Slots 0 and 2 finish before 1 and 3. Pairing worker-ordered
+                # returns with lengths in completion order would change both rates.
+                with self.subTest(parallel=parallel), runner_case(
+                    "qmix",
+                    parallel=parallel,
+                    batch_size_run=4 if parallel else 1,
+                    runner_log_interval=6,
+                ) as (case, runner):
+                    case.args.test_nepisode = 4 if parallel else 2
+                    runner.log_train_stats_t = 0
+                    stats = runner.logger.stats
+                    if not parallel:
+                        # Evaluate between the two episodes in the training window.
+                        runner.run()
+                        runner.run(test_mode=True)
+                        self.assertNotIn("normalized_return_mean", stats)
+                        self.assertNotIn("test_normalized_return_mean", stats)
+                        runner.env.length = 4
+                    runner.run(test_mode=True)
+                    runner.run()
+                    for prefix in ("", "test_"):
+                        self.assertEqual(stats[prefix + "return_mean"], 3.0)
+                        self.assertEqual(stats[prefix + "return_std"], 1.0)
+                        self.assertEqual(stats[prefix + "ep_length_mean"], 3.0)
+                        self.assertEqual(stats[prefix + "normalized_return_mean"], 1.25)
+                        self.assertEqual(stats[prefix + "normalized_return_std"], 0.75)
 
     def test_episode_runner_records_terminal_bootstrap_and_evaluation_counters(self) -> None:
         """Distinguish terminal/time-limit masks and keep evaluation out of training counts.
@@ -705,6 +773,9 @@ class TestRunners(unittest.TestCase):
                 evaluation, _ = runner.run(test_mode=True)
                 self.assert_rollout(evaluation, [2, 4])
                 self.assertEqual(runner.t_env, 6)
+                for prefix in ("", "test_"):
+                    self.assertEqual(runner.logger.stats[prefix + "normalized_return_mean"], 1.0)
+                    self.assertEqual(runner.logger.stats[prefix + "normalized_return_std"], 0.0)
 
     def test_happo_ratio_excludes_final_observations_and_padding(self) -> None:
         """Re-score two staggered episodes before the first policy update.

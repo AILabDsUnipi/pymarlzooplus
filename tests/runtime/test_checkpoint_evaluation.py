@@ -362,7 +362,13 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     self.assertTrue(all(c.kwargs["test_mode"] for c in calls))
                     logger.log_stat.assert_any_call("episode", 2 * args.test_nepisode, 123)
                     for prefix in ("test_", "test_uni_"):
-                        for metric in ("return_mean", "return_std", "ep_length_mean"):
+                        for metric in (
+                            "return_mean",
+                            "return_std",
+                            "normalized_return_mean",
+                            "normalized_return_std",
+                            "ep_length_mean",
+                        ):
                             entries = [
                                 call.args[2]
                                 for call in logger.log_stat.call_args_list

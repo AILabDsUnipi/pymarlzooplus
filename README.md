@@ -796,8 +796,17 @@ The command reads `info.json` or falls back to `metrics.json`. Open the run's `p
 to compare training and evaluation over environment steps.
 
 - **`return_mean.png`** shows mean return per episode.
-- **`normalized_return_mean.png`** shows return per step (mean return ÷ mean episode length).
+- **`normalized_return_mean.png`** shows the mean of the individual episodes' returns per step.
 - Other logged metrics, such as loss and exploration rate (`epsilon`), get separate PNGs.
+
+For each episode, the runner divides its return by its number of executed steps. It logs
+the mean and population standard deviation of these ratios as `normalized_return_mean` and
+`normalized_return_std`. Every episode counts equally, even when lengths differ. Evaluation
+uses the `test_` prefix, and MAVEN's optional uniform-skill evaluation uses `test_uni_`.
+
+Single-run plots and comparisons require the logged normalized means at the same steps as
+the raw means. Older experiment logs are unsupported because the aggregate returns and
+episode lengths cannot recover the individual ratios.
 
 <details>
 <summary>Example · QPLEX training and evaluation</summary>
@@ -843,8 +852,8 @@ is the mean of the individual runs' best evaluation returns.
   final 50 aligned points, or all points if fewer exist.
 - **Statistics** — Mean, population standard deviation, median, 25th and 75th percentiles,
   minimum and maximum, reported for evaluation (`test`) and optionally training (`train`).
-- **Per-step scores** — In `norm` rows, `max_reward` selects the best return per step.
-  `reward_at_raw_max` uses the first point with the highest episodic return.
+- **Per-step scores** — In `norm` rows, `max_reward` selects each run's highest mean return
+  per step. `reward_at_raw_max` reads that mean at the first peak in raw episodic return.
 
 Suppose a run earns 12 over six steps and 9 over three. Its best episodic return is **12**.
 Its best return per step is **9 ÷ 3 = 3**, but at the episodic peak it is **12 ÷ 6 = 2**.

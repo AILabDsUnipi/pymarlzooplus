@@ -229,21 +229,22 @@ def _extract_metric_values(metric_data: Dict[str, Any]) -> Optional[ndarray]:
 
 def get_mean_and_std_data(
     results_data: Dict[str, Any], results_type: str
-) -> Union[Tuple[None, None, None], Tuple[Any, Optional[ndarray], None]]:
+) -> Tuple[Optional[Sequence[float]], Optional[ndarray], Optional[ndarray]]:
     """Return timestamps, decoded means, and an optional matching standard-deviation series.
 
-    Missing means return three None values. Missing or length-mismatched deviations suppress
+    Empty means return three None values. Missing or misaligned deviations suppress
     only the uncertainty band, preserving the mean curve.
 
     Args:
         results_data (Dict[str, Any]): Metric series or per-experiment summaries keyed by
             the names used in the results files.
-        results_type (str): Metric category selecting reward or success-rate series from the
-            result dictionary.
+        results_type (str): Name of the mean series to decode.
 
     Returns:
-        Union[Tuple[None, None, None], Tuple[Any, Optional[ndarray], None]]: timestamps,
-            decoded means, and an optional matching standard-deviation series.
+        Timestamps, decoded means and an optional matching standard-deviation series.
+
+    Raises:
+        KeyError: The requested metric or its step history is absent.
     """
 
     # Mean values
@@ -261,7 +262,11 @@ def get_mean_and_std_data(
     )
     # A partial deviation series cannot define a matching uncertainty band.
     # Keep the valid mean curve and omit only that band.
-    if std_data is not None and len(std_data) != len(mean_data):
+    std_steps = results_data.get(std_data_key + "_T")
+    if std_data is not None and (
+        len(std_data) != len(mean_data)
+        or (std_steps is not None and not np.array_equal(std_steps, x_data))
+    ):
         std_data = None
 
     return x_data, mean_data, std_data
@@ -272,34 +277,43 @@ def _return_history(
     prefix: str,
     required: bool,
 ) -> Tuple[ndarray, ndarray, Optional[ndarray], ndarray, Optional[ndarray]]:
-    """Read one training or evaluation curve independently of the other.
+    """Read paired raw and per-episode normalized statistics for one timeline.
+
+    The aggregate return and length histories cannot recover the distribution
+    of individual episode rates. Require the runner's recorded normalized means
+    at the same steps as the raw means, even when the stream itself is optional.
 
     Args:
         data: Sacred metric histories, including step arrays and optional deviations.
-        prefix: Empty for training and ``test_`` for evaluation.
-        required: Whether missing return or episode-length data should stop plotting.
+        prefix: Empty for training, ``test_`` for evaluation or ``test_uni_`` for
+            MAVEN's additional uniform skill evaluation.
+        required: Whether the stream must be present.
 
     Returns:
         Steps, raw means and deviations, then means and deviations per step. Missing
         optional histories have zero points and unavailable deviations are None.
 
     Raises:
-        ValueError: A required history is absent or recorded series have unequal sizes.
+        ValueError: A required history is absent or the two series are misaligned.
     """
     reward = prefix + "return_mean"
-    length = prefix + "ep_length_mean"
+    normalized = prefix + "normalized_return_mean"
     label = "evaluation" if prefix else "training"
-    steps = means = std = None
-    if reward in data and reward + "_T" in data:
-        steps, means, std = get_mean_and_std_data(data, reward)
-    lengths = _extract_metric_values(data.get(length))
-    if steps is None or not len(steps) or means is None or lengths is None:
-        if required:
-            raise ValueError(f"Missing {label} returns, steps or episode lengths")
+    if not required and reward not in data and normalized not in data:
         return np.empty(0), np.empty(0), None, np.empty(0), None
-    if len(steps) != len(means) or len(means) != len(lengths):
-        raise ValueError(f"Inconsistent {label} return, step and episode length counts")
-    return np.asarray(steps), means, std, means / lengths, None if std is None else std / lengths
+
+    for key in (reward, normalized):
+        if key not in data or key + "_T" not in data:
+            raise ValueError(f"Missing {label} metric {key} or its steps. Use current runner logs.")
+    steps, means, std = get_mean_and_std_data(data, reward)
+    norm_steps, norm_means, norm_std = get_mean_and_std_data(data, normalized)
+    if steps is None or not len(steps) or means is None or norm_means is None:
+        raise ValueError(f"Missing {label} values for {reward} or {normalized}")
+    if len(steps) != len(means) or len(steps) != len(norm_means):
+        raise ValueError(f"Inconsistent {label} return and step counts")
+    if not np.array_equal(steps, norm_steps):
+        raise ValueError(f"Mismatched {label} steps for {reward} and {normalized}")
+    return np.asarray(steps), means, std, norm_means, norm_std
 
 
 def get_return_data(
@@ -346,8 +360,9 @@ def plot_single_experiment_results(
 ) -> None:
     """Save raw and per-step returns for each available series in a single run.
 
-    Training and evaluation share a figure when both are present. A standalone
-    checkpoint has only evaluation statistics at the restored training step.
+    Training and ordinary evaluation share a figure when both are present.
+    MAVEN's uniform skill pass keeps separate figures. A standalone checkpoint
+    has only evaluation statistics at the restored training step.
     Other metrics are saved individually. Encode grouped names such as
     ``agent_0/critic_loss`` as single filenames while keeping their original log keys.
 
@@ -377,18 +392,23 @@ def plot_single_experiment_results(
 
     plot_title = "Algo: " + algo_name + ", Env: " + env_name
     path_to_save_results = os.path.join(path_to_results, "plots")
-    if not os.path.exists(path_to_save_results):
-        os.mkdir(path_to_save_results)
-
-    # Discover both histories before visiting auxiliary metrics. Neither the
-    # presence of a training key nor its position in the log should gate evaluation.
-    histories = {}
-    for prefix, label in (("", "Train"), ("test_", "Test")):
+    # Validate each recorded stream before writing figures. Keep the two MAVEN
+    # policies distinct and reserve their exact metric names so the auxiliary
+    # metric loop cannot overwrite a combined plot with just its training curve.
+    return_groups = {}
+    return_keys = set()
+    for prefix, label, file_prefix in (
+        ("", "Train", ""),
+        ("test_", "Test", ""),
+        ("test_uni_", "Test (uniform skills)", "test_uni_"),
+    ):
         history = _return_history(results_data, prefix, required=False)
         if history[0].size:
-            histories[label] = history
+            return_groups.setdefault(file_prefix, {})[label] = history
+            return_keys.update((prefix + "return_mean", prefix + "normalized_return_mean"))
 
-    if histories:
+    os.makedirs(path_to_save_results, exist_ok=True)
+    for file_prefix, histories in return_groups.items():
         steps, means, stds, per_step, per_step_stds = zip(*histories.values())
         for name, ylabel, values, deviations in (
             ("return_mean", "Episodic Reward", means, stds),
@@ -398,7 +418,7 @@ def plot_single_experiment_results(
                 steps,
                 values,
                 deviations,
-                os.path.join(path_to_save_results, name),
+                os.path.join(path_to_save_results, file_prefix + name),
                 "Steps",
                 ylabel,
                 plot_title,
@@ -411,7 +431,7 @@ def plot_single_experiment_results(
             "_T" in results_type
             or "_std" in results_type
             or "episode" in results_type
-            or results_type in ("return_mean", "test_return_mean")
+            or results_type in return_keys
         ):
             continue
 
@@ -943,7 +963,9 @@ def plot_multiple_experiment_results(
     """Compare repeated runs and save return plots, a statistics CSV, and a JSON aggregate.
 
     Each numbered run needs ``config.json``, a ``COMPLETED`` status in ``run.json``,
-    and metric histories in ``info.json`` or ``metrics.json``.
+    and paired raw and normalized histories in ``info.json`` or ``metrics.json``.
+    Each run contributes one mean per aligned step. The comparison bands show
+    the population deviation across runs, independent of within-run deviations.
     The CSV includes the mean and population standard deviation of
     ``training_time_seconds`` across runs, plus the number of available durations. Only
     each run's final duration contributes, provided it is finite and nonnegative. Completed runs
@@ -1005,7 +1027,10 @@ def plot_multiple_experiment_results(
                 if np.isfinite(duration) and duration >= 0:
                     training_times.append(duration)
 
-            # Get "returns" and normalized "returns" data
+            try:
+                histories = get_return_data(results_data, require_train=plot_train)
+            except ValueError as error:
+                raise ValueError(f"Invalid return history in {path_to_exp}. {error}") from error
             (
                 x_return_data,
                 return_mean_data,
@@ -1017,7 +1042,7 @@ def plot_multiple_experiment_results(
                 _,
                 test_normalized_return_mean_data,
                 _,
-            ) = get_return_data(results_data, require_train=plot_train)
+            ) = histories
 
             # Keep returns to compute their mean and std
             x_return_data_list.append(x_return_data)

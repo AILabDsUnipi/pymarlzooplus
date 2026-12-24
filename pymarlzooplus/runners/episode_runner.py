@@ -5,17 +5,15 @@ from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
 import torch as th
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.envs import REGISTRY as env_REGISTRY
+from pymarlzooplus.runners.episode_stats import log_episode_stats
 from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 
 if TYPE_CHECKING:
-    from torch import Tensor
-
     from pymarlzooplus.components.data_processing.transforms import Transform
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
@@ -94,10 +92,12 @@ class EpisodeRunner:
             self.t = 0
             self.t_env = 0
 
-            self.train_returns = []
-            self.test_returns = []
-            self.train_stats = {}
-            self.test_stats = {}
+            self.train_returns: List[float] = []
+            self.test_returns: List[float] = []
+            self.train_lengths: List[int] = []
+            self.test_lengths: List[int] = []
+            self.train_stats: Dict[str, float] = {}
+            self.test_stats: Dict[str, float] = {}
 
             # Log the first run
             self.log_train_stats_t = -1000000
@@ -217,6 +217,9 @@ class EpisodeRunner:
     ) -> Tuple[EpisodeBatch, List[float]]:
         """Collect complete episodes and return their batch and episode returns.
 
+        Pair each return with the number of executed transitions for logging.
+        The batch rewards and the return passed to the caller stay on the raw scale.
+
         Args:
             test_mode (bool): Use evaluation action selection and statistics without increasing
                 the training environment-step counter. Defaults to False.
@@ -313,25 +316,33 @@ class EpisodeRunner:
 
         cur_stats = self.test_stats if test_mode else self.train_stats
         cur_returns = self.test_returns if test_mode else self.train_returns
+        cur_lengths = self.test_lengths if test_mode else self.train_lengths
         test_prefix = "test_uni_" if uniform_skills else "test_"
         log_prefix = test_prefix if test_mode else ""
         cur_stats.update(
             {k: cur_stats.get(k, 0) + env_info.get(k, 0) for k in set(cur_stats) | set(env_info)}
         )
-        cur_stats["n_episodes"] = 1 + cur_stats.get("n_episodes", 0)
-        cur_stats["ep_length"] = self.t + cur_stats.get("ep_length", 0)
 
         if not test_mode:
             self.t_env += self.t
 
         cur_returns.append(episode_return)
+        cur_lengths.append(self.t)
 
-        if test_mode and (len(self.test_returns) == self.args.test_nepisode):
-            self._log(cur_returns, cur_stats, log_prefix)
-        elif (
+        log_test = test_mode and len(cur_returns) == self.args.test_nepisode
+        log_train = (
             not test_mode and self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
-        ):
-            self._log(cur_returns, cur_stats, log_prefix)
+        )
+        if log_test or log_train:
+            log_episode_stats(
+                self.logger,
+                self.t_env,
+                log_prefix,
+                cur_returns,
+                cur_lengths,
+                cur_stats,
+            )
+        if log_train:
             if (
                 self.mac.action_selector is not None
                 and self.mac.action_selector.epsilon is not None
@@ -340,25 +351,3 @@ class EpisodeRunner:
             self.log_train_stats_t = self.t_env
 
         return self.batch, [episode_return]
-
-    def _log(self, returns: Tensor, stats: Dict[str, float], prefix: str) -> None:
-        """Log accumulated return/statistic means and clear the corresponding aggregation buffers.
-
-        Args:
-            returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
-                observations and padding are excluded from the training objective.
-            stats (Dict[str, float]): Accumulated environment statistics; the runner divides
-                totals by the number of completed episodes when logging.
-            prefix (str): Prefix attached to generated paths, labels, or logged statistic names.
-
-        Returns:
-            None: No value is returned.
-        """
-        self.logger.log_stat(prefix + "return_mean", np.mean(returns), self.t_env)
-        self.logger.log_stat(prefix + "return_std", np.std(returns), self.t_env)
-        returns.clear()
-
-        for k, v in stats.items():
-            if k != "n_episodes":
-                self.logger.log_stat(prefix + k + "_mean", v / stats["n_episodes"], self.t_env)
-        stats.clear()

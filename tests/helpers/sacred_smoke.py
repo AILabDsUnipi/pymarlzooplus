@@ -196,8 +196,14 @@ def verify_training(
                 assert values and all(math.isfinite(value) for value in values)
     # Each step pays one unit. The two seeds can give different episode lengths.
     # EOI may shape TD targets but must preserve both reported environment returns.
-    for key, env in (("return_mean", training), ("test_return_mean", evaluation)):
+    for prefix, env in (("", training), ("test_", evaluation)):
+        key = prefix + "return_mean"
         assert metrics[key]["values"] and set(metrics[key]["values"]) == {float(env.length)}
+        for suffix, expected in (("normalized_return_mean", 1.0), ("normalized_return_std", 0.0)):
+            normalized = prefix + suffix
+            assert metrics[normalized]["steps"] == metrics[key]["steps"]
+            assert metrics[normalized]["values"] == [expected] * len(metrics[key]["steps"])
+            assert info[normalized + "_T"] == info[key + "_T"]
     assert metrics["test_return_mean"]["steps"] == [4, 8]
     first = torch.load(checkpoints[0] / "agent.th", map_location="cpu", weights_only=True)
     last = torch.load(checkpoints[-1] / "agent.th", map_location="cpu", weights_only=True)
