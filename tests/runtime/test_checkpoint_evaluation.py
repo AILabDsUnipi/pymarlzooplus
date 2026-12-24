@@ -431,8 +431,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 evaluate_uniform_skills=enabled,
                 bandit_update_epochs=1,
                 bandit_batch_size=2,
-                test_interval=1,
-                t_max=6,
+                test_interval=4,
+                t_max=8,
                 buffer_size=4,
             ) as (case, runner):
                 args = case.args
@@ -481,13 +481,14 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 self.assertEqual(len(runners), 3 if enabled else 2)
                 self.assertEqual(len({r.worker_seeds[0] for r in runners}), len(runners))
                 self.assertTrue(all(r._closed and r.batch is None for r in runners))
-                self.assertEqual(len(skills), 9)  # Three training and six learned test episodes.
-                self.assertEqual(len(case.explorer.buffer), 3)
+                self.assertEqual(len(skills), 10)  # Four training and six learned test episodes.
+                self.assertEqual(len(case.explorer.buffer), 4)
                 metrics = [call.args for call in logger.log_stat.call_args_list]
                 learned = [(v, t) for k, v, t in metrics if k == "test_return_mean"]
                 uniform = [t for k, _, t in metrics if k == "test_uni_return_mean"]
-                self.assertEqual([t for _, t in learned], [2, 4, 6])
-                self.assertEqual(uniform, [2, 4, 6] if enabled else [])
+                # First, scheduled and final passes share the same two streams.
+                self.assertEqual([t for _, t in learned], [2, 6, 8])
+                self.assertEqual(uniform, [2, 6, 8] if enabled else [])
                 histories.append(
                     (
                         skills,
@@ -570,12 +571,84 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         for call in logger.log_stat.call_args_list
                         if call.args[0] == "test_return_mean"
                     ]
-                    self.assertEqual(steps, [2, 4, 6, 8] if interval == 1 else [2])
+                    self.assertEqual(steps, [2, 4, 6, 8] if interval == 1 else [2, 8])
                     self.assertEqual(len(actions), 4)
                     snapshot = optimizer_snapshot(case)
                     self.assertTrue(any(item["optimizer"]["state"] for item in snapshot.values()))
                     histories.append((actions, snapshot, torch.get_rng_state()))
             assert_nested_equal(self, histories[0], histories[1])
+
+    def test_final_collection_evaluates_after_updates_and_logs_each_window_once(self) -> None:
+        """Check exact and overshot budgets with single and staggered parallel episodes.
+
+        Returns:
+            None. Collection five coincides with every schedule. Stopping during
+            collection seven leaves two collections to report at the actual last step.
+            Each evaluation must see both updates from its triggering collection.
+        """
+        for parallel, stride in ((False, 2), (True, 6)):
+            for budget, windows in ((5 * stride, [1, 5]), (7 * stride - 1, [1, 5, 7])):
+                with self.subTest(parallel=parallel, budget=budget), runner_case(
+                    "qmix",
+                    parallel=parallel,
+                    runner="parallel" if parallel else "episode",
+                    t_max=budget,
+                    test_interval=4 * stride,
+                    runner_log_interval=4 * stride,
+                    log_interval=5 * stride,
+                    training_updates_per_collection=2,
+                    buffer_size=4,
+                ) as (case, runner):
+                    args = case.args
+                    args.batch_size = runner.batch_size
+                    args.test_nepisode = 2 * runner.batch_size
+                    logger = runner.logger = mock.Mock()
+                    # The parallel fixture maps seeds rooted at zero to worker slots.
+                    evaluation = type(runner)(copy.deepcopy(args), logger)
+                    self.addCleanup(evaluation.close_env)
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(side_effect=[runner, evaluation])},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        buffer_REGISTRY=buffer_REGISTRY,
+                    )
+                    updates = []
+                    collect = evaluation.run
+
+                    def evaluate(test_mode: bool) -> Tuple[EpisodeBatch, List[float]]:
+                        """Record the policy version before the first action in each test batch.
+
+                        Args:
+                            test_mode: Whether evaluation actions were requested.
+
+                        Returns:
+                            The real evaluation batch and returns for all workers.
+                        """
+                        self.assertTrue(test_mode)
+                        updates.append(case.learner.training_steps)
+                        return collect(test_mode=test_mode)
+
+                    with mock.patch.object(evaluation, "run", side_effect=evaluate):
+                        self.namespace["run_sequential"](args, logger)
+                    self.assertEqual(updates, [2 * n for n in windows for _ in range(2)])
+                    metrics = [call.args for call in logger.log_stat.call_args_list]
+                    for key in (
+                        "return_mean",
+                        "normalized_return_mean",
+                        "ep_length_mean",
+                        "episode_limit_mean",
+                        "epsilon",
+                        "test_return_mean",
+                    ):
+                        steps = [t for k, _, t in metrics if k == key]
+                        self.assertEqual(steps, [n * stride for n in windows], key)
+                    self.assertFalse(runner.train_returns)
+                    self.assertFalse(runner.train_lengths)
+                    self.assertFalse(runner.train_stats)
+                    summaries = [(v, t) for k, v, t in metrics if k == "episode"]
+                    expected = [(n * runner.batch_size, n * stride) for n in windows[1:]]
+                    self.assertEqual(summaries, expected)
+                    self.assertEqual(logger.print_recent_stats.call_count, len(expected))
 
     def test_aligned_on_policy_rollout_bypasses_replay(self) -> None:
         """Use a real MAPPO collection directly, while retaining one update per collection."""

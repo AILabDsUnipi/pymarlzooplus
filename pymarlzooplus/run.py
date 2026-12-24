@@ -245,7 +245,9 @@ def run_sequential(
     On normal completion, log ``training_time_seconds`` for this invocation's training
     loop, including collection, learning, evaluation, and checkpoint saving. Component
     initialization, checkpoint loading, environment cleanup, and final plotting are
-    excluded. Evaluation logs the completed episode count at the checkpoint step.
+    excluded. The last collection triggers evaluation after all its updates and
+    a summary at the actual training step, even if it exceeds the budget.
+    Standalone evaluation logs the completed episode count at the checkpoint step.
     New numeric checkpoint directories appear only after every writer succeeds.
 
     Args:
@@ -535,9 +537,13 @@ def run_sequential(
 
             # ----------------- End Replay sampling and learner/explorer updates ----------------- #
 
-            # ------------------------------- Periodic evaluation -------------------------------- #
-            # Evaluation episodes do not advance the training interaction count.
-            if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
+            # A complete collection can overshoot the budget. Combine each periodic
+            # trigger with this boundary so an aligned final step runs it only once.
+            final_collection = runner.t_env >= args.t_max
+
+            # -------------------------- Periodic and final evaluation --------------------------- #
+            # Evaluate the updated policy without advancing the training interaction count.
+            if (runner.t_env - last_test_T) / args.test_interval >= 1.0 or final_collection:
                 logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
                 logger.console_logger.info(
                     "Estimated time left: {}. Time passed: {}".format(
@@ -576,13 +582,13 @@ def run_sequential(
                         # Release this pass's rollout before the next allocation.
                         evaluation.runner.batch = None
 
-            # ----------------------------- End Periodic evaluation ------------------------------ #
+            # ------------------------ End Periodic and final evaluation ------------------------- #
 
             # -------------------------------- Checkpoint saving --------------------------------- #
             if args.save_model and (
                 runner.t_env - model_save_time >= args.save_model_interval
                 or model_save_time == 0  # First episode
-                or runner.t_env >= args.t_max  # Include exact-boundary final checkpoints.
+                or final_collection
             ):
                 from pymarlzooplus.utils.learning.checkpoint_utils import checkpoint_directory
 
@@ -606,9 +612,9 @@ def run_sequential(
 
             # ------------------------------ End Checkpoint saving ------------------------------- #
 
-            # Count complete collected episodes, then emit the scheduled summary.
+            # Only training episodes contribute to the summary and checkpoint counter.
             episode += args.batch_size_run
-            if (runner.t_env - last_log_T) >= args.log_interval:
+            if runner.t_env - last_log_T >= args.log_interval or final_collection:
                 logger.log_stat("episode", episode, runner.t_env)
                 logger.print_recent_stats()
                 last_log_T = runner.t_env

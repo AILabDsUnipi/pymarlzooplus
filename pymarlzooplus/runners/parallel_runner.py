@@ -636,6 +636,8 @@ class ParallelRunner:
 
         Track each worker's executed transitions alongside its raw return. Only
         logging uses the per-step rates. Replay and callers retain the raw rewards.
+        Close the final training window once all workers finish, even if their
+        combined steps exceed the budget. Evaluation still waits for all test batches.
 
         Args:
             test_mode: Select evaluation actions/statistics without advancing t_env.
@@ -794,8 +796,9 @@ class ParallelRunner:
             self.args.test_nepisode,
             self.batch_size,
         )
-        log_train = (
-            not test_mode and self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
+        log_train = not test_mode and (
+            self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
+            or self.t_env >= self.args.t_max
         )
         if log_test or log_train:
             log_episode_stats(
