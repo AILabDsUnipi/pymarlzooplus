@@ -61,7 +61,8 @@ jobs:
           python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r tests/requirements-atari.txt "$NUMPY_SPEC"
           python -m pip check
-          AutoROM -y
+      - name: Install and verify Atari ROMs
+        run: python -m tests.helpers.autorom_run 2>&1 | tee atari-evidence/roms.log
       - name: Verify controller identity and actual agent observations
         run: |
           python -m unittest tests.images.test_pettingzoo_pixels tests.images.test_atari_observations -v \

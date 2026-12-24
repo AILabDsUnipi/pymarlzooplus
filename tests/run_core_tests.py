@@ -12,6 +12,7 @@ MODULES = (
     "tests.runtime.test_search_launcher",
     "tests.runners.test_parallel_workers",
     "tests.runtime.test_sacred_compatibility",
+    "tests.infrastructure.test_autorom",
     "tests.infrastructure.test_import_helpers",
     "tests.infrastructure.test_test_layout",
     "tests.algorithms.test_policy_consistency",

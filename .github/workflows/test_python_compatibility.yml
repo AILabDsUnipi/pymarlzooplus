@@ -407,11 +407,12 @@ jobs:
             --source "$GITHUB_WORKSPACE" \
             --output "$GITHUB_WORKSPACE/compatibility-artifacts/installation" \
             2>&1 | tee "$GITHUB_WORKSPACE/compatibility-artifacts/installation.log"
-      - name: Install Atari ROMs
+      - name: Install and verify Atari ROMs
         id: roms
         run: |
           python -m pip install "autorom[accept-rom-license]"
-          AutoROM -y 2>&1 | tee compatibility-artifacts/roms.log
+          python -m tests.helpers.autorom_run --all-games \
+            2>&1 | tee compatibility-artifacts/roms.log
       - name: Check parallel worker failures and real rollout updates
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -454,6 +455,7 @@ jobs:
             compatibility-artifacts/installation/
             compatibility-artifacts/installation.log
             compatibility-artifacts/install.log
+            compatibility-artifacts/roms.log
             compatibility-artifacts/build-*.log
             compatibility-artifacts/frame-viewer/
             compatibility-artifacts/frame-viewer.log
