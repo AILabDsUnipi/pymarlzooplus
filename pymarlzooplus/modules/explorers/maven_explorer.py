@@ -93,20 +93,22 @@ class mavenExplorer:
         self.logger = logger
 
     def sample(self, state: Tensor) -> Tensor:
-        """Sample one-hot episode latents from the state-conditioned categorical policy and return
-        them on CPU.
+        """Draw one shared skill per episode on the policy's device.
+
+        Both runners write the sample directly into the rollout batch. Keeping it
+        on the policy device avoids a round trip through CPU memory on CUDA.
+        After collection, train() makes independent CPU copies for bandit history.
 
         Args:
-            state (Tensor): Global state features with batch axes preceding the final
-                state-feature dimension.
+            state (Tensor): Initial global states, one per episode.
 
         Returns:
-            Tensor: One-hot latent samples on the CPU, shaped (batch, latent_classes).
+            Tensor: One-hot skills of shape (batch, num_latent_skills) on the
+                same device as the policy probabilities.
         """
         probs = self.policy(state)
         m = torch.distributions.one_hot_categorical.OneHotCategorical(probs)
-        action = m.sample().cpu()
-        return action
+        return m.sample()
 
     def train(
         self, states: Tensor, actions: Tensor, returns: Union[Tensor, Sequence[float]], t: int

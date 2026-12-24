@@ -182,6 +182,31 @@ class TestExplorationComponents(unittest.TestCase):
             maven.explorer.optimizer.state_dict()["state"],
         )
 
+    def test_maven_samples_on_the_rollout_device(self) -> None:
+        """Check skill placement at episode start and after collection.
+
+        Returns:
+            None: Verifies the rollout and the bandit's CPU copy of each skill.
+        """
+        from pymarlzooplus.utils.learning.exploration_utils import MavenHooks
+
+        case = make_case("maven", bandit_update_epochs=1, bandit_batch_size=2)
+        if torch.cuda.is_available():
+            case.explorer.cuda()
+            case.batch.to("cuda")
+        hooks = MavenHooks(case.explorer)
+        # On CPU, a redundant .cpu() would leave both values and device unchanged.
+        with torch.no_grad(), mock.patch.object(
+            torch.Tensor, "cpu", side_effect=AssertionError("Unexpected rollout transfer")
+        ):
+            skills = hooks.episode_start(case.batch)
+        self.assertEqual(skills.device, next(case.explorer.policy.parameters()).device)
+        torch.testing.assert_close(skills, case.batch["noise"][:, 0])
+
+        hooks.after_collection(case.batch, [1.0, -1.0], 10)
+        history = torch.stack([skill for _, skill, _ in case.explorer.buffer])
+        torch.testing.assert_close(history, skills.cpu())
+
     def test_maven_retains_only_independent_initial_features(self) -> None:
         """Fill the deque twice and release the rollout storage and its gradients."""
         case = make_case("maven", bandit_buffer_size=2, bandit_update_epochs=1)
