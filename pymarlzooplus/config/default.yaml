@@ -74,7 +74,10 @@ image_disk_limit_mib: 32768    # Per-run disk payload limit, including vector ob
 replay_cache_size_mib: 256     # Disk replay cache in RAM. 0 disables caching.
 replay_prefetch: True          # Read the next selected record during decoding.
 replay_compression: "auto"     # auto compresses off-policy pixels. Options: auto, none, zstd, zlib.
-# Positive values limit agent frames per encoder call. Zero keeps ordinary batches.
+# Zero keeps ordinary CNN batches and saves activations for backward. A positive
+# value limits agent frames per CNN pass and enables activation checkpointing.
+# Training uses less memory by recomputing CNN features during backward, even
+# when one step fits the limit. Inference with gradients off only splits batches.
 # With raw images, ICES world models and CDS observation predictors also use this
 # limit for reward inference and training. Zero gives these paths 32 agent frames.
 # ICES keeps whole joint states together. CDS processes individual agent transitions.

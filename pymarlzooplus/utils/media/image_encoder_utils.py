@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Sequence, Tuple, Union
 
@@ -514,8 +515,9 @@ class TrainableImageEncoder(nn.Module):
         """Encode images while preserving their batch, time, and agent dimensions.
 
         Device transfers remain differentiable so the learner can optimize the CNN end to end.
-        Only the final three dimensions describe an image; any leading dimensions are
-        flattened for convolution and restored after the feature projection.
+        The final three dimensions describe an image. Leading dimensions are flattened
+        for convolution and restored after the feature projection. A positive frame limit
+        also trades extra computation in backward for fewer saved CNN activations.
 
         Args:
             observations (torch.Tensor): Raw pixels in [0, 255] with trailing CHW axes.
@@ -527,10 +529,22 @@ class TrainableImageEncoder(nn.Module):
         """
         leading_shape = observations.shape[:-3]
         images = observations.reshape(-1, *observations.shape[-3:])
+        encode = self._encode
+        if self.microbatch and torch.is_grad_enabled():
+            from torch.utils.checkpoint import checkpoint
+
+            # Splitting alone keeps every chunk's activations alive until backward.
+            # Recurrent calls accumulate them across time even if each step fits the
+            # limit. Checkpoint before transfer, padding and scaling so backward can
+            # rebuild each chunk from the original, potentially compact replay pixels.
+            # Non-reentrant checkpointing trains the CNN even with uint8 inputs that
+            # cannot require gradients.
+            encode = partial(checkpoint, self._encode, use_reentrant=False)
+
         if self.microbatch and len(images) > self.microbatch:
-            features = torch.cat([self._encode(x) for x in images.split(self.microbatch)])
+            features = torch.cat([encode(x) for x in images.split(self.microbatch)])
         else:
-            features = self._encode(images)
+            features = encode(images)
         return to_cuda(features, self.device).reshape(*leading_shape, self.features_dim)
 
     def _normalize_pixels(self, images: Tensor) -> Tensor:

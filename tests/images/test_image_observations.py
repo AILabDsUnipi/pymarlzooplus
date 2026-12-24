@@ -482,6 +482,77 @@ class TestImageObservations(unittest.TestCase):
         for parameter, expected in zip(encoder.parameters(), gradients):
             torch.testing.assert_close(parameter.grad, expected, rtol=1e-4, atol=1e-4)
 
+    def test_cnn_microbatch_recomputes_activations_from_replay(self) -> None:
+        """Check storage and convolution sizes with and without a backward pass.
+
+        Returns:
+            None. A positive limit must release floating-point intermediates even
+            when a recurrent step has fewer frames than the limit. Inference still
+            splits large batches but never needs to recompute them.
+        """
+        _, mac, _, _, _ = image_rollout("qmix")
+        encoder = mac.agent.cnn
+        conv = encoder.cnn[0]
+        frames = torch.randint(256, (2, 3, 3, 33, 17), dtype=torch.uint8)
+        saved_floats = []
+
+        def pack(tensor: torch.Tensor) -> torch.Tensor:
+            """Record floating-point storage requested by autograd during forward.
+
+            Args:
+                tensor: Tensor that would be kept until backward.
+
+            Returns:
+                A detached view that shares the original storage.
+            """
+            if tensor.is_floating_point() and tensor.numel():
+                saved_floats.append(tensor.shape)
+            return tensor.detach()
+
+        for limit, sizes in ((0, [6]), (4, [4, 2]), (6, [6]), (8, [6])):
+            with self.subTest(limit=limit):
+                encoder.microbatch = limit
+                encoder.zero_grad(set_to_none=True)
+                saved_floats.clear()
+                with mock.patch.object(conv, "forward", wraps=conv.forward) as first:
+                    with torch.autograd.graph.saved_tensors_hooks(pack, torch.Tensor.detach):
+                        features = encoder(frames)
+                    self.assertEqual(bool(saved_floats), limit == 0)
+                    self.assertEqual([len(c.args[0]) for c in first.call_args_list], sizes)
+                    first.reset_mock()
+                    features.sum().backward()
+                    self.assertCountEqual(
+                        [len(c.args[0]) for c in first.call_args_list], sizes if limit else []
+                    )
+                    self.assertGreater(conv.weight.grad.abs().sum().item(), 0)
+                    first.reset_mock()
+                    with torch.no_grad():
+                        inference = encoder(frames)
+                    self.assertFalse(inference.requires_grad)
+                    torch.testing.assert_close(inference, features)
+                    self.assertEqual([len(c.args[0]) for c in first.call_args_list], sizes)
+
+    def test_cnn_checkpointing_preserves_qmix_update(self) -> None:
+        """Compare a complete recurrent QMIX update with identical initial weights.
+
+        Returns:
+            None. Checkpointing must preserve gradients, online parameters and
+            optimizer state for both the policy and the state mixer.
+        """
+        _, _, reference, batch, _ = image_rollout("qmix", episode_limit=4)
+        torch.manual_seed(17)
+        _, _, checkpointed, _, _ = image_rollout(
+            "qmix", episode_limit=4, cnn_microbatch_size=8
+        )
+        reference.train(batch, 10, 0)
+        checkpointed.train(batch, 10, 0)
+        for actual, expected in zip(checkpointed.params, reference.params):
+            torch.testing.assert_close(actual.grad, expected.grad)
+            torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            checkpointed.optimiser.state_dict(), reference.optimiser.state_dict()
+        )
+
     def test_auxiliary_encoders_preserve_pixel_and_difference_scales(self) -> None:
         """Trace the pixel conditions of both CDS predictors and the ICES world model.
 
