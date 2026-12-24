@@ -6,7 +6,7 @@ import random
 import sys
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import matplotlib as mpl
 import numpy as np
@@ -1135,38 +1135,28 @@ def plot_multiple_experiment_results(
     print(f"\nMultiple-experiment plots created successfully! \nSaved at: {path_to_save}")
 
 
-def plot_average_per_algo_for_all_tasks_of_a_benchmark(
+def _load_benchmark_curves(
     paths_to_json_results: Sequence[str],
-    plot_title: str,
-    path_to_save: str,
-    plot_legend_bool: bool,
-) -> None:
-    """Plot each algorithm's mean normalized evaluation return across benchmark tasks.
-
-    Scale each task using the full range of evaluation means across its algorithms.
-    A constant task contributes zero for every algorithm. Each curve uses measured
-    evaluation steps in the interval shared by that algorithm's tasks.
+) -> Dict[str, List[Tuple[ndarray, ndarray]]]:
+    """Collect one normalized evaluation curve per algorithm and distinct task.
 
     Args:
         paths_to_json_results: One versioned JSON aggregate per task, produced by
             ``plot_multiple_experiment_results``. Entries in ``all_results_list``
             follow ``algo_names``, with evaluation means at index 5 and steps at 9.
-        plot_title: Benchmark title displayed in the figure and used in its filename.
-        path_to_save: Directory for the benchmark figure, created when missing.
-        plot_legend_bool: Whether to include the algorithm legend.
 
     Returns:
-        None: Saves the plot and closes its figure.
+        Algorithm labels in first-file order, each mapped to (steps, scores) pairs
+        in task order. Each pair keeps its own evaluation schedule.
 
     Raises:
-        AssertionError: A task has no usable score bounds.
-        ValueError: Invalid aggregate format or no common evaluation steps.
+        ValueError: Aggregates are invalid, repeat an environment or algorithm label,
+            or cover different algorithms.
     """
-
     if not paths_to_json_results:
         raise ValueError("Provide at least one JSON aggregate in paths_to_json_results")
-    all_results_dict = {}
-    all_common_timelines_dict = {}
+    curves: Dict[str, List[Tuple[ndarray, ndarray]]] = {}
+    coverage: Dict[str, Set[str]] = {}
     for path in paths_to_json_results:
         source = Path(path)
         if source.suffix != ".json":
@@ -1175,6 +1165,14 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
         version = data.get("version") if isinstance(data, dict) else None
         if type(version) is not int or version != 1:
             raise ValueError(f"Unknown plot format in {source}")
+
+        # A renamed copy of a task must not count twice in the mean or its error band.
+        env_name = data.get("env_name")
+        if not isinstance(env_name, str) or not env_name.strip():
+            raise ValueError(f"Expected a nonempty env_name in {source}")
+        if env_name in coverage:
+            raise ValueError(f"Duplicate environment {env_name!r} in {source}")
+
         all_algo_results = data.get("all_results_list")
         algo_names = data.get("algo_names")
         if (
@@ -1185,35 +1183,73 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
         ):
             raise ValueError(f"Expected one result per algorithm in {source}")
 
-        temp_max = -np.inf
-        temp_min = np.inf
-        for algo_name_idx, algo_name in enumerate(algo_names):
-            algo_mean_results = np.asarray(all_algo_results[algo_name_idx][5])  # test mean data
-            # Keep min and max to normalize the values across different tasks
-            algo_max = np.max(algo_mean_results)
-            algo_min = np.min(algo_mean_results)
-            if temp_max < algo_max:
-                temp_max = algo_max
-            if temp_min > algo_min:
-                temp_min = algo_min
+        # Pair each row with its own label before comparing files. Different tasks
+        # may list the same algorithms in a different order.
+        task: Dict[str, Tuple[ndarray, ndarray]] = {}
+        for label, row in zip(algo_names, all_algo_results):
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError(f"Expected a nonempty algorithm label in {source}")
+            if label in task:
+                raise ValueError(
+                    f"Duplicate algorithm label {label!r} for {env_name!r} in {source}"
+                )
+            if not isinstance(row, list) or len(row) < 10:
+                raise ValueError(f"Missing evaluation data for {label!r} in {source}")
+            steps, scores = np.asarray(row[9]), np.asarray(row[5])
+            if scores.ndim != 1 or not scores.size or steps.shape != scores.shape:
+                raise ValueError(
+                    f"Expected paired evaluation steps and scores for {label!r} in {source}"
+                )
+            task[label] = steps, scores
+        coverage[env_name] = set(task)
 
-        assert temp_min != np.inf, f"temp_min: {temp_min}"
-        assert temp_max != -np.inf
+        # Use the full range across algorithms and steps within this task. A
+        # constant task contributes zero while retaining its weight in the mean.
+        low = min(scores.min() for _, scores in task.values())
+        high = max(scores.max() for _, scores in task.values())
+        for label, (steps, scores) in task.items():
+            normalized = scores - low
+            if high != low:
+                normalized = normalized / (high - low)
+            curves.setdefault(label, []).append((steps, normalized))
 
-        ## Re-iterate over algo results and normalize the values
-        for algo_name_idx, algo_name in enumerate(algo_names):
-            if algo_name not in list(all_results_dict.keys()):
-                all_results_dict[algo_name] = []
-            if algo_name not in list(all_common_timelines_dict.keys()):
-                all_common_timelines_dict[algo_name] = []
-            algo_mean_results = np.asarray(all_algo_results[algo_name_idx][5])  # test mean data
-            # With no performance spread, the centered scores are already all zero.
-            norm_algo_mean_results = algo_mean_results - temp_min
-            if temp_max != temp_min:
-                norm_algo_mean_results = norm_algo_mean_results / (temp_max - temp_min)
-            all_results_dict[algo_name].append(norm_algo_mean_results)
-            # Episode and parallel runners can evaluate at different step counts.
-            all_common_timelines_dict[algo_name].append(all_algo_results[algo_name_idx][9])
+    # Compare against the union so an incomplete first file is diagnosed too.
+    # Otherwise each algorithm's denominator could represent a different benchmark.
+    problems = []
+    for env_name, labels in coverage.items():
+        missing = sorted(curves.keys() - labels)
+        if missing:
+            problems.append(f"Missing from {env_name!r}: {', '.join(missing)}")
+    if problems:
+        raise ValueError("Inconsistent benchmark algorithm coverage.\n" + "\n".join(problems))
+    return curves
+
+
+def plot_average_per_algo_for_all_tasks_of_a_benchmark(
+    paths_to_json_results: Sequence[str],
+    plot_title: str,
+    path_to_save: str,
+    plot_legend_bool: bool,
+) -> None:
+    """Plot each algorithm's mean normalized evaluation return across benchmark tasks.
+
+    Every algorithm contributes one curve per task. Average those curves with equal
+    weight over the step interval shared by that algorithm's evaluations.
+
+    Args:
+        paths_to_json_results: One aggregate from multiple mode per distinct environment.
+            Each must contain the same unique algorithm labels in any order.
+        plot_title: Benchmark title displayed in the figure and used in its filename.
+        path_to_save: Directory for the benchmark figure, created when missing.
+        plot_legend_bool: Whether to include the algorithm legend.
+
+    Returns:
+        None. Saves the plot and closes its figure.
+
+    Raises:
+        ValueError: Invalid aggregates, inconsistent coverage or no common evaluation steps.
+    """
+    curves = _load_benchmark_curves(paths_to_json_results)
 
     # Font size configuration
     title_fontsize = 18
@@ -1223,7 +1259,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     mpl.rcParams["xtick.labelsize"] = 14  # X-axis tick label font size
     mpl.rcParams["ytick.labelsize"] = 14  # Y-axis tick label font size
 
-    # Create new figures, one for returns and another one for per-set returns.
+    # All algorithms now cover the same tasks, each contributing once to the curve.
     plt.figure()
     plt.xlabel("Steps", fontsize=label_fontsize)
     plt.ylabel("Normalized Episodic Reward", fontsize=label_fontsize)
@@ -1234,7 +1270,7 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
     extra_lines = []  # To track lines not in PREDEFINED_MAP_ALGO_COLORS
     extra_plot_legends = []  # To track labels not in PREDEFINED_MAP_ALGO_COLORS
 
-    for alg_name, alg_results in all_results_dict.items():
+    for alg_name, task_curves in curves.items():
         # Define the label to plot in legend
         plot_legend = alg_name
 
@@ -1248,11 +1284,9 @@ def plot_average_per_algo_for_all_tasks_of_a_benchmark(
             extra_plot_legends.append(plot_legend)
 
         # Tasks can sample different evaluation steps even when their lengths agree.
+        timelines, scores = zip(*task_curves)
         mean_alg_results, std_alg_results, timeline, n_samples = (
-            calculate_mean_and_std_of_multiple_exps(
-                all_common_timelines_dict[alg_name],
-                alg_results,
-            )
+            calculate_mean_and_std_of_multiple_exps(timelines, scores)
         )
         if not timeline.size:
             plt.close()

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
 from unittest.mock import patch
 
 import matplotlib
@@ -128,6 +128,38 @@ def write_results(path: str, results: Dict[str, Any], metrics_format: bool = Fal
         }
     name = "metrics.json" if metrics_format else "info.json"
     (path / name).write_text(json.dumps(results), encoding="utf-8")
+
+
+def write_benchmark_task(
+    path: Path,
+    env_name: str,
+    scores: Sequence[Tuple[str, float]],
+) -> str:
+    """Write the fields consumed by average mode for two evaluation steps.
+
+    Args:
+        path: Temporary JSON aggregate, independent of the recorded task name.
+        env_name: Environment identifier exported by multiple mode.
+        scores: Ordered algorithm labels and constant returns. A sequence allows
+            deliberately duplicated labels in malformed input.
+
+    Returns:
+        The input path for the benchmark plotter.
+    """
+    results = []
+    for _, score in scores:
+        series = [None] * 10
+        series[5] = [score, score]
+        series[9] = [100, 200]
+        results.append(series)
+    data = {
+        "version": 1,
+        "env_name": env_name,
+        "algo_names": [name for name, _ in scores],
+        "all_results_list": results,
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
 
 
 class TestMetricParsing(unittest.TestCase):
@@ -1062,8 +1094,112 @@ class TestPlotRendering(unittest.TestCase):
         means, std, steps, count = align([[5], [7]], [[2], [3]])
         self.assertEqual((len(means), len(std), len(steps), count), (0, 0, 0, 2))
 
+    def test_benchmark_rejects_incomplete_coverage_in_either_order(self) -> None:
+        """Require the same algorithm labels for all environments before rendering.
+
+        Returns:
+            None. Diagnostics identify the incomplete task even if it is listed first.
+            A substituted algorithm also fails when the two label counts match.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "plots"
+            scores = [("QMIX", 10), ("VDN", 9), ("IQL", 0)]
+            first = write_benchmark_task(root / "a.json", "task_a", scores)
+            second = write_benchmark_task(root / "b.json", "task_b", [("VDN", 10), ("IQL", 0)])
+            third = write_benchmark_task(root / "c.json", "task_c", [("MAPPO", 5), *scores[1:]])
+            average = plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark
+            with patch.object(plot_utils.plt, "figure", wraps=plot_utils.plt.figure) as figure:
+                for paths in ([first, second], [second, first], [first, third]):
+                    with self.subTest(paths=paths):
+                        with self.assertRaises(ValueError) as error:
+                            average(paths, "incomplete", str(output), False)
+                        if third in paths:
+                            self.assertRegex(str(error.exception), "task_a.*MAPPO")
+                            self.assertRegex(str(error.exception), "task_c.*QMIX")
+                        else:
+                            self.assertRegex(str(error.exception), "task_b.*QMIX")
+                figure.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_benchmark_rejects_duplicate_environments_and_labels(self) -> None:
+        """Prevent repeated tasks or algorithm rows from changing benchmark weights.
+
+        Returns:
+            None. The environment name identifies a duplicate even in a renamed file.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scores = [("QMIX", 10), ("VDN", 9)]
+            first = write_benchmark_task(root / "a.json", "task_a", scores)
+            copy_path = write_benchmark_task(root / "copy.json", "task_a", scores)
+            repeated = write_benchmark_task(root / "b.json", "task_b", [*scores, ("QMIX", 0)])
+            average = plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark
+            for other in (first, copy_path):
+                with self.subTest(other=other), self.assertRaisesRegex(
+                    ValueError, "Duplicate environment.*task_a"
+                ):
+                    average([first, other], "duplicate", tmp, False)
+            with self.assertRaisesRegex(ValueError, "Duplicate algorithm.*QMIX.*task_b"):
+                average([first, repeated], "duplicate", tmp, False)
+            self.assertFalse((root / "benchmark=duplicate.png").exists())
+
+    def test_benchmark_requires_identifiable_tasks_and_curves(self) -> None:
+        """Reject unnamed tasks, invalid labels and rows without evaluation results.
+
+        Returns:
+            None. Each malformed aggregate fails before any output is written.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "task.json"
+            source = write_benchmark_task(path, "task", [("QMIX", 1)])
+            original = json.loads(path.read_text(encoding="utf-8"))
+            average = plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark
+            for field, value, reason in (
+                ("env_name", None, "env_name"),
+                ("env_name", "  ", "env_name"),
+                ("algo_names", [""], "algorithm label"),
+                ("algo_names", [None], "algorithm label"),
+                ("all_results_list", [[]], "evaluation data"),
+                ("all_results_list", [[[]] * 10], "evaluation steps and scores"),
+            ):
+                with self.subTest(field=field, value=value):
+                    data = {**original, field: value}
+                    path.write_text(json.dumps(data), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, reason):
+                        average([source], "invalid", tmp, False)
+            self.assertFalse((Path(tmp) / "benchmark=invalid.png").exists())
+
+    def test_benchmark_matches_reordered_algorithms_by_label(self) -> None:
+        """Average each algorithm over exactly two tasks regardless of row order.
+
+        Returns:
+            None. QMIX contributes 1 and 0, VDN contributes 0.9 and 1, and IQL
+            contributes zero in both tasks. Each label appears once in the plot.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = [("QMIX", 10), ("VDN", 9), ("IQL", 0)]
+            second = [("IQL", 0), ("VDN", 10), ("QMIX", 0)]
+            paths = [
+                write_benchmark_task(root / "a.json", "task_a", first),
+                write_benchmark_task(root / "b.json", "task_b", second),
+            ]
+            average = plot_utils.plot_average_per_algo_for_all_tasks_of_a_benchmark
+            with patch.object(plot_utils.plt, "plot", wraps=plot_utils.plt.plot) as lines:
+                average(paths, "complete", tmp, False)
+            curves = {call.kwargs["label"]: call.args[1] for call in lines.call_args_list}
+            self.assertEqual(lines.call_count, 3)
+            np.testing.assert_allclose(curves["QMIX"], [0.5, 0.5])
+            np.testing.assert_allclose(curves["VDN"], [0.95, 0.95])
+            np.testing.assert_allclose(curves["IQL"], [0.0, 0.0])
+
     def test_task_averages_use_common_step_values(self) -> None:
-        """Different evaluation intervals must align by step regardless of input order."""
+        """Align different evaluation intervals by step regardless of input order.
+
+        Returns:
+            None. Both orders produce the same interpolated mean on the shared interval.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = []
@@ -1072,7 +1208,12 @@ class TestPlotRendering(unittest.TestCase):
                 series = [None] * 10
                 series[5] = np.array([0.0, 1.0])
                 series[9] = np.array([1, last])
-                data = {"version": 1, "all_results_list": [series], "algo_names": ["QMIX"]}
+                data = {
+                    "version": 1,
+                    "env_name": f"task-{last}",
+                    "all_results_list": [series],
+                    "algo_names": ["QMIX"],
+                }
                 path.write_text(json.dumps(data, default=np.ndarray.tolist), encoding="utf-8")
                 paths.append(str(path))
             for order in (1, -1):
