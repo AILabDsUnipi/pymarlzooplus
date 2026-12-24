@@ -5,7 +5,7 @@ import os
 import signal
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Sequence, Tuple, TypeVar, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple, TypeVar, Union
 
 import numpy as np
 import torch
@@ -137,11 +137,11 @@ class ContractEnvironment:
         """
         return dict(n_agents=2, n_actions=3, state_shape=6, obs_shape=3, episode_limit=4)
 
-    def get_print_info(self) -> None:
-        """Provide no optional startup message for the worker handshake.
+    def get_print_info(self) -> Optional[str]:
+        """Read an optional worker diagnostic during startup or collection.
 
         Returns:
-            None: Signals that the environment has no information to print.
+            None by default. Rendering and observation fixtures can emit messages.
         """
         return None
 
@@ -303,7 +303,7 @@ class FaultEnvironment(ContractEnvironment):
         return None
 
     def get_stats(self) -> Dict[str, Any]:
-        """Exercise the post-rollout statistics request/reply path.
+        """Exercise an explicit statistics request outside normal collection.
 
         Returns:
             Dict[str, Any]: Diagnostic RGB array exercising complete large pipe replies,

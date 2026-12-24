@@ -107,7 +107,8 @@ class WorkerChannel:
             future: Result container observed by the parent training thread.
 
         Returns:
-            None: Completes the Future with its command-specific data.
+            None: Completes the Future with the command payload and any diagnostic
+            from the same reply. Only the runner thread writes to the logger.
 
         Raises:
             WorkerError: The response is malformed, out of order, or reports failure.
@@ -120,7 +121,7 @@ class WorkerChannel:
             raise WorkerError(self.worker_id, command, str(reply["error"]))
         if "data" not in reply:
             raise WorkerError(self.worker_id, command, "Worker response has no data field")
-        future.set_result(reply["data"])
+        future.set_result((reply["data"], reply.get("print_info")))
 
     def _communicate(self, future: Future) -> None:
         """Serialize complete request/reply exchanges on this worker's pipe.
@@ -179,12 +180,13 @@ class WorkerChannel:
         self.pending = Future()
         self._requests.put_nowait((command, data, self.pending))
 
-    def take_result(self) -> Any:
+    def take_result(self) -> Tuple[Any, Optional[str]]:
         """Consume an already-completed response without changing its array ownership.
 
         Returns:
-            Any: Command-specific payload: metadata, observations, transition data,
-            statistics, diagnostic text, or None for acknowledged side effects.
+            Tuple: Original command payload and optional diagnostic text. The
+            payload can be metadata, observations, transition data, a video
+            frame, explicit statistics, or None for acknowledged side effects.
 
         Raises:
             RuntimeError: No completed response exists.

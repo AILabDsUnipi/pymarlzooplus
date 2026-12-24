@@ -755,6 +755,136 @@ class TestRunners(unittest.TestCase):
                             self.assertEqual(batch["noise"][0, 0].sum().item(), 1)
                 self.assertTrue(runner.env.closed)
 
+    def test_parallel_collection_only_requests_active_transitions(self) -> None:
+        """Count requests in training and evaluation with unequal episode lengths.
+
+        Returns:
+            None. Each worker receives one reset and one request per real transition.
+            Terminal info still reaches the logger and explicit stats queries still work.
+        """
+        with runner_case("qmix", parallel=True, time_limit=True) as (_, runner):
+            for evaluation in (False, True):
+                with mock.patch.object(runner, "_send", wraps=runner._send) as send:
+                    batch, returns = runner.run(test_mode=evaluation)
+                self.assert_rollout(batch, [2, 4])
+                self.assertEqual(returns, [2.0, 4.0])
+                self.assertEqual(runner.t_env, 6)
+                prefix = "test_" if evaluation else ""
+                self.assertEqual(runner.logger.stats[prefix + "episode_limit_mean"], 1.0)
+                self.assertEqual(runner.logger.stats[prefix + "return_mean"], 3.0)
+                self.assertCountEqual(
+                    [call.args[:2] for call in send.call_args_list],
+                    [(0, "reset"), (1, "reset")] + [(0, "step")] * 2 + [(1, "step")] * 4,
+                )
+            runner._send(1, "get_stats")
+            self.assertEqual(runner._receive(1), {})
+
+    def test_parallel_diagnostics_arrive_with_the_operation_that_produced_them(self) -> None:
+        """Keep read-once messages from startup, observations and final rendering.
+
+        Returns:
+            None. A final step, recorded frame and interactive render may each
+            produce a distinct message before the same worker becomes inactive.
+        """
+        class DiagnosticEnvironment(ContractEnvironment):
+            """Model a wrapper with a single pending message per worker."""
+
+            message: Optional[str] = "startup"
+
+            def get_obs(self) -> np.ndarray:
+                """Queue encoder messages while building reset and terminal observations.
+
+                Returns:
+                    The original two-agent observations, including the final timestep.
+                """
+                if self.t in (0, self.length):
+                    self.message = f"obs {self.seed} {self.t}"
+                return super().get_obs()
+
+            def render_frame(self) -> np.ndarray:
+                """Queue a message during the last video capture.
+
+                Returns:
+                    The original frame with the worker and timestep markers.
+                """
+                if self.t == self.length:
+                    self.message = f"frame {self.seed}"
+                return super().render_frame()
+
+            def render(self) -> None:
+                """Simulate a warning on the first worker's last interactive render.
+
+                Returns:
+                    None. Stores the warning for the next diagnostic read.
+                """
+                if self.t == self.length:
+                    self.message = "render warning"
+
+            def get_print_info(self) -> Optional[str]:
+                """Consume the pending message.
+
+                Returns:
+                    The latest message or None if it was already read.
+                """
+                message, self.message = self.message, None
+                return message
+
+        logger = Logger()
+        logger.console_logger.info = mock.Mock()
+        with mock.patch(__name__ + ".ContractEnvironment", DiagnosticEnvironment), mock.patch(
+            __name__ + ".Logger", return_value=logger
+        ), runner_case("qmix", parallel=True) as (_, runner):
+            runner.args.render = True
+            video = mock.Mock()
+            runner.run(test_mode=True, video=video)
+            self.assertEqual(video.call_count, 8)
+            messages = [
+                call.args[0].split("parallel_runner ")[-1]
+                for call in logger.console_logger.info.call_args_list
+            ]
+            self.assertEqual(
+                messages,
+                [
+                    "startup",
+                    "obs 0 0",
+                    "obs 1 0",
+                    "obs 0 2",
+                    "frame 0",
+                    "render warning",
+                    "obs 1 4",
+                    "frame 1",
+                ],
+            )
+
+    def test_parallel_diagnostic_failure_identifies_the_step(self) -> None:
+        """Check that reading a terminal message uses the normal worker error path.
+
+        Returns:
+            None. The runner reports the originating worker and command with
+            the backend traceback and closes both workers.
+        """
+        def fail_on_last_step(env: ContractEnvironment) -> None:
+            """Fail while the first worker prepares its terminal step reply.
+
+            Args:
+                env: Worker-local fixture with the current episode timestep.
+
+            Returns:
+                None on all other operations.
+
+            Raises:
+                ValueError: The first worker reached the end of its episode.
+            """
+            if env.seed == 0 and env.t == env.length:
+                raise ValueError("terminal diagnostic failed")
+
+        with runner_case("qmix", parallel=True) as (_, runner):
+            with mock.patch.object(ContractEnvironment, "get_print_info", fail_on_last_step):
+                with self.assertRaisesRegex(RuntimeError, "worker 0 failed during step") as error:
+                    runner.run()
+            self.assertIn("ValueError: terminal diagnostic failed", str(error.exception))
+            self.assertTrue(all(not worker.is_alive() for worker in runner.ps))
+
     def test_parallel_runner_handles_different_episode_lengths_and_closes_workers(self) -> None:
         """Collect uneven worker episodes without overwriting terminal/padded slots.
 

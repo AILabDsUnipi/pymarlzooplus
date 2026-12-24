@@ -284,6 +284,12 @@ def fault_scenario(mode: str, root: Path) -> Dict[str, object]:
                     runner._receive(0)
             elif mode == "save_replay":
                 runner.save_replay()
+            elif mode == "get_stats":
+                # Statistics remain available on demand. A normal rollout must
+                # finish even if an explicit statistics request would fail.
+                runner.run()
+                runner._send(1, "get_stats")
+                runner._receive(1)
             elif mode in ("close", "close_hang"):
                 runner.close_env()
             elif mode in ("partial_reply", "blocked_send"):

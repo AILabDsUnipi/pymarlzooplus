@@ -352,6 +352,9 @@ class ParallelRunner:
     def _receive(self, index: int) -> Any:
         """Wait for a complete response while monitoring all workers and its deadline.
 
+        Log optional diagnostics on the runner thread in receive order. They travel
+        separately from the command payload so frames and replay fields stay intact.
+
         Args:
             index: Original worker index; response completion order never reorders batches.
 
@@ -371,7 +374,10 @@ class ParallelRunner:
                 if channel.pending is None:
                     raise RuntimeError("No response is pending for worker {}".format(index))
                 if channel.pending.done():
-                    return channel.take_result()
+                    data, print_info = channel.take_result()
+                    if print_info is not None:
+                        self.logger.console_logger.info(print_info)
+                    return data
                 remaining = channel.deadline - monotonic()
                 if remaining <= 0:
                     raise WorkerError(index, channel.command or "idle", "Response timed out")
@@ -648,7 +654,8 @@ class ParallelRunner:
         episode_lengths = [0 for _ in range(self.batch_size)]
         terminated = [False for _ in range(self.batch_size)]
         envs_not_terminated = [b_idx for b_idx, termed in enumerate(terminated) if not termed]
-        final_env_infos = []  # may store extra stats like battle won. this is filled in ORDER OF TERMINATION
+        # Terminal step replies already carry the episode metrics used by the logger.
+        final_env_infos = []
 
         while True:
             # Pass the entire batch of experiences up till now to the agents
@@ -751,12 +758,6 @@ class ParallelRunner:
             if 0 in envs_not_terminated and test_mode and self.args.render:
                 self._send(0, "render")
                 self._receive(0)
-            for idx in range(self.batch_size):
-                self._send(idx, "get_print_info")
-            for idx in range(self.batch_size):
-                print_info = self._receive(idx)
-                if print_info != "None" and print_info is not None:
-                    self.logger.console_logger.info(print_info)
 
             # Add post-transition data into the batch
             self.batch.update(
@@ -773,15 +774,6 @@ class ParallelRunner:
 
         if not test_mode:
             self.t_env += self.env_steps_this_run
-
-        # Get stats back for each env
-        for index in range(self.batch_size):
-            self._send(index, "get_stats")
-
-        env_stats = []
-        for index in range(self.batch_size):
-            env_stat = self._receive(index)
-            env_stats.append(env_stat)
 
         cur_stats = self.test_stats if test_mode else self.train_stats
         cur_returns = self.test_returns if test_mode else self.train_returns
@@ -872,7 +864,7 @@ def _worker_print_info(env: MultiAgentEnv) -> Optional[str]:
         Optional[str]: Timestamped diagnostic, or None when no information is available.
     """
     print_info = env.get_print_info()
-    if print_info is None:
+    if print_info is None or print_info == "None":
         return None
     current_time = datetime.datetime.now().strftime("%H:%M:%S")
     return f"\n[INFO {current_time}] parallel_runner " + print_info
@@ -894,7 +886,8 @@ def env_worker(
             Supplied explicitly by the parent from the validated runner configuration.
 
     Returns:
-        None: Sends one ready response and one tagged response per command. Errors
+        None: Sends one ready response and one tagged response per command. Observation
+        and rendering replies can include a diagnostic alongside their data. Errors
         carry text tracebacks instead of potentially unpickleable backend exceptions.
         Environment and pipe cleanup run on command errors, parent EOF, and interruption.
     """
@@ -943,7 +936,17 @@ def env_worker(
                 raise NotImplementedError("Unknown worker command: {}".format(command))
             if command in ("reset", "step") and "updet_boxes" in ready["env_info"]:
                 payload["updet_boxes"] = env.get_updet_boxes()
-            remote.send({"command": command, "data": payload, "error": None})
+            reply = {"command": command, "data": payload, "error": None}
+            if command in ("reset", "step", "render_frame", "render"):
+                # Wrappers clear a pending message when read. Drain it after each
+                # operation so rendering cannot overwrite an observation warning
+                # and the last frame needs no subsequent step to deliver its own.
+                print_info = _worker_print_info(env)
+                if print_info is not None:
+                    reply["print_info"] = print_info
+            remote.send(reply)
+            # Release the serialized observations or frame before building the next reply.
+            del reply, payload
             if command == "close":
                 return
     except BaseException:
