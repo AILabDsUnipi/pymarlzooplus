@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -307,6 +308,67 @@ class TestCommFormerGraphs(unittest.TestCase):
         stats = case.learner.logger.stats
         self.assertNotIn("edge_grad_norm", stats)
         self.assertEqual(stats["model_grad_norm"], stats["grad_norm"])
+
+    def test_checkpoint_rejects_changed_or_missing_graph_sparsity(self) -> None:
+        """Require the saved graph setting before loading any model or optimizer tensors.
+
+        Returns:
+            None. Four agents retain one edge at 0.4 and four at 1.0. Both actor modes
+            also reject an unverified fraction or a change that rounds to the same k.
+        """
+        for decentralized in (True, False):
+            options = dict(n_agents=4, state_shape=12, use_decentralized_actor=decentralized)
+            with self.subTest(decentralized=decentralized), tempfile.TemporaryDirectory() as path:
+                source = make_case("commformer", **options, communication_graph_sparsity=0.4)
+                source.learner.save_models(path)
+                for fraction in (1.0, 0.45):
+                    with self.subTest(fraction=fraction):
+                        other = make_case(
+                            "commformer",
+                            **options,
+                            communication_graph_sparsity=fraction,
+                        )
+                        with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                            with self.assertRaisesRegex(ValueError, "communication_graph_sparsity"):
+                                other.learner.load_models(path)
+                            read.assert_not_called()
+
+                metadata = Path(path) / "checkpoint_metadata.json"
+                data = json.loads(metadata.read_text(encoding="utf-8"))
+                self.assertEqual(data.pop("communication_graph_sparsity"), 0.4)
+                metadata.write_text(json.dumps(data), encoding="utf-8")
+                with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                    with self.assertRaisesRegex(ValueError, "communication_graph_sparsity"):
+                        source.learner.load_models(path)
+                    read.assert_not_called()
+
+    def test_checkpoint_allows_changes_to_graph_training_schedule(self) -> None:
+        """Verify that scheduling changes preserve the restored rollout policy.
+
+        Returns:
+            None. Equivalent integer and floating-point fractions describe the same
+            graph. Values, greedy actions and their log probabilities match exactly.
+        """
+        seed_everything(70)
+        for saved, current in ((0.4, 0.4), (1, 1.0)):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as path:
+                source = make_case("commformer", communication_graph_sparsity=saved)
+                collect_actions(source)
+                source.learner.train(source.batch, t_env=10, episode_num=0)
+                source.learner.save_models(path)
+                restored = make_case(
+                    "commformer",
+                    communication_graph_sparsity=current,
+                    communication_graph_warmup_steps=20,
+                    freeze_communication_graph=True,
+                    communication_graph_freeze_fraction=0.6,
+                    ppo_graph_mode="rollout_consistent",
+                )
+                restored.learner.load_models(path)
+                with torch.no_grad():
+                    expected = source.mac.forward(source.batch, 0, test_mode=True)
+                    actual = restored.mac.forward(source.batch, 0, test_mode=True)
+                torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     def test_checkpoint_preserves_adam_slots_and_rejects_obsolete_layers(self) -> None:
         """Restore current weights and Adam moments for vector and image policies.

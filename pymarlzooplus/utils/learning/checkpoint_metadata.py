@@ -88,6 +88,13 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
     # has no use_rnn setting and value-based learners have no critic_type.
     preset = vars(args)
     fields.update({key: preset[key] for key in _MODEL_FIELDS if key in preset})
+    if args.learner == "commformer_learner":
+        # The edge scores always have shape (n_agents, n_agents). The configured
+        # fraction determines which edges survive top-k and thus which relation
+        # embeddings both actor modes see, even during deterministic evaluation.
+        # Require the original fraction, including when two values round to the
+        # same k. The preset accepts both 1 and 1.0 for a fully connected graph.
+        fields["communication_graph_sparsity"] = float(args.communication_graph_sparsity)
     if args.name == "magic":
         # Version 1 already describes the two-scheduler model. Keep its exact
         # representation for existing independent checkpoints. Other modes

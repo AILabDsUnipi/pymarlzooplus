@@ -81,6 +81,8 @@ ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 # --- CommFormer communication graph ---
 # Keep max(1, floor(sparsity * n_agents)) entries per row before adding self-loops.
 # Both sampled training graphs and deterministic rollout/bootstrap graphs use this k.
+# Resume, evaluation and recording require the same fraction, even if k would be unchanged.
+# CommFormer checkpoints that do not record this setting cannot be loaded.
 communication_graph_sparsity: 0.4  # Fraction retained in (0, 1].
 
 # Rollouts and bootstrap values always use deterministic top-k. Training uses
