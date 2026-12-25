@@ -11,7 +11,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Iterator, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 from unittest.mock import Mock, call, patch
 
 import numpy as np
@@ -65,6 +65,24 @@ def wandb_run(run_id: str, *, resumed: bool = False, step: int = 0) -> SimpleNam
         log=Mock(),
         finish=Mock(),
     )
+
+
+def read_tensorboard_scalars(directory: Path) -> Dict[str, List[Tuple[int, float]]]:
+    """Read persisted events through TensorBoard's own reader.
+
+    Args:
+        directory: Closed writer's event directory.
+
+    Returns:
+        Every scalar tag and its ordered environment steps and values.
+    """
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    events = EventAccumulator(str(directory), size_guidance={"scalars": 0}).Reload()
+    return {
+        tag: [(point.step, point.value) for point in events.Scalars(tag)]
+        for tag in events.Tags()["scalars"]
+    }
 
 
 class TestWandbCheckpoint(unittest.TestCase):
@@ -148,15 +166,20 @@ class TestWandbCheckpoint(unittest.TestCase):
         """Keep SDK global TensorBoard hooks away from a caller's run.
 
         Returns:
-            None. Each backend receives the original scalar and environment step once.
+            None. TensorBoard retains local steps even when a resumed W&B run
+            can accept only later metrics. The caller's W&B run stays untouched.
         """
-        self.logger.use_tb = True
-        self.logger.tb_logger = Mock()
+        directory = self.root / "events"
+        self.addCleanup(self.logger.finish_tb)
+        self.logger.setup_tb(str(directory))
         with patch.object(self.console, "warning") as warn:
             self.start()
         warn.assert_not_called()
+        with self.assertLogs(self.console, level="WARNING"):
+            self.logger.log_stat("loss", 2, 50)
         self.logger.log_stat("loss", 1, 51)
-        self.logger.tb_logger.assert_called_once_with("loss", 1, 51)
+        self.logger.finish_tb()
+        self.assertEqual(read_tensorboard_scalars(directory), {"loss": [(50, 2.0), (51, 1.0)]})
         self.run.log.assert_called_once_with({"loss": 1.0}, step=51)
         self.parent.log.assert_not_called()
 
@@ -491,31 +514,90 @@ class TestLoggerUtils(unittest.TestCase):
         """Keep values and steps aligned while respecting the Sacred-only opt-out.
 
         Returns:
-            None: All output is collected in memory without importing Sacred or TensorBoard.
+            None. TensorBoard includes all three events and Sacred receives two.
         """
-        tensorboard = ModuleType("tensorboard_logger")
-        configure = Mock()
-        log_value = Mock()
-        tensorboard.configure = configure
-        tensorboard.log_value = log_value
         sacred = SimpleNamespace(info={}, log_scalar=Mock())
-        with optional_module("tensorboard_logger", tensorboard):
-            self.logger.setup_tb("output with spaces")
-        self.logger.setup_sacred(sacred)
-        self.logger.log_stat("loss", 2.0, 7)
-        self.logger.log_stat("loss", 4.0, 9)
-        self.logger.log_stat("loss", 8.0, 11, to_sacred=False)
-        configure.assert_called_once_with("output with spaces")
-        self.assertEqual(self.logger.stats["loss"], [(7, 2.0), (9, 4.0), (11, 8.0)])
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "output with spaces"
+            self.logger.setup_tb(str(directory))
+            try:
+                self.logger.setup_sacred(sacred)
+                self.logger.log_stat("loss", 2.0, 7)
+                self.logger.log_stat("loss", 4.0, 9)
+                self.logger.log_stat("loss", 8.0, 11, to_sacred=False)
+            finally:
+                self.logger.finish_tb()
+            expected = [(7, 2.0), (9, 4.0), (11, 8.0)]
+            self.assertEqual(read_tensorboard_scalars(directory), {"loss": expected})
+        self.assertEqual(self.logger.stats["loss"], expected)
         self.assertEqual(sacred.info, {"loss": [2.0, 4.0], "loss_T": [7, 9]})
         self.assertEqual(
             sacred.log_scalar.call_args_list,
             [call("loss", 2.0, 7), call("loss", 4.0, 9)],
         )
+
+    def test_tensorboard_writers_are_independent_across_experiments(self) -> None:
+        """Interleave two real writers and reuse a logger in the same interpreter.
+
+        Returns:
+            None. Each file contains only its own metrics, including tags with
+            spaces and agent IDs. Reopening or closing one writer leaves the
+            other active and does not change the recorded environment steps.
+        """
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        other = Logger(self.console_logger)
+        self.addCleanup(self.logger.finish_tb)
+        self.addCleanup(other.finish_tb)
+        self.logger.setup_tb(str(root / "first"))
+        other.setup_tb(str(root / "second"))
+        self.logger.log_stat("agent_1/loss", torch.tensor(0.25, requires_grad=True), 5)
+        other.log_stat("agent_1/loss", np.float32(0.5), 5)
+        self.logger.setup_tb(str(root / "third"))
+        self.logger.log_stat("vdn loss", np.array([0.75]), 101)
+        self.logger.finish_tb()
+        self.logger.finish_tb()
+        self.logger.log_stat("local_only", 1, 102)
+        other.log_stat("agent_1/loss", 1, 9)
+        other.finish_tb()
+
+        self.assertEqual(read_tensorboard_scalars(root / "first"), {"agent_1/loss": [(5, 0.25)]})
         self.assertEqual(
-            log_value.call_args_list,
-            [call("loss", 2.0, 7), call("loss", 4.0, 9), call("loss", 8.0, 11)],
+            read_tensorboard_scalars(root / "second"),
+            {"agent_1/loss": [(5, 0.5), (9, 1.0)]},
         )
+        self.assertEqual(read_tensorboard_scalars(root / "third"), {"vdn loss": [(101, 0.75)]})
+
+    def test_tensorboard_shutdown_attempts_close_on_flush_failure(self) -> None:
+        """Check both cleanup failure points without causing real filesystem errors.
+
+        Returns:
+            None. The original training exception survives, the writer is released
+            once and later metrics stay local.
+        """
+        for failure in ("flush", "close"):
+            factory = patch("torch.utils.tensorboard.SummaryWriter")
+            with self.subTest(failure=failure), factory as cls:
+                writer = cls.return_value
+                failing_call = writer.flush if failure == "flush" else writer.close
+                failing_call.side_effect = OSError("disk full")
+                self.logger.setup_tb("events")
+                error = RuntimeError("update failed")
+                warning_log = self.assertLogs(self.console_logger, level="WARNING")
+                with warning_log as warnings, self.assertRaises(RuntimeError) as raised:
+                    try:
+                        raise error
+                    finally:
+                        self.logger.finish_tb()
+                self.assertIs(raised.exception, error)
+                self.assertIn("disk full", warnings.output[0])
+                self.logger.finish_tb()
+                self.logger.log_stat("loss", 1.0, 7)
+                self.assertEqual(writer.method_calls, [call.flush(), call.close()])
+                self.assertFalse(self.logger.use_tb)
+                self.assertIsNone(self.logger.tb_logger)
+                self.assertIsNone(self.logger._tb_writer)
 
     def test_wandb_configuration_scalar_conversion_and_cleanup(self) -> None:
         """Forward configured fields, scalar values and step numbers, then close once.

@@ -9,6 +9,7 @@ import pprint
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import IO, Any, Dict
@@ -162,8 +163,8 @@ class TestOutputPaths(unittest.TestCase):
         Returns:
             None: Logging receives the exact safe directory, setup reaches training, clock
                 microseconds remain in the token, and configuration/metadata labels stay intact.
-                Plots receive an independent snapshot without a delay. W&B receives
-                the run outcome even when training or plotting raises.
+                Plots receive an independent snapshot without a delay. Both
+                loggers finalize on normal completion, errors and interrupts.
         """
         cases = (
             ("qmix", "map_name", "fixture"),
@@ -180,7 +181,7 @@ class TestOutputPaths(unittest.TestCase):
                 with self.subTest(case=index, enabled=enabled):
                     checkout = self.root / str(index) / str(enabled) / "root{literal}"
                     logger = mock.Mock(sacred_info={"loss": [0.25], "loss_T": [42]})
-                    logger.setup_tb.side_effect = os.makedirs
+                    logger.setup_tb.side_effect = partial(os.makedirs, exist_ok=True)
                     namespace: Dict[str, Any] = {
                         "__file__": str(checkout / "pymarlzooplus/run.py"),
                         "prepare_sacred_import": mock.Mock(),
@@ -218,6 +219,7 @@ class TestOutputPaths(unittest.TestCase):
                     with mock.patch.dict(sys.modules, modules):
                         namespace["run"](run, config, mock.Mock())
                     namespace["threading"].enumerate.assert_not_called()
+                    logger.finish_tb.assert_called_once_with()
                     logger.finish_wandb.assert_called_once_with(exit_code=0)
                     namespace["run_sequential"].assert_called_once()
                     args = namespace["run_sequential"].call_args.kwargs["args"]
@@ -243,21 +245,23 @@ class TestOutputPaths(unittest.TestCase):
                         self.assertTrue(path.is_dir())
                         self.assertEqual(path.parent, checkout / "results/tb_logs")
                         self.assertEqual(path.name, args.unique_token)
-                        continue
+                    else:
+                        logger.setup_tb.assert_not_called()
 
-                    logger.setup_tb.assert_not_called()
                     for phase, error in (
                         ("run_sequential", RuntimeError("update failed")),
                         ("run_sequential", KeyboardInterrupt()),
                         ("plot_single_experiment_results", OSError("plot failed")),
                     ):
                         with self.subTest(phase=phase, error=type(error).__name__):
+                            logger.finish_tb.reset_mock()
                             logger.finish_wandb.reset_mock()
                             with mock.patch.dict(sys.modules, modules), mock.patch.dict(
                                 namespace, {phase: mock.Mock(side_effect=error)}
                             ), self.assertRaises(type(error)) as raised:
                                 namespace["run"](run, config, mock.Mock())
                             self.assertIs(raised.exception, error)
+                            logger.finish_tb.assert_called_once_with()
                             logger.finish_wandb.assert_called_once_with(exit_code=1)
 
     def test_wandb_and_learner_receive_one_resolved_checkpoint(self) -> None:

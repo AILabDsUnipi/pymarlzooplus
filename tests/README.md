@@ -79,7 +79,7 @@ mixer is added without a behavioral case.
 | Selectors and normalization | Both selectors, ICES intrinsic/evaluation policies, exploration schedules, streaming population moments, PopArt normalization and checkpoint state |
 | Runners | Production episode/parallel loops, actual spawned-worker errors and bounded cleanup, uneven episode lengths, evaluation counters, terminal versus time-limit bootstrapping, on-policy statistics consumed by real learners |
 | Images and utilities | Existing image tests exercise every shipped algorithm with raw pixels and trainable CNNs; shared torch helpers have numerical, gradient, and device-contract tests |
-| Logging | `utilities/test_logger_utils`: scalar histories and timestamps, TensorBoard/Sacred routing, optional W&B configuration/errors/cleanup, real Rich rolling statistics; service transports stay in memory |
+| Logging | `utilities/test_logger_utils` checks TensorBoard files, Sacred, W&B and Rich output. |
 | Timing and table statistics | `utilities/test_time_utils`: resumed progress, no-progress boundaries and duration formatting; `plotting/test_latex_table_utils`: finite-score normalization, missing cells, ordering and non-mutating LaTeX output |
 | Suite and CI wiring | `infrastructure/test_test_layout`: domain packages, executable coverage for every test module, resolvable module paths and reusable workflow inputs, Python-version parity |
 | Sacred and experiment startup | `test_sacred_compatibility`: loader/error semantics, lazy imports, real configuration overrides, scalar metrics, captured output, saved results, QMIX checkpoint changes and environment cleanup |
@@ -206,7 +206,14 @@ Unicode, trailing spaces/dots, empty labels, and parent paths containing braces.
 Complete production startup functions run with only external startup/logging
 boundaries substituted; original configuration and metadata labels are asserted.
 These standard-library checks belong to the Python 3.8-3.14 core matrix and the
-Windows Python 3.8/3.14 job. They do not validate TensorBoard event serialization.
+Windows Python 3.8/3.14 job. They check finalization after successful runs,
+training or plotting failures, and keyboard interrupts.
+
+The core suite also uses PyTorch's `SummaryWriter` in `test_logger_utils`.
+TensorBoard's event reader checks the saved tags, values and environment steps
+for multiple experiments in one process. The tests verify that closing one
+writer leaves the others active and that Sacred and W&B receive only the
+metrics and steps intended for each backend.
 
 Output directory components use reversible percent escapes: `lbforaging:task`
 becomes `lbforaging%3Atask`, and a literal percent becomes `%25`. Ordinary names and

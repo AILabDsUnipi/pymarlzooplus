@@ -16,7 +16,10 @@ sacred
 # Setuptools range in package metadata so ordinary installs work without CI setup.
 setuptools<81
 six
-tensorboard-logger
+# PyTorch SummaryWriter uses TensorBoard directly. Python 3.8 needs the older
+# release line. From Python 3.9, require the NumPy 2 compatibility fixes.
+tensorboard>=2.14; python_version < "3.9"
+tensorboard>=2.17.1; python_version >= "3.9"
 pandas
 # Pyro 1.9.2 imports torch.jit.script, which is absent from PyTorch 2.16.
 # Recheck this bound and tests/requirements-torch.txt when upgrading Pyro.

@@ -50,7 +50,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     Automatic plots use the completed training or evaluation history in memory.
     W&B resumes a saved training run only after local checkpoint restoration succeeds.
     It reports success only after training or evaluation and plotting both complete.
-    Exceptions and interrupts propagate to Sacred after the W&B run is closed.
+    TensorBoard and W&B are finalized on success, exceptions and interrupts
+    before control returns to Sacred.
 
     Args:
         _run (Run): Sacred run with a FileStorageObserver for persistent results.
@@ -115,10 +116,6 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     environment_label = safe_path_component(str(map_name))
     unique_token = f"{experiment_label}_seed{_config['seed']}_{environment_label}_{timestamp}"
     args.unique_token = unique_token
-    if args.use_tensorboard:
-        tb_logs_direc = os.path.join(args.local_results_path, "tb_logs")
-        tb_exp_direc = os.path.join(tb_logs_direc, unique_token)
-        logger.setup_tb(tb_exp_direc)
 
     # ------------------------- End Experiment configuration and logging ------------------------- #
 
@@ -136,6 +133,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     # Keep it closed until the learner, explorer and any replay have all loaded.
     exit_code = 1
     try:
+        if args.use_tensorboard:
+            logger.setup_tb(os.path.join(args.local_results_path, "tb_logs", unique_token))
         resume_wandb = None
         if model_path is None or args.evaluate or args.save_replay or args.save_video:
             start_wandb()
@@ -165,9 +164,12 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         )
         exit_code = 0
     finally:
-        # A rejected restoration leaves no handle to finish. Once opened, any early
-        # exit, including KeyboardInterrupt, reports failure without hiding the error.
-        logger.finish_wandb(exit_code=exit_code)
+        # A failed restore can leave only TensorBoard open. Release both backends
+        # and preserve the experiment's exit status for W&B, including interrupts.
+        try:
+            logger.finish_tb()
+        finally:
+            logger.finish_wandb(exit_code=exit_code)
     # ------------------------- End Training and output finalization ------------------------- #
 
 

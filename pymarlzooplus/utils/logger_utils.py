@@ -5,7 +5,7 @@ import os
 import re
 from collections import defaultdict
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Callable, Optional, Union
 from uuid import uuid4
 
 import numpy as np
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from numpy import ndarray
     from rich.console import Console
     from sacred.run import Run
+    from torch.utils.tensorboard import SummaryWriter
     from wandb.sdk.wandb_run import Run as WandbRun
 
 
@@ -54,7 +55,10 @@ class Logger:
         self.use_wandb = False
         self.use_hdf = False
 
-        self.tb_logger = None
+        self._tb_writer: Optional[SummaryWriter] = None
+        self.tb_logger: Optional[
+            Callable[[str, Union[float, int, Tensor, ndarray], int], None]
+        ] = None
         self._run_obj = None
         self.sacred_info = None
         self.wandb = None
@@ -66,21 +70,52 @@ class Logger:
         self.stats = defaultdict(lambda: [])
 
     def setup_tb(self, directory_name: str) -> None:
-        """Enable TensorBoard scalar output in the requested experiment directory.
+        """Open an independent TensorBoard writer for this experiment.
 
         Args:
-            directory_name (str): Filesystem path used to load or save the requested
-                configuration, model, image, or result data.
+            directory_name: Directory for this run's event files.
 
         Returns:
-            None: No value is returned.
-        """
-        # Import here so it doesn't have to be installed if you don't use it
-        from tensorboard_logger import configure, log_value
+            None. Reusing the logger closes its previous writer first. Writers
+            owned by other experiments in this interpreter remain open.
 
-        configure(directory_name)
-        self.tb_logger = log_value
+        Raises:
+            ImportError: TensorBoard is unavailable when explicitly enabled.
+            OSError: The event directory or file could not be opened.
+        """
+        from torch.utils.tensorboard import SummaryWriter
+
+        self.finish_tb()
+        self._tb_writer = SummaryWriter(log_dir=directory_name)
+        # Preserve the existing (key, value, step) callback. Its bound writer
+        # keeps concurrent runs independent, including runs in the same process.
+        self.tb_logger = self._tb_writer.add_scalar
         self.use_tb = True
+
+    def finish_tb(self) -> None:
+        """Flush pending scalars and close this experiment's TensorBoard writer.
+
+        Returns:
+            None. Closing an inactive logger is harmless. Shutdown errors are
+            reported without replacing a training or evaluation exception.
+        """
+        writer = self._tb_writer
+        if writer is None:
+            return
+        self.use_tb = False
+        self.tb_logger = None
+        self._tb_writer = None
+        try:
+            try:
+                writer.flush()
+            finally:
+                # The background writer still needs closing if flushing fails.
+                writer.close()
+        except Exception as error:
+            self.console_logger.warning(
+                f"Failed to finalize TensorBoard events ({error}). Some metrics may be missing.",
+                extra={"markup": False},
+            )
 
     def setup_sacred(self, sacred_run_dict: Run) -> None:
         """Attach Sacred's run object and information dictionary for scalar history persistence.
@@ -298,6 +333,8 @@ class Logger:
     ) -> None:
         """Record a scalar at environment step t and forward it to enabled backends.
 
+        TensorBoard records the original tag and step even when Sacred logging is
+        disabled for this metric or W&B has already committed the step on resume.
         Sacred stores values and their matching key_T timestamps. If a W&B call fails,
         keep logging locally and try the next metric as usual. Report the first failure,
         every 100th consecutive failure and the first subsequent successful call.
@@ -316,7 +353,7 @@ class Logger:
         """
         self.stats[key].append((t, value))
 
-        if self.use_tb:
+        if self.use_tb and self.tb_logger is not None:
             self.tb_logger(key, value, t)
 
         if self.use_sacred and to_sacred:

@@ -37,7 +37,8 @@ buffer_cpu_only: True # If true, we won't keep all of the replay buffer in vram.
 extra_in_buffer: []  # Additional rollout fields; nonempty fields require the parallel runner and a controller that supplies them. Options: [] or a list containing log_probs, values, hidden_states, hidden_states_critic
 
 # --- Logging options ---
-use_tensorboard: False # Log results to tensorboard. Options: true, false
+# Each experiment writes its own TensorBoard events under local_results_path/tb_logs.
+use_tensorboard: False # Record local scalars at their environment steps, independently of W&B.
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
 # Training resumes require episodes.txt and, when enabled, replay_buffer.npz.
