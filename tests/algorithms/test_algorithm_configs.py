@@ -702,11 +702,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         make_learner(args, scheme, groups)
 
     def test_commformer_graph_configuration(self) -> None:
-        """Check the graph schedule and optimizer defaults against the released SMAC setup.
+        """Check the released graph schedule and the optional episode split.
 
         Returns:
-            None. Both validation paths reject invalid counts and stale environment-step
-            overrides before training can silently use a different graph schedule.
+            None. Both validation paths reject unknown modes, invalid fractions,
+            invalid counts and stale environment-step overrides before training.
         """
         defaults = configured_args("commformer")
         self.assertEqual(defaults.communication_graph_sparsity, 0.4)
@@ -716,6 +716,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertFalse(defaults.freeze_communication_graph)
         self.assertEqual(defaults.communication_graph_freeze_fraction, 0.5)
         self.assertTrue(defaults.use_bilevel)
+        self.assertEqual(defaults.bilevel_rollout_mode, "shared")
+        self.assertEqual(defaults.graph_training_fraction, 0.25)
         self.assertTrue(defaults.use_grad_norm_clip)
         self.assertEqual(defaults.grad_norm_clip, 10.0)
         self.assertIs(defaults.clip_edge_gradients, False)
@@ -725,6 +727,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("communication_graph_warmup_steps", (0, 10)),
             ("communication_graph_freeze_fraction", (False, 0, 1.01, float("inf"))),
             ("use_bilevel", (1, "False")),
+            ("bilevel_rollout_mode", ("split", "Shared", 1, None)),
+            ("graph_training_fraction", (False, True, 0, 1, -0.5, 1.01, float("nan"), "0.5")),
             ("clip_edge_gradients", (0, 1, "False", None)),
         ):
             for invalid in invalid_values:

@@ -63,10 +63,11 @@ gamma: 0.99                 # Discount factor for future rewards
 gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
 standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
 standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
-# "valuenorm" (default) follows the authors' trainer. Each critic minibatch updates
-# shared return statistics once without rescaling the value head.
-# "popart" updates statistics once per rollout and rescales the value head to preserve
-# predictions in reward units. "none" trains directly on unnormalized returns.
+# "valuenorm" (default) updates return statistics once per model minibatch and also
+# on graph minibatches in shared mode, matching the release. Separate graph episodes
+# use the current statistics without updating them. "popart" fits the model episodes
+# once per rollout and rescales the value head and both groups' clipping references.
+# "none" trains directly on unnormalized returns.
 value_normalization: "valuenorm"  # Options: none, valuenorm, popart
 
 # --- Policy and value losses ---
@@ -77,7 +78,7 @@ use_huber_loss: True          # Use Huber loss instead of squared error for valu
 huber_delta: 10.0             # Error threshold where Huber loss changes from quadratic to linear
 
 # --- PPO updates ---
-ppo_epochs: 15          # Number of PPO optimization passes over each sampled episode batch
+ppo_epochs: 15          # Each epoch visits the episodes assigned to its optimizer.
 ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
 ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 
@@ -125,7 +126,22 @@ communication_graph_freeze_fraction: 0.5  # In (0, 1]. Freeze when t_env > floor
 # The released SMAC scripts enable bilevel training. With decentralized attention,
 # every minibatch in PPO epochs 5, 10, ... trains the edges, including during dense
 # warmup. Other epochs train the model. Epoch numbering restarts for each rollout.
-# Both optimizers reuse that rollout, as in MATTrainer.train. Paper section 3.3.1
-# describes separate training and validation rollouts. ppo_graph_mode only changes
-# policy scoring. It does not split the data. Use at least five epochs for edge learning.
+# Use at least five epochs for edge learning. ppo_graph_mode determines how to score
+# actions. The following settings determine which episodes each optimizer sees.
 use_bilevel: True  # False or full attention trains the model every epoch.
+
+# "shared" (default) reproduces the released MATTrainer.train. Both optimizers use
+# every valid episode in the same rollout and share advantage normalization.
+# "separate" adapts the different online rollouts in paper section 3.3.1, Eqs. 9-10.
+# Reserve whole episodes from this training batch for the graph. The rest train the
+# model. Standardize advantages within each group. Draw once per batch, keep the split
+# for all PPO epochs and redraw next time. No extra collection or evaluation data.
+# A split requires at least two episodes with valid transitions. When no edge update
+# is scheduled (including after freezing), all episodes train the model in either mode.
+bilevel_rollout_mode: "shared"  # Options: shared, separate
+
+# Only separate mode reserves episodes. Multiply the number of usable episodes by
+# this fraction, round to nearest (ties up) and leave at least one for each optimizer.
+# With 16 episodes, 0.25 gives 12 for the model and 4 for the graph. The fraction is
+# an experiment choice here. The paper does not prescribe a numerical split.
+graph_training_fraction: 0.25  # Strictly between 0 and 1.

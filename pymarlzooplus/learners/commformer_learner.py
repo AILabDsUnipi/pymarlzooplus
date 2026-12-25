@@ -3,12 +3,12 @@ from __future__ import annotations
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
 import torch.nn as nn
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.learners.mat_learner import matLearner
 from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
@@ -34,11 +34,12 @@ class commformerLearner(matLearner):
 
     The training reference is charleshsc/CommFormer at c6cd65e, specifically
     commformer/algorithms/mat/mat_trainer.py and commformer/utils/shared_buffer.py.
-    Section 3.3.1 of the paper describes separate online rollouts for the two
-    objectives. The release reshuffles the same buffer for both. We follow the
-    release, including per-agent GAE from stored values and a clipped value loss
-    by default. Equations 4 and 5 instead describe a target critic and a joint
-    advantage. Neither graph warmup nor ppo_graph_mode selects those objectives.
+    In "shared" mode we follow the release, which reuses the same buffer for
+    both optimizers. The optional "separate" mode reserves disjoint episodes
+    to approximate the training and validation rollouts in Section 3.3.1.
+    Both modes keep per-agent GAE from stored values and a clipped value loss
+    by default. Equations 4 and 5 describe a target critic and a joint advantage.
+    Changing episode allocation leaves these objective choices unchanged.
 
     The learner owns completed_rollouts, the zero-based index for the next PPO
     batch. It survives checkpoint restoration. Each batch starts at PPO epoch
@@ -103,6 +104,8 @@ class commformerLearner(matLearner):
         )
 
         self.use_bilevel: bool = args.use_bilevel and self.critic.dec_agent
+        self.bilevel_rollout_mode: str = args.bilevel_rollout_mode
+        self.graph_training_fraction: float = args.graph_training_fraction
         self.clip_edge_gradients: bool = args.clip_edge_gradients
         if self.use_bilevel and self.epochs < self.EDGE_UPDATE_INTERVAL:
             warnings.warn(
@@ -112,6 +115,99 @@ class commformerLearner(matLearner):
                 UserWarning,
                 stacklevel=2,
             )
+
+    def _edge_epoch(self, index: int, steps: int, total_step: int) -> bool:
+        """Use the same epoch rule for selecting data and stepping the optimizer.
+
+        Args:
+            index: Zero-based epoch in this PPO update.
+            steps: Elapsed environment steps.
+            total_step: Environment budget used by optional graph freezing.
+
+        Returns:
+            Whether every minibatch in this epoch trains the edge scores. Dense
+            warmup preserves edge gradients. Freezing redirects all epochs to the
+            model, so there is no reason to withhold episodes after that point.
+        """
+        return (
+            self.use_bilevel
+            and (index + 1) % self.EDGE_UPDATE_INTERVAL == 0
+            and not self.critic.graph_frozen(steps, total_step)
+        )
+
+    def _split_episode_masks(self, batch: EpisodeBatch) -> Tuple[Tensor, Tensor]:
+        """Assign whole training episodes to the two objectives once per PPO batch.
+
+        Equations 9 and 10 update model weights on training rollouts and edge
+        scores on different validation rollouts. We partition trajectories already
+        collected by the behavior policy. This keeps the interaction budget fixed
+        and leaves evaluation data untouched. Splitting shuffled transitions each
+        epoch would leak episodes between objectives, including through GAE targets
+        that depend on later rewards from the same episode.
+
+        Args:
+            batch: On-policy episodes including their final bootstrap observations.
+
+        Returns:
+            Model and graph masks of shape (episodes, time, 1) on the batch device.
+            Their sum equals the valid-transition mask. An empty batch yields two
+            empty masks without consuming RNG or advancing the warmup schedule.
+
+        Raises:
+            ValueError: Exactly one episode has decisions, so the two groups
+                cannot be nonempty and disjoint.
+        """
+        mask = transition_mask(batch)
+        usable = mask.squeeze(-1).bool().any(dim=1).nonzero(as_tuple=True)[0]
+        count = len(usable)
+        if count == 0:
+            return mask, mask
+        if count == 1:
+            raise ValueError(
+                "CommFormer bilevel_rollout_mode='separate' requires at least two "
+                "episodes with valid transitions when training the graph."
+            )
+
+        # The paper specifies no split ratio. Round half up and reserve at least
+        # one usable episode per group even for small batches or extreme fractions.
+        n_graph = min(count - 1, max(1, int(count * self.graph_training_fraction + 0.5)))
+        # Like PPO minibatch shuffling, draw on the seeded CPU stream. Only the
+        # selected indices move to the device. Never copy a padded image batch.
+        order = th.randperm(count, device="cpu")[:n_graph].to(mask.device, non_blocking=True)
+        graph = th.zeros_like(mask[:, :1], dtype=th.bool)
+        graph[usable[order]] = True
+        return mask * ~graph, mask * graph
+
+    def _prepare_separate_data(
+        self,
+        batch: EpisodeBatch,
+        returns: Tensor,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Prepare two disjoint sets of PPO rows in the same behavior-value units.
+
+        Args:
+            batch: Complete rollout with stored actions, values and log probabilities.
+            returns: Per-agent GAE targets in reward units computed independently
+                along each trajectory before changing any normalization statistics.
+
+        Returns:
+            Model and edge minibatch sources. Each dictionary contains only valid
+            rows of its assigned episodes and retains all agents in each row.
+
+        Raises:
+            ValueError: Only one episode has valid transitions for the split.
+        """
+        groups = []
+        for mask in self._split_episode_masks(batch):
+            # Using the full batch's advantage moments here would let held-out
+            # rewards alter the policy gradient even with disjoint row indices.
+            advantages = self.compute_advantages(batch, returns, mask=mask)
+            groups.append(self.prepare_data(batch, returns, advantages, mask=mask))
+        model, graph = groups
+        # Both sets of advantages must use the original behavior scale. Only now
+        # fit PopArt on model returns and map both clipping anchors to the new scale.
+        self._rescale_popart(model, graph)
+        return model, graph
 
     def ppo_update(
         self,
@@ -147,9 +243,10 @@ class commformerLearner(matLearner):
 
         Stored behavior values anchor optional value clipping. The combined policy,
         entropy and value losses update either the learned edges or the model weights
-        according to the bilevel schedule. We follow the released trainer, which
-        reuses one rollout for both groups. Section 3.3.1 describes separate
-        training and validation rollouts for the two optimization levels.
+        according to the bilevel schedule. The release updates ValueNorm on every
+        minibatch, including edge epochs. In separate mode the graph loss uses
+        current model statistics without feeding held-out targets back into them.
+        This keeps value gradients to the edges while isolating the running moments.
 
         Gradient clipping acts after backpropagation, independently of PPO ratio
         and value clipping. The released MATTrainer.ppo_update clips the L2 norm
@@ -197,18 +294,16 @@ class commformerLearner(matLearner):
         # Negating its mean converts policy maximization into a minimization loss.
         policy_loss = -th.sum(th.min(surr1, surr2), dim=-1, keepdim=True).mean()
 
-        value_loss = self.cal_value_loss(values, value_preds_batch, return_batch)
+        update_edges = self._edge_epoch(index, steps, total_step)
+        value_loss = self.cal_value_loss(
+            values,
+            value_preds_batch,
+            return_batch,
+            update_normalizer=not update_edges or self.bilevel_rollout_mode == "shared",
+        )
 
         loss = policy_loss - dist_entropy * self.entropy_coef + value_loss * self.value_loss_coef
 
-        # As in the authors' MATTrainer, warmup changes which graph enters
-        # attention, but the dense scores can still learn through the mask.
-        # Frozen graphs and unmasked attention keep training the model.
-        update_edges = (
-            self.use_bilevel
-            and (index + 1) % self.EDGE_UPDATE_INTERVAL == 0
-            and not self.critic.graph_frozen(steps, total_step)
-        )
         # Backpropagation reaches both groups. Clear both so an inactive group's
         # old gradients cannot affect later gradient clipping or optimization.
         self.optimizer.zero_grad()
@@ -266,7 +361,9 @@ class commformerLearner(matLearner):
         runner can collect several parallel episodes or accumulate collections
         for one update. Neither the episode count nor the number of environment
         steps identifies the PPO batch, especially when episodes end early.
-        Schedule edge steps by epoch within this call, regardless of batch splits.
+        Draw the episode partition only when a separate edge epoch will run.
+        Membership stays fixed through all epochs, including any reshuffling
+        into minibatches. The next batch draws anew, including after a restore.
         Report pre-clipping norms for each optimizer over its own updates only.
         Omit the edge metric if the rollout contains no graph updates.
 
@@ -279,22 +376,43 @@ class commformerLearner(matLearner):
 
         Returns:
             None. Empty batches leave both optimizers and the rollout count unchanged.
+
+        Raises:
+            ValueError: An active split has only one usable episode.
         """
+        # ---------------- Assign episodes to PPO epochs ---------------- #
+        edge_epochs = [
+            self._edge_epoch(epoch, t_env, self.args.t_max) for epoch in range(self.epochs)
+        ]
         returns = self.compute_returns(batch)
-        advantages = self.compute_advantages(batch, returns)
-        prepared_data = self.prepare_training_data(batch, returns, advantages)
-        rows = prepared_data["obs"]
-        if len(rows) == 0:
+        if self.bilevel_rollout_mode == "separate" and any(edge_epochs):
+            model_data, graph_data = self._prepare_separate_data(batch, returns)
+        else:
+            # Keep the released path intact, including its RNG sequence. With
+            # no edge epoch the model also receives every available episode.
+            advantages = self.compute_advantages(batch, returns)
+            model_data = self.prepare_training_data(batch, returns, advantages)
+            graph_data = model_data
+        # -------------- End Assign episodes to PPO epochs -------------- #
+
+        if len(model_data["obs"]) == 0:
             return
 
+        # ---------------- Optimize the model and graph ---------------- #
         collect_stats = t_env - self.log_stats_t >= self.args.learner_log_interval
         train_stats = {}
         self.prep_training()
 
-        for epoch in range(self.epochs):
+        for epoch, update_edges in enumerate(edge_epochs):
+            prepared_data = graph_data if update_edges else model_data
+            rows = prepared_data["obs"]
             for indices in self.minibatch_indices(len(rows), rows.device):
                 mini_batch = self.create_mini_batch(
-                    prepared_data, indices, len(indices), 1, batch["device"]
+                    prepared_data,
+                    indices,
+                    len(indices),
+                    1,
+                    batch["device"],
                 )
                 train_stats = self.ppo_update(
                     mini_batch,
@@ -309,6 +427,7 @@ class commformerLearner(matLearner):
         # Advance once, outside both loops. Evaluation, action collection and
         # bootstrap queries never consume a warmup rollout.
         self.completed_rollouts += 1
+        # -------------- End Optimize the model and graph -------------- #
 
         if collect_stats:
             # Average edge norms over graph updates only and skip empty groups.

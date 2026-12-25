@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from itertools import product
 from pathlib import Path
@@ -371,6 +371,217 @@ class TestCommFormerGraphs(unittest.TestCase):
                 first_edge = 10.0 if enabled and clip_edges else 20.0
                 self.assertAlmostEqual(model_moment, model_input * (1 - 0.9**8), places=5)
                 self.assertAlmostEqual(edge_moment, 0.1 * (0.9 * first_edge + 4.0), places=5)
+
+    def test_episode_split_stays_fixed_for_all_epochs_and_redraws_next_batch(self) -> None:
+        """Trace real PPO minibatches back to complete episodes in two training calls.
+
+        Returns:
+            None. Four of 16 episodes train edges. Both edge epochs see the same
+            episodes, the model sees the other 12 and a fresh draw changes membership.
+        """
+        seed_everything(43)
+        case = make_case(
+            "commformer",
+            batch_size=16,
+            ppo_epochs=10,
+            bilevel_rollout_mode="separate",
+        )
+        learner = case.learner
+        # State labels make the episode identity visible after time-major flattening.
+        case.batch["state"][:, :, 0] = torch.arange(16).unsqueeze(1)
+        case.batch["terminated"][0].zero_()
+        case.batch["terminated"][0, 1] = 1
+        case.batch["filled"][0, 3:] = 0
+        order = torch.arange(16)
+        for index, permutation in enumerate((order, order.flip(0))):
+            collect_actions(case)
+            with mock.patch.object(torch, "randperm", return_value=permutation) as draw:
+                with mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as update:
+                    learner.train(case.batch, t_env=60 + index * 60, episode_num=index * 16)
+            draw.assert_called_once()
+            self.assertEqual(learner.completed_rollouts, index + 1)
+            self.assertEqual(update.call_count, 10)
+            for epoch, call in enumerate(update.call_args_list, start=1):
+                group = permutation[:4] if epoch in (5, 10) else permutation[4:]
+                actual = call.args[0]["state"][:, 0, 0].tolist()
+                # Episode zero terminates early. Keep every other decision and
+                # exclude each final bootstrap observation.
+                expected = [i for i in group.tolist() for _ in range(2 if i == 0 else 4)]
+                self.assertCountEqual(actual, expected)
+
+    def test_separate_rollouts_isolate_advantages_and_value_statistics(self) -> None:
+        """Give graph episodes very different returns from model episodes.
+
+        Returns:
+            None. Each population standardizes its own advantages. Neither padding
+            nor graph returns affect ValueNorm or PopArt. Both groups retain their
+            clipping references in the units of the shared value head.
+        """
+        for mode in ("none", "valuenorm", "popart"):
+            with self.subTest(normalization=mode):
+                seed_everything(18)
+                case = make_case(
+                    "commformer",
+                    batch_size=5,
+                    gamma=0.0,
+                    value_normalization=mode,
+                    bilevel_rollout_mode="separate",
+                )
+                learner, batch = case.learner, case.batch
+                collect_actions(case)
+                # With gamma zero, valid rewards are exactly the return targets.
+                # The last episode contains only a bootstrap and cannot be assigned.
+                batch["filled"][-1, 1:] = 0
+                batch["reward"][:, :, 0] = torch.arange(5)
+                batch["reward"][0] += 100
+                batch["reward"][-1].fill_(1000)
+                batch["values"].fill_(0.5)
+                normalizer = learner.value_normalizer
+                old_value = batch["values"][0, 0, 0].clone()
+                if normalizer is not None:
+                    old_value = normalizer.denormalize(old_value.reshape(1, 1))
+                with mock.patch.object(torch, "randperm", return_value=torch.arange(4)) as draw:
+                    update = mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update)
+                    with update as calls:
+                        learner.train(batch, t_env=16, episode_num=0)
+                draw.assert_called_once_with(4, device="cpu")
+                self.assertEqual(calls.call_count, 5)
+                for epoch, call in enumerate(calls.call_args_list, start=1):
+                    rows = call.args[0]
+                    advantages = rows["advantages"]
+                    self.assertAlmostEqual(advantages.mean().item(), 0, delta=1e-5)
+                    self.assertAlmostEqual(advantages.std(unbiased=False).item(), 1, delta=1e-4)
+                    target = 101.5 if epoch == 5 else 1.5
+                    self.assertAlmostEqual(rows["returns"].mean().item(), target, places=5)
+                    anchors = rows["values"]
+                    if mode == "popart":
+                        anchors = normalizer.denormalize(anchors)
+                        torch.testing.assert_close(anchors, old_value.expand_as(anchors))
+                    else:
+                        torch.testing.assert_close(anchors, torch.full_like(anchors, 0.5))
+                self.assertTrue(batch["values"].eq(0.5).all())
+                if normalizer is not None:
+                    updates = 1 if mode == "popart" else 4
+                    self.assertAlmostEqual(normalizer.running_mean_var()[0].item(), 1.5, places=5)
+                    self.assertAlmostEqual(
+                        normalizer.debiasing_term.item(),
+                        1 - normalizer.beta**updates,
+                        delta=1e-9,
+                    )
+
+    def test_shuffled_image_minibatches_keep_episode_groups_for_both_graph_modes(self) -> None:
+        """Track episode identity through pixel gathering and PPO minibatch shuffles.
+
+        Returns:
+            None. Both graph scoring options keep two complete episodes for the
+            edge step and two for all model steps. Only model steps fit ValueNorm.
+        """
+        for mode in ("original", "rollout_consistent"):
+            with self.subTest(ppo_graph_mode=mode):
+                seed_everything(77)
+                case = AlgorithmCase(
+                    *image_rollout(
+                        "commformer",
+                        batch_size=4,
+                        batch_size_run=4,
+                        ppo_epochs=5,
+                        ppo_num_minibatches=2,
+                        ppo_graph_mode=mode,
+                        communication_graph_warmup_rollouts=0,
+                        bilevel_rollout_mode="separate",
+                        graph_training_fraction=0.5,
+                        value_normalization="valuenorm",
+                    )
+                )
+                # Mark one pixel in each frame so that random shuffling cannot
+                # hide missing decisions or assignment to the wrong optimizer.
+                for field in ("state", "obs"):
+                    case.batch[field][:, :, 0, 0, 0, 0] = torch.arange(4).view(4, 1)
+                collect_actions(case)
+                learner = case.learner
+                before = learner.critic.edges.detach().clone()
+                with mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as update:
+                    learner.train(case.batch, t_env=8, episode_num=0)
+                self.assertEqual(update.call_count, 10)
+                groups = []
+                for start in range(0, 10, 2):
+                    labels = [
+                        label
+                        for call in update.call_args_list[start : start + 2]
+                        for label in call.args[0]["obs"][:, 0, 0, 0, 0, 0].tolist()
+                    ]
+                    self.assertEqual(len(labels), 4)
+                    groups.append(sorted(labels))
+                self.assertEqual(groups[:4], [groups[0]] * 4)
+                self.assertTrue(set(groups[0]).isdisjoint(groups[4]))
+                self.assertCountEqual(groups[0] + groups[4], list(range(4)) * 2)
+                self.assertTrue(torch.isfinite(learner.critic.edges).all())
+                self.assertFalse(torch.equal(before, learner.critic.edges))
+                normalizer = learner.value_normalizer
+                self.assertAlmostEqual(
+                    normalizer.debiasing_term.item(),
+                    1 - normalizer.beta**8,
+                    delta=1e-8,
+                )
+
+    def test_split_fraction_rounding_and_minimum_episode_count(self) -> None:
+        """Keep both groups nonempty and reject an impossible split before any update.
+
+        Returns:
+            None. Fractions count usable episodes regardless of their length.
+            An entirely empty batch still skips training and warmup.
+        """
+        for fraction, count in ((0.01, 1), (0.25, 2), (0.5, 3), (0.99, 5)):
+            with self.subTest(fraction=fraction):
+                case = make_case(
+                    "commformer",
+                    batch_size=6,
+                    bilevel_rollout_mode="separate",
+                    graph_training_fraction=fraction,
+                )
+                model, graph = case.learner._split_episode_masks(case.batch)
+                self.assertEqual(graph[:, 0].sum().item(), count)
+                self.assertTrue((model + graph).eq(1).all())
+                self.assertTrue(graph.eq(graph[:, :1]).all())
+
+        case = make_case("commformer", bilevel_rollout_mode="separate")
+        case.batch["filled"][1:, 1:] = 0
+        with self.assertRaisesRegex(ValueError, "at least two episodes"):
+            case.learner.train(case.batch, t_env=10, episode_num=0)
+        case.batch["filled"].zero_()
+        case.learner.train(case.batch, t_env=20, episode_num=6)
+        self.assertEqual(case.learner.completed_rollouts, 0)
+        self.assertFalse(case.learner.optimizer.state)
+        self.assertFalse(case.learner.edge_optimizer.state)
+
+    def test_no_graph_epoch_uses_all_model_data_without_a_split(self) -> None:
+        """Keep all decisions when the graph cannot receive an optimizer step.
+
+        Returns:
+            None. Full attention, disabled bilevel updates, short schedules and
+            frozen graphs use all valid rows without an episode permutation.
+        """
+        for options in (
+            dict(use_bilevel=False),
+            dict(use_decentralized_actor=False),
+            dict(ppo_epochs=4),
+            dict(freeze_communication_graph=True),
+        ):
+            with self.subTest(options=options):
+                warning = (
+                    self.assertWarns(UserWarning) if "ppo_epochs" in options else nullcontext()
+                )
+                with warning:
+                    case = make_case("commformer", bilevel_rollout_mode="separate", **options)
+                collect_actions(case)
+                learner = case.learner
+                with mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update) as update:
+                    with mock.patch.object(torch, "randperm", wraps=torch.randperm) as draw:
+                        learner.train(case.batch, t_env=51, episode_num=0)
+                draw.assert_not_called()
+                self.assertEqual(update.call_count, case.args.ppo_epochs)
+                self.assertTrue(all(c.args[0]["batch_size"] == 8 for c in update.call_args_list))
+                self.assertFalse(learner.edge_optimizer.state)
 
     def test_empty_batch_does_not_consume_warmup(self) -> None:
         """Ignore batches consisting entirely of padding.

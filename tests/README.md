@@ -171,9 +171,12 @@ Terminal/truncated PPO updates check finite losses,
 gradients, optimizer moments and parameter changes. Controlled gradients verify
 model-only clipping by default, optional independent edge clipping, the global
 off switch and separate pre-clipping norms averaged over each optimizer's steps.
-Frozen graphs produce no edge update metric. `test_learning_boundaries` traces
-both optimizers across minibatches, rollouts and restores. These checks run in the
-Python 3.8-3.14 CPU matrix.
+Frozen graphs produce no edge update metric. Tests trace whole episodes through
+unequal lengths, shuffled image minibatches and repeated edge epochs. They check
+fraction rounding, inactive splits, independent advantage statistics and the
+ValueNorm and PopArt updates. `test_learning_boundaries` traces both optimizers
+across minibatches, rollouts and restores. These checks run in the Python 3.8-3.14
+CPU matrix.
 
 `test_package_metadata` executes the complete production setup script with real
 setuptools and checks generated `PKG-INFO` and `requires.txt` in temporary source trees.
@@ -1156,10 +1159,18 @@ operates on raw rewards. Setting `standardise_rewards=False` selects that scale.
 The [CommFormer attention code](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/algorithm/cformer.py)
 uses integer relation embeddings. Decentralized attention multiplies probabilities by
 the floating graph mask so edge gradients survive the integer conversion. Full attention
-has no such path and uses every epoch for the model. One rollout supplies both updates,
-as in the released trainer. Section 3.3.1 describes different rollouts. Per-agent GAE
-and clipped value regression follow the release, while Eqs. 4–5 describe a target critic
-and a joint advantage. The paper does not prescribe a warmup duration or edge learning rate.
+has no such path and uses every epoch for the model. Per-agent GAE and clipped
+value regression follow the release, while Eqs. 4–5 describe a target critic and
+a joint advantage. The paper does not prescribe a warmup duration or edge learning rate.
+
+The default `bilevel_rollout_mode="shared"` gives both optimizers the same
+rollout, as in the released trainer. Section 3.3.1 describes different rollouts.
+Our `"separate"` option approximates that distinction within the same interaction
+budget. When graph updates are scheduled, it reserves whole training episodes
+once per batch using `graph_training_fraction` (default 0.25, or 4 of 16 episodes).
+No evaluation episodes enter training. Each group standardizes its own advantages.
+Only model episodes fit value statistics, and both groups use the same value scale.
+The choice of `ppo_graph_mode` for scoring stored actions is independent of this split.
 
 CommFormer restores the shared encoder, decoder weights, value statistics and
 matching Adam moments. The checkpoint tests cover both vector and image policies

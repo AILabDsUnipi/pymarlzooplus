@@ -134,20 +134,28 @@ class matLearner:
         assert args.obs_last_action is False, f"'args.obs_last_action': {args.obs_last_action}"
 
     def cal_value_loss(
-        self, values: Tensor, value_preds_batch: Tensor, return_batch: Tensor
+        self,
+        values: Tensor,
+        value_preds_batch: Tensor,
+        return_batch: Tensor,
+        *,
+        update_normalizer: bool = True,
     ) -> Tensor:
         """Fit raw or normalized targets with optional value clipping.
 
         The original MAT and CommFormer trainers update ValueNorm once per valid
         minibatch, before computing both residuals. This leaves the value head
-        and clipping reference unchanged. PopArt sets the scale for all PPO
-        epochs in prepare_training_data.
+        and clipping reference unchanged. PopArt sets the scale once in
+        _rescale_popart before any PPO epoch runs.
 
         Args:
             values: Current critic predictions of shape (valid transitions * agents, 1).
             value_preds_batch: Corresponding behavior values used for PPO clipping.
             return_batch: Matching targets in reward units, excluding padding and
                 bootstrap-only observations.
+            update_normalizer: Allow ValueNorm to learn from this minibatch. CommFormer
+                disables this for held-out graph episodes. The targets still use the
+                model's current scale and the loss still backpropagates through values.
 
         Returns:
             Scalar mean critic loss on the input device.
@@ -164,7 +172,7 @@ class matLearner:
         if self.value_normalizer is not None:
             targets = self.value_normalizer(
                 return_batch,
-                train=not isinstance(self.value_normalizer, PopArt),
+                train=update_normalizer and not isinstance(self.value_normalizer, PopArt),
             )
         error_clipped = targets - value_pred_clipped
         error_original = targets - values
@@ -368,20 +376,29 @@ class matLearner:
             self.gae_lambda,
         )
 
-    def compute_advantages(self, batch: EpisodeBatch, returns: Tensor) -> Tensor:
-        """Compute return-minus-value advantages and normalize them using valid transition
-        statistics.
+    def compute_advantages(
+        self,
+        batch: EpisodeBatch,
+        returns: Tensor,
+        *,
+        mask: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Standardize advantages using only the selected valid transitions.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
             returns (Tensor): Return targets aligned with the value predictions. Bootstrap-only
                 observations and padding are excluded from the training objective.
+            mask: Optional (episodes, time, 1) validity mask restricted to one
+                episode group. By default all valid transitions contribute.
 
         Returns:
-            Tensor: Return or advantage targets aligned with valid episode transitions.
+            Standardized advantages of shape (episodes, time, agents, 1). Only
+            selected decisions contribute to the mean and variance.
         """
-        mask = transition_mask(batch)
+        if mask is None:
+            mask = transition_mask(batch)
         mask = mask[..., None].repeat(1, 1, self.num_agents, 1)
         values = batch["values"]
 
@@ -413,17 +430,44 @@ class matLearner:
             rescaled critic. Stored rollout values remain in their original units.
         """
         data = self.prepare_data(batch, returns, advantages)
+        self._rescale_popart(data)
+        return data
+
+    def _rescale_popart(
+        self,
+        data: Dict[str, Any],
+        *other_batches: Dict[str, Any],
+    ) -> None:
+        """Fit PopArt to the model's returns and transform all PPO clipping anchors.
+
+        Args:
+            data: Valid model rows with returns in reward units and stored behavior
+                values in the old normalized units.
+            *other_batches: Additional prepared rows scored with the same value head.
+                Their targets must never influence the model's running moments.
+
+        Returns:
+            None. After changing the output layer once, apply its affine change of
+            coordinates to each batch's stored predictions. The original episode
+            tensors remain untouched. Other normalization modes require no rescaling.
+        """
         # A rollout with only bootstrap or padding rows must leave the value
         # scale and the critic head untouched.
         if isinstance(self.value_normalizer, PopArt) and data["returns"].numel():
             scale, shift = self.value_normalizer.update_and_rescale(
                 data["returns"].reshape(-1, 1), self.critic.encoder.head[-1]
             )
-            data["values"] = data["values"] * scale + shift
-        return data
+            for rows in (data, *other_batches):
+                rows["values"] = rows["values"] * scale + shift
 
     @staticmethod
-    def prepare_data(batch: EpisodeBatch, returns: Tensor, advantages: Tensor) -> Dict[str, Any]:
+    def prepare_data(
+        batch: EpisodeBatch,
+        returns: Tensor,
+        advantages: Tensor,
+        *,
+        mask: Optional[Tensor] = None,
+    ) -> Dict[str, Any]:
         """Gather valid transitions once in time-major order, preserving shared image storage.
 
         Args:
@@ -433,12 +477,16 @@ class matLearner:
                 observations and padding are excluded from the training objective.
             advantages (Tensor): Advantage estimates aligned with the sampled actions; learners
                 normalize these over valid transitions when configured.
+            mask: Optional (episodes, time, 1) valid rows for a subset of episodes.
+                Select these directly from the source batch to avoid copying padded
+                images. If omitted, use all valid transitions.
 
         Returns:
             Dict[str, Any]: Tensors with axes (valid rows, 1, ...), plus the
             image layout used to reconstruct state views when sampling.
         """
-        mask = transition_mask(batch)
+        if mask is None:
+            mask = transition_mask(batch)
         # Select only valid rows directly from the original rollout. Flattening
         # a transposed pixel tensor first would copy the entire padded batch.
         times, episodes = mask.squeeze(-1).transpose(0, 1).nonzero(as_tuple=True)

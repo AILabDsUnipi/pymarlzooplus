@@ -314,17 +314,17 @@ def validate_coma_returns(args: SimpleNamespace) -> None:
 
 
 def validate_commformer_graph(args: SimpleNamespace) -> None:
-    """Validate CommFormer graph density, update options and the freeze schedule.
+    """Validate CommFormer graph density, rollout allocation and the training schedule.
 
     Args:
         args: CommFormer options shared by the launcher and the graph encoder.
 
     Returns:
-        None. Warmup counts trained rollouts. Optional freezing uses a fraction
-        of the environment-step budget.
+        None. The graph training fraction applies to episodes with valid decisions.
+        The learner checks their actual count when an edge update is scheduled.
 
     Raises:
-        AssertionError: A graph fraction, training flag or rollout count is invalid,
+        AssertionError: A mode, graph fraction, training flag or rollout count is invalid,
             or a caller supplied the former environment-step option.
     """
     fraction = args.communication_graph_sparsity
@@ -345,6 +345,15 @@ def validate_commformer_graph(args: SimpleNamespace) -> None:
         "communication_graph_warmup_rollouts must be a nonnegative integer",
     )
     _require(type(args.use_bilevel) is bool, "use_bilevel must be a boolean")
+    _require(
+        args.bilevel_rollout_mode in ("shared", "separate"),
+        "CommFormer bilevel_rollout_mode must be 'shared' or 'separate'",
+    )
+    graph_fraction = args.graph_training_fraction
+    _require(
+        type(graph_fraction) in (int, float) and 0 < graph_fraction < 1,
+        "graph_training_fraction must be a number strictly between 0 and 1",
+    )
     _require(type(args.clip_edge_gradients) is bool, "clip_edge_gradients must be a boolean")
     _require(
         type(args.freeze_communication_graph) is bool,
