@@ -338,8 +338,8 @@ class Logger:
         run = self._wandb_run
         if self.use_wandb and run is not None:
             try:
-                # With no remaining training budget even the duration can target a
-                # committed row. Keep it local without inventing a later model step.
+                # Keep metrics for already committed W&B steps local. Advancing
+                # the step here would associate them with a different policy.
                 step = int(t)
                 if step < self._wandb_min_step:
                     self.console_logger.warning(

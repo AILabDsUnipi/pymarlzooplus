@@ -28,6 +28,8 @@ test_interval: 2000 # Steps between policy evaluations.
 log_interval: 2000 # Steps between episode counts and console summaries.
 runner_log_interval: 2000 # Steps between reports of completed training episodes.
 learner_log_interval: 2000 # Learner metrics keep their own schedule through the final update.
+# Total training steps include those already collected. To resume, set t_max above
+# the actual step selected by load_step. Evaluation and recording ignore this limit.
 t_max: 10000 # Finish the collection that reaches this budget and report its actual step.
 use_cuda: False # Use gpu by default unless it isn't available. Options: true, false
 use_cuda_cnn_modules: True # Use gpu. This is only for the CNN modules. If 'use_cuda' is True, 'use_cuda_cnn_modules' should also be True. Options: true, false

@@ -43,6 +43,7 @@ from tests.helpers.component_helpers import (
     optimizer_snapshot,
     policy_parameters,
     seed_everything,
+    small_args,
     train_case,
 )
 from tests.helpers.import_helpers import load_functions
@@ -923,6 +924,49 @@ class TestCheckpointEvaluation(unittest.TestCase):
                             read.assert_not_called()
                         collect.assert_not_called()
                     self.assertTrue(runner._closed)
+
+    def test_resume_requires_budget_beyond_the_selected_checkpoint(self) -> None:
+        """Check the latest, nearest and previously selected checkpoint steps.
+
+        Returns:
+            None. Reject an exhausted budget before reading training state, creating
+            workers or replay, reopening W&B, or reporting a training duration.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            # Leave out episodes.txt so a late check would fail with a file error.
+            for step in (80, 100, 120):
+                (Path(root) / str(step)).mkdir()
+            args = small_args("qmix", checkpoint_path=root)
+            args.wandb.update(enable=True, resume=True)
+            runner_factory = mock.Mock()
+            learner_factory = mock.Mock()
+            self.namespace.update(
+                r_REGISTRY={args.runner: runner_factory},
+                le_REGISTRY={args.learner: learner_factory},
+            )
+            logger = mock.Mock()
+            resume = mock.Mock()
+            for requested, budget, pinned, selected in (
+                (0, 120, None, 120),
+                (96, 98, None, 100),
+                (0, 79, str(Path(root) / "80"), 80),
+            ):
+                with self.subTest(requested=requested, budget=budget, pinned=pinned):
+                    args.load_step = requested
+                    args.t_max = budget
+                    message = f"checkpoint step {selected}.*t_max={budget}.*evaluate=True"
+                    with self.assertRaisesRegex(ValueError, message):
+                        self.namespace["run_sequential"](
+                            args,
+                            logger,
+                            model_path=pinned,
+                            resume_wandb=resume,
+                        )
+            runner_factory.assert_not_called()
+            self.buffer_factory.assert_not_called()
+            learner_factory.assert_not_called()
+            resume.assert_not_called()
+            logger.log_stat.assert_not_called()
 
     def test_wandb_resume_required_only_for_training(self) -> None:
         """Validate the W&B resume flag before creating any training resources.

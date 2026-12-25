@@ -60,7 +60,8 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         None: No value is returned.
 
     Raises:
-        ValueError: The requested checkpoint or W&B continuation is invalid.
+        ValueError: The requested checkpoint or W&B continuation is invalid,
+            or the selected training checkpoint has already reached the step budget.
     """
 
     # Direct users of run() need the same import preparation as the public API.
@@ -272,8 +273,9 @@ def run_sequential(
         FileNotFoundError: A model component or a required training file is missing.
             Training resumes need episodes.txt and, when enabled, replay_buffer.npz.
         FileExistsError: A checkpoint already occupies the destination step.
-        ValueError: The checkpoint directory, episode count, recording options or
-            replay configuration is invalid, or images exceed the pixel budget.
+        ValueError: The selected training checkpoint has reached or exceeded t_max,
+            the checkpoint directory, episode count, recording options or replay
+            configuration is invalid, or images exceed the pixel budget.
     """
 
     from contextlib import ExitStack
@@ -301,6 +303,14 @@ def run_sequential(
             model_path = select_checkpoint(args.checkpoint_path, args.load_step)
         timestep_to_load = int(os.path.basename(model_path))
         if not evaluating:
+            # t_max includes steps already collected. The nearest saved step can
+            # exceed load_step, and zero selects the latest available checkpoint.
+            if timestep_to_load >= args.t_max:
+                raise ValueError(
+                    f"Cannot resume training from checkpoint step {timestep_to_load} "
+                    f"with t_max={args.t_max}. Set t_max above {timestep_to_load} "
+                    "or use evaluate=True for evaluation only."
+                )
             counter = os.path.join(model_path, "episodes.txt")
             with open(counter, encoding="ascii") as saved:
                 count = saved.read().strip()
