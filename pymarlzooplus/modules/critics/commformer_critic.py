@@ -64,7 +64,7 @@ class commformerCritic(nn.Module):
         self.n_embd = args.transformer_embed_dim
         self.n_head = args.transformer_num_heads
         self.topk: int = max(1, int(self.n_agents * args.communication_graph_sparsity))
-        self.warmup: int = args.communication_graph_warmup_steps
+        self.warmup_rollouts: int = args.communication_graph_warmup_rollouts
         self.post_stable: bool = args.freeze_communication_graph
         self.post_ratio: float = args.communication_graph_freeze_fraction
         self.dec_agent: bool = args.use_decentralized_actor
@@ -101,6 +101,7 @@ class commformerCritic(nn.Module):
         total_step: Optional[int] = None,
         deterministic: bool = False,
         inputs: Optional[Tensor] = None,
+        rollout_index: Optional[int] = None,
     ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """Return (values, observation representations, relations, relation embeddings).
 
@@ -114,14 +115,14 @@ class commformerCritic(nn.Module):
             t (Optional[int]): Timestep within the episode or step counter used by the
                 containing operation; None selects the complete sequence where supported.
                 Defaults to ``None``.
-            steps (Optional[int]): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``None``.
-            total_step (Optional[int]): Current or total environment-step budget used to
-                schedule communication-graph learning. Defaults to ``None``.
+            steps: Elapsed environment steps for optional freezing.
+            total_step: Environment-step budget for optional freezing.
             deterministic: Use the exact top-k graph even during dense warmup.
             inputs: Optional controller features (batch, agents, width) on the learner
                 device. Reuse the differentiable CNN result across policy and value
                 passes. Standalone value queries build these features from the batch.
+            rollout_index: Number of previously trained batches. Unscheduled queries
+                omit this argument. Exact rollout and bootstrap graphs bypass warmup.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor, Tensor]: Centralized values, encoded observations,
@@ -131,7 +132,12 @@ class commformerCritic(nn.Module):
             inputs, _, _ = self._build_inputs(batch, t)
         inputs = inputs.reshape(-1, self.n_agents, self.input_shape)
 
-        relations = self.edge_return(exact=deterministic, steps=steps, total_step=total_step)
+        relations = self.edge_return(
+            exact=deterministic,
+            steps=steps,
+            total_step=total_step,
+            rollout_index=rollout_index,
+        )
         relations = relations.unsqueeze(0)
         # The authors index a two-row table. Only its weights receive gradients
         # through this lookup. Keep the floating graph for the attention multiplier,
@@ -146,6 +152,11 @@ class commformerCritic(nn.Module):
 
     def graph_frozen(self, steps: Optional[int], total_step: Optional[int]) -> bool:
         """Check the same strict freeze boundary for sampling and optimization.
+
+        Upstream knows the total number of fixed-length rollouts in advance.
+        Here episodes can terminate early and only the environment budget is known.
+        Use that budget for the fraction, preserving the release's strict greater-than
+        test. The independent warmup index has no role in this comparison.
 
         Args:
             steps: Elapsed environment steps, omitted for unscheduled calls.
@@ -167,20 +178,30 @@ class commformerCritic(nn.Module):
         topk: int = -1,
         steps: Optional[int] = None,
         total_step: Optional[int] = None,
+        rollout_index: Optional[int] = None,
     ) -> Tensor:
         """Construct the current communication graph from learned edge scores.
 
-        A positive warmup uses raw trainable scores for training. Scheduled freezing
-        and exact queries always use deterministic top-k. All other calls sample
-        Gumbel top-k, including the first training call when warmup is disabled.
+        The reference is charleshsc/CommFormer at c6cd65e. SMACRunner.run in
+        runner/shared/smac_runner.py passes the zero-based episode loop index
+        to train after a whole batch of parallel trajectories. In
+        algorithms/mat/algorithm/cformer.py, CommFormer.forward samples only
+        when that index exceeds the inclusive threshold in config.py. Thus
+        warmup=10 covers indices 0 through 10. Our option is a count, so
+        index < 11 is equivalent and zero cleanly disables dense training.
+
+        Exact queries and freezing take precedence. During warmup the attention
+        multiplier is the raw score matrix, retaining gradients for the graph
+        optimizer. Switching to hard Gumbel top-k changes the forward mask and
+        keeps a straight-through gradient. Neither mode changes collection.
 
         Args:
             exact: Select the highest scores without consuming random numbers.
             topk: Explicit deterministic row budget. Use -1 for the configured budget.
-            steps (Optional[int]): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``None``.
-            total_step (Optional[int]): Current or total environment-step budget used to
-                schedule communication-graph learning. Defaults to ``None``.
+            steps: Elapsed environment steps for optional freezing.
+            total_step: Environment-step budget for optional freezing.
+            rollout_index: Zero-based PPO batch index for warmup. An unscheduled
+                draw with no index samples top-k unless an exact graph is requested.
 
         Returns:
             Tensor: Floating (agents, agents) graph on the scores' device, before
@@ -198,7 +219,7 @@ class commformerCritic(nn.Module):
             soft = self.edges.softmax(dim=-1)
             return hard - soft.detach() + soft
 
-        if self.warmup > 0 and steps is not None and steps <= self.warmup:
+        if rollout_index is not None and rollout_index < self.warmup_rollouts:
             return self.edges
         return gumbel_softmax_topk(self.edges, topk=self.topk, hard=True, dim=-1)
 

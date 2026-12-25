@@ -55,8 +55,17 @@ def load_modules(*names: str) -> Tuple[ModuleType, ...]:
         return tuple(importlib.import_module("pymarlzooplus." + name) for name in names)
 
 
-def small_args(name, **overrides):
-    """Keep shipped algorithm choices, reducing only dimensions and update counts."""
+def small_args(name: str, **overrides: object) -> SimpleNamespace:
+    """Build a CPU fixture with the selected algorithm's training rules.
+
+    Args:
+        name: Algorithm preset to load.
+        **overrides: Explicit test settings applied after the size reductions.
+
+    Returns:
+        Merged configuration. CommFormer runs through its first edge epoch
+        and inherits the actual graph warmup unless the test overrides it.
+    """
     values = dict(
         hidden_dim=8,
         transformer_embed_dim=8,
@@ -75,7 +84,7 @@ def small_args(name, **overrides):
         replay_burn_in_episodes=0,
     )
     if name == "commformer":
-        values.update(ppo_epochs=5, communication_graph_warmup_steps=0)
+        values["ppo_epochs"] = 5
     values.update(overrides)
     return config(name, **values) if name == "qtran" else configured_args(name, **values)
 

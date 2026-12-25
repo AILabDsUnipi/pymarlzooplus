@@ -86,7 +86,7 @@ class TestCommFormerGraphs(unittest.TestCase):
 
         Returns:
             AlgorithmCase: An owned two-episode CPU fixture in rollout mode. Warmup
-            lasts through step 20, and the total environment-step budget is 100.
+            covers the first two training batches. The environment budget is 100 steps.
             Edge scores are close enough for stochastic graph sampling to explore.
         """
         seed_everything(61)
@@ -95,7 +95,7 @@ class TestCommFormerGraphs(unittest.TestCase):
             episode_limit=2,
             ppo_epochs=5,
             use_decentralized_actor=decentralized,
-            communication_graph_warmup_steps=20,
+            communication_graph_warmup_rollouts=2,
             freeze_communication_graph=freeze,
             communication_graph_freeze_fraction=0.6,
             t_max=100,
@@ -139,17 +139,72 @@ class TestCommFormerGraphs(unittest.TestCase):
             case.learner.train(case.batch, 10, 0)
         eye.assert_not_called()
 
+    def test_released_warmup_counts_trained_rollouts_across_resume(self) -> None:
+        """Trace the released inclusive warmup through real PPO and a checkpoint.
+
+        Returns:
+            None. The first 11 batches use dense scores, including all minibatches
+            of their edge epochs. Batch 12 samples top-k even after a restore.
+            Environment steps, episode count and evaluation calls advance independently.
+        """
+        seed_everything(37)
+        options = dict(batch_size_run=2, ppo_epochs=5, ppo_num_minibatches=2, t_max=10000)
+        case = make_case("commformer", **options)
+        self.assertEqual(case.learner.optimizer.param_groups[0]["lr"], 5e-4)
+        self.assertEqual(case.learner.edge_optimizer.param_groups[0]["lr"], 1e-4)
+        for index in range(12):
+            with self.subTest(rollout_index=index):
+                if index == 10:
+                    with tempfile.TemporaryDirectory() as path:
+                        case.learner.save_models(path)
+                        case = make_case("commformer", **options)
+                        case.learner.load_models(path)
+                learner = case.learner
+                learner.prep_rollout()
+                collect_actions(case)
+                with torch.no_grad(), traced_graphs(learner.critic) as exact:
+                    case.mac.select_actions(case.batch, 0, 0, test_mode=True)
+                    case.mac.get_values(case.batch, 0)
+                    for graph in exact:
+                        torch.testing.assert_close(graph.sum(-1), torch.ones(2))
+                self.assertEqual(len(exact), 2)
+                self.assertEqual(learner.completed_rollouts, index)
+                edges = learner.critic.edges
+                before = edges.detach().clone()
+                with traced_graphs(learner.critic) as graphs:
+                    learner.train(case.batch, t_env=100 + index * 73, episode_num=index * 2)
+                self.assertEqual(learner.completed_rollouts, index + 1)
+                self.assertEqual(len(graphs), 10)
+                self.assertTrue(torch.isfinite(edges).all())
+                self.assertFalse(torch.equal(before, edges))
+                for graph in graphs:
+                    if index <= 10:
+                        self.assertTrue((graph > 0).all())
+                    else:
+                        self.assertTrue(((graph == 0) | (graph == 1)).all())
+                        torch.testing.assert_close(graph.sum(-1), torch.ones(2))
+                if index <= 10:
+                    # Epoch five updates edges after each minibatch. All earlier
+                    # forwards must see the same scores, including its first minibatch.
+                    for graph in graphs[:9]:
+                        torch.testing.assert_close(graph, before)
+
     def test_sparsity_controls_training_rollout_and_bootstrap(self) -> None:
         """Check floor rounding, the single-edge minimum and the full graph.
 
         Returns:
             None. Raw row budgets precede attention's additional self-loops.
-            The shipped zero warmup samples a graph even at environment step zero.
+            An explicit zero warmup samples a graph even on the first training batch.
         """
         seed_everything(17)
         for sparsity, k in ((0.01, 1), (0.4, 2), (0.79, 3), (1.0, 5)):
             with self.subTest(sparsity=sparsity):
-                case = make_case("commformer", n_agents=5, communication_graph_sparsity=sparsity)
+                case = make_case(
+                    "commformer",
+                    n_agents=5,
+                    communication_graph_sparsity=sparsity,
+                    communication_graph_warmup_rollouts=0,
+                )
                 critic = case.learner.critic
                 with torch.no_grad():
                     critic.edges.copy_(torch.arange(5.0).expand(5, 5))
@@ -209,7 +264,9 @@ class TestCommFormerGraphs(unittest.TestCase):
                 case.learner.prep_training()
                 cnn = case.learner.critic.cnn
                 with mock.patch.object(cnn, "forward", wraps=cnn.forward) as encode:
-                    _, logs, _ = case.mac.evaluate_actions(case.batch, 0, steps=30, total_step=100)
+                    _, logs, _ = case.mac.evaluate_actions(
+                        case.batch, 0, steps=30, total_step=100, rollout_index=2
+                    )
                 encode.assert_called_once()
                 gradients = torch.autograd.grad(-logs.mean(), tuple(cnn.parameters()))
                 self.assertTrue(all(torch.isfinite(grad).all() for grad in gradients))
@@ -225,7 +282,9 @@ class TestCommFormerGraphs(unittest.TestCase):
         """
         case = self.make_graph_case(False)
         critic = case.learner.critic
-        values, _, graph, embeddings = critic(case.batch, 0, steps=21, total_step=100)
+        values, _, graph, embeddings = critic(
+            case.batch, 0, steps=21, total_step=100, rollout_index=2
+        )
         table = critic.edges_embed.weight
         expected = table[graph.long()].expand_as(embeddings)
         torch.testing.assert_close(embeddings, expected, rtol=0, atol=0)
@@ -313,6 +372,19 @@ class TestCommFormerGraphs(unittest.TestCase):
                 self.assertAlmostEqual(model_moment, model_input * (1 - 0.9**8), places=5)
                 self.assertAlmostEqual(edge_moment, 0.1 * (0.9 * first_edge + 4.0), places=5)
 
+    def test_empty_batch_does_not_consume_warmup(self) -> None:
+        """Ignore batches consisting entirely of padding.
+
+        Returns:
+            None. Neither the graph schedule nor optimizer history advances.
+        """
+        case = make_case("commformer")
+        case.batch["filled"].zero_()
+        case.learner.train(case.batch, t_env=100, episode_num=16)
+        self.assertEqual(case.learner.completed_rollouts, 0)
+        self.assertFalse(case.learner.optimizer.state)
+        self.assertFalse(case.learner.edge_optimizer.state)
+
     def test_freezing_takes_precedence_over_dense_warmup(self) -> None:
         """Test the overlapping windows of a short training run.
 
@@ -321,7 +393,6 @@ class TestCommFormerGraphs(unittest.TestCase):
         """
         case = self.make_graph_case(False)
         critic = case.learner.critic
-        critic.warmup = 100
         collect_actions(case)
         initial = critic.edges.detach().clone()
         with traced_graphs(critic) as graphs:
@@ -385,16 +456,52 @@ class TestCommFormerGraphs(unittest.TestCase):
                 restored = make_case(
                     "commformer",
                     communication_graph_sparsity=current,
-                    communication_graph_warmup_steps=20,
+                    communication_graph_warmup_rollouts=2,
                     freeze_communication_graph=True,
                     communication_graph_freeze_fraction=0.6,
                     ppo_graph_mode="rollout_consistent",
                 )
                 restored.learner.load_models(path)
+                self.assertEqual(restored.learner.completed_rollouts, 1)
                 with torch.no_grad():
                     expected = source.mac.forward(source.batch, 0, test_mode=True)
                     actual = restored.mac.forward(source.batch, 0, test_mode=True)
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    def test_checkpoint_requires_reliable_warmup_progress(self) -> None:
+        """Prevent a silent return to dense training after restoring an older model.
+
+        Returns:
+            None. Invalid saved counters fail. A missing counter only permits
+            inference or an explicit training schedule without a dense phase.
+        """
+        source = make_case("commformer")
+        collect_actions(source)
+        source.learner.train(source.batch, t_env=16, episode_num=0)
+        with tempfile.TemporaryDirectory() as path:
+            source.learner.save_models(path)
+            graph_path = Path(path) / "edge_opt.th"
+            state = torch.load(str(graph_path), map_location="cpu")
+            self.assertEqual(state["completed_rollouts"], 1)
+            restored = make_case("commformer")
+            for value in (True, -1, 0.5, None):
+                with self.subTest(counter=value):
+                    state["completed_rollouts"] = value
+                    torch.save(state, str(graph_path))
+                    with self.assertRaisesRegex(ValueError, "completed_rollouts"):
+                        restored.learner.load_models(path)
+            del state["completed_rollouts"]
+            torch.save(state, str(graph_path))
+            with self.assertRaisesRegex(ValueError, "communication_graph_warmup_rollouts=0"):
+                restored.learner.load_models(path)
+            for changes in (dict(evaluate=True), dict(communication_graph_warmup_rollouts=0)):
+                with self.subTest(options=changes):
+                    restored = make_case("commformer", **changes)
+                    restored.learner.load_models(path)
+                    torch.testing.assert_close(
+                        restored.learner.critic.edges, source.learner.critic.edges
+                    )
+                    self.assertTrue(restored.learner.edge_optimizer.state)
 
     def test_checkpoint_preserves_adam_slots_and_rejects_obsolete_layers(self) -> None:
         """Restore current weights and Adam moments for vector and image policies.
@@ -531,9 +638,8 @@ class TestCommFormerGraphs(unittest.TestCase):
         """Preserve the critic's graph schedule and check the policy pass in both modes.
 
         Returns:
-            None: Warmup uses raw dense scores through step 20, sparse sampling starts
-            at 21, and optional freezing starts strictly after 60. Training graph
-            changes remain possible with unchanged model parameters, as upstream.
+            None. Warmup spans two training batches. Freezing starts strictly after
+            60 environment steps. Both graph modes preserve these independent clocks.
         """
         for image, mode in product((False, True), ("original", "rollout_consistent")):
             for freeze in (False, True):
@@ -541,7 +647,7 @@ class TestCommFormerGraphs(unittest.TestCase):
                     case = self.make_graph_case(image, freeze=freeze, ppo_graph_mode=mode)
                     expected = torch.eye(case.args.n_agents)
                     with traced_graphs(case.learner.critic) as graphs, torch.no_grad():
-                        for step in (0, 20, 21, 60, 61, 100):
+                        for index, step in enumerate((0, 20, 21, 60, 61, 100)):
                             frozen = freeze and step > 60
                             separate = mode == "rollout_consistent" and not frozen
                             sampled: List[Tensor] = []
@@ -554,6 +660,7 @@ class TestCommFormerGraphs(unittest.TestCase):
                                     t=0,
                                     steps=step,
                                     total_step=case.args.t_max,
+                                    rollout_index=index,
                                 )
                                 self.assertTrue(torch.isfinite(values).all())
                                 self.assertTrue(torch.isfinite(logs).all())
@@ -562,7 +669,7 @@ class TestCommFormerGraphs(unittest.TestCase):
                                 if mode == "rollout_consistent":
                                     torch.testing.assert_close(graphs[0], expected, rtol=0, atol=0)
                                 graph = graphs[-1]
-                                if step <= 20:
+                                if index < 2:
                                     torch.testing.assert_close(graph, case.learner.critic.edges)
                                     self.assertTrue(torch.equal(torch.get_rng_state(), rng))
                                 elif frozen:
@@ -585,7 +692,7 @@ class TestCommFormerGraphs(unittest.TestCase):
             None: Replaying the same random draws in training mode must reproduce the
             values, log probabilities and entropy for both decoder architectures.
         """
-        for decentralized, step in product((False, True), (10, 30, 90)):
+        for decentralized, (index, step) in product((False, True), ((0, 10), (2, 30), (3, 90))):
             with self.subTest(decentralized=decentralized, step=step):
                 case = self.make_graph_case(False, decentralized)
                 self.assertEqual(case.args.ppo_graph_mode, "original")
@@ -596,7 +703,7 @@ class TestCommFormerGraphs(unittest.TestCase):
                 # differ only if they use different encoder or decoder inputs.
                 rng = torch.get_rng_state()
                 values, features, graph, embeddings = case.learner.critic(
-                    batch, 0, steps=step, total_step=100
+                    batch, 0, steps=step, total_step=100, rollout_index=index
                 )
                 logs, entropy = case.mac.agent(
                     features,
@@ -608,7 +715,7 @@ class TestCommFormerGraphs(unittest.TestCase):
                 )
                 torch.set_rng_state(rng)
                 actual_values, actual_logs, actual_entropy = case.mac.evaluate_actions(
-                    batch, 0, steps=step, total_step=100
+                    batch, 0, steps=step, total_step=100, rollout_index=index
                 )
                 torch.testing.assert_close(actual_values, values.reshape(-1, 1))
                 torch.testing.assert_close(actual_logs, logs.reshape(-1, 1))
@@ -627,8 +734,10 @@ class TestCommFormerGraphs(unittest.TestCase):
             collect_actions(case)
             expected = case.batch["log_probs"][:, 0].reshape(-1, 1)
             case.learner.prep_training()
-            for step in (10, 30, 90):
-                _, actual, _ = case.mac.evaluate_actions(case.batch, 0, steps=step, total_step=100)
+            for index, step in ((0, 10), (2, 30), (3, 90)):
+                _, actual, _ = case.mac.evaluate_actions(
+                    case.batch, 0, steps=step, total_step=100, rollout_index=index
+                )
                 torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
                 self.assertTrue(case.mac.agent.training)
 
@@ -640,9 +749,10 @@ class TestCommFormerGraphs(unittest.TestCase):
             and sampled graphs learn in epoch five. Frozen scores remain fixed.
         """
         for image, mode in product((False, True), ("original", "rollout_consistent")):
-            for step in (20, 21, 61):
+            for index, step in ((1, 20), (2, 21), (3, 61)):
                 with self.subTest(image=image, mode=mode, step=step):
                     case = self.make_graph_case(image, ppo_graph_mode=mode)
+                    case.learner.completed_rollouts = index
                     case.batch["terminated"][1].zero_()
                     collect_actions(case)
                     edges = case.learner.critic.edges

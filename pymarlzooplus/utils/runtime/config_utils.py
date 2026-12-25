@@ -320,20 +320,29 @@ def validate_commformer_graph(args: SimpleNamespace) -> None:
         args: CommFormer options shared by the launcher and the graph encoder.
 
     Returns:
-        None. Fractions are dimensionless and warmup uses environment steps.
+        None. Warmup counts trained rollouts. Optional freezing uses a fraction
+        of the environment-step budget.
 
     Raises:
-        AssertionError: A graph fraction, training flag or step count is invalid.
+        AssertionError: A graph fraction, training flag or rollout count is invalid,
+            or a caller supplied the former environment-step option.
     """
     fraction = args.communication_graph_sparsity
     _require(
         type(fraction) in (int, float) and 0 < fraction <= 1,
         "communication_graph_sparsity must be a number in (0, 1]",
     )
-    warmup = args.communication_graph_warmup_steps
+    # Programmatic overrides can retain removed keys. A given number of environment
+    # steps can represent different numbers of PPO batches, even within a single run.
+    _require(
+        not hasattr(args, "communication_graph_warmup_steps"),
+        "communication_graph_warmup_steps was removed. Set communication_graph_warmup_rollouts "
+        "to a count of PPO batches (11 for the released default, 0 to disable).",
+    )
+    warmup = args.communication_graph_warmup_rollouts
     _require(
         type(warmup) is int and warmup >= 0,
-        "communication_graph_warmup_steps must be a nonnegative integer",
+        "communication_graph_warmup_rollouts must be a nonnegative integer",
     )
     _require(type(args.use_bilevel) is bool, "use_bilevel must be a boolean")
     _require(type(args.clip_edge_gradients) is bool, "clip_edge_gradients must be a boolean")

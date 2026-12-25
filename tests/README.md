@@ -163,10 +163,11 @@ These regressions run in the Python 3.8-3.14 core compatibility matrix.
 independently of stochastic training actions, with vector/raw-image observations and
 both decentralized heads and autoregressive attention. Independent categorical draws
 verify actions, log probabilities, availability masks and RNG consumption. Training
-uses sampled sparse graphs by default. Optional dense warmup allows score updates
-and deterministic freezing takes priority over warmup. Tests cover sparsity rounding,
-integer relation lookup, shifted actions, orthogonal initialization and policy gradients
-through the single shared CNN. Terminal/truncated PPO updates check finite losses,
+uses dense scores for 11 PPO batches by default, then samples sparse graphs.
+The first 11 batches can update edges. Deterministic freezing takes precedence.
+Tests cover sparsity rounding, integer relation lookup, shifted actions,
+orthogonal initialization and policy gradients through the single shared CNN.
+Terminal/truncated PPO updates check finite losses,
 gradients, optimizer moments and parameter changes. Controlled gradients verify
 model-only clipping by default, optional independent edge clipping, the global
 off switch and separate pre-clipping norms averaged over each optimizer's steps.
@@ -1163,7 +1164,18 @@ and a joint advantage. The paper does not prescribe a warmup duration or edge le
 CommFormer restores the shared encoder, decoder weights, value statistics and
 matching Adam moments. The checkpoint tests cover both vector and image policies
 and reject obsolete decoder layers. Every rollout starts at epoch one, including
-after a restore.
+after a restore. The warmup counter in `edge_opt.th` advances once per nonempty
+training batch. Restoring it keeps the next batch on the same graph schedule.
+
+The [SMAC runner](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/runner/shared/smac_runner.py#L49)
+passes a zero-based rollout index into the trainer. The
+[graph selection code](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/algorithm/cformer.py#L547)
+uses dense scores through index 10. Our count of 11 reproduces this inclusive
+threshold. The [SMAC script](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/scripts/train_smac.sh)
+sets the model learning rate to 0.0005 and inherits the separate
+[edge learning rate](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/config.py#L231)
+of 0.0001. Some maps override warmup or freezing. The general preset follows
+the release defaults for those settings.
 
 ICES clamps log scales before exponentiation and omits invalid rows from the variational
 likelihood. The independent logging intervals report both predictors' current gradients.

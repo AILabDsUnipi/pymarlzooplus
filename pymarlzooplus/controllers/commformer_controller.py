@@ -70,6 +70,7 @@ class commformerController(TransformerController):
         t: int,
         steps: int = 0,
         total_step: int = 0,
+        rollout_index: int = 0,
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """Evaluate stored actions, flatten both agent outputs, and average their entropy.
 
@@ -81,14 +82,14 @@ class commformerController(TransformerController):
                 on-policy minibatch with matching tensor fields and batch-size/time metadata.
             t (int): Timestep within the episode or step counter used by the containing
                 operation; None selects the complete sequence where supported.
-            steps (int): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``0``.
-            total_step (int): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``0``.
+            steps: Environment interactions collected so far, for optional freezing.
+            total_step: Environment interaction budget for the freeze threshold.
+            rollout_index: Number of previously trained PPO batches. All epochs
+                and minibatches for the current batch share this warmup index.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor]: Values and recorded-action log probabilities, each
                 flattened to (-1, 1), followed by mean policy entropy as a scalar tensor. This
                 controller order differs from the underlying agent order.
         """
-        return self._evaluate_actions(ep_batch, t, steps, total_step)
+        return self._evaluate_actions(ep_batch, t, steps, total_step, rollout_index)

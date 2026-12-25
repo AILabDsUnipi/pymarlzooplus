@@ -524,10 +524,14 @@ class TestTrainingRegressions(unittest.TestCase):
         Returns:
             None: Assertions raise if the expected behavior is violated.
         """
-        _, mac, _, batch = rollout("commformer", ppo_epochs=5)
+        _, mac, _, batch = rollout(
+            "commformer",
+            ppo_epochs=5,
+            communication_graph_warmup_rollouts=0,
+        )
         inputs = mac._build_inputs(batch, 0).reshape(batch.batch_size, mac.n_agents, -1)
-        # Training now samples a sparse graph from the first update. Replay the
-        # same graph draw to isolate the controller's output order and reshaping.
+        # Disable warmup and replay the same sparse graph draw to isolate
+        # the controller's output order and reshaping.
         rng = torch.get_rng_state()
         expected_log, expected_value, expected_entropy = mac.agent.evaluate_actions(
             batch, 0, inputs, batch["actions"][:, 0], batch["avail_actions"][:, 0], steps=10
@@ -551,7 +555,7 @@ class TestTrainingRegressions(unittest.TestCase):
                     "commformer",
                     ppo_epochs=5,
                     use_bilevel=enabled,
-                    communication_graph_warmup_steps=0,
+                    communication_graph_warmup_rollouts=0,
                 )
                 edges_before = [parameter.detach().clone() for parameter in learner.edge_params]
                 model_before = [

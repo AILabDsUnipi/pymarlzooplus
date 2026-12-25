@@ -39,8 +39,8 @@ transformer_num_heads: 1   # Number of attention heads in each transformer block
 transformer_num_blocks: 1  # Number of stacked transformer blocks
 
 # --- Optimization ---
-lr: 0.0005                # Learning rate for the main policy/learner optimizer
-optim_eps: 0.00001        # Numerical stability for either optimizer
+lr: 0.0005                # Encoder, decoder and value head. The graph has its own edge_lr below.
+optim_eps: 0.00001        # Model optimizer epsilon. The separate edge optimizer uses 1e-8.
 weight_decay: 0.0         # L2 penalty for the joint policy and critic
 # The released MATTrainer clips the model parameters, which exclude the edge
 # score matrix. This applies to both PPO graph modes. The SMAC scripts inherit
@@ -56,6 +56,9 @@ clip_edge_gradients: False
 # the minibatches where that optimizer stepped. Frozen graphs have no edge steps.
 
 # --- Returns, normalization, and target networks ---
+# Follow the released SharedReplayBuffer and MATTrainer. Each agent uses its own stored
+# values for GAE and PPO value clipping. Paper Eqs. 4 and 5 describe a separate target
+# critic and a joint advantage, which are different objectives from the released training code.
 gamma: 0.99                 # Discount factor for future rewards
 gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
 standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
@@ -85,22 +88,44 @@ ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
 # CommFormer checkpoints that do not record this setting cannot be loaded.
 communication_graph_sparsity: 0.4  # Fraction retained in (0, 1].
 
-# Rollouts and bootstrap values always use deterministic top-k. Training uses
-# sampled top-k from the start unless a positive dense warmup is requested.
+# Collection, evaluation and bootstrap values always use deterministic top-k edges.
+# During PPO the critic uses dense scores, then sampled top-k, then optional freezing.
 # "original" (default) follows the authors' code. PPO uses the critic's training graph
 # for action probabilities and entropy, so the ratio can differ from 1 before any update.
 # "rollout_consistent" uses deterministic top-k with dropout off for the policy, keeping
 # the initial PPO ratio at 1. The critic still follows the training schedule below.
 ppo_graph_mode: "original"  # Options: original, rollout_consistent
 
-# Positive warmup uses dense scores through this environment step. Scores still
-# learn during warmup. Freezing takes precedence if the two windows overlap.
-communication_graph_warmup_steps: 0  # Nonnegative environment step count
-freeze_communication_graph: False          # Use a deterministic communication graph after the configured training fraction. Options: true, false
-communication_graph_freeze_fraction: 0.4   # Fraction of t_max after which graph stabilization begins when enabled
+# The settings below follow the released SMAC training path in this revision.
+# https://github.com/charleshsc/CommFormer/tree/c6cd65ea0b902703284cb031b7df732c0ff8efa5
+# Read commformer/config.py together with commformer/scripts/train_smac.sh.
+# The paper gives actor and critic rates. The release separately sets edge_lr=1e-4.
+# The script's --lr 5e-4 sets the model rate only. Our earlier edge_lr=0.0005 made
+# the edge optimizer's rate five times the released rate.
 aux_optimizer: "adam"  # Graph edge scores. Options: adam, rmsprop
-edge_lr: 0.0005        # Learning rate for edge scores
-# With decentralized attention, all minibatches of PPO epochs 5, 10, ... train
-# edge scores. Other epochs update the model. The count restarts on each rollout.
-# Use at least five PPO epochs for graph learning. Both groups use the same rollout.
+edge_lr: 0.0001        # Independent learning rate for the communication score matrix.
+
+# The authors' SMACRunner passes a zero-based rollout index to CommFormer.forward.
+# Sampling starts when index > warmup. Their default warmup=10 therefore means
+# 11 dense training batches (indices 0 through 10). MMM2 sets 100, equivalent to 101 here.
+# Count each nonempty PPO training batch once, regardless of parallel episodes, their
+# lengths, epochs or minibatches. Checkpoints retain the count. Zero skips dense training.
+# The removed communication_graph_warmup_steps counted environment steps. For a checkpoint
+# without a rollout count, use 0 to resume the previous no-warmup behavior. Evaluation
+# always uses exact top-k and does not need the counter.
+communication_graph_warmup_rollouts: 11  # Nonnegative count. Batch 12 first samples top-k.
+
+# Optional freezing overrides warmup. It fixes the graph to exact top-k and stops edge
+# updates. The release uses a fraction of a known rollout budget. Here episode lengths
+# vary, so we apply the same strict threshold to the environment budget t_max. The
+# release defaults to post_ratio=0.5. The 0.4 sparsity above controls a separate quantity.
+freeze_communication_graph: False         # Released default. Some SMAC maps enable it.
+communication_graph_freeze_fraction: 0.5  # In (0, 1]. Freeze when t_env > floor(fraction * t_max).
+
+# The released SMAC scripts enable bilevel training. With decentralized attention,
+# every minibatch in PPO epochs 5, 10, ... trains the edges, including during dense
+# warmup. Other epochs train the model. Epoch numbering restarts for each rollout.
+# Both optimizers reuse that rollout, as in MATTrainer.train. Paper section 3.3.1
+# describes separate training and validation rollouts. ppo_graph_mode only changes
+# policy scoring. It does not split the data. Use at least five epochs for edge learning.
 use_bilevel: True  # False or full attention trains the model every epoch.

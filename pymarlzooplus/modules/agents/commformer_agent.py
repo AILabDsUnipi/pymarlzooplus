@@ -310,6 +310,7 @@ class commformerAgent(nn.Module):
         available_actions: Tensor,
         steps: int = 0,
         total_step: int = 0,
+        rollout_index: int = 0,
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """Score stored actions and estimate values under the selected PPO graph rule.
 
@@ -339,9 +340,10 @@ class commformerAgent(nn.Module):
             actions (Tensor): Recorded action indices of shape (batch, agents, 1).
             available_actions (Tensor): Mask of shape (batch, agents, actions).
                 A zero excludes that action from the categorical distribution.
-            steps (int): Environment steps collected so far. Defaults to ``0``.
-            total_step (int): Environment-step budget for optional graph freezing.
-                Defaults to ``0``.
+            steps: Environment steps collected so far, used for optional freezing.
+            total_step: Environment-step budget for optional graph freezing.
+            rollout_index: Zero-based training batch for dense warmup. This counter
+                affects the scheduled critic pass in either policy scoring mode.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor]: Recorded-action log probabilities, centralized
@@ -363,7 +365,12 @@ class commformerAgent(nn.Module):
                 # Reuse this exact draw for the decoder. Sampling again would give
                 # the policy and value losses different communication graphs.
                 values, obs_rep, relations, relations_embed = self.critic(
-                    ep_batch, t, steps=steps, total_step=total_step, inputs=agent_inputs
+                    ep_batch,
+                    t,
+                    steps=steps,
+                    total_step=total_step,
+                    inputs=agent_inputs,
+                    rollout_index=rollout_index,
                 )
             action_log, entropy = self.forward(
                 obs_rep, agent_inputs, actions, available_actions, relations, relations_embed
@@ -376,7 +383,12 @@ class commformerAgent(nn.Module):
         # frozen, both objectives can reuse the same deterministic encoder output.
         if match_rollout and not self.critic.graph_frozen(steps, total_step):
             values = self.critic(
-                ep_batch, t, steps=steps, total_step=total_step, inputs=agent_inputs
+                ep_batch,
+                t,
+                steps=steps,
+                total_step=total_step,
+                inputs=agent_inputs,
+                rollout_index=rollout_index,
             )[0]
         return action_log, values, entropy
 

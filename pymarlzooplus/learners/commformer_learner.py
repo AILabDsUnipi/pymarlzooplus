@@ -28,9 +28,21 @@ class commformerLearner(matLearner):
     """Alternate model and communication-edge optimization within each PPO rollout.
 
     With bilevel training and a trainable graph, all minibatches in every fifth
-    epoch optimize the sparse graph. Other epochs train the encoder, decoder and
+    epoch optimize the graph scores. Other epochs train the encoder, decoder and
     value head. The edge optimizer owns only the score matrix, whose gradients
     come from the decentralized attention mask. Edge clipping is opt-in.
+
+    The training reference is charleshsc/CommFormer at c6cd65e, specifically
+    commformer/algorithms/mat/mat_trainer.py and commformer/utils/shared_buffer.py.
+    Section 3.3.1 of the paper describes separate online rollouts for the two
+    objectives. The release reshuffles the same buffer for both. We follow the
+    release, including per-agent GAE from stored values and a clipped value loss
+    by default. Equations 4 and 5 instead describe a target critic and a joint
+    advantage. Neither graph warmup nor ppo_graph_mode selects those objectives.
+
+    The learner owns completed_rollouts, the zero-based index for the next PPO
+    batch. It survives checkpoint restoration. Each batch starts at PPO epoch
+    one and selects the optimizer independently of previous epoch counts.
 
     Args:
         mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -77,6 +89,11 @@ class commformerLearner(matLearner):
 
         super().__init__(mac, scheme, logger, args)
 
+        self.completed_rollouts: int = 0
+        # Upstream config.py gives edges their own 1e-4 rate. The SMAC script's
+        # --lr 5e-4 goes to the model optimizer only. See TransformerPolicy.__init__
+        # in algorithms/mat/algorithm/transformer_policy.py. Keep overrides independent
+        # when constructing the optimizers and when restoring their moments.
         self.edge_lr = float(args.edge_lr)
         self.edge_params = list(self.critic.edge_parameters())
         self.edge_optimizer = build_optimizer(
@@ -147,12 +164,10 @@ class commformerLearner(matLearner):
             sample (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor values
                 keep their agent and feature axes.
             train_stats: Diagnostic lists for this rollout, or None on the first minibatch.
-            steps (int): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``0``.
+            steps: Elapsed environment steps for optional graph freezing.
             index: Zero-based PPO epoch within this rollout. All minibatches in
                 the same epoch use the same optimizer. Defaults to zero.
-            total_step (int): Current or total environment-step budget used to schedule
-                communication-graph learning. Defaults to ``0``.
+            total_step: Environment-step budget for optional graph freezing.
             collect_stats: Whether this rollout is due for logging. Model and edge
                 clipping still follow their own settings on every update.
 
@@ -168,7 +183,11 @@ class commformerLearner(matLearner):
         adv_targ = sample["advantages"].view(-1, 1)
 
         values, action_log_probs, dist_entropy = self.mac.evaluate_actions(
-            sample, t=0, steps=steps, total_step=total_step
+            sample,
+            t=0,
+            steps=steps,
+            total_step=total_step,
+            rollout_index=self.completed_rollouts,
         )
 
         imp_weights = th.exp(action_log_probs - old_action_log_probs_batch)
@@ -243,6 +262,10 @@ class commformerLearner(matLearner):
 
         The last observation supplies the bootstrap. Compute per-agent GAE once
         from the rollout values, as in the released buffer and PPO trainer.
+        One nonempty batch counts as one rollout after all epochs succeed. The
+        runner can collect several parallel episodes or accumulate collections
+        for one update. Neither the episode count nor the number of environment
+        steps identifies the PPO batch, especially when episodes end early.
         Schedule edge steps by epoch within this call, regardless of batch splits.
         Report pre-clipping norms for each optimizer over its own updates only.
         Omit the edge metric if the rollout contains no graph updates.
@@ -250,14 +273,12 @@ class commformerLearner(matLearner):
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            t_env (int): Total environment interactions collected so far; used for schedules and
-                logging rather than gradient-update counts.
-            episode_num (int): Number of completed episodes, used for episode-based progress or
-                target-update schedules. Accepted for interface compatibility; this
-                implementation does not read it directly.
+            t_env: Total environment interactions for logging and optional graph freezing.
+            episode_num: Training episodes completed before collection. Accepted for
+                the common learner interface and independent of graph warmup.
 
         Returns:
-            None: No value is returned.
+            None. Empty batches leave both optimizers and the rollout count unchanged.
         """
         returns = self.compute_returns(batch)
         advantages = self.compute_advantages(batch, returns)
@@ -285,6 +306,10 @@ class commformerLearner(matLearner):
                 )
                 del mini_batch
 
+        # Advance once, outside both loops. Evaluation, action collection and
+        # bootstrap queries never consume a warmup rollout.
+        self.completed_rollouts += 1
+
         if collect_stats:
             # Average edge norms over graph updates only and skip empty groups.
             log_minibatch_stats(self.logger, t_env, train_stats)
@@ -304,18 +329,23 @@ class commformerLearner(matLearner):
             super().cuda()
 
     def save_models(self, path: str) -> None:
-        """Save the shared policy/value checkpoint and communication-edge optimizer moments.
+        """Save the policy, value statistics, both optimizers and warmup progress.
 
         Args:
-            path (str): Filesystem path used to load or save the requested configuration, model,
-                image, or result data.
+            path: Directory for the checkpoint at a rollout boundary.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None. The count is independent of the configured warmup duration, so
+            changing that duration on resume preserves the elapsed rollout count.
         """
         super().save_models(path)
-        # Each new rollout starts at epoch zero. Optimizer history persists.
-        th.save({"optimizer": self.edge_optimizer.state_dict()}, str(Path(path) / "edge_opt.th"))
+        # Optimizer steps cannot reconstruct progress. Edge epochs can be skipped,
+        # frozen, or split into any number of minibatches.
+        graph = {
+            "optimizer": self.edge_optimizer.state_dict(),
+            "completed_rollouts": self.completed_rollouts,
+        }
+        th.save(graph, str(Path(path) / "edge_opt.th"))
 
     def load_models(self, path: str) -> None:
         """Restore the shared model and both optimizers at a rollout boundary.
@@ -324,14 +354,31 @@ class commformerLearner(matLearner):
             path: Checkpoint directory containing the model metadata and state files.
 
         Returns:
-            None. The model and graph retain their separately configured rates.
-            The next rollout starts at epoch one.
+            None. Both optimizers keep their configured rates. The next batch
+            starts at PPO epoch one with the restored warmup index.
 
         Raises:
             FileNotFoundError: Required metadata or a state file is missing.
-            ValueError: Checkpoint settings or optimizer parameters are incompatible.
+            ValueError: Checkpoint settings, optimizer parameters or the warmup
+                counter are incompatible with this run.
             RuntimeError: Model keys or tensor shapes do not match this learner.
         """
         super().load_models(path)
         graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
+        if "completed_rollouts" not in graph:
+            # Earlier checkpoints only stored optimizer moments. Exact graph queries
+            # need no schedule. For training, require an explicit choice to skip
+            # warmup instead of silently restarting it on an already trained policy.
+            evaluating = self.args.evaluate or self.args.save_replay or self.args.save_video
+            if self.critic.warmup_rollouts and not evaluating:
+                raise ValueError(
+                    "edge_opt.th lacks completed_rollouts. To continue without dense warmup, "
+                    "set communication_graph_warmup_rollouts=0."
+                )
+            completed = 0
+        else:
+            completed = graph["completed_rollouts"]
+            if type(completed) is not int or completed < 0:
+                raise ValueError("Expected nonnegative integer completed_rollouts in edge_opt.th")
         load_optimizer_state(self.edge_optimizer, graph["optimizer"], "edge_opt.th")
+        self.completed_rollouts = completed
