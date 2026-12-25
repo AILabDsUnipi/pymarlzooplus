@@ -435,6 +435,44 @@ class TestReplayUtilities(unittest.TestCase):
             )
         )
 
+    def test_grid_capabilities_match_every_registered_learner(self) -> None:
+        """Compare lightweight replay checks with the training registry.
+
+        Returns:
+            None. Grid validation agrees with each learner, including QTRAN
+            which does not have a shipped preset.
+        """
+        args = config("qmix")
+        for name, cls in REGISTRIES["learners"].items():
+            with self.subTest(learner=name):
+                args.learner = name
+                if cls.supports_per:
+                    per_buffers.validate_replay_config(args)
+                else:
+                    with self.assertRaisesRegex(ValueError, "prioritized_buffer"):
+                        per_buffers.validate_replay_config(args)
+
+    def test_replay_schedule_boundaries(self) -> None:
+        """Check numeric bounds and disabled replay for both validation paths.
+
+        Returns:
+            None. Zero and one are valid endpoints. Disabled replay ignores
+            the unused schedule, even when its values would otherwise be invalid.
+        """
+        args = config("qmix", prioritized_buffer_beta=0, prioritized_buffer_beta_finish=1)
+        for cls in (None, REGISTRIES["learners"][args.learner]):
+            per_buffers.validate_replay_config(args, cls)
+            for field in ("alpha", "beta", "beta_finish"):
+                key = "prioritized_buffer_" + field
+                for value in (True, "0.5", None, -0.1, 1.1, float("inf"), float("nan")):
+                    with self.subTest(learner_class=cls, key=key, value=value):
+                        bad = copy.copy(args)
+                        setattr(bad, key, value)
+                        with self.assertRaisesRegex(ValueError, key):
+                            per_buffers.validate_replay_config(bad, cls)
+                        bad.prioritized_buffer = False
+                        per_buffers.validate_replay_config(bad, cls)
+
     def test_buffer_wraparound_keeps_data_and_priority_cursor_aligned(self) -> None:
         """Verify buffer wraparound keeps data and priority cursor aligned.
 

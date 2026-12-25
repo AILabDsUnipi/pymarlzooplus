@@ -288,6 +288,41 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, key):
                             make_learner(bad, scheme, groups)
 
+    def test_fixed_clock_target_intervals(self) -> None:
+        """Check target settings for learners that do not expose a choice of clock.
+
+        Returns:
+            None. Configuration checks and direct construction both reject invalid
+            settings before training. Only learners with soft updates accept a tau.
+        """
+        # The shared helper also builds QTRAN, which has no standalone preset.
+        from tests.helpers.component_helpers import small_args
+
+        by_episode = ("cds", "emc", "ices", "maser", "maven", "qplex", "qtran")
+        by_update = ("ippo", "ippo_ns", "mappo", "mappo_ns", "maddpg", "maddpg_ns")
+        invalid = (0, -1, True, False, 1.5, 2.0, "2", None, float("inf"), float("nan"))
+        for name in by_episode + by_update:
+            args = small_args(name)
+            scheme, groups, _, _ = make_data(args)
+            if name in by_episode:
+                key = "target_update_interval_episodes"
+                accepted, rejected = (1, 200), invalid + (0.01, 1.0)
+            else:
+                key = "target_update_interval_or_tau"
+                accepted, rejected = (0.01, 1, 1.0, 200), invalid
+            for value in accepted:
+                with self.subTest(algorithm=name, value=value):
+                    setattr(args, key, value)
+                    validate_algorithm_config(args)
+                    make_learner(args, scheme, groups)
+            for value in rejected:
+                with self.subTest(algorithm=name, value=value):
+                    setattr(args, key, value)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(args, scheme, groups)
+
     def test_policy_presets_use_one_categorical_selector(self) -> None:
         """Check the policy presets and reject the retired selector at both entry points.
 

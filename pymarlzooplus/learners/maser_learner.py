@@ -34,6 +34,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_maser_double_q,
     validate_maser_losses,
     validate_maser_reward_allocation,
+    validate_target_interval_episodes,
 )
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
@@ -86,8 +87,9 @@ class maserLearner:
             None. The runner and learner share the live controller.
 
         Raises:
-            AssertionError: A selector, allocation rule, loss setting or mixer is invalid.
+            AssertionError: The target interval, selector, allocation, loss or mixer is invalid.
         """
+        validate_target_interval_episodes(args.target_update_interval_episodes)
         validate_maser_losses(args)
         validate_maser_double_q(args.double_q)
         validate_maser_reward_allocation(args.maser_reward_allocation)

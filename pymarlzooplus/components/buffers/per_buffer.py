@@ -11,7 +11,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Type,
     Union,
 )
 
@@ -20,6 +19,9 @@ import torch as th
 
 from pymarlzooplus.components.buffers.episode_storage import insert_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_replay_config as validate_replay_config,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -479,44 +481,6 @@ class PrioritizedReplayBuffer(EpisodeBatch):
         return "PrioritizedReplayBuffer. {}/{} episodes. Keys:{} Groups:{}".format(
             self.episodes_in_buffer, self.buffer_size, self.scheme.keys(), self.groups.keys()
         )
-
-
-def validate_replay_config(args: SimpleNamespace, learner_class: Type[Any]) -> None:
-    """Reject PER for unsupported learners or invalid alpha/beta settings before environment
-    construction.
-
-    Args:
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
-        learner_class (Type[Any]): Learner constructor whose supports_per capability is
-            checked against the replay configuration.
-
-    Returns:
-        None: No value is returned.
-
-    Raises:
-        ValueError: If the sampler flag is not a Boolean or PER settings are invalid.
-    """
-    # Dictionary keys 0 and 1 compare equal to False and True. Reject them
-    # before dispatch so buffer construction and tuple unpacking always agree.
-    if type(args.prioritized_buffer) is not bool:
-        raise ValueError("prioritized_buffer must be a boolean")
-    if not args.prioritized_buffer:
-        return
-    if not learner_class.supports_per:
-        raise ValueError(
-            "{} does not support prioritized replay. On-policy algorithms must use "
-            "prioritized_buffer=False.".format(args.learner)
-        )
-    for name, value in (
-        ("prioritized_buffer_alpha", args.prioritized_buffer_alpha),
-        ("prioritized_buffer_beta", args.prioritized_buffer_beta),
-        ("prioritized_buffer_beta_finish", args.prioritized_buffer_beta_finish),
-    ):
-        if not math.isfinite(value) or not 0 <= value <= 1:
-            raise ValueError("{} must be between 0 and 1".format(name))
-    if args.prioritized_buffer_beta_finish < args.prioritized_buffer_beta:
-        raise ValueError("prioritized_buffer_beta_finish must be at least prioritized_buffer_beta")
 
 
 def replay_beta(args: SimpleNamespace, t_env: int) -> float:

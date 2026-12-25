@@ -25,6 +25,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.learning.rl_utils import td_lambda_returns
+from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -79,7 +80,11 @@ class icesLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The target copy interval is not a positive episode count.
         """
+        validate_target_interval_episodes(args.target_update_interval_episodes)
         self.args = args
         self.mac = mac
         self.logger = logger

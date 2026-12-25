@@ -41,7 +41,10 @@ import yaml
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
-from pymarlzooplus.utils.runtime.config_utils import validate_algorithm_config
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_algorithm_config,
+    validate_replay_config,
+)
 from pymarlzooplus.utils.runtime.presets import load_presets
 
 if TYPE_CHECKING:
@@ -323,7 +326,7 @@ def _validate_combinations(combinations: Sequence[Sequence[str]]) -> None:
         Validation leaves the original command arguments and launch order unchanged.
 
     Raises:
-        click.BadParameter: A selector, override path or algorithm contract is invalid.
+        click.BadParameter: A selector, override path, algorithm or replay setting is invalid.
             The diagnostic identifies the first affected command and its presets.
     """
     presets: Dict[Tuple[str, ...], Dict[str, Any]] = {}
@@ -358,7 +361,9 @@ def _validate_combinations(combinations: Sequence[Sequence[str]]) -> None:
             unknown = _apply_overrides(config, overrides)
             if unknown:
                 raise ValueError("Unsupported settings: " + ", ".join(sorted(unknown)))
-            validate_algorithm_config(SimpleNamespace(**config))
+            args = SimpleNamespace(**config)
+            validate_algorithm_config(args)
+            validate_replay_config(args)
         except (OSError, ValueError, AssertionError, AttributeError, TypeError) as error:
             context = f"Combination {index}"
             if selectors:

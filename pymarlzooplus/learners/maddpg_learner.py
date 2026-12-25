@@ -28,7 +28,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_maddpg_teammate_actions
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_maddpg_teammate_actions,
+    validate_target_interval_or_tau,
+)
 from pymarlzooplus.utils.torch_utils import (
     preserve_optimizer_bindings,
     promote_fp16,
@@ -90,8 +93,9 @@ class maddpgLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The teammate action mode or critic input type is incompatible.
+            AssertionError: The teammate action mode, critic input or target update is invalid.
         """
+        validate_target_interval_or_tau(args.target_update_interval_or_tau)
         validate_maddpg_teammate_actions(args.actor_teammate_actions)
         self._use_replay_teammates: bool = args.actor_teammate_actions == "replay"
         self.args = args

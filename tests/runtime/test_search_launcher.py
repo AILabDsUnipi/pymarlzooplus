@@ -198,6 +198,44 @@ class TestSearchPreflight(unittest.TestCase):
             launch.assert_not_called()
             single.assert_not_called()
 
+    def test_invalid_target_or_replay_setting_stops_the_whole_grid(self) -> None:
+        """Check later combinations before either command launches a child.
+
+        Returns:
+            None. Even selecting the valid first entry reports the second entry
+            and the offending target or replay field.
+        """
+        per = {"--config": "qmix", "prioritized_buffer": True}
+        cases = (
+            ({"--config": "qplex"}, "target_update_interval_episodes", [200, 0]),
+            ({"--config": "maddpg"}, "target_update_interval_or_tau", [0.01, -1]),
+            ({"--config": "mappo"}, "prioritized_buffer", [False, True]),
+            ({"--config": "qmix"}, "prioritized_buffer", [False, 1]),
+            (per, "prioritized_buffer_alpha", [0.6, 1.5]),
+            (per, "prioritized_buffer_beta", [0.4, -0.1]),
+            ({**per, "prioritized_buffer_beta": 0.8}, "prioritized_buffer_beta_finish", [1, 0.4]),
+        )
+        args = ["run", "--config", "-", "--no-shuffle", "--yes", "--no-plot"]
+        with mock.patch.object(search, "work", return_value=0) as single, mock.patch.object(
+            search, "_run_commands", return_value=[]
+        ) as launch:
+            for base, key, values in cases:
+                grid = {**base, key: values}
+                settings = {"grid-search": grid, "grid-search-groups": {}, "seeds": 1}
+                for command in (["locally"], ["single", "0"]):
+                    with self.subTest(grid=grid, command=command):
+                        result = CliRunner().invoke(
+                            search.cli,
+                            [*args, *command],
+                            input=yaml.safe_dump(settings),
+                        )
+                        self.assertEqual(result.exit_code, 2, result.output)
+                        error = result.output.split("Error:")[-1]
+                        self.assertIn("Combination 1", error)
+                        self.assertIn(key, error)
+            launch.assert_not_called()
+            single.assert_not_called()
+
     def test_preflight_validates_environment_schema_and_algorithm_contracts(self) -> None:
         """Reject unknown nested overrides and incompatible values on later settings.
 

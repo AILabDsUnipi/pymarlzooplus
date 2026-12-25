@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
+from numbers import Real
 from types import SimpleNamespace
+from typing import Any, Optional, Type, Union
 
 from pymarlzooplus.components.optimizers import optimizer_spec
 
@@ -9,6 +11,21 @@ from pymarlzooplus.components.optimizers import optimizer_spec
 # outputs policy logits, but its critic and actors explicitly train off-policy.
 PPO_LEARNERS = frozenset({"ppo_learner", "happo_learner", "mat_learner", "commformer_learner"})
 ON_POLICY_LEARNERS = PPO_LEARNERS | {"actor_critic_learner", "coma_learner", "magic_learner"}
+
+# These value learners always count episodes. The shared Q learner has a
+# selectable clock and also supports soft target updates.
+_EPISODE_TARGET_LEARNERS = frozenset(
+    {
+        "emc_learner",
+        "ices_learner",
+        "maser_learner",
+        "maven_learner",
+        "qplex_learner",
+        "qtran_learner",
+    }
+)
+_Q_LEARNERS = _EPISODE_TARGET_LEARNERS | {"q_learner"}
+_PER_LEARNERS = _Q_LEARNERS | {"maddpg_learner"}
 
 
 def _require(condition: bool, message: str) -> None:
@@ -121,6 +138,43 @@ def validate_value_normalization(args: SimpleNamespace) -> None:
     )
 
 
+def validate_target_interval_episodes(interval: int) -> None:
+    """Check the episode count between hard target copies.
+
+    Args:
+        interval: Number of completed episodes between copies.
+
+    Returns:
+        None. Episode counts are checked without rounding or coercion.
+
+    Raises:
+        AssertionError: The interval is not a positive integer.
+    """
+    _require(
+        type(interval) is int and interval > 0,
+        "target_update_interval_episodes must be a positive integer",
+    )
+
+
+def validate_target_interval_or_tau(value: Union[int, float]) -> None:
+    """Check the interval or interpolation weight before optimization starts.
+
+    Args:
+        value: An integer interval above one or a weight in (0, 1]. Both
+            1 and 1.0 copy the online network on every update.
+
+    Returns:
+        None. The learner retains its existing update clock.
+
+    Raises:
+        AssertionError: The interval or weight is invalid.
+    """
+    _require(
+        (type(value) is int and value > 0) or (type(value) is float and 0 < value <= 1),
+        "target_update_interval_or_tau must be an integer > 1 or a weight in (0, 1]",
+    )
+
+
 def validate_target_update(args: SimpleNamespace) -> None:
     """Check the target interval and the clock used for hard network copies.
 
@@ -138,11 +192,49 @@ def validate_target_update(args: SimpleNamespace) -> None:
     if args.learner == "coma_learner":
         units += ("critic_updates",)
     _require(args.target_update_unit in units, f"target_update_unit must be one of {units}")
-    value = args.target_update_interval_or_tau
-    _require(
-        (type(value) is int and value > 0) or (type(value) is float and 0 < value <= 1),
-        "target_update_interval_or_tau must be an integer > 1 or a weight in (0, 1]",
+    validate_target_interval_or_tau(args.target_update_interval_or_tau)
+
+
+def validate_replay_config(
+    args: SimpleNamespace,
+    learner_class: Optional[Type[Any]] = None,
+) -> None:
+    """Check prioritized replay compatibility and its importance sampling schedule.
+
+    Args:
+        args: Merged algorithm and replay settings.
+        learner_class: Registered learner with a supports_per capability flag.
+            Grid search checks the learner name without importing PyTorch.
+
+    Returns:
+        None. Uniform replay ignores unused alpha and beta settings.
+
+    Raises:
+        ValueError: The flag, learner capability or replay schedule is invalid.
+    """
+    # Dictionary keys 0 and 1 compare equal to False and True. Reject them
+    # before dispatch so buffer construction and tuple unpacking always agree.
+    if type(args.prioritized_buffer) is not bool:
+        raise ValueError("prioritized_buffer must be a boolean")
+    if not args.prioritized_buffer:
+        return
+    supports_per = (
+        args.learner in _PER_LEARNERS if learner_class is None else learner_class.supports_per
     )
+    if not supports_per:
+        raise ValueError(
+            f"{args.learner} does not support prioritized replay. On-policy algorithms must use "
+            "prioritized_buffer=False."
+        )
+    for name, value in (
+        ("prioritized_buffer_alpha", args.prioritized_buffer_alpha),
+        ("prioritized_buffer_beta", args.prioritized_buffer_beta),
+        ("prioritized_buffer_beta_finish", args.prioritized_buffer_beta_finish),
+    ):
+        if isinstance(value, bool) or not isinstance(value, Real) or not 0 <= value <= 1:
+            raise ValueError(f"{name} must be between 0 and 1")
+    if args.prioritized_buffer_beta_finish < args.prioritized_buffer_beta:
+        raise ValueError("prioritized_buffer_beta_finish must be at least prioritized_buffer_beta")
 
 
 def validate_coma_exploration(args: SimpleNamespace) -> None:
@@ -604,6 +696,10 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     if args.learner in ("q_learner", "actor_critic_learner", "coma_learner"):
         validate_target_update(args)
+    elif args.learner in ("ppo_learner", "maddpg_learner"):
+        validate_target_interval_or_tau(args.target_update_interval_or_tau)
+    elif args.learner in _EPISODE_TARGET_LEARNERS:
+        validate_target_interval_episodes(args.target_update_interval_episodes)
 
     if args.learner in ON_POLICY_LEARNERS and args.training_updates_per_collection != 1:
         message = f"{args.learner} requires training_updates_per_collection=1."
@@ -617,16 +713,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     # Q learners consume unnormalized action values; policy learners consume
     # probabilities produced from logits. Swapping them silently changes the loss.
-    q_learners = {
-        "q_learner",
-        "qplex_learner",
-        "qtran_learner",
-        "emc_learner",
-        "maser_learner",
-        "maven_learner",
-        "ices_learner",
-    }
-    if args.learner in q_learners:
+    if args.learner in _Q_LEARNERS:
         _require(
             args.agent_output_type == "q",
             f"{args.learner} requires agent_output_type='q'",

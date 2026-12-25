@@ -14,7 +14,7 @@ import torch as th
 
 from pymarlzooplus.components.buffers import REGISTRY as buffer_REGISTRY
 from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
-from pymarlzooplus.components.buffers.per_buffer import replay_beta, validate_replay_config
+from pymarlzooplus.components.buffers.per_buffer import replay_beta
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 from pymarlzooplus.controllers import REGISTRY as mac_REGISTRY
 from pymarlzooplus.learners import REGISTRY as le_REGISTRY
@@ -27,6 +27,7 @@ from pymarlzooplus.utils.plotting.plot_utils import plot_single_experiment_resul
 from pymarlzooplus.utils.runtime.config_utils import (
     ON_POLICY_LEARNERS,
     validate_algorithm_config,
+    validate_replay_config,
     validate_wandb_resume,
 )
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint

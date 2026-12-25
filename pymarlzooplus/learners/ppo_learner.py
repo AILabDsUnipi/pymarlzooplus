@@ -26,6 +26,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_ppo_advantages,
     validate_ppo_epochs,
     validate_ppo_value_loss,
+    validate_target_interval_or_tau,
 )
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
@@ -100,10 +101,11 @@ class ppoLearner:
 
         Raises:
             ValueError: The number of PPO optimization epochs is not a positive integer.
-            AssertionError: An advantage or critic loss setting is invalid.
+            AssertionError: An advantage, critic loss or target update setting is invalid.
         """
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_advantages(args)
+        validate_target_interval_or_tau(args.target_update_interval_or_tau)
         validate_ppo_value_loss(args)
         self.args = args
         self.n_agents = args.n_agents
