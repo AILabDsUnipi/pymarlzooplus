@@ -147,7 +147,11 @@ class TestPPOAdvantages(unittest.TestCase):
                     huber_delta=delta,
                 )
                 expected = torch.tensor(gradients + [0.0]).reshape_as(values) / 3
-                self.assertAlmostEqual(stats["critic_loss"][0], sum(losses) / 3, places=6)
+                for samples in stats.values():
+                    self.assertEqual(len(samples), 1)
+                    self.assertEqual(samples[0].device, values.device)
+                    self.assertFalse(samples[0].requires_grad)
+                self.assertAlmostEqual(stats["critic_loss"][0].item(), sum(losses) / 3, places=6)
                 torch.testing.assert_close(errors, (3.0 - before) * mask)
                 torch.testing.assert_close(values.grad, expected)
                 torch.testing.assert_close(values, before - 0.1 * expected)

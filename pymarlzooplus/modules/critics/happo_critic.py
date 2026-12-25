@@ -12,7 +12,7 @@ import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
-from pymarlzooplus.utils.torch_utils import init, masked_gru, to_cuda
+from pymarlzooplus.utils.torch_utils import init, masked_gru
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -129,20 +129,17 @@ class happoCritic(nn.Module):
             self.v_out = nn.Linear(args.hidden_dim, 1)
 
     def init_hidden(self, batch_size: int) -> None:
-        """Return zero recurrent state on the same device and dtype as the network parameters.
+        """Initialize recurrent state on the critic's parameter device and dtype.
 
         Args:
             batch_size (int): Number of episodes, samples, or recurrent chunks in the selected
                 batch.
 
         Returns:
-            None: No value is returned.
+            None. Expand a single zero state to (batch, 1, hidden_dim).
         """
-        self.hidden_states = (
-            to_cuda(th.zeros((1, self.args.hidden_dim)), self.fc1[0].weight.device)
-            .unsqueeze(0)
-            .expand(batch_size, 1, -1)
-        )  # shape: [batch_size, timesteps, hidden_dim]
+        initial = self.fc1[0].weight.new_zeros((1, 1, self.args.hidden_dim))
+        self.hidden_states = initial.expand(batch_size, 1, -1)
 
     def forward(
         self,

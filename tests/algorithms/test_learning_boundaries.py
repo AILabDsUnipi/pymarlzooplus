@@ -3,7 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from contextlib import ExitStack
-from typing import Any, Callable, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 from unittest import mock
 
 import numpy as np
@@ -88,6 +88,41 @@ class TestLearningBoundaries(unittest.TestCase):
                 train_case(case, t_env=20)
                 self.assertTrue(all(torch.isfinite(param).all() for param in live))
                 self.assertTrue(any(not torch.equal(p, q) for p, q in zip(live, before)))
+
+    def test_auxiliary_tensors_are_allocated_on_the_batch_device(self) -> None:
+        """Track the actual target action and trajectory allocations in a CPU update.
+
+        Returns:
+            None. An explicit device is required even on CPU, where staging a
+            tensor on the host first would otherwise be invisible in the result.
+        """
+        for name in ("qplex", "cds", "emc", "maven"):
+            with self.subTest(algorithm=name):
+                case = make_case(name)
+                collect_actions(case)
+                if name == "maven":
+                    shape = (case.batch.batch_size, case.args.trajectory_encoder_hidden_dim)
+                else:
+                    shape = case.batch["actions_onehot"][:, 1:].shape
+                with mock.patch.object(torch, "zeros", wraps=torch.zeros) as zeros:
+                    train_case(case)
+                zeros.assert_any_call(shape, device=case.batch["actions"].device)
+
+    def test_happo_hidden_states_follow_actor_and_critic_weights(self) -> None:
+        """Exercise recurrent initialization with a non-default parameter dtype.
+
+        Returns:
+            None. The actor and critic allocate independent zero states with
+            the expected batch dimensions, device and precision.
+        """
+        unit = make_case("happo").learner.learners[0]
+        actor = unit.mac.agent.double()
+        critic = unit.critic.double()
+        critic.init_hidden(3)
+        width = actor.args.hidden_dim
+        torch.testing.assert_close(actor.init_hidden(), actor.fc1[0].weight.new_zeros((1, width)))
+        expected = critic.fc1[0].weight.new_zeros((3, 1, width))
+        torch.testing.assert_close(critic.hidden_states, expected)
 
     def test_delayed_outputs_do_not_build_backward_graphs(self) -> None:
         """Observe actual target calls and ensure the online model still updates.
@@ -213,6 +248,76 @@ class TestLearningBoundaries(unittest.TestCase):
                 self.assertTrue(all(torch.isfinite(g).all() for g in gradients))
                 for key, value in case.learner.logger.stats.items():
                     self.assertTrue(torch.isfinite(torch.as_tensor(value)).all(), key)
+
+    def test_actor_critic_metrics_only_use_the_last_logged_epoch(self) -> None:
+        """Compare logged and unlogged updates on identical padded trajectories.
+
+        Returns:
+            None. Each critic still trains every epoch. Only the final logged
+            epoch supplies diagnostics, and logging leaves both optimizers and
+            the random stream unchanged.
+        """
+        keys = (
+            "critic_loss",
+            "critic_grad_norm",
+            "td_error_abs",
+            "q_taken_mean",
+            "target_mean",
+            "advantage_mean",
+            "pg_loss",
+            "agent_grad_norm",
+            "pi_max",
+        )
+        for name in ("ia2c_ns", "maa2c", "eoi", "ippo_ns", "mappo"):
+            with self.subTest(algorithm=name):
+                epochs = 4 if name in ("ippo_ns", "mappo") else 1
+                results = []
+                for logging in (False, True):
+                    seed_everything(11)
+                    case = make_case(name, ppo_epochs=epochs)
+                    collect_actions(case)
+                    case.batch["filled"][0, 3:] = 0
+                    case.batch["terminated"][0].zero_()
+                    case.batch["terminated"][0, 1] = 1
+                    learner = case.learner
+                    step = case.args.learner_log_interval
+                    learner.log_stats_t = 0 if logging else 1
+                    update = learner.train_critic_sequential
+                    diagnostics = []
+
+                    def observe_critic(
+                        *args: Any,
+                        **kwargs: Any,
+                    ) -> Tuple[Tensor, Dict[str, List[Tensor]]]:
+                        """Record the diagnostics produced by each real critic update.
+
+                        Args:
+                            *args: Critic modules, rollout, rewards and validity mask.
+                            **kwargs: Estimator, clipping and logging arguments.
+
+                        Returns:
+                            The original policy weights and on-device diagnostics.
+                        """
+                        weights, metrics = update(*args, **kwargs)
+                        diagnostics.append(metrics)
+                        return weights, metrics
+
+                    with mock.patch.object(learner, "train_critic_sequential", observe_critic):
+                        train_case(case, t_env=step)
+                    self.assertEqual(
+                        [bool(metrics) for metrics in diagnostics],
+                        [False] * (epochs - 1) + [logging],
+                    )
+                    stats = learner.logger.stats
+                    self.assertEqual(tuple(stats), keys if logging else ())
+                    for key, samples in diagnostics[-1].items():
+                        self.assertFalse(samples[0].requires_grad)
+                        self.assertEqual(stats[key], samples[0].item())
+                    for value in stats.values():
+                        self.assertIsInstance(value, float)
+                        self.assertTrue(np.isfinite(value))
+                    results.append((optimizer_snapshot(case), torch.get_rng_state()))
+                assert_nested_equal(self, results[0], results[1])
 
     def test_ppo_logging_does_not_change_updates_or_random_draws(self) -> None:
         """Exercise identical logged and unlogged updates on the three PPO trainers.
@@ -612,6 +717,30 @@ class TestWorldModelUpdates(unittest.TestCase):
             self.assertGreater(stats["world_bl_grad_norm_" + suffix], 0)
         self.assertTrue(np.isfinite(list(stats.values())).all())
         return params, stats
+
+    def test_vector_priors_hide_only_the_focal_action(self) -> None:
+        """Inspect the joint actions that reach both real ICES priors.
+
+        Returns:
+            None. Every local row hides exactly one agent. Global inputs and
+            the original batch keep all actions, including action zero.
+        """
+        seed_everything()
+        case = make_case("ices")
+        model = case.explorer.world_model
+        actions = case.batch["actions"]
+        actions[..., 0, 0] = 0
+        actions[..., 1, 0] = 2
+        before = actions.clone()
+        global_prior = mock.patch.object(model, "model_global", wraps=model.model_global)
+        local_prior = mock.patch.object(model, "model_local", wraps=model.model_local)
+        with global_prior as full, local_prior as local:
+            case.explorer.get_intrinsic_rewards(case.batch)
+        joint = before[:, :-1].reshape(-1, 2)
+        expected = torch.tensor([[-1, 2], [0, -1]]).repeat(len(joint), 1)
+        torch.testing.assert_close(full.call_args.args[1], joint)
+        torch.testing.assert_close(local.call_args.args[1], expected)
+        torch.testing.assert_close(actions, before)
 
     def test_world_models_are_invariant_to_padding(self) -> None:
         """Changing only unused successors cannot affect gradients, losses or weights."""

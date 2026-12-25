@@ -229,9 +229,9 @@ class mavenLearner:
         # The trajectory encoder consumes (B, T, N*A+S) and supplies one final
         # valid hidden vector per episode to the latent discriminator.
         state_and_softactions = th.cat([q_softmax_agents, states], dim=2)
-        h_to_use = to_cuda(
-            th.zeros(size=(batch.batch_size, self.args.trajectory_encoder_hidden_dim)),
-            states.device,
+        h_to_use = th.zeros(
+            (batch.batch_size, self.args.trajectory_encoder_hidden_dim),
+            device=states.device,
         )
         hs = th.ones_like(h_to_use)
         for t in range(batch.max_seq_length - 1):

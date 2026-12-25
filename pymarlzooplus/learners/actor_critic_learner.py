@@ -21,7 +21,11 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule, train_value_critic
+from pymarlzooplus.utils.learning.learner_utils import (
+    TargetUpdateSchedule,
+    log_actor_critic_stats,
+    train_value_critic,
+)
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_eoi_config
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
@@ -177,8 +181,14 @@ class actorcriticLearner:
         mac_out = th.stack(mac_out, dim=1)  # Concat over time
 
         pi = mac_out
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
         advantages, critic_train_stats = self.train_critic_sequential(
-            self.critic, self.target_critic, batch, rewards, critic_mask
+            self.critic,
+            self.target_critic,
+            batch,
+            rewards,
+            critic_mask,
+            collect_stats=log_now,
         )
 
         # Detach advantages from the computational graph
@@ -219,23 +229,17 @@ class actorcriticLearner:
             self._update_targets_soft,
         )
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            ts_logged = len(critic_train_stats["critic_loss"])
-            for key in [
-                "critic_loss",
-                "critic_grad_norm",
-                "td_error_abs",
-                "q_taken_mean",
-                "target_mean",
-            ]:
-                self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
-            self.logger.log_stat(
-                "advantage_mean", (advantages * mask).sum().item() / actor_count.item(), t_env
-            )
-            self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
-            self.logger.log_stat("agent_grad_norm", grad_norm.item(), t_env)
-            self.logger.log_stat(
-                "pi_max", (pi.max(dim=-1)[0] * mask).sum().item() / actor_count.item(), t_env
+        if log_now:
+            log_actor_critic_stats(
+                self.logger,
+                t_env,
+                critic_train_stats,
+                advantages=advantages,
+                mask=mask,
+                actor_count=actor_count,
+                pi=pi,
+                pg_loss=pg_loss,
+                grad_norm=grad_norm,
             )
             self.log_stats_t = t_env
 
@@ -246,7 +250,9 @@ class actorcriticLearner:
         batch: EpisodeBatch,
         rewards: Tensor,
         mask: Tensor,
-    ) -> Tuple[Tensor, Dict[str, List[float]]]:
+        *,
+        collect_stats: bool = True,
+    ) -> Tuple[Tensor, Dict[str, List[Tensor]]]:
         """Fit the value critic to bootstrapped n-step returns and return masked TD errors and
         logging statistics.
 
@@ -261,10 +267,11 @@ class actorcriticLearner:
                 rewards [batch, transitions, agents] for EOI.
             mask (Tensor): Validity or recurrent-boundary indicators. Zero entries suppress
                 padded transitions or reset the corresponding hidden state.
+            collect_stats: Whether this update will log critic metrics.
 
         Returns:
-            Tuple[Tensor, Dict[str, List[float]]]: Critic-derived action values or masked
-                temporal-difference errors, followed by accumulated critic diagnostics.
+            Masked temporal-difference errors and detached critic diagnostics.
+            The diagnostics are empty when logging is skipped.
         """
 
         return train_value_critic(
@@ -282,6 +289,7 @@ class actorcriticLearner:
                 terminated=batch["terminated"][:, :-1],
             ),
             return_statistics=self.ret_ms if self.args.standardise_returns else None,
+            collect_stats=collect_stats,
         )
 
     def nstep_returns(

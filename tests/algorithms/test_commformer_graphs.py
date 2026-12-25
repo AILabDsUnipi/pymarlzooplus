@@ -113,6 +113,32 @@ class TestCommFormerGraphs(unittest.TestCase):
         case.learner.prep_rollout()
         return case
 
+    def test_attention_reuses_self_loops_without_checkpoint_entries(self) -> None:
+        """Check self-loop ownership across repeated policy and value calls.
+
+        Returns:
+            None. Both networks carry their own integer identity buffers and
+            can strictly reload weights without any saved self-loop tensor.
+        """
+        case = self.make_graph_case(image=False)
+        expected = torch.eye(case.args.n_agents, dtype=torch.long).unsqueeze(-1)
+        for network in (case.mac.agent, case.learner.critic):
+            state = network.state_dict()
+            loops = {
+                name: value
+                for name, value in network.named_buffers()
+                if name.endswith(".self_loop")
+            }
+            self.assertTrue(loops)
+            for name, value in loops.items():
+                self.assertNotIn(name, state)
+                torch.testing.assert_close(value, expected)
+            network.load_state_dict(state, strict=True)
+        with mock.patch.object(torch, "eye", wraps=torch.eye) as eye:
+            collect_actions(case)
+            case.learner.train(case.batch, 10, 0)
+        eye.assert_not_called()
+
     def test_sparsity_controls_training_rollout_and_bootstrap(self) -> None:
         """Check floor rounding, the single-edge minimum and the full graph.
 

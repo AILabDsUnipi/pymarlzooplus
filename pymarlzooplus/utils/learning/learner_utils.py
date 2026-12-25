@@ -22,7 +22,7 @@ def reduce_minibatch_stats(
     stats: Dict[str, List[Tensor]],
     weights: Optional[Dict[str, List[Tensor]]] = None,
 ) -> Dict[str, float]:
-    """Reduce detached PPO diagnostics before copying them to the host.
+    """Reduce detached policy and value diagnostics before copying them to the host.
 
     Args:
         stats: Scalar tensors per minibatch. Each metric stays on its own device,
@@ -40,6 +40,12 @@ def reduce_minibatch_stats(
     by_device: Dict[th.device, Dict[str, Tensor]] = {}
     for key, values in stats.items():
         if not values:
+            continue
+        # A2C and PPO report one sample per metric. Avoid launching a stack
+        # and a mean for each scalar before the final per-device transfer.
+        if len(values) == 1 and (weights is None or key not in weights):
+            sample = values[0].reshape(()).double()
+            by_device.setdefault(sample.device, {})[key] = sample
             continue
         samples = th.stack(values).double()
         if weights is not None and key in weights:
@@ -61,7 +67,7 @@ def log_minibatch_stats(
     stats: Dict[str, List[Tensor]],
     weights: Optional[Dict[str, List[Tensor]]] = None,
 ) -> None:
-    """Log the reduced PPO minibatch diagnostics for a single learner.
+    """Log reduced policy and value diagnostics for a single learner.
 
     Args:
         logger: Receives one Python float per populated metric in input order.
@@ -74,6 +80,46 @@ def log_minibatch_stats(
     """
     for key, value in reduce_minibatch_stats(stats, weights).items():
         logger.log_stat(key, value, t_env)
+
+
+@th.no_grad()
+def log_actor_critic_stats(
+    logger: Logger,
+    t_env: int,
+    critic_stats: Dict[str, List[Tensor]],
+    *,
+    advantages: Tensor,
+    mask: Tensor,
+    actor_count: Tensor,
+    pi: Tensor,
+    pg_loss: Tensor,
+    grad_norm: Tensor,
+) -> None:
+    """Report one A2C update or the last PPO epoch in a single transfer per device.
+
+    Args:
+        logger: Receives the five critic metrics followed by four actor metrics.
+        t_env: Environment step associated with the trained batch.
+        critic_stats: Detached diagnostics reduced with the critic's validity mask.
+        advantages: Policy weights shaped (batch, transitions, agents).
+        mask: Matching actor mask. EOI can exclude actions that trained the critic.
+        actor_count: Actor loss denominator, clamped to one for fully overridden EOI.
+        pi: Action probabilities with a final action axis after the three mask axes.
+        pg_loss: Scalar policy loss before the optimizer step.
+        grad_norm: Scalar actor gradient norm before clipping.
+
+    Returns:
+        None. Reductions retain the training dtype and only scalar divisions use
+        double precision to match the previous division of Python floats.
+    """
+    stats = {
+        **critic_stats,
+        "advantage_mean": [(advantages * mask).sum().double() / actor_count],
+        "pg_loss": [pg_loss.detach()],
+        "agent_grad_norm": [grad_norm.detach()],
+        "pi_max": [(pi.max(dim=-1)[0] * mask).sum().double() / actor_count],
+    }
+    log_minibatch_stats(logger, t_env, stats)
 
 
 class TargetUpdateSchedule:
@@ -191,7 +237,8 @@ def train_value_critic(
     grad_norm_clip: float,
     build_returns: Callable[[Tensor, Tensor, Tensor], Tensor],
     return_statistics: Optional[RunningMeanStd] = None,
-) -> Tuple[Tensor, Dict[str, List[float]]]:
+    collect_stats: bool = True,
+) -> Tuple[Tensor, Dict[str, List[Tensor]]]:
     """Perform one masked value-critic optimizer step for A2C/PPO learners.
 
     Args:
@@ -211,10 +258,10 @@ def train_value_critic(
             mask, and denormalized target values, returning per-transition targets.
         return_statistics (Optional[RunningMeanStd]): Running return moments. When
             provided, updates them in place and trains against normalized targets.
+        collect_stats: Compute detached diagnostics only when the learner will log them.
 
     Returns:
-        Tuple[Tensor, Dict[str, List[float]]]: Masked TD errors and single-element
-        statistic lists expected by the existing learner logging/epoch aggregation.
+        Masked TD errors and on-device diagnostics, empty when logging is skipped.
         TD errors retain the online computation graph; callers detach as needed.
         Performs an optimizer step but does not update target-network weights.
     """
@@ -235,6 +282,7 @@ def train_value_critic(
         optimizer=optimizer,
         parameters=parameters,
         grad_norm_clip=grad_norm_clip,
+        collect_stats=collect_stats,
     )
 
 
@@ -248,7 +296,8 @@ def optimize_value_critic(
     grad_norm_clip: float,
     value_clip: Optional[Tuple[Tensor, float]] = None,
     huber_delta: Optional[float] = None,
-) -> Tuple[Tensor, Dict[str, List[float]]]:
+    collect_stats: bool = True,
+) -> Tuple[Tensor, Dict[str, List[Tensor]]]:
     """Fit fresh predictions to prepared returns for one value update.
 
     Defaults preserve ordinary masked MSE for the other actor-critic learners.
@@ -267,9 +316,11 @@ def optimize_value_critic(
         value_clip: Optional pair of pre-update predictions with the same shape
             as values and an absolute clipping radius in critic output units.
         huber_delta: Positive Huber threshold, or None for full squared error.
+        collect_stats: Retain diagnostics for this critic step when logging is due.
 
     Returns:
-        Masked, unclipped TD errors and diagnostics for the completed critic step.
+        Masked, unclipped TD errors and detached scalar tensors on their original
+        devices, or an empty dictionary when diagnostics were not requested.
         Only live predictions receive gradients. The logged loss includes clipping.
 
     Raises:
@@ -306,12 +357,17 @@ def optimize_value_critic(
     loss.backward()
     grad_norm = th.nn.utils.clip_grad_norm_(parameters, grad_norm_clip)
     optimizer.step()
-    mask_elems = count.item()
-    statistics = {
-        "critic_loss": [loss.item()],
-        "critic_grad_norm": [grad_norm.item()],
-        "td_error_abs": [masked_td_error.abs().sum().item() / mask_elems],
-        "target_mean": [target_returns.sum().item() / mask_elems],
-        "q_taken_mean": [values.sum().item() / mask_elems],
-    }
+    if not collect_stats:
+        return masked_td_error, {}
+
+    # Leave the optimizer and the TD errors used by the actor independent of
+    # logging. Keep scalar diagnostics on-device until the actor has finished.
+    with th.no_grad():
+        statistics = {
+            "critic_loss": [loss.detach()],
+            "critic_grad_norm": [grad_norm.detach()],
+            "td_error_abs": [masked_td_error.abs().sum().double() / count],
+            "q_taken_mean": [values.sum().double() / count],
+            "target_mean": [target_returns.sum().double() / count],
+        }
     return masked_td_error, statistics

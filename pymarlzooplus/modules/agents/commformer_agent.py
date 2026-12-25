@@ -12,7 +12,7 @@ from torch.distributions import Categorical
 from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
 from pymarlzooplus.utils.media.image_encoder_utils import encode_image_inputs
 from pymarlzooplus.utils.runtime.config_utils import validate_commformer_ppo_graph_mode
-from pymarlzooplus.utils.torch_utils import init_orthogonal, to_cuda
+from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -448,6 +448,14 @@ class commformerRelationAttention(nn.Module):
         self.out_proj = nn.Linear(embed_dim, embed_dim)
         self.weights_dropout = weights_dropout
         self.register_buffer("mask", torch.tril(torch.ones(n_agent, n_agent)) == 0)
+        # Reuse the same diagonal across heads, batches and decoder steps. It
+        # follows this module between devices and is derived from the agent count
+        # on construction, so it needs no checkpoint entry.
+        self.register_buffer(
+            "self_loop",
+            torch.eye(n_agent, dtype=torch.long).unsqueeze(-1),
+            persistent=False,
+        )
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
@@ -555,7 +563,7 @@ class commformerRelationAttention(nn.Module):
             attn_weights.masked_fill_(self.mask.unsqueeze(-1), float("-inf"))
 
         if dec_agent:
-            self_loop = to_cuda(torch.eye(tgt_len).unsqueeze(-1).long(), attn_weights.device)
+            self_loop = self.self_loop[:tgt_len, :tgt_len]
             if self.self_loop_add:
                 attn_mask = attn_mask + self_loop
             else:

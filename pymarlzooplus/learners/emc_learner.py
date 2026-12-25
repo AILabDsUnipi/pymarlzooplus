@@ -217,10 +217,11 @@ class emcLearner:
             target_chosen_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
             target_max_qvals = target_mac_out.max(dim=3)[0]
 
-            cur_max_actions_onehot = to_cuda(
-                th.zeros(cur_max_actions.squeeze(3).shape + (self.n_actions,)), self.args.device
+            cur_max_actions_onehot = th.zeros(
+                (*cur_max_actions.shape[:-1], self.n_actions),
+                device=cur_max_actions.device,
             )
-            cur_max_actions_onehot = cur_max_actions_onehot.scatter_(3, cur_max_actions, 1)
+            cur_max_actions_onehot.scatter_(3, cur_max_actions, 1)
         else:
             # Calculate the Q-Values necessary for the target
             with th.no_grad():

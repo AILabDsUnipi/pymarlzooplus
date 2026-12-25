@@ -527,14 +527,12 @@ class icesExplorer:
             .expand(-1, -1, n_agents, -1)
             .reshape(bs * seq_len * n_agents, -1)
         )
-        # (bs, seq_len, n_agents, n_agents)
-        a_masked = actions[:, :, None, :, 0].expand(-1, -1, n_agents, -1)
-        # Shift action IDs before masking, then shift back: the hidden focal action
-        # becomes -1 while all other agents retain their original action IDs.
-        a_masked = (a_masked + 1) * (1.0 - to_cuda(torch.eye(n_agents), self.args.device))[
-            None, None, :, :
-        ]
-        a_masked = (a_masked - 1).long().reshape(bs * seq_len * n_agents, -1)
+        # Each local prior sees a copy of the joint action with only its focal
+        # agent hidden. Clone the expanded rows before writing the diagonal so
+        # neither other local priors nor the global actions share those writes.
+        a_masked = a_all[:, None, :].expand(-1, n_agents, -1).clone()
+        a_masked.diagonal(dim1=1, dim2=2).fill_(-1)
+        a_masked = a_masked.reshape(bs * seq_len * n_agents, n_agents)
 
         with pyro.get_param_store().scope(self._param_store_state), torch.no_grad():
             global_mu, global_sigma, _, _ = self.world_model.model_global(s, a_all)

@@ -20,7 +20,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
-from pymarlzooplus.utils.learning.learner_utils import optimize_value_critic
+from pymarlzooplus.utils.learning.learner_utils import log_actor_critic_stats, optimize_value_critic
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, nstep_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_ppo_advantages,
@@ -191,7 +191,9 @@ class ppoLearner:
         # -------------- End Rollout preparation -------------- #
 
         # ---------------- PPO optimization ---------------- #
-        for _ in range(self.args.ppo_epochs):
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        actor_count = mask.sum()
+        for epoch in range(self.args.ppo_epochs):
             mac_out = []
             self.mac.init_hidden(batch.batch_size)
             for t in range(batch.max_seq_length - 1):
@@ -208,6 +210,9 @@ class ppoLearner:
                 mask,
                 fixed=fixed,
                 old_values=old_values,
+                # The logger has always reported the final epoch. Earlier
+                # epochs still optimize both networks and need no diagnostics.
+                collect_stats=log_now and epoch == self.args.ppo_epochs - 1,
             )
 
             # Calculate policy grad with mask
@@ -231,7 +236,7 @@ class ppoLearner:
             # Entropy sums over actions; the final mean excludes padded agent steps.
             pg_loss = (
                 -((th.min(surr1, surr2) + self.args.entropy_coef * entropy) * mask).sum()
-                / mask.sum()
+                / actor_count
             )
 
             # Optimise agents
@@ -256,24 +261,17 @@ class ppoLearner:
         elif self.args.target_update_interval_or_tau <= 1.0:
             self._update_targets_soft(self.args.target_update_interval_or_tau)
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
-            ts_logged = len(critic_train_stats["critic_loss"])
-            for key in [
-                "critic_loss",
-                "critic_grad_norm",
-                "td_error_abs",
-                "q_taken_mean",
-                "target_mean",
-            ]:
-                self.logger.log_stat(key, sum(critic_train_stats[key]) / ts_logged, t_env)
-
-            self.logger.log_stat(
-                "advantage_mean", (advantages * mask).sum().item() / mask.sum().item(), t_env
-            )
-            self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
-            self.logger.log_stat("agent_grad_norm", grad_norm.item(), t_env)
-            self.logger.log_stat(
-                "pi_max", (pi.max(dim=-1)[0] * mask).sum().item() / mask.sum().item(), t_env
+        if log_now:
+            log_actor_critic_stats(
+                self.logger,
+                t_env,
+                critic_train_stats,
+                advantages=advantages,
+                mask=mask,
+                actor_count=actor_count,
+                pi=pi,
+                pg_loss=pg_loss,
+                grad_norm=grad_norm,
             )
             self.log_stats_t = t_env
 
@@ -357,7 +355,8 @@ class ppoLearner:
         *,
         fixed: Optional[_Estimates] = None,
         old_values: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Dict[str, List[float]]]:
+        collect_stats: bool = True,
+    ) -> Tuple[Tensor, Dict[str, List[Tensor]]]:
         """Fit one critic epoch and supply the corresponding detached policy weights.
 
         Args:
@@ -371,9 +370,11 @@ class ppoLearner:
             old_values: Frozen live critic predictions from before the first PPO step.
                 Shape (batch, transitions, agents) excludes the final bootstrap slot.
                 Required for value clipping even when estimates change every epoch.
+            collect_stats: Retain diagnostics only for an epoch that will be logged.
 
         Returns:
-            Actor advantages and diagnostics from this critic optimizer step.
+            Actor advantages and detached diagnostics from this critic optimizer
+            step, with an empty dictionary when logging is skipped.
 
         Raises:
             ValueError: Clipping is enabled without a rollout reference.
@@ -397,6 +398,7 @@ class ppoLearner:
             grad_norm_clip=self.args.grad_norm_clip,
             value_clip=value_clip,
             huber_delta=self.args.huber_delta if self.args.use_huber_loss else None,
+            collect_stats=collect_stats,
         )
         return fixed.advantages, statistics
 

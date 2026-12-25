@@ -8,7 +8,6 @@ from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
-import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -16,7 +15,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.torch_utils import init, masked_gru, to_cuda
+from pymarlzooplus.utils.torch_utils import init, masked_gru
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -125,7 +124,7 @@ class happoRnnAgent(nn.Module):
             Tensor: Zero initial recurrent state on the model device. Controllers expand its
                 leading axis to the rollout batch and agent count.
         """
-        return to_cuda(th.zeros((1, self.args.hidden_dim)), self.fc1[0].weight.device)
+        return self.fc1[0].weight.new_zeros((1, self.args.hidden_dim))
 
     def forward(
         self,
