@@ -11,7 +11,10 @@ env_args:
   image_encoder: "ResNet18" # Frozen pretrained image encoder used when trainable_cnn=false. Options: ResNet18, SlimSAM, CLIP
   image_encoder_batch_size: 1  # How many images to encode in a single pass.
   image_encoder_use_cuda: True  # Whether to load image-encoder(s) in GPU or not. Options: true, false
-  centralized_image_encoding: True  # Share one pretrained image encoder across parallel workers; must be false with runner=episode. Options: true, false
+  # With multiple workers, True shares one frozen encoder and False loads one per worker.
+  # A trainable CNN needs raw RGB, and a single environment has no peers to share with.
+  # In either case startup warns and records False in Sacred and W&B when True was requested.
+  centralized_image_encoding: True  # Options: true, false
   kwargs: "" # Use in terminal: env_args.kwargs="('arg1',arg1_value), ('arg2',arg2_value)"
 
 test_nepisode: 100

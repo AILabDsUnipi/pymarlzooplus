@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import logging
 import math
 from numbers import Real
 from types import SimpleNamespace
-from typing import Any, Optional, Type, Union
+from typing import Any, Dict, Optional, Type, Union
 
 from pymarlzooplus.components.optimizers import (
     optimizer_spec,
@@ -60,6 +61,47 @@ def _require(condition: bool, message: str) -> None:
     """
     if not condition:
         raise AssertionError(message)
+
+
+def resolve_image_encoding(
+    env_args: Dict[str, Any],
+    batch_size_run: int,
+    logger: logging.Logger,
+) -> None:
+    """Resolve PettingZoo encoder sharing before recording or launching a run.
+
+    Args:
+        env_args: Merged environment options. Only PettingZoo declares encoder sharing.
+        batch_size_run: Number of environments collecting a rollout together.
+        logger: Receives a warning when a request for sharing is turned off.
+
+    Returns:
+        None. Updates only centralized_image_encoding in place. Repeated checks
+        at the training and runner boundaries leave the effective value unchanged.
+
+    Raises:
+        ValueError: Either image mode switch is not a boolean.
+    """
+    if "centralized_image_encoding" not in env_args:
+        return
+    for key in ("centralized_image_encoding", "trainable_cnn"):
+        if type(env_args[key]) is not bool:
+            raise ValueError(f"env_args.{key} must be a boolean")
+    if not env_args["centralized_image_encoding"]:
+        return
+
+    # Sharing lets multiple workers reuse a frozen feature extractor. A trainable
+    # CNN belongs to the learner, which needs raw pixels in replay to recompute
+    # features with its current weights and backpropagate through them.
+    if env_args["trainable_cnn"]:
+        reason = "env_args.trainable_cnn=True requires raw images"
+    elif batch_size_run == 1:
+        reason = "batch_size_run=1 leaves no other worker to share the encoder"
+    else:
+        return
+
+    env_args["centralized_image_encoding"] = False
+    logger.warning(f"Setting env_args.centralized_image_encoding=False because {reason}.")
 
 
 def validate_critic_type(learner: str, critic_type: str) -> None:

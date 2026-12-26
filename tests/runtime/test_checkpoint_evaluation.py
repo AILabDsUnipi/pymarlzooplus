@@ -29,6 +29,7 @@ from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.runtime.config_utils import (
     ON_POLICY_LEARNERS,
+    resolve_image_encoding,
     validate_algorithm_config,
     validate_wandb_resume,
 )
@@ -108,6 +109,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             "replay_beta": per_buffers.replay_beta,
             "validate_replay_config": per_buffers.validate_replay_config,
             "validate_algorithm_config": validate_algorithm_config,
+            "resolve_image_encoding": resolve_image_encoding,
             "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
             "build_episode_scheme": build_episode_scheme,
             "make_explorer_hooks": make_explorer_hooks,
@@ -344,6 +346,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     "env_args": {
                         "image_encoder_use_cuda": True,
                         "centralized_image_encoding": True,
+                        "trainable_cnn": False,
                     },
                 }
                 logger = mock.Mock()
@@ -361,6 +364,51 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     ),
                     expected,
                 )
+
+    def test_pettingzoo_encoder_resolution_before_device_selection(self) -> None:
+        """Resolve sharing once, including direct startup on a CUDA-capable Windows host.
+
+        Returns:
+            None. Only a shared frozen encoder needs the Windows CPU fallback.
+            A second startup check preserves the resolved flags without warnings.
+        """
+        for workers in (1, 2):
+            for trainable in (True, False):
+                for requested in (True, False):
+                    with self.subTest(workers=workers, trainable=trainable, requested=requested):
+                        config = {
+                            "env": "pettingzoo",
+                            "runner": "parallel",
+                            "batch_size_run": workers,
+                            "test_nepisode": 4,
+                            "use_cuda": True,
+                            "use_cuda_cnn_modules": True,
+                            "env_args": {
+                                "image_encoder_use_cuda": True,
+                                "centralized_image_encoding": requested,
+                                "trainable_cnn": trainable,
+                            },
+                        }
+                        logger = mock.Mock()
+                        resolve = self.namespace["args_sanity_check"]
+                        with mock.patch.object(torch.cuda, "is_available", return_value=True):
+                            with mock.patch.object(sys, "platform", "win32"):
+                                resolve(config, logger)
+                                resolve(config, logger)
+                        shared = requested and workers > 1 and not trainable
+                        env = config["env_args"]
+                        self.assertIs(env["centralized_image_encoding"], shared)
+                        self.assertIs(env["image_encoder_use_cuda"], not shared)
+                        self.assertIs(env["trainable_cnn"], trainable)
+                        self.assertTrue(config["use_cuda"] and config["use_cuda_cnn_modules"])
+                        if requested:
+                            logger.warning.assert_called_once()
+                            field = (
+                                "image_encoder_use_cuda" if shared else "centralized_image_encoding"
+                            )
+                            self.assertIn(field, logger.warning.call_args.args[0])
+                        else:
+                            logger.warning.assert_not_called()
 
     def test_maven_checkpoint_records_two_independent_evaluation_budgets(self) -> None:
         """Enable uniform skills after saving an ordinary MAVEN checkpoint.

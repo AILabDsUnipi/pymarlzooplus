@@ -12,6 +12,7 @@ from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.runners.episode_stats import log_episode_stats
 from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.runtime.config_utils import resolve_image_encoding
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.data_processing.transforms import Transform
@@ -47,6 +48,10 @@ class EpisodeRunner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The episode runner was given more or fewer than one environment.
+            ValueError: The environment is unavailable or an image mode switch is invalid.
         """
 
         # Check if the requirements for the selected environment are installed
@@ -66,14 +71,9 @@ class EpisodeRunner:
         assert self.batch_size == 1
         self.worker_seeds = [self.args.env_args["seed"]]
 
-        # Initialize environment
-        assert not (
-            self.args.env == "pettingzoo"
-            and self.args.env_args["centralized_image_encoding"] is True
-        ), (
-            "In 'episode_runner', the argument 'centralized_image_encoding' of pettingzoo should be False "
-            "since there is only one environment, and thus the encoding can be considered as centralized."
-        )
+        # Direct callers may have skipped the configuration hook and training startup.
+        if self.args.env == "pettingzoo":
+            resolve_image_encoding(self.args.env_args, self.batch_size, self.logger.console_logger)
         env_args = self.args.env_args.copy()
         if self.args.env == "pettingzoo" and self.args.name == "updet":
             env_args["collect_entities"] = True

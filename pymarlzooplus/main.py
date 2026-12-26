@@ -243,20 +243,20 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
         def resolve_run(
             config: Dict[str, Any], command_name: str, logger: logging.Logger
         ) -> Dict[str, Any]:
-            """Resolve seeds, devices, evaluation counts, EOI defaults and output paths.
+            """Resolve seeds, image encoding, devices, evaluation, EOI defaults and paths.
 
             Args:
                 config: Sacred's merged copy of the experiment configuration.
                 command_name: Command selected by Sacred.
-                logger: Command logger for device and evaluation adjustments.
+                logger: Command logger for encoder, device and evaluation adjustments.
 
             Returns:
                 Effective settings for both the stored configuration and training.
                 An explicit environment seed takes precedence over the experiment seed.
 
             Raises:
-                ValueError: The evaluation settings are invalid or an input attempts
-                    to override the generated episode-count metadata.
+                ValueError: An image or evaluation setting is invalid or an input
+                    attempts to override the generated episode-count metadata.
             """
             env_args = config["env_args"]
             seed = env_args.get("seed", config.get("seed"))
@@ -288,8 +288,9 @@ def pymarlzooplus(params: Union[Dict[str, Any], List[str]]) -> None:
             ex.observers = [FileStorageObserver(file_obs_path, copy_sources=copy_sources)]
 
             env_updates = {"seed": seed}
-            if "image_encoder_use_cuda" in env_args:
-                env_updates["image_encoder_use_cuda"] = env_args["image_encoder_use_cuda"]
+            for key in ("centralized_image_encoding", "image_encoder_use_cuda"):
+                if key in env_args:
+                    env_updates[key] = env_args[key]
             updates = {
                 "seed": seed,
                 "env_args": env_updates,

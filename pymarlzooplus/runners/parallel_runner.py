@@ -33,6 +33,7 @@ from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.environments.worker_utils import WorkerChannel, WorkerError
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import resolve_image_encoding
 from pymarlzooplus.utils.runtime.evaluation import evaluation_batch_count
 from pymarlzooplus.utils.torch_utils import to_cuda, validate_torch_num_threads
 
@@ -114,7 +115,7 @@ class ParallelRunner:
 
         Raises:
             AttributeError: Required worker settings are missing from the resolved arguments.
-            ValueError: A worker timeout, batch size, or CPU thread count is invalid.
+            ValueError: A worker timeout, batch size, CPU thread count or image mode is invalid.
                 Thread counts are validated before creating processes or image encoders.
         """
 
@@ -164,6 +165,11 @@ class ParallelRunner:
         # A local spawn context supports CUDA and consistent pipe ownership without
         # changing the application's global multiprocessing start method.
         context = get_context("spawn")
+
+        # Direct callers can bypass training startup. Resolve sharing before
+        # allocating a frozen encoder or copying the settings into each worker.
+        if self.args.env == "pettingzoo":
+            resolve_image_encoding(self.args.env_args, self.batch_size, self.logger.console_logger)
 
         # Spawn drops the parent's process arguments after start. Keep the original
         # CUDA tensors alive until every consumer of the shared encoder has exited.

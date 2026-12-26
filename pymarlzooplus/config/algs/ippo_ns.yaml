@@ -2,7 +2,7 @@
 
 # --- Algorithm and components ---
 name: "ippo_ns"                 # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: ippo_ns
-runner: "parallel"              # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+runner: "parallel"              # Options: episode (requires batch_size_run=1), parallel
 mac: "non_shared_mac"           # Controller; pair basic_mac with rnn and non_shared_mac with rnn_ns. Options: basic_mac, non_shared_mac
 agent: "rnn_ns"                 # Policy network; rnn shares parameters and rnn_ns uses separate agent networks; match the controller and sharing configuration. Options: rnn, rnn_ns
 agent_output_type: "pi_logits"  # Policy logits required by this actor-critic algorithm. Options: pi_logits

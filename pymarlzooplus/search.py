@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 import os
 import random
 import shlex
@@ -42,6 +43,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from pymarlzooplus.utils.runtime.config_utils import (
+    resolve_image_encoding,
     validate_algorithm_config,
     validate_replay_config,
 )
@@ -322,11 +324,12 @@ def _validate_combinations(combinations: Sequence[Sequence[str]]) -> None:
         combinations: Expanded grid with the generated hypergroup first and seed last.
 
     Returns:
-        None. Presets are cached per invocation and copied before applying overrides.
-        Validation leaves the original command arguments and launch order unchanged.
+        None. Resolve encoder sharing on each private copy after overrides.
+        Preserve the original arguments and launch order so each training process
+        resolves and records the same effective setting from its own inputs.
 
     Raises:
-        click.BadParameter: A selector, override path, algorithm or replay setting is invalid.
+        click.BadParameter: A selector, override path or training setting is invalid.
             The diagnostic identifies the first affected command and its presets.
     """
     presets: Dict[Tuple[str, ...], Dict[str, Any]] = {}
@@ -362,6 +365,7 @@ def _validate_combinations(combinations: Sequence[Sequence[str]]) -> None:
             if unknown:
                 raise ValueError("Unsupported settings: " + ", ".join(sorted(unknown)))
             args = SimpleNamespace(**config)
+            resolve_image_encoding(args.env_args, args.batch_size_run, logging.getLogger(__name__))
             validate_algorithm_config(args)
             validate_replay_config(args)
         except (OSError, ValueError, AssertionError, AttributeError, TypeError) as error:

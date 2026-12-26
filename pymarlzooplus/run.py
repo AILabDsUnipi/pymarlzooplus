@@ -26,6 +26,7 @@ from pymarlzooplus.utils.logger_utils import Logger
 from pymarlzooplus.utils.plotting.plot_utils import plot_single_experiment_results
 from pymarlzooplus.utils.runtime.config_utils import (
     ON_POLICY_LEARNERS,
+    resolve_image_encoding,
     validate_algorithm_config,
     validate_replay_config,
     validate_wandb_resume,
@@ -653,17 +654,23 @@ def run_sequential(
 
 
 def resolve_devices(config: Dict[str, Any], logger: logging.Logger) -> None:
-    """Resolve effective device flags before Sacred records a run.
+    """Resolve image encoder sharing and device placement before Sacred records a run.
 
     Args:
         config: Merged settings with learner, CNN and optional image encoder flags.
-        logger: Receives a warning for each requested device that must change.
+        logger: Receives a warning for each setting that must change.
 
     Returns:
-        None. Mutates only the device settings. Repeating the check at the training
-        boundary leaves already resolved settings unchanged.
+        None. Updates the effective settings in place. Repeating the check at
+        the training boundary leaves already resolved settings unchanged.
+
+    Raises:
+        ValueError: A PettingZoo image mode switch is not a boolean.
     """
     env_args = config["env_args"]
+    # Decide whether a frozen encoder is actually shared before applying the
+    # Windows restriction on passing CUDA tensors to spawned workers.
+    resolve_image_encoding(env_args, config["batch_size_run"], logger)
     available = th.cuda.is_available()
     for flag in ("use_cuda", "use_cuda_cnn_modules"):
         if config[flag] and not available:
@@ -690,9 +697,8 @@ def resolve_devices(config: Dict[str, Any], logger: logging.Logger) -> None:
 def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str, Any]:
     """Adjust unavailable devices and collection-dependent settings in place.
 
-    Returns the same configuration mapping after enforcing compatible CUDA
-    choices, disabling centralized image encoding for a single environment, and
-    rounding the evaluation episode count to a multiple of the collection batch.
+    Resolve encoder sharing, device choices and the evaluation episode count
+    for callers that start training without Sacred.
 
     Args:
         config (Dict[str, Any]): Named configuration values passed to the selected
@@ -705,7 +711,7 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
             supported keys depend on that component.
 
     Raises:
-        ValueError: The episode count or collection size is invalid.
+        ValueError: The episode count, collection size or image mode is invalid.
     """
     from pymarlzooplus.utils.runtime.evaluation import resolve_evaluation_episodes
 
@@ -713,16 +719,4 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
     # idempotent when the public entry point already applied them.
     resolve_evaluation_episodes(config, _log)
     resolve_devices(config, _log)
-
-    # Set 'centralized_image_encoding' arg
-    if "centralized_image_encoding" in list(config["env_args"].keys()):
-        if (
-            config["env_args"]["centralized_image_encoding"] is True
-            and config["batch_size_run"] == 1
-        ):
-            config["env_args"]["centralized_image_encoding"] = False
-            _log.warning(
-                "'centralized_image_encoding' was turned to False since only 1 env process is running!"
-            )
-
     return config

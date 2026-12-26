@@ -197,6 +197,61 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch(
                 ],
             )
 
+    def test_pettingzoo_encoder_matches_sacred_and_logger_configuration(self) -> None:
+        """Check effective encoder settings after preset, CLI, grid and API overrides.
+
+        Returns:
+            None. A real Sacred observer writes the same settings as those supplied
+            to the W&B logger and training, without starting a simulator or a service.
+        """
+        child = """
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+from pymarlzooplus import main
+
+key = "pistonball_v6"
+field = "centralized_image_encoding"
+base = ["main.py", "--config=mappo", "--env-config=pettingzoo", "with"]
+parallel = [*base, "env_args.key=" + key]
+mapping = {"key": key, "trainable_cnn": True, field: True, "kwargs": "('n_pistons',4),"}
+api = {"config": "mappo", "env-config": "pettingzoo", "env_args": mapping}
+# Sacred parses a dotted API value as a literal. The same text inside a
+# dictionary stays a string. Both representations must reach the wrapper.
+commands = [
+    (["main.py", "--config=qmix", *parallel[2:]], False, False, ""),
+    (parallel.copy(), False, True, ""),
+    ([*parallel, "env_args.centralized_image_encoding=False"], False, False, ""),
+    ([*parallel, "batch_size_run=1", "env_args.centralized_image_encoding=True"], False, False, ""),
+    ([*parallel, "env_args.trainable_cnn=True"], True, False, ""),
+    ([*base, "env_args=" + repr(mapping)], True, False, mapping["kwargs"]),
+    (api, True, False, [["n_pistons", 4]]),
+]
+with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch(
+    "pymarlzooplus.run.run_sequential"
+) as execute, patch("pymarlzooplus.run.Logger.setup_wandb") as setup:
+    for command, trainable, shared, kwargs in commands:
+        main.pymarlzooplus(command)
+        args = execute.call_args.kwargs["args"]
+        saved = json.loads((Path(args.results_path) / "config.json").read_bytes())
+        observed = [saved["env_args"], setup.call_args.args[1]["env_args"], args.env_args]
+        for env in observed:
+            assert env["key"] == key and env[field] is shared, env
+            assert env["trainable_cnn"] is trainable and env["kwargs"] == kwargs, env
+    assert execute.call_count == setup.call_count == len(commands)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-c", child, directory],
+                capture_output=True,
+                encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_logger_first_import_and_lazy_package(self) -> None:
         """Exercise the logger as the first Sacred user with the old API removed.
 

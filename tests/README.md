@@ -238,6 +238,11 @@ after shuffling. Both `locally` and `single` check every distinct setting before
 launching any children. The tests cover unknown keys in flat and nested overrides,
 environment-specific arguments and incompatible algorithm settings.
 
+PettingZoo tests check that trainable CNNs and single environments disable encoder
+sharing before grid validation, device selection and worker creation. The Sacred
+tests compare the saved settings with the inputs to W&B and training for CLI,
+dictionary and Python API overrides. Runner tests also cover direct construction.
+
 The launcher suite also exercises both search CLI commands with real subprocesses.
 It checks indexed selection, seed expansion, paths and values containing spaces,
 the active interpreter, concurrent-job limits, failure statuses, invalid arguments,

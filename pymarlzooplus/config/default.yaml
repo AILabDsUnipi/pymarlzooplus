@@ -1,7 +1,7 @@
 # --- Defaults ---
 
 # --- pymarlzooplus options ---
-runner: "episode" # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+runner: "episode" # Options: episode (requires batch_size_run=1), parallel
 mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/agent combination. Options: basic_mac, non_shared_mac, maddpg_mac, mat_mac, happo_mac, emc_mac, cds_mac, maven_mac, commformer_mac, magic_mac, updet_mac, ices_mac
 env: "gymma" # Use --env-config to select a different environment preset.
 env_args:

@@ -306,6 +306,54 @@ class TestRunners(unittest.TestCase):
             self.assertEqual(len(set(maximum)), 10)
             self.assertEqual(maximum, collect(2**32 - 1, 10))
 
+    def test_direct_runners_disable_inapplicable_encoder_sharing(self) -> None:
+        """Resolve single-worker and raw-image requests before building environments.
+
+        Returns:
+            None. Direct constructors warn once, skip the shared encoder and pass
+            the effective image settings to every environment.
+        """
+        episode, parallel = load_modules("runners.episode_runner", "runners.parallel_runner")
+        context = SimpleNamespace(Process=ThreadWorker, Pipe=bounded_pipe)
+        for count, module, cls, trainable in (
+            (1, episode, episode.EpisodeRunner, False),
+            (1, parallel, parallel.ParallelRunner, False),
+            (2, parallel, parallel.ParallelRunner, True),
+        ):
+            args = small_args(
+                "qmix",
+                env="pettingzoo",
+                env_args=dict(
+                    seed=0,
+                    centralized_image_encoding=True,
+                    trainable_cnn=trainable,
+                    image_encoder="fixture",
+                    image_encoder_batch_size=1,
+                    image_encoder_use_cuda=False,
+                ),
+                batch_size_run=count,
+                runner="episode" if module is episode else "parallel",
+                render=False,
+            )
+            logger = mock.Mock()
+            factory = mock.Mock(side_effect=lambda **kw: ContractEnvironment(seed=kw["seed"]))
+            with self.subTest(runner=args.runner, workers=count), mock.patch.object(
+                module, "env_REGISTRY", {"pettingzoo": factory}
+            ), mock.patch.object(parallel, "get_context", return_value=context), mock.patch.object(
+                parallel, "ImageEncoder"
+            ) as encoder:
+                runner = cls(args, logger)
+                try:
+                    encoder.assert_not_called()
+                    logger.console_logger.warning.assert_called_once()
+                    self.assertIs(args.env_args["centralized_image_encoding"], False)
+                    self.assertEqual(factory.call_count, count)
+                    for call in factory.call_args_list:
+                        self.assertIs(call.kwargs["centralized_image_encoding"], False)
+                        self.assertIs(call.kwargs["trainable_cnn"], trainable)
+                finally:
+                    runner.close_env()
+
     def test_windows_shared_encoder_uses_cpu_without_disabling_learner_cuda(self) -> None:
         """Exercise worker initialization, resets, steps and cleanup with CPU features.
 
@@ -425,7 +473,12 @@ class TestRunners(unittest.TestCase):
             args = small_args(
                 "updet",
                 env="pettingzoo",
-                env_args=dict(key="cooperative_pong_v5", seed=0, centralized_image_encoding=False),
+                env_args=dict(
+                    key="cooperative_pong_v5",
+                    seed=0,
+                    centralized_image_encoding=False,
+                    trainable_cnn=False,
+                ),
                 batch_size_run=count,
                 test_nepisode=count,
                 render=False,

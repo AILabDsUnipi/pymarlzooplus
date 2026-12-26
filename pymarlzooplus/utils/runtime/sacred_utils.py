@@ -62,7 +62,7 @@ def prepare_sacred_import() -> None:
 
 
 def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
-    """Let Sacred's hook resolve device, path, evaluation and EOI options.
+    """Let Sacred's hook resolve encoder, device, path, evaluation and EOI options.
 
     Args:
         config: Presets and API settings already merged before experiment creation.
@@ -82,18 +82,39 @@ def merge_runtime_options(config: Dict[str, Any], params: List[str]) -> None:
         # Otherwise Sacred reapplies an explicit "auto" after the hook and
         # records a different mode from the learner and checkpoint.
         options.add("eoi_mode")
-    if "image_encoder_use_cuda" in config["env_args"]:
-        options.add("env_args.image_encoder_use_cuda")
-    selected = [arg for arg in params[start:] if arg.partition("=")[0] in options and "=" in arg]
-    if not selected:
-        return
+    env_options = {"centralized_image_encoding", "image_encoder_use_cuda"}.intersection(
+        config["env_args"]
+    )
+    if env_options:
+        options.add("env_args")
+        options.update(f"env_args.{key}" for key in env_options)
+    remaining = []
+    for arg in params[start:]:
+        name, separator, _ = arg.partition("=")
+        if not separator or name.strip() not in options:
+            remaining.append(arg)
+            continue
 
-    from sacred.arg_parser import get_config_updates
+        from sacred.arg_parser import get_config_updates
 
-    updates, _ = get_config_updates(selected)
-    config["env_args"].update(updates.pop("env_args", {}))
-    config.update(updates)
-    params[start:] = [arg for arg in params[start:] if arg not in selected]
+        updates, _ = get_config_updates([arg])
+        if "env_args" not in updates:
+            config.update(updates)
+            continue
+
+        # A grid may supply a whole env_args mapping instead of dotted CLI keys.
+        # Extract just the resolved fields in argument order. Leave unrelated
+        # settings (including unknown keys) for Sacred's normal validation.
+        nested = updates["env_args"]
+        if not isinstance(nested, dict) or env_options.isdisjoint(nested):
+            remaining.append(arg)
+            continue
+        for key in env_options.intersection(nested):
+            config["env_args"][key] = nested.pop(key)
+        if nested:
+            remaining.append(f"env_args={nested!r}")
+
+    params[start:] = remaining
     if len(params) == start:
         params.pop()
 

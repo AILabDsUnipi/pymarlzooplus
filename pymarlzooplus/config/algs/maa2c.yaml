@@ -2,7 +2,7 @@
 
 # --- Algorithm and components ---
 name: "maa2c"                    # Algorithm identity used for dispatch and logging; select another algorithm with --config instead of changing this field alone. Options: maa2c
-runner: "parallel"               # Episode collection backend; episode requires batch_size_run=1 and, for PettingZoo, env_args.centralized_image_encoding=false. Options: episode, parallel
+runner: "parallel"               # Options: episode (requires batch_size_run=1), parallel
 agent_output_type: "pi_logits"   # Policy logits required by this actor-critic algorithm. Options: pi_logits
 learner: "actor_critic_learner"  # Training implementation required by this algorithm configuration. Options: actor_critic_learner
 critic_type: "cv_critic"         # Value critic; ac uses local observations, cv uses global state, and _ns uses separate agent networks. Options: ac_critic, ac_critic_ns, cv_critic, cv_critic_ns

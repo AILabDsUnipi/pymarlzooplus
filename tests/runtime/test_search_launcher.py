@@ -352,6 +352,54 @@ class TestSearchPreflight(unittest.TestCase):
             expected = {(name, depth) for name in grid["--config"] for depth in (1, 2)}
             self.assertEqual(pairs, expected)
 
+    def test_pettingzoo_grid_resolves_each_setting_before_validation(self) -> None:
+        """Check both launch modes with episode and parallel presets and repeated seeds.
+
+        Returns:
+            None. Each distinct setting reaches validation once. Raw images and
+            single environments disable sharing without changing the next preset.
+        """
+        grid = {
+            "--config": ["qmix", "mappo"],
+            "--env-config": "pettingzoo",
+            "env_args.key": "pistonball_v6",
+            "env_args.trainable_cnn": [True, False],
+        }
+        settings = {"grid-search": grid, "grid-search-groups": {}, "seeds": 2}
+        for command in (["locally"], ["single", "0"]):
+            with self.subTest(command=command), mock.patch.object(
+                search, "validate_algorithm_config", wraps=search.validate_algorithm_config
+            ) as check, mock.patch.object(
+                search, "_run_commands", return_value=[0] * 8
+            ), mock.patch.object(search, "work", return_value=0), self.assertLogs(
+                search.__name__, level="WARNING"
+            ) as warnings:
+                result = CliRunner().invoke(
+                    search.cli,
+                    ["run", "--config", "-", "--no-shuffle", "--yes", "--no-plot", *command],
+                    input=yaml.safe_dump(settings),
+                )
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(len(warnings.records), 3)
+                self.assertEqual(check.call_count, 4)
+                resolved = [call.args[0] for call in check.call_args_list]
+                self.assertCountEqual(
+                    [
+                        (
+                            args.name,
+                            args.env_args["trainable_cnn"],
+                            args.env_args["centralized_image_encoding"],
+                        )
+                        for args in resolved
+                    ],
+                    [
+                        ("qmix", True, False),
+                        ("qmix", False, False),
+                        ("mappo", True, False),
+                        ("mappo", False, True),
+                    ],
+                )
+
     def test_preflight_validates_environment_schema_and_algorithm_contracts(self) -> None:
         """Reject unknown nested overrides and incompatible values on later settings.
 
@@ -377,6 +425,18 @@ class TestSearchPreflight(unittest.TestCase):
                 "adv_hypernet_layers",
             ),
             ({"--config": "qmix", "env_args": {"typo": 1}}, "env_args.typo"),
+            (
+                {"--config": "mappo", "--env-config": "pettingzoo", "env_args.trainable_cnn": 1},
+                "env_args.trainable_cnn",
+            ),
+            (
+                {
+                    "--config": "qmix",
+                    "--env-config": "pettingzoo",
+                    "env_args.centralized_image_encoding": 0,
+                },
+                "env_args.centralized_image_encoding",
+            ),
             ({"--config": "iql", "wandb.typo": 1}, "wandb.typo"),
             ({"--config": "unknown_algorithm"}, "unknown_algorithm"),
             ({"lr": 0.0001}, "--config"),
