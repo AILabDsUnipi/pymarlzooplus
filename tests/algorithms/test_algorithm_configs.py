@@ -299,7 +299,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         from tests.helpers.component_helpers import small_args
 
         by_episode = ("cds", "emc", "ices", "maser", "maven", "qplex", "qtran")
-        by_update = ("ippo", "ippo_ns", "mappo", "mappo_ns", "maddpg", "maddpg_ns")
+        by_update = ("ippo", "ippo_ns", "mappo", "mappo_ns", "maddpg", "maddpg_ns", "commformer")
         invalid = (0, -1, True, False, 1.5, 2.0, "2", None, float("inf"), float("nan"))
         for name in by_episode + by_update:
             args = small_args(name)
@@ -702,7 +702,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         make_learner(args, scheme, groups)
 
     def test_commformer_graph_configuration(self) -> None:
-        """Check the released graph schedule and the optional episode split.
+        """Check the released graph schedule, objective defaults and episode split.
 
         Returns:
             None. Both validation paths reject unknown modes, invalid fractions,
@@ -718,6 +718,9 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertTrue(defaults.use_bilevel)
         self.assertEqual(defaults.bilevel_rollout_mode, "shared")
         self.assertEqual(defaults.graph_training_fraction, 0.25)
+        self.assertEqual(defaults.advantage_mode, "per_agent")
+        self.assertEqual(defaults.critic_target_mode, "gae")
+        self.assertEqual(defaults.target_update_interval_or_tau, 0.01)
         self.assertTrue(defaults.use_grad_norm_clip)
         self.assertEqual(defaults.grad_norm_clip, 10.0)
         self.assertIs(defaults.clip_edge_gradients, False)
@@ -728,6 +731,8 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("communication_graph_freeze_fraction", (False, 0, 1.01, float("inf"))),
             ("use_bilevel", (1, "False")),
             ("bilevel_rollout_mode", ("split", "Shared", 1, None)),
+            ("advantage_mode", ("agent", "Joint", True, None)),
+            ("critic_target_mode", ("td", "GAE", False, None)),
             ("graph_training_fraction", (False, True, 0, 1, -0.5, 1.01, float("nan"), "0.5")),
             ("clip_edge_gradients", (0, 1, "False", None)),
         ):

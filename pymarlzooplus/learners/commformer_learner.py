@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
@@ -11,16 +12,31 @@ import torch.nn as nn
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.learners.mat_learner import matLearner
-from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
+from pymarlzooplus.utils.learning.checkpoint_utils import (
+    hard_update,
+    load_delayed_state,
+    load_optimizer_state,
+    save_delayed_state,
+)
 from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
-from pymarlzooplus.utils.torch_utils import get_grad_norm, preserve_optimizer_bindings
+from pymarlzooplus.utils.learning.rl_utils import standardize_advantages
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
+from pymarlzooplus.utils.runtime.config_utils import validate_commformer_objectives
+from pymarlzooplus.utils.torch_utils import (
+    get_grad_norm,
+    preserve_optimizer_bindings,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
 
+    from pymarlzooplus.components.data_processing.normalization import ValueNorm
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
+    from pymarlzooplus.modules.critics.commformer_critic import commformerCritic
     from pymarlzooplus.utils.logger_utils import Logger
 
 
@@ -37,13 +53,17 @@ class commformerLearner(matLearner):
     In "shared" mode we follow the release, which reuses the same buffer for
     both optimizers. The optional "separate" mode reserves disjoint episodes
     to approximate the training and validation rollouts in Section 3.3.1.
-    Both modes keep per-agent GAE from stored values and a clipped value loss
-    by default. Equations 4 and 5 describe a target critic and a joint advantage.
-    Changing episode allocation leaves these objective choices unchanged.
+
+    Two other choices are independent of episode allocation and graph scoring.
+    The release uses each agent's stored values for both its policy GAE and its
+    critic return. The paper describes a joint policy advantage in Eq. 5 and a
+    one-step target critic in Eq. 4. Each can be selected separately. In all four
+    combinations the encoder still predicts a distinct value for each agent.
 
     The learner owns completed_rollouts, the zero-based index for the next PPO
     batch. It survives checkpoint restoration. Each batch starts at PPO epoch
-    one and selects the optimizer independently of previous epoch counts.
+    one and selects the optimizer independently of previous epoch counts. The
+    optional target critic refreshes only after the entire batch has trained.
 
     Args:
         mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -71,7 +91,8 @@ class commformerLearner(matLearner):
 
         The attached graph encoder is shared by the value head and decoder. Full
         attention has no differentiable dependence on the edge scores, so every
-        epoch trains the model in that case.
+        epoch trains the model in that case. Only td_target owns a second critic
+        and a snapshot of the value scale used to interpret its predictions.
 
         Args:
             mac (Union[basicController, nonSharedController, maddpgController]): Controller
@@ -85,12 +106,29 @@ class commformerLearner(matLearner):
                 and environment-provided dimensions.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Neither optimizer owns any delayed parameters.
+
+        Raises:
+            AssertionError: An objective or the target update schedule is invalid.
+            ValueError: The number of PPO epochs is invalid.
         """
 
+        validate_commformer_objectives(args)
         super().__init__(mac, scheme, logger, args)
 
         self.completed_rollouts: int = 0
+        self.advantage_mode: str = args.advantage_mode
+        self.critic_target_mode: str = args.critic_target_mode
+        self.target_update_interval_or_tau: Union[int, float] = args.target_update_interval_or_tau
+        self.target_critic: Optional[commformerCritic] = None
+        self.target_value_normalizer: Optional[ValueNorm] = None
+        if self.critic_target_mode == "td_target":
+            # The value function includes the graph, relation embeddings and
+            # optional pixel encoder. Copying just the scalar head would let
+            # online model and edge steps change a supposedly fixed target.
+            self.target_critic = deepcopy(self.critic).requires_grad_(False).eval()
+            self.target_value_normalizer = deepcopy(self.value_normalizer)
+
         # Upstream config.py gives edges their own 1e-4 rate. The SMAC script's
         # --lr 5e-4 goes to the model optimizer only. See TransformerPolicy.__init__
         # in algorithms/mat/algorithm/transformer_policy.py. Keep overrides independent
@@ -115,6 +153,158 @@ class commformerLearner(matLearner):
                 UserWarning,
                 stacklevel=2,
             )
+
+    @th.no_grad()
+    def compute_advantages(
+        self,
+        batch: EpisodeBatch,
+        returns: Tensor,
+        *,
+        mask: Optional[Tensor] = None,
+    ) -> Tensor:
+        r"""Compute fixed PPO weights from the behavior policy in reward units.
+
+        The released SharedReplayBuffer computes GAE separately for each agent.
+        Eq. 5 uses one advantage per joint decision. Algorithm 1 specifies GAE,
+        with the mean of the agent values as the joint baseline. Since the reward,
+        continuation mask, discount and trace decay are shared across agents,
+        both the TD residual and the backward recursion commute with averaging:
+
+        .. math::
+
+            A_t(\bar V) = \frac{1}{N}\sum_i (R^{i,\mathrm{GAE}}_t - V^i_t).
+
+        This identity lets us reuse the rollout GAE even when the critic learns
+        from one-step TD targets. Average before standardizing so that the
+        variance is measured across decisions, without within-team differences.
+        PPO still computes a separate likelihood ratio for each agent.
+
+        Args:
+            batch: Rollout with stored predictions and a final bootstrap value.
+            returns: Per-agent GAE returns from compute_returns, in reward units,
+                shaped (episodes, time, agents, 1). Never pass delayed TD targets.
+            mask: Optional valid transitions for one episode group, shaped
+                (episodes, time, 1). Each group uses its own advantage statistics.
+
+        Returns:
+            Detached standardized advantages with the shape of returns. Joint
+            weights are broadcast across agents. Excluded rows are zero.
+        """
+        if self.advantage_mode == "per_agent":
+            return super().compute_advantages(batch, returns, mask=mask)
+
+        if mask is None:
+            mask = transition_mask(batch)
+        values = batch["values"][:, :-1]
+        if self.value_normalizer is not None:
+            values = self.value_normalizer.denormalize(values)
+        joint = (returns - values).mean(dim=2, keepdim=True)
+        return standardize_advantages(joint, mask.unsqueeze(-1)).expand_as(returns)
+
+    @th.no_grad()
+    def _critic_targets(self, batch: EpisodeBatch, gae_returns: Tensor) -> Tensor:
+        r"""Build per-agent regression targets once, before either optimizer runs.
+
+        The released trainer regresses on the agent's own GAE return. We keep
+        that target when only the policy switches to a joint advantage. The
+        optional Eq. 4 target is
+
+        .. math::
+
+            y^i_t = r_t + \gamma (1-d_t) V^i_{\bar\phi}(o_{t+1}).
+
+        Use the delayed encoder's deterministic top-k graph as for rollout
+        bootstraps. Its parameters and normalizer stay fixed across all PPO
+        epochs. Setting lambda to zero alone would still use online rollout
+        values and would also change the policy estimator. Value clipping,
+        normalization and the Huber loss reported in Table 2 remain separate
+        regression choices. Eq. 4 itself writes a squared error.
+
+        Args:
+            batch: Episodes containing one shared reward per transition and the
+                final observation. Only true termination cancels bootstrapping.
+            gae_returns: Per-agent rollout returns in reward units.
+
+        Returns:
+            Tensor on the batch device shaped (episodes, time, agents, 1).
+            Padding is zero. Truncations include the final observation's value.
+        """
+        target = self.target_critic
+        if target is None:
+            return gae_returns
+
+        valid = transition_mask(batch).bool()
+        rewards = th.where(valid, batch["reward"][:, :-1], 0.0)
+        targets = rewards.unsqueeze(2).expand_as(gae_returns).clone()
+        bootstrap = valid & ~batch["terminated"][:, :-1].bool()
+        episodes, times = bootstrap.squeeze(-1).nonzero(as_tuple=True)
+        if not len(episodes) or self.gamma == 0:
+            return targets
+
+        # Index only real successors. The transformer needs whole teams but
+        # the CNN can gather fewer than one team's pixels at a time. Pass
+        # coordinates through the existing microbatch boundary. Without a
+        # frame limit, bound the raw gather to one collection step's size.
+        rows = len(episodes)
+        if target.is_image:
+            agents = th.arange(self.num_agents, device=episodes.device)
+            if not target.cnn.microbatch:
+                rows = batch.batch_size
+        for start in range(0, len(episodes), rows):
+            ep = episodes[start : start + rows]
+            t = times[start : start + rows]
+            if target.is_image:
+                coords = th.broadcast_tensors(ep[:, None], (t + 1)[:, None], agents)
+                frames = IndexedFrames(batch["obs"], th.stack(coords, dim=-1))
+                inputs = target.cnn(frames)
+            else:
+                inputs = batch["obs"][ep, t + 1]
+            values = target(batch, inputs=inputs, deterministic=True)[0]
+            if self.target_value_normalizer is not None:
+                values = self.target_value_normalizer.denormalize(values)
+            targets[ep, t] += self.gamma * values
+        return targets
+
+    @th.no_grad()
+    def _update_target_critic(self) -> None:
+        """Refresh Eq. 4's delayed critic after a completed, nonempty PPO batch.
+
+        An integer K above one copies the entire critic every K batches. A
+        weight tau in (0, 1] interpolates once per batch, including any learned
+        edge scores. A weight of one is an exact copy. Counting batches keeps the
+        delay independent of epoch count, graph training and minibatch sizes.
+
+        Returns:
+            None. The target stays frozen between refreshes, including its value
+            scale. GAE mode has no delayed state or synchronization cost.
+        """
+        target = self.target_critic
+        if target is None:
+            return
+        rate = self.target_update_interval_or_tau
+        if rate > 1 and self.completed_rollouts % rate:
+            return
+
+        old = self.target_value_normalizer
+        if rate >= 1:
+            hard_update((target, self.critic))
+        else:
+            if old is not None:
+                # ValueNorm changes units during optimization and PopArt also
+                # rescales the online head. Mixing normalized weights directly
+                # would change the old prediction in reward units even at tau
+                # near zero. Express the delayed head in the new coordinates:
+                # sigma_new * z' + mu_new = sigma_old * z + mu_old.
+                old_mean, old_var = old.running_mean_var()
+                mean, var = self.value_normalizer.running_mean_var()
+                std = var.sqrt()
+                scale = old_var.sqrt() / std
+                head = target.encoder.head[-1]
+                head.weight.mul_(scale.unsqueeze(-1))
+                head.bias.mul_(scale).add_((old_mean - mean) / std)
+            soft_update(target.parameters(), self.critic.parameters(), rate)
+        if old is not None:
+            hard_update((old, self.value_normalizer))
 
     def _edge_epoch(self, index: int, steps: int, total_step: int) -> bool:
         """Use the same epoch rule for selecting data and stepping the optimizer.
@@ -181,14 +371,16 @@ class commformerLearner(matLearner):
     def _prepare_separate_data(
         self,
         batch: EpisodeBatch,
-        returns: Tensor,
+        gae_returns: Tensor,
+        critic_targets: Tensor,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Prepare two disjoint sets of PPO rows in the same behavior-value units.
 
         Args:
             batch: Complete rollout with stored actions, values and log probabilities.
-            returns: Per-agent GAE targets in reward units computed independently
-                along each trajectory before changing any normalization statistics.
+            gae_returns: Per-agent rollout returns used to form policy advantages.
+            critic_targets: Per-agent GAE returns or delayed TD targets. Both
+                tensors are in reward units before fitting normalization statistics.
 
         Returns:
             Model and edge minibatch sources. Each dictionary contains only valid
@@ -201,8 +393,8 @@ class commformerLearner(matLearner):
         for mask in self._split_episode_masks(batch):
             # Using the full batch's advantage moments here would let held-out
             # rewards alter the policy gradient even with disjoint row indices.
-            advantages = self.compute_advantages(batch, returns, mask=mask)
-            groups.append(self.prepare_data(batch, returns, advantages, mask=mask))
+            advantages = self.compute_advantages(batch, gae_returns, mask=mask)
+            groups.append(self.prepare_data(batch, critic_targets, advantages, mask=mask))
         model, graph = groups
         # Both sets of advantages must use the original behavior scale. Only now
         # fit PopArt on model returns and map both clipping anchors to the new scale.
@@ -357,6 +549,10 @@ class commformerLearner(matLearner):
 
         The last observation supplies the bootstrap. Compute per-agent GAE once
         from the rollout values, as in the released buffer and PPO trainer.
+        The policy always uses those traces, optionally averaged across agents.
+        The critic can instead use fixed, one-step delayed targets. Both are
+        prepared before normalization changes or an optimizer updates the model.
+
         One nonempty batch counts as one rollout after all epochs succeed. The
         runner can collect several parallel episodes or accumulate collections
         for one update. Neither the episode count nor the number of environment
@@ -384,14 +580,16 @@ class commformerLearner(matLearner):
         edge_epochs = [
             self._edge_epoch(epoch, t_env, self.args.t_max) for epoch in range(self.epochs)
         ]
-        returns = self.compute_returns(batch)
+        with th.no_grad():
+            gae_returns = self.compute_returns(batch)
+            critic_targets = self._critic_targets(batch, gae_returns)
         if self.bilevel_rollout_mode == "separate" and any(edge_epochs):
-            model_data, graph_data = self._prepare_separate_data(batch, returns)
+            model_data, graph_data = self._prepare_separate_data(batch, gae_returns, critic_targets)
         else:
             # Keep the released path intact, including its RNG sequence. With
             # no edge epoch the model also receives every available episode.
-            advantages = self.compute_advantages(batch, returns)
-            model_data = self.prepare_training_data(batch, returns, advantages)
+            advantages = self.compute_advantages(batch, gae_returns)
+            model_data = self.prepare_training_data(batch, critic_targets, advantages)
             graph_data = model_data
         # -------------- End Assign episodes to PPO epochs -------------- #
 
@@ -427,6 +625,7 @@ class commformerLearner(matLearner):
         # Advance once, outside both loops. Evaluation, action collection and
         # bootstrap queries never consume a warmup rollout.
         self.completed_rollouts += 1
+        self._update_target_critic()
         # -------------- End Optimize the model and graph -------------- #
 
         if collect_stats:
@@ -437,25 +636,31 @@ class commformerLearner(matLearner):
         self.prep_rollout()
 
     def cuda(self) -> None:
-        """Move the shared MAT model and preserve its separate graph optimizer.
+        """Move the shared model and its optional delayed value network to CUDA.
 
         Returns:
-            None: The graph and policy optimizers both refer to the moved parameters.
+            None. Optimizers still refer only to live parameters. The target's
+            normalization snapshot follows its predictions to the learner device.
         """
         with preserve_optimizer_bindings(
             [self.critic], [self.edge_optimizer], [self.edge_params]
         ):
             super().cuda()
+        if self.target_critic is not None:
+            to_cuda(self.target_critic)
+        if self.target_value_normalizer is not None:
+            to_cuda(self.target_value_normalizer)
 
     def save_models(self, path: str) -> None:
-        """Save the policy, value statistics, both optimizers and warmup progress.
+        """Save the online training state and the optional delayed critic together.
 
         Args:
             path: Directory for the checkpoint at a rollout boundary.
 
         Returns:
-            None. The count is independent of the configured warmup duration, so
-            changing that duration on resume preserves the elapsed rollout count.
+            None. The same completed batch count drives warmup and hard copies.
+            Only td_target writes targets.th, including the scale that decodes
+            the lagged head. GAE retains the original checkpoint layout.
         """
         super().save_models(path)
         # Optimizer steps cannot reconstruct progress. Edge epochs can be skipped,
@@ -464,31 +669,41 @@ class commformerLearner(matLearner):
             "optimizer": self.edge_optimizer.state_dict(),
             "completed_rollouts": self.completed_rollouts,
         }
+        if self.target_critic is not None:
+            graph["critic_target_mode"] = self.critic_target_mode
+            save_delayed_state(
+                path,
+                {"completed_rollouts": self.completed_rollouts},
+                critic=self.target_critic,
+                value_normalizer=self.target_value_normalizer,
+            )
         th.save(graph, str(Path(path) / "edge_opt.th"))
 
     def load_models(self, path: str) -> None:
-        """Restore the shared model and both optimizers at a rollout boundary.
+        """Restore the shared model, optimizers and optional target at a batch boundary.
 
         Args:
             path: Checkpoint directory containing the model metadata and state files.
 
         Returns:
             None. Both optimizers keep their configured rates. The next batch
-            starts at PPO epoch one with the restored warmup index.
+            starts at PPO epoch one with the restored warmup and target copy clock.
+            Evaluation only consumes the online model. Training requires the
+            original critic target mode to avoid inventing or discarding its lag.
 
         Raises:
             FileNotFoundError: Required metadata or a state file is missing.
-            ValueError: Checkpoint settings, optimizer parameters or the warmup
-                counter are incompatible with this run.
+            ValueError: Checkpoint settings, optimizer parameters, delayed state
+                or the completed rollout counters are incompatible.
             RuntimeError: Model keys or tensor shapes do not match this learner.
         """
         super().load_models(path)
         graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
+        evaluating = self.args.evaluate or self.args.save_replay or self.args.save_video
         if "completed_rollouts" not in graph:
             # Earlier checkpoints only stored optimizer moments. Exact graph queries
             # need no schedule. For training, require an explicit choice to skip
             # warmup instead of silently restarting it on an already trained policy.
-            evaluating = self.args.evaluate or self.args.save_replay or self.args.save_video
             if self.critic.warmup_rollouts and not evaluating:
                 raise ValueError(
                     "edge_opt.th lacks completed_rollouts. To continue without dense warmup, "
@@ -499,5 +714,22 @@ class commformerLearner(matLearner):
             completed = graph["completed_rollouts"]
             if type(completed) is not int or completed < 0:
                 raise ValueError("Expected nonnegative integer completed_rollouts in edge_opt.th")
+        # ---------------- Restore the delayed critic ---------------- #
+        # Checkpoints predating the optional target used GAE exclusively. A
+        # missing targets.th in an actual TD run must never reset its lag.
+        saved_mode = graph.get("critic_target_mode", "gae")
+        if not evaluating and saved_mode != self.critic_target_mode:
+            raise ValueError(f"CommFormer training resume requires critic_target_mode={saved_mode}")
+        if not evaluating and self.target_critic is not None:
+            counters = load_delayed_state(
+                path,
+                counter_names=("completed_rollouts",),
+                critic=self.target_critic,
+                value_normalizer=self.target_value_normalizer,
+            )
+            if counters["completed_rollouts"] != completed:
+                raise ValueError("targets.th and edge_opt.th disagree on completed_rollouts")
+        # -------------- End Restore the delayed critic -------------- #
+
         load_optimizer_state(self.edge_optimizer, graph["optimizer"], "edge_opt.th")
         self.completed_rollouts = completed

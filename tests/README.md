@@ -174,9 +174,12 @@ off switch and separate pre-clipping norms averaged over each optimizer's steps.
 Frozen graphs produce no edge update metric. Tests trace whole episodes through
 unequal lengths, shuffled image minibatches and repeated edge epochs. They check
 fraction rounding, inactive splits, independent advantage statistics and the
-ValueNorm and PopArt updates. `test_learning_boundaries` traces both optimizers
-across minibatches, rollouts and restores. These checks run in the Python 3.8-3.14
-CPU matrix.
+ValueNorm and PopArt updates. Hand-computed examples cover all combinations of
+policy advantage, critic target and rollout allocation. Target tests trace exact
+next-frame bootstraps, bounded CNN calls, soft updates across value scales and
+hard-copy timing across empty batches and restores. `test_learning_boundaries`
+traces both optimizers across minibatches, rollouts and restores. These checks
+run in the Python 3.8-3.14 CPU matrix.
 
 `test_package_metadata` executes the complete production setup script with real
 setuptools and checks generated `PKG-INFO` and `requires.txt` in temporary source trees.
@@ -1159,9 +1162,16 @@ operates on raw rewards. Setting `standardise_rewards=False` selects that scale.
 The [CommFormer attention code](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/algorithms/mat/algorithm/cformer.py)
 uses integer relation embeddings. Decentralized attention multiplies probabilities by
 the floating graph mask so edge gradients survive the integer conversion. Full attention
-has no such path and uses every epoch for the model. Per-agent GAE and clipped
-value regression follow the release, while Eqs. 4–5 describe a target critic and
-a joint advantage. The paper does not prescribe a warmup duration or edge learning rate.
+has no such path and uses every epoch for the model. The paper does not prescribe
+a warmup duration or edge learning rate.
+
+The defaults `advantage_mode="per_agent"` and `critic_target_mode="gae"` follow
+the released buffer and trainer. Each policy ratio uses its agent's GAE. Each
+value is fitted to that agent's GAE return. Choosing `"joint"` averages the raw
+advantages before standardization, equivalent to GAE with the mean baseline in
+Eq. 5. Choosing `"td_target"` fits per-agent values to the one-step target in
+Eq. 4. The policy still uses rollout GAE. Value clipping and the Huber setting
+reported in Table 2 are independent of these two choices.
 
 The default `bilevel_rollout_mode="shared"` gives both optimizers the same
 rollout, as in the released trainer. Section 3.3.1 describes different rollouts.
@@ -1177,6 +1187,12 @@ matching Adam moments. The checkpoint tests cover both vector and image policies
 and reject obsolete decoder layers. Every rollout starts at epoch one, including
 after a restore. The warmup counter in `edge_opt.th` advances once per nonempty
 training batch. Restoring it keeps the next batch on the same graph schedule.
+For TD training, `targets.th` stores the delayed graph critic and its normalization
+snapshot at that same count. The target uses exact top-k edges. The default
+`target_update_interval_or_tau=0.01` interpolates once per trained batch. An
+integer above one copies the critic every specified number of trained batches.
+Training resumes require the saved critic target mode. Evaluation uses the
+online model alone.
 
 The [SMAC runner](https://github.com/charleshsc/CommFormer/blob/c6cd65ea0b902703284cb031b7df732c0ff8efa5/commformer/runner/shared/smac_runner.py#L49)
 passes a zero-based rollout index into the trainer. The

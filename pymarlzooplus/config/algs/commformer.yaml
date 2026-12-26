@@ -56,11 +56,34 @@ clip_edge_gradients: False
 # the minibatches where that optimizer stepped. Frozen graphs have no edge steps.
 
 # --- Returns, normalization, and target networks ---
-# Follow the released SharedReplayBuffer and MATTrainer. Each agent uses its own stored
-# values for GAE and PPO value clipping. Paper Eqs. 4 and 5 describe a separate target
-# critic and a joint advantage, which are different objectives from the released training code.
+# The two objectives are independent of each other and of bilevel_rollout_mode.
+# "per_agent" (default) follows the released SharedReplayBuffer and MATTrainer.
+# Each policy ratio uses GAE from that agent's own stored rollout values.
+# "joint" follows Eq. 5 and Algorithm 1. Use the mean value across agents as the
+# baseline for GAE, then give every agent the same advantage for that decision.
+# In either case, standardize within the selected episode group before PPO.
+advantage_mode: "per_agent"  # Options: per_agent, joint
+
+# "gae" (default) fits each agent's value to its stored value plus its own GAE,
+# as in the released trainer. A joint policy advantage never pools critic targets.
+# "td_target" uses Eq. 4's one-step target for each agent. Add the discounted
+# next value from a frozen copy of the critic, including its communication graph.
+# True terminals use reward only. Time limits bootstrap from the final observation.
+# The policy still uses GAE. Value normalization, clipping and Huber loss remain
+# independent choices below (Table 2 reports Huber despite Eq. 4's squared loss).
+# For raw squared regression choose value_normalization="none", use_huber_loss=False
+# and use_clipped_value_loss=False. The shared PPO loss uses half the squared error.
+critic_target_mode: "gae"  # Options: gae, td_target
+
+# Only td_target maintains a target network. After a nonempty training batch,
+# a weight in (0, 1] mixes in that fraction of the online critic (1 copies it).
+# An integer K > 1 copies it every K completed PPO batches, across checkpoints.
+# Epochs and minibatches do not advance this clock. The paper allows both rules
+# without prescribing a rate. 0.01 is our choice. Resume with the saved target mode.
+target_update_interval_or_tau: 0.01
+
 gamma: 0.99                 # Discount factor for future rewards
-gae_lambda: 0.95            # Trace-decay coefficient for generalized advantage estimation
+gae_lambda: 0.95            # Policy GAE in both modes and critic returns in gae mode
 standardise_returns: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
 standardise_rewards: False  # Keep False: this learner requires external reward/return standardization to be disabled. Options: false
 # "valuenorm" (default) updates return statistics once per model minibatch and also

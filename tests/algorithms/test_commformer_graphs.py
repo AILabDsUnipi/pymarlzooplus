@@ -372,6 +372,271 @@ class TestCommFormerGraphs(unittest.TestCase):
                 self.assertAlmostEqual(model_moment, model_input * (1 - 0.9**8), places=5)
                 self.assertAlmostEqual(edge_moment, 0.1 * (0.9 * first_edge + 4.0), places=5)
 
+    def test_policy_gae_and_critic_targets_are_independent_in_real_ppo_epochs(self) -> None:
+        """Check all objective pairs on one terminal and one truncated trajectory.
+
+        Returns:
+            None. Every model and graph step receives the expected standardized
+            advantages and per-agent targets, with no contribution from padding.
+        """
+        # Rows are (time, episode, agent). Both episodes have rewards 1 and 5,
+        # values (1, 3) then (2, 6), and first TD errors (1, 1). The second
+        # episode bootstraps (4, 8). With gamma * lambda = 1/4 the traces are:
+        traces = torch.tensor([[[1.75, 0.75], [2.25, 1.75]], [[3.0, -1.0], [5.0, 3.0]]])
+        gae = torch.tensor([[[2.75, 3.75], [3.25, 4.75]], [[5.0, 5.0], [7.0, 9.0]]])
+        # The delayed critic predicts 10 for both agents, independent of stored
+        # behavior values. Only the true terminal drops the discounted 5.
+        td = torch.tensor([[[6.0, 6.0], [6.0, 6.0]], [[5.0, 5.0], [10.0, 10.0]]])
+        for policy, critic, allocation in product(
+            ("per_agent", "joint"),
+            ("gae", "td_target"),
+            ("shared", "separate"),
+        ):
+            with self.subTest(policy=policy, critic=critic, allocation=allocation):
+                seed_everything(26)
+                case = make_case(
+                    "commformer",
+                    gamma=0.5,
+                    gae_lambda=0.5,
+                    value_normalization="none",
+                    advantage_mode=policy,
+                    critic_target_mode=critic,
+                    bilevel_rollout_mode=allocation,
+                )
+                collect_actions(case)
+                learner, batch = case.learner, case.batch
+                batch["terminated"].zero_()
+                batch["terminated"][0, 1] = 1
+                batch["filled"][:, 3:] = 0
+                batch["reward"].fill_(float("nan"))
+                batch["reward"][:, :2, 0] = torch.tensor([1.0, 5.0])
+                batch["values"].fill_(float("nan"))
+                batch["values"][:, :2, :, 0] = torch.tensor([[1.0, 3.0], [2.0, 6.0]])
+                batch["values"][1, 2, :, 0] = torch.tensor([4.0, 8.0])
+                batch["obs"][0, 2:] = float("nan")
+                batch["obs"][1, 3:] = float("nan")
+                if critic == "td_target":
+                    head = learner.target_critic.encoder.head[-1]
+                    head.weight.zero_()
+                    head.bias.fill_(10.0)
+                else:
+                    self.assertIsNone(learner.target_critic)
+                    self.assertIsNone(learner.target_value_normalizer)
+
+                with mock.patch.object(torch, "randperm", return_value=torch.arange(2)):
+                    update = mock.patch.object(learner, "ppo_update", wraps=learner.ppo_update)
+                    with update as calls:
+                        learner.train(batch, t_env=4, episode_num=0)
+                self.assertEqual(calls.call_count, 5)
+                for epoch, call in enumerate(calls.call_args_list, start=1):
+                    rows = call.args[0]
+                    episodes = [0, 1] if allocation == "shared" else [int(epoch != 5)]
+                    weights = traces[:, episodes]
+                    if policy == "joint":
+                        weights = weights.mean(dim=-1, keepdim=True).expand_as(weights)
+                    weights = (weights - weights.mean()) / (weights.std(unbiased=False) + 1e-5)
+                    targets = (gae if critic == "gae" else td)[:, episodes]
+                    torch.testing.assert_close(
+                        rows["advantages"][:, 0, :, 0],
+                        weights.reshape(-1, 2),
+                    )
+                    torch.testing.assert_close(rows["returns"][:, 0, :, 0], targets.reshape(-1, 2))
+                self.assertTrue(all(torch.isfinite(p).all() for p in learner.critic.parameters()))
+
+    def test_delayed_image_critic_uses_exact_successors_and_one_soft_update(self) -> None:
+        """Compare microbatched target inference with direct next-frame predictions.
+
+        Returns:
+            None. Neither sparse graph sampling nor PPO shuffles change the
+            bootstrap. All delayed parameters interpolate exactly once per batch
+            and stay outside both optimizers and the backward graph.
+        """
+        seed_everything(54)
+        case = AlgorithmCase(
+            *image_rollout(
+                "commformer",
+                critic_target_mode="td_target",
+                advantage_mode="joint",
+                bilevel_rollout_mode="separate",
+                communication_graph_warmup_rollouts=0,
+                value_normalization="none",
+                cnn_microbatch_size=1,
+                ppo_epochs=5,
+                ppo_num_minibatches=2,
+                target_update_interval_or_tau=0.25,
+            )
+        )
+        learner, batch = case.learner, case.batch
+        target = learner.target_critic
+        self.assertFalse(target.training)
+        self.assertTrue(all(not p.requires_grad for p in target.parameters()))
+        before = {name: p.clone() for name, p in target.named_parameters()}
+        for name, live in learner.critic.named_parameters():
+            torch.testing.assert_close(before[name], live)
+        batch["terminated"][1].zero_()
+        collect_actions(case)
+        replay = learner.compute_returns(batch)
+        expected = batch["reward"][:, :-1].unsqueeze(2).expand_as(replay).clone()
+        expected[:, 0] += learner.gamma * target(batch, t=1, deterministic=True)[0]
+        expected[1, 1] += learner.gamma * target(batch, t=2, deterministic=True)[0][1]
+        rng = torch.get_rng_state()
+        indexed = target.cnn._encode_indexed
+        with mock.patch.object(target.cnn, "_encode_indexed", wraps=indexed) as encode:
+            actual = learner._critic_targets(batch, replay)
+        self.assertEqual(encode.call_count, 6)
+        for call in encode.call_args_list:
+            self.assertIs(call.args[0], batch["obs"])
+            self.assertEqual(len(call.args[1]), 1)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(torch.get_rng_state(), rng)
+        self.assertFalse(actual.requires_grad)
+
+        learner.train(batch, t_env=4, episode_num=0)
+        self.assertEqual(learner.completed_rollouts, 1)
+        online = dict(learner.critic.named_parameters())
+        self.assertFalse(torch.equal(before["edges"], online["edges"]))
+        for name, delayed in target.named_parameters():
+            self.assertIsNone(delayed.grad)
+            self.assertNotIn(delayed, learner.optimizer.state)
+            self.assertNotIn(delayed, learner.edge_optimizer.state)
+            torch.testing.assert_close(delayed, 0.75 * before[name] + 0.25 * online[name])
+
+    def test_target_interpolation_respects_value_units(self) -> None:
+        """Change only the scalar heads and the units of the online predictions.
+
+        Returns:
+            None. A quarter update mixes predictions in reward units even when
+            the two heads use different means and standard deviations.
+        """
+        for mode in ("valuenorm", "popart"):
+            with self.subTest(normalization=mode):
+                learner = make_case(
+                    "commformer",
+                    critic_target_mode="td_target",
+                    target_update_interval_or_tau=0.25,
+                    value_normalization=mode,
+                ).learner
+                old = learner.target_value_normalizer
+                new = learner.value_normalizer
+                delayed = learner.target_critic.encoder.head[-1]
+                live = learner.critic.encoder.head[-1]
+                with torch.no_grad():
+                    # The target snapshot has mean 0 and std 0.1. The online
+                    # snapshot has mean 5 and std 2. Compare decoded affine maps.
+                    new(torch.tensor([[3.0], [7.0]]), train=True)
+                    delayed.weight.fill_(2.0)
+                    delayed.bias.fill_(1.0)
+                    live.weight.fill_(0.25)
+                    live.bias.fill_(-0.5)
+                    features = torch.randn(4, live.in_features)
+                    expected = 0.75 * old.denormalize(delayed(features))
+                    expected += 0.25 * new.denormalize(live(features))
+                    learner.completed_rollouts = 1
+                    learner._update_target_critic()
+                    torch.testing.assert_close(old.denormalize(delayed(features)), expected)
+                    torch.testing.assert_close(old.state_dict(), new.state_dict())
+
+    def test_target_checkpoint_keeps_delayed_scale_and_hard_copy_clock(self) -> None:
+        """Resume halfway through a two-batch hard target interval.
+
+        Returns:
+            None. Empty batches leave lagged values untouched. The restored next
+            update agrees with uninterrupted training and copies the critic,
+            including graph scores and the normalization snapshot.
+        """
+        for mode in ("valuenorm", "popart"):
+            with self.subTest(normalization=mode), tempfile.TemporaryDirectory() as path:
+                seed_everything(81)
+                options = dict(
+                    target_update_interval_or_tau=2,
+                    advantage_mode="joint",
+                    critic_target_mode="td_target",
+                    value_normalization=mode,
+                    ppo_num_minibatches=2,
+                    bilevel_rollout_mode="separate",
+                )
+                case = make_case("commformer", **options)
+                learner = case.learner
+                collect_actions(case)
+                initial = {k: v.clone() for k, v in learner.target_critic.state_dict().items()}
+                learner.train(case.batch, t_env=8, episode_num=0)
+                torch.testing.assert_close(learner.target_critic.state_dict(), initial)
+                self.assertEqual(learner.target_value_normalizer.debiasing_term.item(), 0)
+                self.assertGreater(learner.value_normalizer.debiasing_term.item(), 0)
+                # Save after a real copy and another online update. The saved
+                # target scale now differs from both its initial and online values.
+                for step in (2, 3):
+                    collect_actions(case)
+                    learner.train(case.batch, t_env=8 * step, episode_num=2 * (step - 1))
+                old = learner.target_value_normalizer
+                self.assertGreater(old.debiasing_term.item(), 0)
+                self.assertLess(
+                    old.debiasing_term.item(),
+                    learner.value_normalizer.debiasing_term.item(),
+                )
+                learner.save_models(path)
+                restored = make_case("commformer", **options)
+                resumed = restored.learner
+                resumed.load_models(path)
+                restored.batch["filled"].zero_()
+                resumed.train(restored.batch, t_env=24, episode_num=6)
+                self.assertEqual(resumed.completed_rollouts, 3)
+                torch.testing.assert_close(
+                    resumed.target_critic.state_dict(),
+                    learner.target_critic.state_dict(),
+                )
+                torch.testing.assert_close(
+                    resumed.target_value_normalizer.state_dict(),
+                    old.state_dict(),
+                )
+                collect_actions(case)
+                for unit in (learner, resumed):
+                    seed_everything(82)
+                    unit.train(case.batch, t_env=32, episode_num=6)
+                    self.assertEqual(unit.completed_rollouts, 4)
+                    torch.testing.assert_close(
+                        unit.target_critic.state_dict(),
+                        unit.critic.state_dict(),
+                    )
+                    torch.testing.assert_close(
+                        unit.target_value_normalizer.state_dict(),
+                        unit.value_normalizer.state_dict(),
+                    )
+                torch.testing.assert_close(
+                    learner.mac.agent.state_dict(),
+                    resumed.mac.agent.state_dict(),
+                )
+
+    def test_training_rejects_missing_or_inconsistent_delayed_critic(self) -> None:
+        """Ensure training cannot silently lose or invent target history.
+
+        Returns:
+            None. GAE checkpoints need no targets. TD resumes require matching
+            state and clocks. Standalone evaluation only needs the online policy.
+        """
+        with tempfile.TemporaryDirectory() as path:
+            gae = make_case("commformer").learner
+            td = make_case("commformer", critic_target_mode="td_target").learner
+            targets = Path(path) / "targets.th"
+            gae.save_models(path)
+            self.assertFalse(targets.exists())
+            with self.assertRaisesRegex(ValueError, "critic_target_mode"):
+                td.load_models(path)
+            td.save_models(path)
+            with self.assertRaisesRegex(ValueError, "critic_target_mode"):
+                gae.load_models(path)
+            state = torch.load(str(targets), map_location="cpu")
+            state["counters"]["completed_rollouts"] += 1
+            torch.save(state, str(targets))
+            with self.assertRaisesRegex(ValueError, "completed_rollouts"):
+                td.load_models(path)
+            targets.unlink()
+            with self.assertRaises(FileNotFoundError):
+                td.load_models(path)
+            evaluation = make_case("commformer", evaluate=True).learner
+            evaluation.load_models(path)
+            torch.testing.assert_close(evaluation.critic.state_dict(), td.critic.state_dict())
+
     def test_episode_split_stays_fixed_for_all_epochs_and_redraws_next_batch(self) -> None:
         """Trace real PPO minibatches back to complete episodes in two training calls.
 

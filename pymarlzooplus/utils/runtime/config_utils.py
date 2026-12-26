@@ -313,6 +313,30 @@ def validate_coma_returns(args: SimpleNamespace) -> None:
         )
 
 
+def validate_commformer_objectives(args: SimpleNamespace) -> None:
+    """Validate independent CommFormer policy and value objectives.
+
+    Args:
+        args: Merged settings used by the launcher or a directly constructed learner.
+
+    Returns:
+        None. All four combinations support either rollout allocation. Target
+        refreshes use the number of completed PPO batches as their only clock.
+
+    Raises:
+        AssertionError: A mode, hard interval or interpolation weight is invalid.
+    """
+    _require(
+        args.advantage_mode in ("per_agent", "joint"),
+        "CommFormer advantage_mode must be 'per_agent' or 'joint'",
+    )
+    _require(
+        args.critic_target_mode in ("gae", "td_target"),
+        "CommFormer critic_target_mode must be 'gae' or 'td_target'",
+    )
+    validate_target_interval_or_tau(args.target_update_interval_or_tau)
+
+
 def validate_commformer_graph(args: SimpleNamespace) -> None:
     """Validate CommFormer graph density, rollout allocation and the training schedule.
 
@@ -817,6 +841,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             "CommFormer requires commformer_mac, commformer_agent, and commformer_critic",
         )
         _require(not args.obs_agent_id, "CommFormer requires obs_agent_id=False")
+        validate_commformer_objectives(args)
         validate_commformer_graph(args)
         validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
     elif args.learner == "magic_learner":
