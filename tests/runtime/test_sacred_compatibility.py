@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
+from typing import Any, Dict
 from unittest import mock
 
 from pymarlzooplus.utils.runtime.sacred_utils import _find_loader, prepare_sacred_import
@@ -288,15 +289,20 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
                     repositories = record["experiment"]["repositories"]
                     self.assertIn(revision, [repo["commit"] for repo in repositories])
 
-    def test_qplex_qatten_cli_trains_from_preset(self) -> None:
-        """Select Qatten through Sacred with only the mixer override for QPLEX.
+    def _train_with_mixer(self, name: str, mixer: str, *overrides: str) -> Dict[str, Any]:
+        """Run the production CLI on two deterministic episodes with a different mixer.
+
+        Args:
+            name: Algorithm preset selected before Sacred parses the overrides.
+            mixer: Mixer registry key to select instead of the preset default.
+            overrides: Optional Sacred assignments for the mixer's architecture.
 
         Returns:
-            None. The real CLI must resolve every attention option from the preset,
-            train on two deterministic episodes and save finite loss measurements.
+            The resolved experiment settings recorded by Sacred after verifying that
+            training completed with two finite loss measurements.
         """
         # Replace only the simulator. The production entry point parses sys.argv,
-        # validates the resolved settings and builds the real QPLEX learner.
+        # validates the resolved settings and builds the real learner.
         child = """
 import runpy
 from unittest.mock import Mock
@@ -313,9 +319,10 @@ runpy.run_module("pymarlzooplus.main", run_name="__main__", alter_sys=True)
                     sys.executable,
                     "-c",
                     child,
-                    "--config=qplex",
+                    f"--config={name}",
                     "with",
-                    "mixer=qplex_qatten",
+                    f"mixer={mixer}",
+                    *overrides,
                     "seed=19",
                     "t_max=8",
                     "batch_size=1",
@@ -336,18 +343,49 @@ runpy.run_module("pymarlzooplus.main", run_name="__main__", alter_sys=True)
             (record,) = Path(directory).rglob("run.json")
             self.assertEqual(json.loads(record.read_bytes())["status"], "COMPLETED")
             config = json.loads((record.parent / "config.json").read_bytes())
-            self.assertEqual(config["mixer"], "qplex_qatten")
-            self.assertTrue(config["use_advantage_attention"])
-            self.assertEqual(config["adv_hypernet_layers"], 3)
-            self.assertEqual(config["mixer_attention_heads"], 4)
-            self.assertEqual(config["attention_logit_reg_coef"], 0.001)
-            self.assertTrue(config["use_mixer_state_bias"])
-            self.assertFalse(config["mask_inactive_agents_in_attention"])
-            self.assertFalse(config["include_q_values_in_attention_keys"])
+            self.assertEqual(config["mixer"], mixer)
             loss = json.loads((record.parent / "metrics.json").read_bytes())["loss"]
             self.assertEqual(loss["steps"], [4, 8])
             self.assertEqual(len(loss["values"]), 2)
             self.assertTrue(all(math.isfinite(value) for value in loss["values"]))
+            return config
+
+    def test_qplex_qatten_cli_trains_from_preset(self) -> None:
+        """Select Qatten through Sacred with only the mixer override for QPLEX.
+
+        Returns:
+            None. All attention settings must come from the QPLEX preset.
+        """
+        config = self._train_with_mixer("qplex", "qplex_qatten")
+        self.assertTrue(config["use_advantage_attention"])
+        self.assertEqual(config["adv_hypernet_layers"], 3)
+        self.assertEqual(config["mixer_attention_heads"], 4)
+        self.assertEqual(config["attention_logit_reg_coef"], 0.001)
+        self.assertTrue(config["use_mixer_state_bias"])
+        self.assertFalse(config["mask_inactive_agents_in_attention"])
+        self.assertFalse(config["include_q_values_in_attention_keys"])
+
+    def test_qmix_cli_accepts_preset_and_explicit_dimensions(self) -> None:
+        """Train with a mixer-only override and with explicit QMIX settings.
+
+        Returns:
+            None. Sacred must accept and record all three architecture fields for
+            both a shared IQL controller and a non-sharing VDN controller.
+        """
+        config = self._train_with_mixer("iql", "qmix")
+        self.assertEqual(config["mixing_embed_dim"], 32)
+        self.assertEqual(config["hypernet_layers"], 2)
+        self.assertEqual(config["hypernet_hidden_dim"], 64)
+        config = self._train_with_mixer(
+            "vdn_ns",
+            "qmix",
+            "mixing_embed_dim=12",
+            "hypernet_layers=2",
+            "hypernet_hidden_dim=9",
+        )
+        self.assertEqual(config["mixing_embed_dim"], 12)
+        self.assertEqual(config["hypernet_layers"], 2)
+        self.assertEqual(config["hypernet_hidden_dim"], 9)
 
     def test_invalid_environment_fails_the_experiment_process(self) -> None:
         """Check that Sacred records the invalid backend even across Windows drives.

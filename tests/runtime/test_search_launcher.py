@@ -300,6 +300,39 @@ class TestSearchPreflight(unittest.TestCase):
                     self.assertIn("obs_individual_obs=False", commands[0])
                     self.assertIn("obs_individual_obs=True", commands[1])
 
+    def test_qmix_grid_accepts_architecture_overrides_on_iql_and_vdn(self) -> None:
+        """Build commands for both hypernetwork depths on all four alternative presets.
+
+        Returns:
+            None. The launcher must accept the declared widths and forward each override.
+        """
+        grid = {
+            "--config": ["iql", "iql_ns", "vdn", "vdn_ns"],
+            "mixer": "qmix",
+            "mixing_embed_dim": 16,
+            "hypernet_layers": [1, 2],
+            "hypernet_hidden_dim": 8,
+        }
+        settings = {"grid-search": grid, "grid-search-groups": {}, "seeds": 1}
+        with mock.patch.object(search, "_run_commands", return_value=[]) as launch:
+            result = CliRunner().invoke(
+                search.cli,
+                ["run", "--config", "-", "--yes", "--no-plot", "locally"],
+                input=yaml.safe_dump(settings),
+            )
+            self.assertEqual(result.exit_code, 0, result.output)
+            commands = launch.call_args.args[0]
+            self.assertEqual(len(commands), 8)
+            pairs = set()
+            for command in commands:
+                values = dict(arg.split("=", 1) for arg in command[2:] if arg != "with")
+                pairs.add((values["--config"], int(values["hypernet_layers"])))
+                self.assertIn("mixer=qmix", command)
+                self.assertIn("mixing_embed_dim=16", command)
+                self.assertIn("hypernet_hidden_dim=8", command)
+            expected = {(name, depth) for name in grid["--config"] for depth in (1, 2)}
+            self.assertEqual(pairs, expected)
+
     def test_preflight_validates_environment_schema_and_algorithm_contracts(self) -> None:
         """Reject unknown nested overrides and incompatible values on later settings.
 
@@ -309,6 +342,12 @@ class TestSearchPreflight(unittest.TestCase):
         """
         cases = (
             ({"--config": "updet", "obs_last_action": [False, True]}, "obs_last_action"),
+            ({"--config": "iql", "mixer": "qmix", "hypernet_layers": [1, 3]}, "hypernet_layers"),
+            ({"--config": "vdn", "mixer": "qmix", "mixing_embed_dim": [32, 0]}, "mixing_embed_dim"),
+            (
+                {"--config": "iql_ns", "mixer": "qmix", "hypernet_hidden_dim": [64, -1]},
+                "hypernet_hidden_dim",
+            ),
             ({"--config": "magic", "critic_type": ["magic_critic", "cv_critic"]}, "magic_critic"),
             (
                 {

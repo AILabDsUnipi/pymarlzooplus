@@ -637,6 +637,11 @@ API selects QMIX with reward shaping. The CLI exercises default QMIX exploration
 and explicit auxiliary gradients. All runs check the original task returns.
 Both IVF modes save online and delayed networks and the intrinsic optimizer.
 
+The CLI also trains IQL with just `mixer=qmix` and VDN_ns with explicit QMIX
+widths and depth. The algorithm tests check that all four IQL and VDN presets
+update the mixer while retaining their original target schedules. Grid tests
+cover both hypernetwork depths and reject invalid dimensions before launch.
+
 A separate CLI run selects QPLEX with `mixer=qplex_qatten`. It reads all six
 attention options from the QPLEX preset and checks finite losses for two updates.
 The launcher tests also reject the three-layer advantage network when advantage

@@ -741,6 +741,38 @@ def validate_maser_reward_allocation(mode: str) -> None:
     )
 
 
+def validate_qmix_config(args: SimpleNamespace) -> None:
+    """Validate the dimensions used to mix agent values into a joint action value.
+
+    A zero-width mixing layer removes the path from the agents' values to the team
+    value. A one-layer hypernetwork projects the state directly to mixing weights.
+    Only the two-layer variant needs a hidden width between the projections.
+
+    Args:
+        args: QMIX settings supplied by the selected algorithm preset and overrides.
+
+    Returns:
+        None. Validation leaves the preset and its target-update schedule unchanged.
+
+    Raises:
+        AttributeError: A setting required by the selected architecture is missing.
+        AssertionError: A width is not a positive integer or the depth is unsupported.
+    """
+    _require(
+        type(args.hypernet_layers) is int and args.hypernet_layers in (1, 2),
+        "QMIX requires hypernet_layers to be the integer 1 or 2",
+    )
+    _require(
+        type(args.mixing_embed_dim) is int and args.mixing_embed_dim > 0,
+        "QMIX requires mixing_embed_dim to be a positive integer",
+    )
+    if args.hypernet_layers == 2:
+        _require(
+            type(args.hypernet_hidden_dim) is int and args.hypernet_hidden_dim > 0,
+            "QMIX with hypernet_layers=2 requires hypernet_hidden_dim to be a positive integer",
+        )
+
+
 def validate_simple_advantage_depth(depth: int) -> None:
     """Check Qatten's non-attention advantage network before constructing its layers.
 
@@ -1056,3 +1088,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         _require(args.mixer == "qmix", "ICES requires mixer='qmix'")
         validate_ices_kl_mode(args.intrinsic_kl_mode)
         validate_ices_world_schedule(args)
+
+    # EOI also declares mixer="qmix" when its default MAA2C learner is active.
+    if args.learner in ("q_learner", "maser_learner", "ices_learner") and args.mixer == "qmix":
+        validate_qmix_config(args)

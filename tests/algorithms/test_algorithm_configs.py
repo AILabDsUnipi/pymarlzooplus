@@ -992,6 +992,69 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertEqual(selector.epsilon, 1.0)
         self.assertIsNone(SoftPoliciesSelector(configured_args("happo")).epsilon)
 
+    def test_qmix_override_preserves_the_preset_target_schedule(self) -> None:
+        """Train a QMIX mixer using only the mixer override on each IQL and VDN preset.
+
+        Returns:
+            None. The original mixer and target defaults must be intact, and a real
+            optimizer step must change the QMIX parameters while keeping them finite.
+        """
+        for name in ("iql", "iql_ns", "vdn", "vdn_ns"):
+            with self.subTest(name=name):
+                args = configured_args(name, batch_size_run=1)
+                by_episode = name.startswith("vdn")
+                self.assertEqual(args.mixer, "vdn" if by_episode else None)
+                self.assertEqual(args.target_update_interval_or_tau, 200)
+                self.assertEqual(args.mixing_embed_dim, 32)
+                self.assertEqual(args.hypernet_layers, 2)
+                self.assertEqual(args.hypernet_hidden_dim, 64)
+
+                args.mixer = "qmix"
+                validate_algorithm_config(args)
+                scheme, groups, batch, _ = make_data(args, count=2)
+                _, learner, _ = make_learner(args, scheme, groups)
+                self.assertEqual(learner.target_schedule.by_episode, by_episode)
+                params = list(learner.mixer.parameters())
+                before = [p.detach().clone() for p in params]
+                learner.train(batch, 10, 0)
+                self.assertTrue(all(torch.isfinite(p).all() for p in params))
+                self.assertTrue(any(not torch.equal(p, old) for p, old in zip(params, before)))
+
+    def test_qmix_checks_only_active_architecture_settings(self) -> None:
+        """Reject invalid network sizes at startup and when building a mixer directly.
+
+        Returns:
+            None. One-layer hypernetworks need no hidden width. Independent Q-learning,
+            VDN and the default MAA2C learner in EOI ignore all QMIX settings.
+        """
+        for key, invalid in (
+            ("hypernet_layers", (0, 3, True, 1.0)),
+            ("mixing_embed_dim", (0, -1, True, 2.0)),
+            ("hypernet_hidden_dim", (0, -1, True, 2.0)),
+        ):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    args = configured_args("qmix", batch_size_run=1, **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        qmixMixer(args)
+
+        for name in ("maser", "ices"):
+            with self.subTest(name=name):
+                args = configured_args(name, batch_size_run=1, mixing_embed_dim=0)
+                with self.assertRaisesRegex(AssertionError, "mixing_embed_dim"):
+                    validate_algorithm_config(args)
+
+        args = configured_args("iql", batch_size_run=1, mixer="qmix", hypernet_layers=1)
+        del args.hypernet_hidden_dim
+        validate_algorithm_config(args)
+        qmixMixer(args)
+        for name in ("iql", "vdn", "eoi"):
+            with self.subTest(name=name):
+                args = configured_args(name, batch_size_run=1, hypernet_layers=0)
+                validate_algorithm_config(args)
+
     def test_qatten_advantage_depth(self) -> None:
         """Check both advantage branches before training or direct mixer construction.
 

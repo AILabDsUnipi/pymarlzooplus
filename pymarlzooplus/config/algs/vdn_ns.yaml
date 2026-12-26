@@ -46,4 +46,9 @@ target_update_interval_or_tau: 200
 target_update_unit: "episodes"  # Options: episodes, learner_updates
 
 # --- Value mixing ---
-mixer: "vdn"  # Network combining per-agent action values into a joint value; qmix also requires mixing_embed_dim and hypernet settings. Options: null (independent Q-values), vdn, qmix
+mixer: "vdn"  # Options: null (independent Q-values), vdn (sum), qmix (learned mixing)
+
+# Only mixer: qmix uses these settings. Switching mixers preserves target_update_unit above.
+mixing_embed_dim: 32     # Hidden width of the mixing network
+hypernet_layers: 2       # Layers in each network that generates mixing weights. Options: 1, 2
+hypernet_hidden_dim: 64  # Hidden width used only with hypernet_layers=2

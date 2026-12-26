@@ -10,6 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_qmix_config
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -24,9 +25,7 @@ class qmixMixer(nn.Module):
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        QMIX monotonic mixing of per-agent action values using state-conditioned hypernetworks.
+        """Build the state-conditioned networks that generate monotonic mixing weights.
 
         Args:
             args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -34,8 +33,13 @@ class qmixMixer(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AttributeError: A required network setting is missing.
+            AssertionError: The hypernetwork depth or an active width is invalid.
+            ValueError: The state shape describes neither vector nor RGB image inputs.
         """
-        assert args.hypernet_layers in (1, 2), "qmixMixer requires hypernet_layers in (1, 2)"
+        validate_qmix_config(args)
         super(qmixMixer, self).__init__()
 
         self.args = args
@@ -58,7 +62,7 @@ class qmixMixer(nn.Module):
         if args.hypernet_layers == 1:
             self.hyper_w_1 = nn.Linear(self.state_dim, self.embed_dim * self.n_agents)
             self.hyper_w_final = nn.Linear(self.state_dim, self.embed_dim)
-        elif args.hypernet_layers == 2:
+        else:
             hypernet_embed = self.args.hypernet_hidden_dim
             self.hyper_w_1 = nn.Sequential(
                 nn.Linear(self.state_dim, hypernet_embed),
@@ -70,10 +74,6 @@ class qmixMixer(nn.Module):
                 nn.ReLU(),
                 nn.Linear(hypernet_embed, self.embed_dim),
             )
-        elif args.hypernet_layers > 2:
-            raise Exception("Sorry >2 hypernet layers is not implemented!")
-        else:
-            raise Exception("Error setting number of hypernet layers.")
 
         # State dependent bias for hidden layer
         self.hyper_b_1 = nn.Linear(self.state_dim, self.embed_dim)
