@@ -381,6 +381,11 @@ for each agent. Startup and direct construction reject incompatible or unknown
 critics. Both grid commands check later combinations before launching any run.
 EOI uses the A2C check only when its MAA2C learner is active.
 
+The epsilon-greedy checks cover decreasing, constant and disabled exploration,
+the independent evaluation probability and invalid durations. Startup, direct
+selector construction and both grid commands reject invalid active settings.
+EOI uses these checks only with its QMIX learner.
+
 `test_policy_consistency` checks the paper's episode schedule, PyMARL's environment-step
 schedule, custom endpoints and durations, constant and zero mixing, legal action masks
 and unmixed evaluation. It recomputes the counterfactual baseline, actor loss and

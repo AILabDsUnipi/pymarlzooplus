@@ -198,15 +198,19 @@ class TestSearchPreflight(unittest.TestCase):
             launch.assert_not_called()
             single.assert_not_called()
 
-    def test_invalid_target_replay_or_mixer_setting_stops_the_whole_grid(self) -> None:
+    def test_invalid_training_setting_stops_the_whole_grid(self) -> None:
         """Check later combinations before either command launches a child.
 
         Returns:
             None. Even selecting the valid first entry reports the second entry
-            and the offending target, replay or mixer field.
+            and the offending exploration, target, replay or mixer field.
         """
         per = {"--config": "qmix", "prioritized_buffer": True}
         cases = (
+            ({"--config": "qmix"}, "epsilon_start", [1.0, 0.0]),
+            ({"--config": "iql"}, "epsilon_finish", [0.05, -0.1]),
+            ({"--config": "qplex"}, "epsilon_anneal_time", [50000, 0]),
+            ({"--config": "ices"}, "evaluation_epsilon", [0.0, 1.5]),
             ({"--config": "qplex"}, "target_update_interval_episodes", [200, 0]),
             ({"--config": "qplex"}, "advantage_attention_heads", [10, 0]),
             ({"--config": "qplex"}, "advantage_hypernet_hidden_dim", [64, 0]),

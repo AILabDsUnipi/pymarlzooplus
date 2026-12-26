@@ -311,6 +311,58 @@ def validate_replay_config(
         raise ValueError("prioritized_buffer_beta_finish must be at least prioritized_buffer_beta")
 
 
+def _validate_epsilon_schedule(args: SimpleNamespace, owner: str) -> None:
+    """Check the endpoints and duration of a linear exploration decay.
+
+    Args:
+        args: Merged settings with training probabilities and a decay duration.
+        owner: Name of the selector or algorithm to identify in error messages.
+
+    Returns:
+        None. Equal endpoints keep exploration constant. Set both to zero to
+        disable it. The caller determines which clock advances the schedule.
+
+    Raises:
+        AssertionError: Probabilities are invalid or increasing, or the duration
+            is not a positive integer.
+    """
+    _require(
+        type(args.epsilon_start) in (int, float) and 0 <= args.epsilon_start <= 1,
+        f"{owner} epsilon_start must be a number in [0, 1]",
+    )
+    _require(
+        type(args.epsilon_finish) in (int, float)
+        and 0 <= args.epsilon_finish <= args.epsilon_start,
+        f"{owner} epsilon_finish must be a number in [0, epsilon_start]",
+    )
+    _require(
+        type(args.epsilon_anneal_time) is int and args.epsilon_anneal_time > 0,
+        f"{owner} epsilon_anneal_time must be a positive integer",
+    )
+
+
+def validate_epsilon_greedy(args: SimpleNamespace) -> None:
+    """Check epsilon-greedy exploration before launch or direct selector construction.
+
+    Args:
+        args: Merged settings with a training schedule in environment steps and
+            a separate, fixed probability of random actions during evaluation.
+
+    Returns:
+        None. Evaluation may use any valid probability, independent of training.
+
+    Raises:
+        AssertionError: The decay schedule or evaluation probability is invalid.
+    """
+    # DecayThenFlatSchedule uses the finish as a lower bound. Reversing the
+    # endpoints would start at that bound and then increase without limit.
+    _validate_epsilon_schedule(args, "epsilon_greedy")
+    _require(
+        type(args.evaluation_epsilon) in (int, float) and 0 <= args.evaluation_epsilon <= 1,
+        "evaluation_epsilon must be a number in [0, 1]",
+    )
+
+
 def validate_coma_exploration(args: SimpleNamespace) -> None:
     """Check COMA's linear exploration schedule before launch or direct construction.
 
@@ -332,19 +384,7 @@ def validate_coma_exploration(args: SimpleNamespace) -> None:
         "coma_epsilon_schedule was removed. Set epsilon_start, epsilon_finish, "
         "epsilon_anneal_time and epsilon_anneal_unit.",
     )
-    _require(
-        type(args.epsilon_start) in (int, float) and 0 <= args.epsilon_start <= 1,
-        "COMA epsilon_start must be a number in [0, 1]",
-    )
-    _require(
-        type(args.epsilon_finish) in (int, float)
-        and 0 <= args.epsilon_finish <= args.epsilon_start,
-        "COMA epsilon_finish must be a number in [0, epsilon_start]",
-    )
-    _require(
-        type(args.epsilon_anneal_time) is int and args.epsilon_anneal_time > 0,
-        "COMA epsilon_anneal_time must be a positive integer",
-    )
+    _validate_epsilon_schedule(args, "COMA")
     _require(
         args.epsilon_anneal_unit in ("episodes", "env_steps"),
         "COMA epsilon_anneal_unit must be 'episodes' or 'env_steps'",
@@ -990,6 +1030,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.action_selector == "epsilon_greedy",
             f"{args.learner} requires action_selector='epsilon_greedy'",
         )
+        validate_epsilon_greedy(args)
     elif uses_critic:
         _require(
             args.agent_output_type == "pi_logits",

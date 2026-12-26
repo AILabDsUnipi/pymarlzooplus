@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from torch.distributions import Categorical
 
 from pymarlzooplus.components.action_selection.schedules import DecayThenFlatSchedule
+from pymarlzooplus.utils.runtime.config_utils import validate_epsilon_greedy
 from pymarlzooplus.utils.torch_utils import promote_fp16
 
 if TYPE_CHECKING:
@@ -91,12 +92,16 @@ class EpsilonGreedyActionSelector:
         """Initialize the epsilon schedule and remember the algorithm name.
 
         Args:
-            args (SimpleNamespace): Merged experiment settings, including the algorithm options
-                and environment-provided dimensions.
+            args: Algorithm name, training schedule in environment steps and
+                fixed evaluation probability.
 
         Returns:
-            None: Initializes the instance in place.
+            None. The selector starts at the configured training probability.
+
+        Raises:
+            AssertionError: The schedule or evaluation probability is invalid.
         """
+        validate_epsilon_greedy(args)
         self.args = args
         self.algo_name = args.name
 

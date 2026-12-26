@@ -465,6 +465,60 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "soft_policies"):
                     REGISTRIES["controllers"][args.mac](None, None, args)
 
+    def test_epsilon_greedy_schedule_validation(self) -> None:
+        """Check startup and standalone selection against the same probability bounds.
+
+        Returns:
+            None. A valid schedule reaches its endpoint and stays there. Invalid
+            settings fail before division or any training or evaluation draws.
+        """
+        args = configured_args("qmix", batch_size_run=1, epsilon_anneal_time=10)
+        for start, finish in ((0, 0), (1, 1), (0.6, 0.6), (0.8, 0.2)):
+            with self.subTest(start=start, finish=finish):
+                args.epsilon_start = start
+                args.epsilon_finish = finish
+                args.evaluation_epsilon = 1
+                validate_algorithm_config(args)
+                selector = EpsilonGreedyActionSelector(args)
+                self.assertAlmostEqual(selector.epsilon, start)
+                self.assertAlmostEqual(selector.schedule.eval(5), (start + finish) / 2)
+                self.assertAlmostEqual(selector.schedule.eval(10), finish)
+                self.assertAlmostEqual(selector.schedule.eval(1_000_000), finish)
+
+        base = configured_args("qmix", batch_size_run=1, epsilon_start=0.8)
+        invalid = {
+            "epsilon_start": (-0.1, 1.1, True, float("nan"), "1"),
+            "epsilon_finish": (-0.1, 0.9, False, float("inf"), None),
+            "epsilon_anneal_time": (0, -1, 1.5, True, "100"),
+            "evaluation_epsilon": (-0.1, 1.5, False, float("nan"), "0"),
+        }
+        for key, values in invalid.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    bad = copy.copy(base)
+                    setattr(bad, key, value)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(bad)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        EpsilonGreedyActionSelector(bad)
+
+    def test_eoi_epsilon_validation_follows_the_selected_learner(self) -> None:
+        """Apply EOI's epsilon schedule only when it selects actions with QMIX.
+
+        Returns:
+            None. The MAA2C preset ignores the inactive schedule. Switching to
+            QMIX rejects a zero start with the preset's positive finish.
+        """
+        args = configured_args("eoi", epsilon_start=0.0)
+        validate_algorithm_config(args)
+        args.learner = "q_learner"
+        args.agent_output_type = "q"
+        args.action_selector = "epsilon_greedy"
+        with self.assertRaisesRegex(AssertionError, "epsilon_finish"):
+            validate_algorithm_config(args)
+        args.epsilon_finish = 0.0
+        validate_algorithm_config(args)
+
     def test_coma_exploration_schedule_validation(self) -> None:
         """Validate both COMA architectures before launch and during construction.
 
