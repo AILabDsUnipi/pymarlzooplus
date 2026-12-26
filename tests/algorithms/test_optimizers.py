@@ -90,9 +90,12 @@ class TestOptimizers(unittest.TestCase):
                     eps = 1e-5 if name in rmsprop or name in {"mat_dec", "commformer"} else 1e-8
                     if name == "magic":
                         eps = 1e-6
+                    alpha = 0.97 if name == "magic" else 0.99
                     for optimizer in main:
                         self.assertIsInstance(optimizer, RMSprop if use_rmsprop else Adam)
                         self.assertEqual(optimizer.defaults["eps"], eps)
+                        if use_rmsprop:
+                            self.assertEqual(optimizer.defaults["alpha"], alpha)
                     if alternate:
                         collect_actions(case)
                         parameters = policy_parameters(case)
@@ -274,6 +277,63 @@ class TestOptimizers(unittest.TestCase):
                 self.assertTrue(torch.isfinite(parameter).all())
                 self.assertEqual(parameter[0].item(), 1.0)
                 self.assertLess(parameter[1].item(), 1.0)
+
+    def test_rmsprop_alpha_validation(self) -> None:
+        """Reject invalid decay before startup or direct RMSprop construction.
+
+        Returns:
+            None. The factory checks the raw value before consuming parameters,
+            including when a learner overrides its preset's optimizer.
+        """
+        parameter = torch.nn.Parameter(torch.ones(1))
+        invalid = (-0.01, 1, 1.01, True, False, math.nan, math.inf, -math.inf, 10**400, None, "0.9")
+        for value in invalid:
+            with self.subTest(alpha=value):
+                with self.assertRaisesRegex(ValueError, "^optim_alpha "):
+                    validate_algorithm_config(small_args("qplex", optim_alpha=value))
+                params = iter([parameter])
+                with self.assertRaisesRegex(ValueError, "^optim_alpha "):
+                    build_optimizer("rmsprop", params, OptimizerSettings(lr=0.001, alpha=value))
+                self.assertIs(next(params), parameter)
+        with self.assertRaisesRegex(ValueError, "^optim_alpha "):
+            make_case("qmix", optimizer="rmsprop", optim_alpha=True)
+
+    def test_rmsprop_alpha_updates_squared_gradients(self) -> None:
+        """Exercise zero decay and values close to one with actual RMSprop updates.
+
+        Returns:
+            None. The first step records (1 - alpha) times the squared gradient.
+            Only the coordinate with a nonzero gradient moves.
+        """
+        for alpha in (0, 0.97, 0.99, 0.9999):
+            with self.subTest(alpha=alpha):
+                validate_algorithm_config(small_args("qplex", optim_alpha=alpha))
+                parameter = torch.nn.Parameter(torch.ones(2, dtype=torch.float32))
+                settings = OptimizerSettings(lr=0.001, alpha=alpha)
+                optimizer = build_optimizer("rmsprop", [parameter], settings)
+                parameter.grad = torch.tensor([0.0, 2.0])
+                optimizer.step()
+                torch.testing.assert_close(
+                    optimizer.state[parameter]["square_avg"],
+                    torch.tensor([0.0, 4.0 * (1 - alpha)]),
+                )
+                self.assertTrue(torch.isfinite(parameter).all())
+                self.assertEqual(parameter[0].item(), 1.0)
+                self.assertLess(parameter[1].item(), 1.0)
+
+    def test_adam_ignores_learner_alpha_with_auxiliary_rmsprop(self) -> None:
+        """Keep the auxiliary model's decay independent of an Adam learner.
+
+        Returns:
+            None. An unused learner setting cannot block training or replace the
+            auxiliary optimizer's own valid decay.
+        """
+        options = dict(optimizer="adam", optim_alpha=1.01, aux_optimizer="rmsprop")
+        validate_algorithm_config(small_args("maven", **options))
+        case = make_case("maven", **options)
+        self.assertIsInstance(case.learner.optimiser, Adam)
+        self.assertIsInstance(case.explorer.optimizer, RMSprop)
+        self.assertEqual(case.explorer.optimizer.defaults["alpha"], 0.99)
 
     def test_gradient_clipping_validation(self) -> None:
         """Check startup and direct construction with the same shared settings.

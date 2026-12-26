@@ -21,7 +21,7 @@ class OptimizerSettings:
         eps: Denominator stabilizer that must remain finite and positive in FP32.
             A policy and a separately trained auxiliary model can use different values.
         weight_decay: L2 penalty applied by the optimizer.
-        alpha: Decay of the squared-gradient average for RMSprop only.
+        alpha: RMSprop squared-gradient decay in [0, 1). Adam ignores this value.
     """
 
     lr: float
@@ -54,7 +54,13 @@ def _rmsprop(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer
 
     Returns:
         An independent RMSprop instance with an empty squared-gradient history.
+
+    Raises:
+        ValueError: The decay is invalid for RMSprop.
     """
+    # Direct callers and auxiliary models can bypass the experiment validator.
+    # Check this group's own decay before PyTorch consumes the parameter iterator.
+    validate_rmsprop_alpha(settings.alpha)
     from torch.optim import RMSprop
 
     return RMSprop(
@@ -135,6 +141,26 @@ def validate_optimizer_epsilon(value: object, field: str = "optim_eps") -> None:
         valid = False
     if not valid:
         raise ValueError(f"{field} must be a finite positive number in FP32")
+
+
+def validate_rmsprop_alpha(value: object) -> None:
+    """Check that the RMSprop average gives positive weight to the current gradient.
+
+    Args:
+        value: Raw decay coefficient, before any conversion of booleans or strings.
+
+    Returns:
+        None. Zero is valid and uses only the current squared gradient.
+
+    Raises:
+        ValueError: The coefficient is a boolean or is not a finite real in [0, 1).
+    """
+    # RMSprop updates v = alpha * v + (1 - alpha) * grad**2. At alpha=1 a
+    # fresh average stays zero, so the step divides by epsilon alone. Above
+    # one the first nonzero gradient makes v negative and sqrt(v) yields NaN,
+    # even when the loss and gradient norm logged for this step are finite.
+    if isinstance(value, bool) or not isinstance(value, Real) or not 0 <= value < 1:
+        raise ValueError("optim_alpha must be a finite number in [0, 1) for RMSprop")
 
 
 def build_optimizer(

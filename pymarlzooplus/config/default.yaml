@@ -105,7 +105,9 @@ lr: 0.0005              # Learning rate unless a component specifies its own
 # Write scientific notation as 1.0e-8 so the YAML loader reads a number. Values such as
 # 1.0e-50 round to zero and can produce NaNs on weights with zero gradients.
 optim_eps: 0.00000001   # ICES reserves this for its world-model baselines.
-optim_alpha: 0.99       # RMSprop squared-gradient decay. Ignored by Adam.
+# Zero uses only the current squared gradient. One freezes the average and values above
+# one can make it negative. Use a finite number, including when overriding a preset.
+optim_alpha: 0.99       # RMSprop squared-gradient decay in [0, 1). Ignored by Adam.
 weight_decay: 0.0       # L2 penalty applied by the learner optimizer
 # Where present, aux_optimizer independently selects the auxiliary model's optimizer.
 # Auxiliary groups use their own rates, epsilon 1e-8, no weight decay and RMSprop

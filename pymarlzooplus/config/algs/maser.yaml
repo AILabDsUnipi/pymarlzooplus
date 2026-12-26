@@ -29,7 +29,7 @@ use_rnn: True   # Use recurrent policy state rather than a feed-forward hidden l
 
 # --- Optimization ---
 optimizer: "rmsprop"  # Options: rmsprop, adam
-optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
+optim_alpha: 0.99   # RMSprop squared-gradient decay in [0, 1). Ignored by Adam.
 optim_eps: 0.00001  # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 
 # --- Returns, normalization, and target networks ---
