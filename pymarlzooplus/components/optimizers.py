@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from numbers import Real
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Optional
 
@@ -122,6 +124,46 @@ def build_optimizer(
     return optimizer_spec(name).build(params, settings)
 
 
+def validate_gradient_clipping(args: SimpleNamespace) -> None:
+    """Validate the clipping rule for startup, grid search and direct construction.
+
+    Args:
+        args: Merged settings with a global switch and a maximum gradient L2
+            norm. ICES also has an elementwise bound for its Pyro optimizers.
+
+    Returns:
+        None. Disabled clipping leaves all thresholds unused and unchanged.
+
+    Raises:
+        ValueError: The switch is not a boolean or an active limit is not a
+            finite, strictly positive number.
+    """
+    if type(args.use_grad_norm_clip) is not bool:
+        raise ValueError("use_grad_norm_clip must be a boolean")
+    if not args.use_grad_norm_clip:
+        return
+
+    # PyTorch caps the gradient multiplier at one but has no lower bound.
+    # A negative limit reverses gradients and zero erases them. Logged norms
+    # are measured before clipping, so they cannot reveal either mistake.
+    limits = {"grad_norm_clip": args.grad_norm_clip}
+    if args.learner == "ices_learner":
+        limits["world_grad_clip"] = args.world_grad_clip
+    for field, limit in limits.items():
+        # Check the float that PyTorch will use. A YAML integer can exceed
+        # the range of a Python float even though it parsed successfully.
+        try:
+            valid = (
+                isinstance(limit, Real)
+                and not isinstance(limit, bool)
+                and 0 < float(limit) < math.inf
+            )
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise ValueError(f"{field} must be a finite positive number")
+
+
 def learner_optimizer(
     args: SimpleNamespace,
     params: Iterable[Tensor],
@@ -142,8 +184,10 @@ def learner_optimizer(
         A new optimizer for this group, even when the actor and critic share a rate.
 
     Raises:
-        ValueError: The selected optimizer or its settings are invalid.
+        ValueError: The optimizer, its settings or the active clipping rule is invalid.
     """
+    # Direct learner construction can bypass the training and grid launchers.
+    validate_gradient_clipping(args)
     settings = OptimizerSettings(
         lr=float(args.lr if lr is None else lr),
         eps=float(args.optim_eps if eps is None else eps),

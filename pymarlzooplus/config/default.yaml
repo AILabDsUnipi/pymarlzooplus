@@ -107,7 +107,12 @@ weight_decay: 0.0       # L2 penalty applied by the learner optimizer
 # Where present, aux_optimizer independently selects the auxiliary model's optimizer.
 # Auxiliary groups use their own rates, epsilon 1e-8, no weight decay and RMSprop
 # alpha 0.99. ICES baselines take optim_eps and weight_decay from their preset.
-grad_norm_clip: 10 # Maximum gradient L2 norm (used by all current learners)
+# True clips each learner parameter group separately before its optimizer step.
+# False leaves gradients unchanged, including auxiliary and graph gradients.
+# Both modes report the original gradient norms. PPO clipping is independent.
+# CDS predictors and ICES world models keep their own limits when enabled.
+use_grad_norm_clip: True
+grad_norm_clip: 10 # Finite positive L2 limit per group, ignored when clipping is disabled
 # On-policy learners wait for a fresh batch after each update. Keep this at 1 for them.
 # PPO-based learners use ppo_epochs for repeated optimization within a single update.
 training_updates_per_collection: 1 # Learner calls to attempt after each collection

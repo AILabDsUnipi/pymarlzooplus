@@ -45,8 +45,8 @@ weight_decay: 0.0         # L2 penalty for the joint policy and critic
 # The released MATTrainer clips the model parameters, which exclude the edge
 # score matrix. This applies to both PPO graph modes. The SMAC scripts inherit
 # the 10.0 limit from config.py. The football script sets it to 0.5.
-use_grad_norm_clip: True  # False disables gradient clipping for both optimizers
-grad_norm_clip: 10.0      # Maximum L2 norm per clipped parameter group
+# The shared use_grad_norm_clip switch in default.yaml controls both optimizers.
+# False disables all gradient clipping, even if clip_edge_gradients is True.
 # False follows the released trainer and passes raw gradients to the edge optimizer.
 # True also clips edge gradients on graph updates, using the same limit
 # independently of the model. This restores our earlier graph update rule.

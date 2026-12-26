@@ -29,7 +29,12 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_ppo_value_loss,
     validate_target_interval_or_tau,
 )
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
+    preserve_optimizer_bindings,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -244,7 +249,12 @@ class ppoLearner:
             # Optimise agents
             self.agent_optimiser.zero_grad()
             pg_loss.backward()
-            grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
+            grad_norm = clip_grad_norm(
+                self.agent_params,
+                self.args.grad_norm_clip,
+                enabled=self.args.use_grad_norm_clip,
+                collect_stats=log_now and epoch == self.args.ppo_epochs - 1,
+            )
             self.agent_optimiser.step()
         # -------------- End PPO optimization -------------- #
 
@@ -398,6 +408,7 @@ class ppoLearner:
             optimizer=self.critic_optimiser,
             parameters=self.critic_params,
             grad_norm_clip=self.args.grad_norm_clip,
+            use_grad_norm_clip=self.args.use_grad_norm_clip,
             value_clip=value_clip,
             huber_delta=self.args.huber_delta if self.args.use_huber_loss else None,
             collect_stats=collect_stats,

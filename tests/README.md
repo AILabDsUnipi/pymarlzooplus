@@ -306,6 +306,12 @@ optimizers and the two COMA rates. Switching families on resume must fail even
 before the first update. Standalone COMA evaluation, replay and video capture
 can load Adam-trained policies under the RMSprop defaults.
 
+The clipping tests exercise both values of `use_grad_norm_clip` on every learner.
+They check live parameter updates, pre-clipping norms and rejection of invalid
+active limits at startup, in direct construction and in both grid commands.
+The auxiliary tests cover CDS vector and pixel predictors, CommFormer's separate
+edge switch, and ICES baseline and Pyro settings across checkpoint restores.
+
 The algorithm matrix restores trained optimizers with changed settings and checks
 each parameter group against the new run while matching moments and step counters
 to the saved run. `test_checkpoint_regressions` compares the next QMIX update and

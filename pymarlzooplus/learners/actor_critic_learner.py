@@ -28,7 +28,12 @@ from pymarlzooplus.utils.learning.learner_utils import (
 )
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_critic_type, validate_eoi_config
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
+    preserve_optimizer_bindings,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -217,7 +222,12 @@ class actorcriticLearner:
         # Optimise agents
         self.agent_optimiser.zero_grad()
         pg_loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
+        grad_norm = clip_grad_norm(
+            self.agent_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         # An empty actor batch must not trigger an optimizer momentum update.
         if self.eoi_mode != "exploration" or mask.any():
             self.agent_optimiser.step()
@@ -284,6 +294,7 @@ class actorcriticLearner:
             optimizer=self.critic_optimiser,
             parameters=self.critic_params,
             grad_norm_clip=self.args.grad_norm_clip,
+            use_grad_norm_clip=self.args.use_grad_norm_clip,
             build_returns=partial(
                 self.nstep_returns,
                 nsteps=self.args.q_nstep,

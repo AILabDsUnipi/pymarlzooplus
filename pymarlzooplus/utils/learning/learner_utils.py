@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Tupl
 import torch as th
 
 from pymarlzooplus.utils.runtime.config_utils import validate_target_update
-from pymarlzooplus.utils.torch_utils import huber_loss
+from pymarlzooplus.utils.torch_utils import clip_grad_norm, huber_loss
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -236,6 +236,7 @@ def train_value_critic(
     parameters: Iterable[Parameter],
     grad_norm_clip: float,
     build_returns: Callable[[Tensor, Tensor, Tensor], Tensor],
+    use_grad_norm_clip: bool = True,
     return_statistics: Optional[RunningMeanStd] = None,
     collect_stats: bool = True,
 ) -> Tuple[Tensor, Dict[str, List[Tensor]]]:
@@ -252,10 +253,11 @@ def train_value_critic(
             positive sum. Each team's agents share a validity indicator. Final
             observation-only slots and padding are excluded from losses and moments.
         optimizer (Optimizer): Optimizer owning the online critic parameters.
-        parameters (Iterable[Parameter]): Parameters whose gradients are clipped.
+        parameters (Iterable[Parameter]): Parameters owned by the online critic.
         grad_norm_clip (float): Maximum total gradient norm before the update.
         build_returns (Callable): Algorithm-owned estimator called with rewards,
             mask, and denormalized target values, returning per-transition targets.
+        use_grad_norm_clip: Clip the critic independently of the actor when enabled.
         return_statistics (Optional[RunningMeanStd]): Running return moments. When
             provided, updates them in place and trains against normalized targets.
         collect_stats: Compute detached diagnostics only when the learner will log them.
@@ -282,6 +284,7 @@ def train_value_critic(
         optimizer=optimizer,
         parameters=parameters,
         grad_norm_clip=grad_norm_clip,
+        use_grad_norm_clip=use_grad_norm_clip,
         collect_stats=collect_stats,
     )
 
@@ -294,6 +297,7 @@ def optimize_value_critic(
     optimizer: Optimizer,
     parameters: Iterable[Parameter],
     grad_norm_clip: float,
+    use_grad_norm_clip: bool = True,
     value_clip: Optional[Tuple[Tensor, float]] = None,
     huber_delta: Optional[float] = None,
     collect_stats: bool = True,
@@ -311,8 +315,9 @@ def optimize_value_critic(
         mask: Binary validity mask excluding padding and the final observation.
             All tensors share a device and at least one transition must be valid.
         optimizer: Optimizer for the live critic.
-        parameters: Live critic parameters to clip.
+        parameters: Live critic parameters owned by the optimizer.
         grad_norm_clip: Maximum total gradient norm.
+        use_grad_norm_clip: Apply the gradient limit independently of PPO value clipping.
         value_clip: Optional pair of pre-update predictions with the same shape
             as values and an absolute clipping radius in critic output units.
         huber_delta: Positive Huber threshold, or None for full squared error.
@@ -355,7 +360,12 @@ def optimize_value_critic(
     loss = losses.sum() / count
     optimizer.zero_grad()
     loss.backward()
-    grad_norm = th.nn.utils.clip_grad_norm_(parameters, grad_norm_clip)
+    grad_norm = clip_grad_norm(
+        parameters,
+        grad_norm_clip,
+        enabled=use_grad_norm_clip,
+        collect_stats=collect_stats,
+    )
     optimizer.step()
     if not collect_stats:
         return masked_td_error, {}

@@ -25,7 +25,12 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.runtime.config_utils import validate_eoi_config
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
+    preserve_optimizer_bindings,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -279,7 +284,13 @@ class qLearner:
         # Optimise
         self.optimiser.zero_grad()
         loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        grad_norm = clip_grad_norm(
+            self.params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.optimiser.step()
 
         self.training_steps += 1
@@ -290,7 +301,7 @@ class qLearner:
             self._update_targets_soft,
         )
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+        if log_now:
             self.logger.log_stat("loss", loss.item(), t_env)
             if self.eoi_mode == "auxiliary_gradient":
                 self.logger.log_stat("eoi_auxiliary_value", auxiliary_value.item(), t_env)

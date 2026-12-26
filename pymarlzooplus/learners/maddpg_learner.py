@@ -33,6 +33,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_target_interval_or_tau,
 )
 from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
     preserve_optimizer_bindings,
     promote_fp16,
     soft_update,
@@ -286,7 +287,13 @@ class maddpgLearner:
 
         self.critic_optimiser.zero_grad()
         loss.backward()
-        critic_grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        critic_grad_norm = clip_grad_norm(
+            self.critic_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.critic_optimiser.step()
 
         # Train the actor
@@ -325,7 +332,12 @@ class maddpgLearner:
         # Optimise agents
         self.agent_optimiser.zero_grad()
         pg_loss.backward()
-        agent_grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
+        agent_grad_norm = clip_grad_norm(
+            self.agent_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.agent_optimiser.step()
 
         if self.args.target_update_interval_or_tau > 1 and (
@@ -338,7 +350,7 @@ class maddpgLearner:
         elif self.args.target_update_interval_or_tau <= 1.0:
             self._update_targets_soft(self.args.target_update_interval_or_tau)
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+        if log_now:
             self.logger.log_stat("critic_loss", loss.item(), t_env)
             self.logger.log_stat("critic_grad_norm", critic_grad_norm.item(), t_env)
             self.logger.log_stat("agent_grad_norm", agent_grad_norm.item(), t_env)

@@ -73,8 +73,9 @@ attention_key_mode: "state"
 # For raw pixels, cnn_microbatch_size in default.yaml limits agent transitions per
 # predictor call during reward computation and training. Zero uses 32. Each row
 # pairs one agent's current frame with its next frame. Padded rows skip decoding.
-# Both online predictors still clip gradients and step once per shuffled group
-# of 256 rows (including the shorter final group). Smaller chunks save memory
+# Both online predictors step once per shuffled group of up to 256 rows.
+# With use_grad_norm_clip enabled, each predictor keeps its own fixed L2
+# limit of 1.0 for both vector and pixel inputs. Smaller chunks save memory
 # without changing the loss weights. Floating-point sums can round differently.
 # Vectors and frozen features keep dense scoring.
 aux_optimizer: "adam"  # Both observation predictors. Options: adam, rmsprop

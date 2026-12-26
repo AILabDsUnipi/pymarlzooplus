@@ -10,12 +10,15 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pyro
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
-from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
+from pymarlzooplus.components.optimizers import (
+    OptimizerSettings,
+    build_optimizer,
+    validate_gradient_clipping,
+)
 from pymarlzooplus.modules.auxiliary import ices_models
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     apply_optimizer_settings,
@@ -30,7 +33,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_ices_kl_mode,
     validate_ices_world_schedule,
 )
-from pymarlzooplus.utils.torch_utils import to_cuda
+from pymarlzooplus.utils.torch_utils import clip_grad_norm, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -92,7 +95,9 @@ class icesExplorer:
 
         Raises:
             AssertionError: The intrinsic KL mode or world-model schedule is invalid.
+            ValueError: The clipping switch or an active gradient limit is invalid.
         """
+        validate_gradient_clipping(args)
         validate_ices_kl_mode(args.intrinsic_kl_mode)
         validate_ices_world_schedule(args)
         self._use_original_kl: bool = args.intrinsic_kl_mode == "original"
@@ -171,11 +176,15 @@ class icesExplorer:
             num_steps = max(1, args.t_max // self.episode_limit) * self.pred_s_len
             lrd = args.world_lr_decay_factor ** (1 / num_steps)
 
+        # Pyro ClippedAdam clamps each gradient element to +/- clip_norm.
+        # Infinite bounds leave gradients unchanged while retaining the same
+        # optimizer, moment buffers and learning-rate decay. The restore path
+        # also applies these settings to deferred slots before the first step.
         self._world_settings: Dict[str, Any] = {
             "lr": args.world_lr,
             "betas": (0.95, 0.999),
             "lrd": lrd,
-            "clip_norm": args.world_grad_clip,
+            "clip_norm": args.world_grad_clip if args.use_grad_norm_clip else math.inf,
         }
         self.world_optimizer_global = pyro.optim.ClippedAdam(self._world_settings.copy())
         self.world_optimizer_local = pyro.optim.ClippedAdam(self._world_settings.copy())
@@ -430,7 +439,7 @@ class icesExplorer:
             # ----------------------- Deterministic baseline ----------------------- #
             # Each row contains the same number of pixels. Weight each mean by its
             # fraction of valid rows, including a short tail. Backpropagate immediately
-            # so only parameter gradients survive between chunks, then clip once.
+            # so only gradients survive between chunks. Apply any limit once per horizon.
             optimizer.zero_grad()
             baseline_loss = 0.0
             for start in starts:
@@ -440,7 +449,12 @@ class icesExplorer:
                 loss.backward()
                 if log_now:
                     baseline_loss += loss.item()
-            norm = nn.utils.clip_grad_norm_(baseline.parameters(), self.args.grad_norm_clip)
+            norm = clip_grad_norm(
+                baseline.parameters(),
+                self.args.grad_norm_clip,
+                enabled=self.args.use_grad_norm_clip,
+                collect_stats=log_now,
+            )
             optimizer.step()
             optimizer.zero_grad()
             # --------------------- End Deterministic baseline --------------------- #

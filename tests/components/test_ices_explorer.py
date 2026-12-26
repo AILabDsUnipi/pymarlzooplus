@@ -913,6 +913,56 @@ class TestICESExplorer(unittest.TestCase):
                             self.assertEqual(group["lrd"], 1.0)
                             self.assertAlmostEqual(group["lr"], expected, places=14)
 
+    def test_world_clipping_switch_survives_resume(self) -> None:
+        """Toggle clipping across ICES checkpoint restores before and after Pyro steps.
+
+        Returns:
+            None. The new setting reaches both world branches immediately without
+            losing their moments. Unclipped baseline and variational updates still
+            produce finite, nonzero gradients despite both configured limits being zero.
+        """
+        args = config(world_train_steps=2, world_prediction_horizon=1, learner_log_interval=1)
+        scheme, groups, _, buffer = sample_data(args)
+        previous = None
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ices_explorer.th"
+            for step, enabled in enumerate((True, False, True), start=1):
+                settings = copy.copy(args)
+                settings.use_grad_norm_clip = enabled
+                if not enabled:
+                    settings.grad_norm_clip = 0
+                    settings.world_grad_clip = 0
+                bound = args.world_grad_clip if enabled else float("inf")
+                logger = Logger()
+                explorer = icesExplorer(scheme, groups, settings, args.episode_limit, logger)
+                if previous is not None:
+                    with self.assertLogs("pymarlzooplus", level="WARNING"):
+                        explorer.load_models(directory)
+                    explorer.save_models(directory)
+                    pending = torch.load(path, weights_only=True)
+                    for branch in ("global", "local"):
+                        key = "world_optimizer_" + branch
+                        self.assertEqual(pending[key].keys(), previous[key].keys())
+                        for name, state in pending[key].items():
+                            torch.testing.assert_close(state["state"], previous[key][name]["state"])
+                            self.assertEqual(state["param_groups"][0]["clip_norm"], bound)
+
+                with mock.patch.object(
+                    torch.nn.utils, "clip_grad_norm_", wraps=torch.nn.utils.clip_grad_norm_
+                ) as clip:
+                    explorer.train(buffer, step * 10)
+                self.assertEqual(clip.call_count, 2 if enabled else 0)
+                stats = {name: value for name, value, _ in logger.stats}
+                explorer.save_models(directory)
+                previous = torch.load(path, weights_only=True)
+                for branch in ("global", "local"):
+                    for metric in ("world_grad_norm_", "world_bl_grad_norm_"):
+                        self.assertTrue(0 < stats[metric + branch] < float("inf"))
+                    slots = previous["world_optimizer_" + branch]
+                    self.assertTrue(slots)
+                    for state in slots.values():
+                        self.assertEqual(state["param_groups"][0]["clip_norm"], bound)
+
     def test_resume_applies_world_settings_after_unequal_branch_updates(self) -> None:
         """Check effective rates for live and deferred global and local Pyro slots.
 

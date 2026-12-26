@@ -28,7 +28,12 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
+    preserve_optimizer_bindings,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -235,8 +240,12 @@ class vdnLearner:
         )
         self.predict_optimiser.zero_grad()
         prediction_loss.backward()
-        predict_grad_norm = th.nn.utils.clip_grad_norm_(
-            self.predict_params, self.args.grad_norm_clip
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        predict_grad_norm = clip_grad_norm(
+            self.predict_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
         )
         self.predict_optimiser.step()
 
@@ -291,7 +300,12 @@ class vdnLearner:
         # Optimise
         self.optimiser.zero_grad()
         loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
+        grad_norm = clip_grad_norm(
+            self.params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.optimiser.step()
 
         if (
@@ -308,7 +322,7 @@ class vdnLearner:
             )
             self.decay_stats_t = t_env
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+        if log_now:
             self.logger.log_stat("vdn loss", loss.item(), t_env)
             self.logger.log_stat("curiosity_scale", self.args.curiosity_scale, t_env)
             self.logger.log_stat("curiosity_decay_rate", self.args.curiosity_decay_rate, t_env)

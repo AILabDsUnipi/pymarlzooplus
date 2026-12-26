@@ -36,7 +36,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_maser_reward_allocation,
     validate_target_interval_episodes,
 )
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
+from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -537,7 +537,13 @@ class maserLearner:
         # Backpropagation
         self.optimiser.zero_grad()
         loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)  # max_norm
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        grad_norm = clip_grad_norm(
+            self.params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.optimiser.step()
 
         if (
@@ -546,7 +552,7 @@ class maserLearner:
             self._update_targets()
             self.last_target_update_episode = episode_num
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+        if log_now:
             self.logger.log_stat("loss", loss.item(), t_env)
             self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
             mask_elems = mask.sum().item()

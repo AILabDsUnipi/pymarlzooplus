@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 import torch as th
-import torch.nn as nn
 
 from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
@@ -21,7 +20,7 @@ from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
-    get_grad_norm,
+    clip_grad_norm,
     huber_loss,
     preserve_optimizer_bindings,
     to_cuda,
@@ -255,10 +254,12 @@ class matLearner:
         self.optimizer.zero_grad()
         loss.backward()
 
-        if self.use_max_grad_norm:
-            grad_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
-        elif collect_stats:
-            grad_norm = get_grad_norm(self.actor_critic_params)
+        grad_norm = clip_grad_norm(
+            self.actor_critic_params,
+            self.grad_norm_clip,
+            enabled=self.use_max_grad_norm,
+            collect_stats=collect_stats,
+        )
 
         self.optimizer.step()
 

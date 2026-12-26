@@ -25,7 +25,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     restore_image_border,
 )
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
+from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -243,7 +243,14 @@ class cdsExplorer:
                     for parameter in predictor.parameters():
                         if parameter.requires_grad:
                             parameter.grad = th.zeros_like(parameter)
-                th.nn.utils.clip_grad_norm_(predictor.parameters(), 1.0)
+                # Match the vector updates. The fixed predictor limit applies to
+                # the accumulated group, independently of the Q learner's limit.
+                clip_grad_norm(
+                    predictor.parameters(),
+                    1.0,
+                    enabled=predictor.use_grad_norm_clip,
+                    collect_stats=False,
+                )
                 predictor.optimizer.step()
         # -------------- End online pixel prediction -------------- #
         return rewards.reshape(*shape, 1)
@@ -373,8 +380,8 @@ class cdsObservationPredictor(nn.Module):
         lr (float): Predictor learning rate. Defaults to 0.001.
         image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
             ``None`` retains the vector predictor.
-        args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
-            Required when ``image_shape`` is supplied.
+        args: Shared clipping switch, CNN/device settings and recurrent width.
+            Required for images. Standalone vector predictors clip by default.
         optimizer: Registry key for this predictor, independent of the value learner.
     """
 
@@ -397,8 +404,8 @@ class cdsObservationPredictor(nn.Module):
             lr (float): Predictor learning rate. Defaults to 0.001.
             image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
                 ``None`` retains the vector predictor.
-            args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
-                Required when ``image_shape`` is supplied.
+            args: Shared clipping switch, CNN/device settings and recurrent width.
+                Required for images. Standalone vector predictors clip by default.
             optimizer: Registry key for this predictor, independent of the value learner.
 
         Returns:
@@ -406,6 +413,8 @@ class cdsObservationPredictor(nn.Module):
         """
         super().__init__()
         self.image_shape = image_shape
+        # Standalone vector predictors can be built without experiment settings.
+        self.use_grad_norm_clip: bool = args.use_grad_norm_clip if args is not None else True
         self.obs_width = num_outputs
         if image_shape is not None:
             self.obs_offset = args.hidden_dim
@@ -513,7 +522,7 @@ class cdsObservationPredictor(nn.Module):
 
         self.optimizer.zero_grad()
         loss.backward()
-        th.nn.utils.clip_grad_norm_(self.parameters(), 1.0)
+        clip_grad_norm(self.parameters(), 1.0, enabled=self.use_grad_norm_clip, collect_stats=False)
         self.optimizer.step()
 
 
@@ -528,8 +537,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
         lr (float): Predictor learning rate. Defaults to 0.001.
         image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
             ``None`` retains the vector predictor.
-        args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
-            Required when ``image_shape`` is supplied.
+        args: Shared clipping switch, CNN/device settings and recurrent width.
+            Required for images. Standalone vector predictors clip by default.
         optimizer: Registry key for this predictor, independent of the value learner.
     """
 
@@ -554,8 +563,8 @@ class cdsAgentIdObservationPredictor(nn.Module):
             lr (float): Predictor learning rate. Defaults to 0.001.
             image_shape (Optional[Tuple[int, int, int]]): ``(C, H, W)`` for a pixel target;
                 ``None`` retains the vector predictor.
-            args (Optional[SimpleNamespace]): CNN/device settings and recurrent hidden width.
-                Required when ``image_shape`` is supplied.
+            args: Shared clipping switch, CNN/device settings and recurrent width.
+                Required for images. Standalone vector predictors clip by default.
             optimizer: Registry key for this predictor, independent of the value learner.
 
         Returns:
@@ -563,6 +572,7 @@ class cdsAgentIdObservationPredictor(nn.Module):
         """
         super().__init__()
         self.image_shape = image_shape
+        self.use_grad_norm_clip: bool = args.use_grad_norm_clip if args is not None else True
         self.obs_width = num_outputs
         if image_shape is not None:
             self.obs_offset = args.hidden_dim
@@ -676,5 +686,5 @@ class cdsAgentIdObservationPredictor(nn.Module):
 
         self.optimizer.zero_grad()
         loss.backward()
-        th.nn.utils.clip_grad_norm_(self.parameters(), 1.0)
+        clip_grad_norm(self.parameters(), 1.0, enabled=self.use_grad_norm_clip, collect_stats=False)
         self.optimizer.step()

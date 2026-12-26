@@ -156,6 +156,37 @@ class TestTorchUtils(unittest.TestCase):
                 for target in targets:
                     torch.testing.assert_close(target, torch.ones_like(target))
 
+    def test_optional_gradient_clipping_preserves_the_original_norm(self) -> None:
+        """Check clipping and logging independently with one-shot parameter iterators.
+
+        Returns:
+            None. A limit of one scales a norm-five gradient only when enabled.
+            An unlogged, unclipped step skips the norm reduction entirely.
+        """
+        parameter = nn.Parameter(torch.zeros(2))
+        original = torch.tensor([3.0, 4.0])
+        for enabled in (False, True):
+            for logging in (False, True):
+                with self.subTest(enabled=enabled, logging=logging):
+                    parameter.grad = original.clone()
+                    with mock.patch.object(
+                        torch_utils, "get_grad_norm", wraps=torch_utils.get_grad_norm
+                    ) as measure:
+                        norm = torch_utils.clip_grad_norm(
+                            iter([parameter]),
+                            1.0,
+                            enabled=enabled,
+                            collect_stats=logging,
+                        )
+                    self.assertEqual(measure.call_count, int(logging and not enabled))
+                    if logging:
+                        self.assertEqual(norm.item(), 5.0)
+                        self.assertFalse(norm.requires_grad)
+                    else:
+                        self.assertIsNone(norm)
+                    expected = original / 5 if enabled else original
+                    torch.testing.assert_close(parameter.grad, expected)
+
     def test_gradient_norm_does_not_clip_or_modify_gradients(self) -> None:
         """Measure the norm of concatenated dense gradients while ignoring missing gradients."""
         parameters = [nn.Parameter(torch.zeros(2, dtype=torch.float64)) for _ in range(3)]

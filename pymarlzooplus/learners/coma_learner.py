@@ -21,7 +21,12 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns, td_lambda_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns, validate_critic_type
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
+from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
+    preserve_optimizer_bindings,
+    soft_update,
+    to_cuda,
+)
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -201,7 +206,13 @@ class comaLearner:
         # Optimise agents
         self.agent_optimiser.zero_grad()
         coma_loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        grad_norm = clip_grad_norm(
+            self.agent_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.agent_optimiser.step()
 
         self.learner_updates += 1
@@ -218,7 +229,7 @@ class comaLearner:
             self._update_targets_soft,
         )
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+        if log_now:
             for key, value in critic_train_stats.items():
                 self.logger.log_stat(key, value.item(), t_env)
             self.logger.log_stat(
@@ -386,7 +397,11 @@ class comaLearner:
         loss = ((q_taken - targets) * mask).square().sum() / mask.sum()
         self.critic_optimiser.zero_grad()
         loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
+        grad_norm = clip_grad_norm(
+            self.critic_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+        )
         self.critic_optimiser.step()
         self.critic_training_steps += 1
         if self.critic_update_mode == "sequential":

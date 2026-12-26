@@ -11,7 +11,7 @@ from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states, save_states
-from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
+from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -194,10 +194,16 @@ class magicLearner:
 
         self.optimiser.zero_grad()
         loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
+        log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
+        grad_norm = clip_grad_norm(
+            self.params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=log_now,
+        )
         self.optimiser.step()
 
-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+        if log_now:
             active = agent_mask.sum().clamp_min(1.0)
             self.logger.log_stat("loss", loss.item(), t_env)
             self.logger.log_stat("action_loss", action_loss.item(), t_env)

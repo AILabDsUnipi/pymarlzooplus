@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch as th
-import torch.nn as nn
 
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
@@ -23,7 +22,7 @@ from pymarlzooplus.utils.learning.rl_utils import standardize_advantages
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_commformer_objectives
 from pymarlzooplus.utils.torch_utils import (
-    get_grad_norm,
+    clip_grad_norm,
     preserve_optimizer_bindings,
     soft_update,
     to_cuda,
@@ -503,17 +502,20 @@ class commformerLearner(matLearner):
         loss.backward()
 
         # Match the released trainer's model-only grad_norm even on edge steps.
-        # clip_grad_norm_ returns the norm before it rescales the gradients.
-        if self.use_max_grad_norm:
-            model_norm = nn.utils.clip_grad_norm_(self.actor_critic_params, self.grad_norm_clip)
-        elif collect_stats:
-            model_norm = get_grad_norm(self.actor_critic_params)
+        model_norm = clip_grad_norm(
+            self.actor_critic_params,
+            self.grad_norm_clip,
+            enabled=self.use_max_grad_norm,
+            collect_stats=collect_stats,
+        )
 
         if update_edges:
-            if self.use_max_grad_norm and self.clip_edge_gradients:
-                edge_norm = nn.utils.clip_grad_norm_(self.edge_params, self.grad_norm_clip)
-            elif collect_stats:
-                edge_norm = get_grad_norm(self.edge_params)
+            edge_norm = clip_grad_norm(
+                self.edge_params,
+                self.grad_norm_clip,
+                enabled=self.use_max_grad_norm and self.clip_edge_gradients,
+                collect_stats=collect_stats,
+            )
             self.edge_optimizer.step()
         else:
             self.optimizer.step()

@@ -71,7 +71,10 @@ world_prediction_horizon: 1  # Maximum future-state offset; train prediction off
 world_train_steps: 2         # World-model updates per policy update, alternating global and local models
 world_baseline_lr: 0.0001    # Learning rate for deterministic world-model baselines
 world_lr: 0.0001             # Initial ClippedAdam rate for the variational world models
-world_grad_clip: 0.1         # Gradient clipping threshold for variational world-model optimizers
+# Pyro clamps each variational gradient component to this finite positive limit.
+# The deterministic baselines use grad_norm_clip for their total L2 norm.
+# Both limits are ignored when use_grad_norm_clip is False, including on resume.
+world_grad_clip: 0.1
 # "original" (default) follows the released SMAC and GRF code. Each branch decays
 # once per valid prediction horizon. The planned count uses full-length episodes,
 # so parallel collection and replay warm-up can change the final rate.

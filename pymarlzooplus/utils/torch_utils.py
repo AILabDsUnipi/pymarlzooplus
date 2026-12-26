@@ -289,6 +289,39 @@ def get_grad_norm(parameters: Iterable[Tensor]) -> Tensor:
     return groups[0].norm() if len(groups) == 1 else th.cat(groups).norm()
 
 
+def clip_grad_norm(
+    parameters: Iterable[Tensor],
+    max_norm: float,
+    *,
+    enabled: bool,
+    collect_stats: bool = True,
+) -> Optional[Tensor]:
+    """Optionally clip one optimizer group's gradients and report their original L2 norm.
+
+    Call once after accumulating the complete loss and before stepping the
+    optimizer. Each group has its own norm, so a large critic gradient cannot
+    rescale a separately optimized actor. Logging never controls the update.
+
+    Args:
+        parameters: Live parameters, possibly a single-use iterator. Missing
+            gradients are ignored. Gradients stay on their original devices.
+        max_norm: Validated positive limit. Ignored when clipping is disabled.
+        enabled: Allow PyTorch to rescale the gradients in place.
+        collect_stats: Return the pre-clipping norm for this update.
+
+    Returns:
+        Detached scalar norm on the first contributing gradient's device when
+        requested, otherwise None. An unclipped, unlogged step skips the reduction.
+    """
+    if enabled:
+        # Reuse the norm PyTorch computes even when it leaves the group unchanged.
+        norm = nn.utils.clip_grad_norm_(parameters, max_norm)
+        return norm if collect_stats else None
+    # Measuring directly avoids a write to .grad and preserves nonfinite values
+    # for diagnostics without multiplying them by a clipping coefficient.
+    return get_grad_norm(parameters) if collect_stats else None
+
+
 def huber_loss(error: Tensor, delta: float) -> Tensor:
     """Return the elementwise Huber loss, leaving masking and reduction to the caller.
 

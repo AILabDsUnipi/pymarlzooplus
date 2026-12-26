@@ -822,6 +822,28 @@ class TestImageObservations(unittest.TestCase):
         self.assertTrue((mean.abs() <= 1).all())
         self.assertTrue((scale > 0).all())
 
+    def test_cds_pixel_predictors_respect_disabled_clipping(self) -> None:
+        """Run the microbatched predictor path with clipping disabled globally.
+
+        Returns:
+            None. Neither predictor nor the learner clips gradients. Both
+            predictors receive nonzero gradients across the accumulated chunks.
+        """
+        _, _, learner, batch, _ = image_rollout(
+            "cds",
+            use_grad_norm_clip=False,
+            grad_norm_clip=0,
+            cnn_microbatch_size=2,
+        )
+        with mock.patch.object(torch.nn.utils, "clip_grad_norm_") as clip:
+            learner.train(batch, 10, 0)
+        clip.assert_not_called()
+        explorer = learner.explorer
+        for predictor in (explorer.eval_predict_without_id, explorer.eval_predict_with_id):
+            moments = [state["exp_avg"] for state in predictor.optimizer.state.values()]
+            self.assertTrue(any(moment.abs().sum().item() > 0 for moment in moments))
+            self.assertTrue(all(torch.isfinite(moment).all() for moment in moments))
+
     def test_cds_bounds_pixel_prediction_before_decoding(self) -> None:
         """Check each predictor on compact replay with padding and a short last minibatch.
 

@@ -44,7 +44,8 @@ use_feature_normalization_critic: True  # Apply layer normalization to HAPPO cri
 
 # --- Optimization ---
 lr: 0.0005          # Learning rate for the main policy/learner optimizer
-grad_norm_clip: 10  # Maximum gradient L2 norm when gradient clipping is enabled
+# The shared grad_norm_clip limit applies separately to each actor and critic
+# when use_grad_norm_clip is enabled in default.yaml.
 
 # --- Returns, normalization, and target networks ---
 gamma: 0.99                 # Discount factor for future rewards

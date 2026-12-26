@@ -22,6 +22,7 @@ from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advan
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
+    clip_grad_norm,
     huber_loss,
     preserve_optimizer_bindings,
     recurrent_boundaries,
@@ -796,7 +797,12 @@ class happoAgentLearner:
         # Optimise Actor
         self.agent_optimiser.zero_grad()
         pg_loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.agent_params, self.args.grad_norm_clip)
+        grad_norm = clip_grad_norm(
+            self.agent_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=collect_stats,
+        )
         self.agent_optimiser.step()
 
         if not collect_stats:
@@ -929,7 +935,12 @@ class happoAgentLearner:
         # Optimise Critic
         self.critic_optimiser.zero_grad()
         value_loss.backward()
-        grad_norm = th.nn.utils.clip_grad_norm_(self.critic_params, self.args.grad_norm_clip)
+        grad_norm = clip_grad_norm(
+            self.critic_params,
+            self.args.grad_norm_clip,
+            enabled=self.args.use_grad_norm_clip,
+            collect_stats=collect_stats,
+        )
         self.critic_optimiser.step()
 
         if not collect_stats:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import math
 import tempfile
 import unittest
 from typing import Tuple
+from unittest import mock
 
 import torch
 from torch.optim import Adam, Optimizer, RMSprop
@@ -216,6 +218,83 @@ class TestOptimizers(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Incompatible optimizer for policy"):
                         load_optimizer_state(receiving, saved.state_dict(), "policy")
                     assert_nested_equal(self, receiving.state_dict(), original)
+
+    def test_gradient_clipping_validation(self) -> None:
+        """Check startup and direct construction with the same shared settings.
+
+        Returns:
+            None. Every preset clips by default. Only a boolean switch can
+            disable clipping, and only active limits must be finite and positive.
+        """
+        for name in ALGORITHMS:
+            with self.subTest(algorithm=name):
+                args = small_args(name)
+                self.assertIs(args.use_grad_norm_clip, True)
+                self.assertEqual(args.grad_norm_clip, 10)
+                args.grad_norm_clip = -1
+                with self.assertRaisesRegex(ValueError, "grad_norm_clip"):
+                    validate_algorithm_config(args)
+                with self.assertRaisesRegex(ValueError, "grad_norm_clip"):
+                    make_case(name, grad_norm_clip=-1)
+                args.use_grad_norm_clip = False
+                validate_algorithm_config(args)
+
+        for field in ("grad_norm_clip", "world_grad_clip"):
+            for value in (0, -0.5, True, False, float("nan"), float("inf"), 10**400, None, "1"):
+                with self.subTest(field=field, value=value):
+                    args = small_args("ices", **{field: value})
+                    with self.assertRaisesRegex(ValueError, field):
+                        validate_algorithm_config(args)
+                    args.use_grad_norm_clip = False
+                    validate_algorithm_config(args)
+        for name in ("qmix", "mat_dec", "commformer"):
+            for flag in (0, 1, "False", None):
+                with self.subTest(algorithm=name, use_grad_norm_clip=flag):
+                    with self.assertRaisesRegex(ValueError, "use_grad_norm_clip"):
+                        validate_algorithm_config(small_args(name, use_grad_norm_clip=flag))
+                    with self.assertRaisesRegex(ValueError, "use_grad_norm_clip"):
+                        make_case(name, use_grad_norm_clip=flag)
+
+    def test_gradient_clipping_switch_on_every_learner(self) -> None:
+        """Exercise both clipping modes through actual actor and critic updates.
+
+        Returns:
+            None. Disabled clipping leaves real gradients for the optimizers
+            and preserves norm logging. CDS retains its own two predictor limits.
+        """
+        for name in ALGORITHMS:
+            for enabled in (True, False):
+                with self.subTest(algorithm=name, enabled=enabled):
+                    seed_everything()
+                    case = make_case(
+                        name,
+                        use_grad_norm_clip=enabled,
+                        grad_norm_clip=0.25 if enabled else 0,
+                    )
+                    collect_actions(case)
+                    params = policy_parameters(case)
+                    before = [p.detach().clone() for p in params]
+                    with mock.patch.object(
+                        torch.nn.utils, "clip_grad_norm_", wraps=torch.nn.utils.clip_grad_norm_
+                    ) as clip:
+                        train_case(case)
+                    limits = [call.args[1] for call in clip.call_args_list]
+                    if not enabled:
+                        clip.assert_not_called()
+                    elif name == "cds":
+                        self.assertCountEqual(limits, [1.0, 1.0, 0.25])
+                    else:
+                        self.assertEqual(set(limits), {0.25})
+                    self.assertTrue(all(torch.isfinite(p).all() for p in params))
+                    self.assertTrue(any(not torch.equal(p, q) for p, q in zip(params, before)))
+                    norms = [
+                        float(value)
+                        for key, value in case.learner.logger.stats.items()
+                        if "grad_norm" in key
+                    ]
+                    self.assertTrue(norms)
+                    self.assertTrue(all(math.isfinite(norm) for norm in norms))
+                    self.assertGreater(max(norms), 0)
 
     def test_invalid_settings(self) -> None:
         """Reject misspelled keys and invalid COMA rates before training.
