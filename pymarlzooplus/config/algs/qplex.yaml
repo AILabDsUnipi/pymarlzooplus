@@ -70,4 +70,10 @@ use_mixer_state_bias: True       # Add a learned state-dependent bias to the joi
 
 # The value branch receives no actions to identify inactive agents. Keep this false.
 mask_inactive_agents_in_attention: False
-include_q_values_in_attention_keys: False  # Add each agent's Q-value to its key projection input
+
+# Only mixer=qplex_qatten uses this setting. Restoring a checkpoint requires the same mode.
+# "state" uses each agent's state features. The weights stay fixed across candidate actions,
+# preserving individual-global-max (IGM) consistency. This is the default (nonlinear=False).
+# "selected_q" appends the Q-value of the action being scored (released nonlinear=True).
+# This can make the joint greedy choice disagree with the agents' greedy choices.
+attention_key_mode: "state"

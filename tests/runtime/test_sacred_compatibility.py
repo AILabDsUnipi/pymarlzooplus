@@ -363,7 +363,16 @@ runpy.run_module("pymarlzooplus.main", run_name="__main__", alter_sys=True)
         self.assertEqual(config["attention_logit_reg_coef"], 0.001)
         self.assertTrue(config["use_mixer_state_bias"])
         self.assertFalse(config["mask_inactive_agents_in_attention"])
-        self.assertFalse(config["include_q_values_in_attention_keys"])
+        self.assertEqual(config["attention_key_mode"], "state")
+
+    def test_qatten_cli_accepts_selected_q_keys(self) -> None:
+        """Select nonlinear attention keys in a real Sacred training run.
+
+        Returns:
+            None. The recorded mode matches the override and both losses are finite.
+        """
+        config = self._train_with_mixer("qplex", "qplex_qatten", "attention_key_mode=selected_q")
+        self.assertEqual(config["attention_key_mode"], "selected_q")
 
     def test_qmix_cli_accepts_preset_and_explicit_dimensions(self) -> None:
         """Train with a mixer-only override and with explicit QMIX settings.

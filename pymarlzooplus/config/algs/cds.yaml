@@ -61,7 +61,13 @@ mixer_attention_heads: 4                   # Number of attention heads in the Qa
 attention_logit_reg_coef: 0.001            # Penalty coefficient for squared attention logits
 use_mixer_state_bias: True                 # Add a learned state-dependent scalar bias to the mixed value. Options: true, false
 mask_inactive_agents_in_attention: False   # Keep false: this learner does not supply inactivity masks to the Qatten value branch. Options: false
-include_q_values_in_attention_keys: False  # Append individual Q-values to the features used as attention keys. Options: true, false
+
+# Only mixer=qplex_qatten uses this setting. Restoring a checkpoint requires the same mode.
+# "state" uses each agent's state features. The weights stay fixed across candidate actions,
+# preserving individual-global-max (IGM) consistency. This is the default (nonlinear=False).
+# "selected_q" appends the Q-value of the action being scored (released nonlinear=True).
+# This can make the joint greedy choice disagree with the agents' greedy choices.
+attention_key_mode: "state"
 
 # --- CDS diversity and prediction ---
 # For raw pixels, cnn_microbatch_size in default.yaml limits agent transitions per

@@ -1093,6 +1093,38 @@ class TestAlgorithmConfigs(unittest.TestCase):
                             with self.assertRaisesRegex(AssertionError, key):
                                 validate_algorithm_config(invalid)
 
+    def test_qatten_attention_key_modes(self) -> None:
+        """Check the default and supported key inputs in all three presets.
+
+        Returns:
+            None. Only the Qatten mixer requires a valid attention key mode.
+        """
+        for name in ("qplex", "cds", "emc"):
+            with self.subTest(name=name):
+                args = configured_args(name, batch_size_run=1, mixer="qplex_qatten")
+                self.assertEqual(args.attention_key_mode, "state")
+                validate_algorithm_config(args)
+                args.attention_key_mode = "selected_q"
+                validate_algorithm_config(args)
+                for invalid in ("max_q", "selected", True, False, None):
+                    args.attention_key_mode = invalid
+                    with self.assertRaisesRegex(AssertionError, "attention_key_mode"):
+                        validate_algorithm_config(args)
+
+                old = configured_args(
+                    name,
+                    batch_size_run=1,
+                    mixer="qplex_qatten",
+                    include_q_values_in_attention_keys=True,
+                )
+                with self.assertRaisesRegex(AssertionError, "attention_key_mode"):
+                    validate_algorithm_config(old)
+
+                del args.attention_key_mode
+                for mixer in ("qplex", None):
+                    args.mixer = mixer
+                    validate_algorithm_config(args)
+
     def test_qatten_advantage_depth(self) -> None:
         """Check both advantage branches before training or direct mixer construction.
 

@@ -133,10 +133,13 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
                 subtract_one_from_advantage_weights=args.subtract_one_from_advantage_weights,
             )
         if args.mixer == "qplex_qatten":
+            # Version 1 records the extra column in each key projection as a Boolean.
+            # The two named modes have exactly the same layouts as the original flag.
+            # Keep matching checkpoints loadable and reject a switch before tensor I/O.
             fields.update(
                 mixer_attention_heads=args.mixer_attention_heads,
                 use_advantage_attention=args.use_advantage_attention,
-                include_q_values_in_attention_keys=args.include_q_values_in_attention_keys,
+                include_q_values_in_attention_keys=args.attention_key_mode == "selected_q",
                 use_mixer_state_bias=args.use_mixer_state_bias,
                 mask_inactive_agents_in_attention=args.mask_inactive_agents_in_attention,
             )

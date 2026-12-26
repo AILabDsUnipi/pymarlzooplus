@@ -797,23 +797,37 @@ def validate_qplex_values(args: SimpleNamespace, *, qatten: bool) -> None:
     Both mixers build state projections with hypernet_hidden_dim. Qatten also
     stacks one set of attention weights per value head. Each head projects
     queries and keys to mixing_embed_dim features. Value attention stays
-    active even when the advantage branch uses no attention.
+    active even when the advantage branch uses no attention. Its key mode
+    determines whether the input projection needs one extra column per agent.
 
     Args:
         args: Mixer settings from QPLEX, CDS or EMC.
         qatten: Whether the value network uses Qatten.
 
     Returns:
-        None. Plain QPLEX ignores the Qatten-only dimensions.
+        None. Plain QPLEX ignores the Qatten-only settings.
 
     Raises:
-        AssertionError: A required width or head count is not a positive integer.
+        AssertionError: An active width or head count is not a positive integer,
+            the attention key mode is unsupported, or the retired flag was supplied.
     """
     _require(
         type(args.hypernet_hidden_dim) is int and args.hypernet_hidden_dim > 0,
         "QPLEX requires hypernet_hidden_dim to be a positive integer",
     )
     if qatten:
+        # API overrides can still supply the old flag alongside the preset's mode.
+        # Ignoring True would silently train a different mixer with state-only keys.
+        _require(
+            not hasattr(args, "include_q_values_in_attention_keys"),
+            "include_q_values_in_attention_keys was removed. Use attention_key_mode='state' "
+            "for False or 'selected_q' for True.",
+        )
+        _require(
+            isinstance(args.attention_key_mode, str)
+            and args.attention_key_mode in ("state", "selected_q"),
+            "qplex_qatten requires attention_key_mode to be 'state' or 'selected_q'",
+        )
         _require(
             type(args.mixing_embed_dim) is int and args.mixing_embed_dim > 0,
             "qplex_qatten requires mixing_embed_dim to be a positive integer",

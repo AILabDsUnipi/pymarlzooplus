@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 class qplexQattenMixer(nn.Module):
-    """QPLEX mixer with Qatten state-conditioned attention for agent-value transformation.
+    """Transform individual utilities with Qatten before mixing QPLEX advantages.
 
     Args:
         args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -43,7 +43,7 @@ class qplexQattenMixer(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The advantage selection or an active dimension is invalid.
+            AssertionError: The key mode, advantage selection or an active dimension is invalid.
         """
         validate_qplex_config(args, qatten=True)
         super(qplexQattenMixer, self).__init__()
@@ -242,9 +242,31 @@ class qplexQattenMixer(nn.Module):
 class qplexAttentionWeights(nn.Module):
     """Multi-head attention producing agent weights, state bias, and attention diagnostics.
 
+    The value transformation and the advantage weights play different roles in QPLEX.
+    With the default subtraction of one, adding the two branches gives, per agent,
+
+        w_i * V_i + b_i + lambda_i * w_i * (Q_i - V_i).
+
+    Here V_i is the maximum legal utility at the current history. In QPLEX Eqs. 7-9,
+    the positive advantage weight lambda_i may depend on the joint action. The
+    positive transformation weight w_i and the bias b_i stay fixed across actions.
+    Then a greedy joint action has zero advantage and a worse choice can only lower
+    the joint score. This is the individual-global-max (IGM) property.
+
+    With "state" keys, the query and keys use only state features, including any
+    encoded images. With "selected_q" keys, the released nonlinear=True variant
+    appends the utility being scored to each agent's features. Changing one action
+    can then redistribute attention across all agents and raise the baseline enough
+    to outweigh a negative advantage. This mode reproduces the released option
+    without guaranteeing IGM. Detaching the utility would change gradients while
+    leaving that forward dependence intact.
+
     Args:
-        args (SimpleNamespace): Merged experiment settings, including the algorithm options
-            and environment-provided dimensions.
+        args: QPLEX, CDS or EMC settings and environment-provided dimensions.
+
+    Attributes:
+        use_selected_q: Whether each key projection takes an extra utility input.
+            Fixed at construction so its input layout matches the saved weights.
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
@@ -258,7 +280,7 @@ class qplexAttentionWeights(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The value head count or a projection width is invalid.
+            AssertionError: The key mode, value head count or a projection width is invalid.
         """
         validate_qplex_values(args, qatten=True)
         super(qplexAttentionWeights, self).__init__()
@@ -283,22 +305,17 @@ class qplexAttentionWeights(nn.Module):
         self.key_extractors = nn.ModuleList()
         self.selector_extractors = nn.ModuleList()
 
+        self.use_selected_q: bool = args.attention_key_mode == "selected_q"
+        key_dim = self.unit_dim + int(self.use_selected_q)
         hypernet_embed = self.args.hypernet_hidden_dim
-        for i in range(self.n_head):  # multi-head attention
+        for _ in range(self.n_head):
             selector_nn = nn.Sequential(
                 nn.Linear(self.state_dim, hypernet_embed),
                 nn.ReLU(),
                 nn.Linear(hypernet_embed, self.embed_dim, bias=False),
             )
             self.selector_extractors.append(selector_nn)  # query
-            if self.args.include_q_values_in_attention_keys:  # add qs
-                self.key_extractors.append(
-                    nn.Linear(self.unit_dim + 1, self.embed_dim, bias=False)
-                )  # key
-            else:
-                self.key_extractors.append(
-                    nn.Linear(self.unit_dim, self.embed_dim, bias=False)
-                )  # key
+            self.key_extractors.append(nn.Linear(key_dim, self.embed_dim, bias=False))
         if self.args.use_mixer_state_weights:
             self.hyper_w_head = nn.Sequential(
                 nn.Linear(self.state_dim, hypernet_embed),
@@ -320,7 +337,7 @@ class qplexAttentionWeights(nn.Module):
         mask: Optional[Tensor] = None,
         per_weights: Optional[Union[Tensor, ndarray, Sequence[float]]] = None,
     ) -> Tuple[Tensor, Tensor, Tensor, List[Tensor]]:
-        r"""Attend from the global state to per-agent state features.
+        r"""Attend from the global state to the configured per-agent keys.
 
         Return agent mixing weights, a state bias, logit-magnitude regularization, and head
         entropies. Optional action masking treats action zero as inactive according to the
@@ -331,14 +348,13 @@ class qplexAttentionWeights(nn.Module):
             \operatorname{Attn}(Q,K,V)=\operatorname{softmax}(QK^\top/\sqrt{d_k}+M)V
 
         d_k is the per-head key width. M suppresses disallowed connections before normalization.
-        Projections, relation terms, head recombination, and optional dropout follow the
-        layer-specific implementation below.
+        The learners disable inactive-agent masking, so the mask does not vary by action.
 
         Args:
-            agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
-                agents), before joint-value mixing.
-            states (Tensor): Global state features with batch/time axes, used by centralized
-                critics or state-conditioned mixing networks.
+            agent_qs (Tensor): Selected utilities (batch, time, agents) before transformation.
+                Only selected_q feeds these into the keys. Both modes mix the selected utilities.
+            states (Tensor): Global features (batch, time, state_dim) on the same device.
+                The leading columns contain each agent's features in agent order.
             actions (Optional[Tensor]): Agent action indices aligned with batch/time axes,
                 required only when inactive-agent attention masking is enabled.
             mask (Optional[Tensor]): Binary (batch, time, 1) transition validity on the input
@@ -367,14 +383,18 @@ class qplexAttentionWeights(nn.Module):
         unit_states = unit_states.reshape(-1, self.n_agents, self.unit_dim)
         unit_states = unit_states.permute(1, 0, 2)
 
-        agent_qs = agent_qs.view(-1, 1, self.n_agents)  # agent_qs: (batch_size, 1, agent_num)
+        if self.use_selected_q:
+            # Match the released dmaq_qatten_weight.py nonlinear path. Align one
+            # selected utility with each (agent, batch * time) feature row. Keep
+            # gradients from the value and logit penalty live on the online path.
+            # The learner owns target selection and its no-grad boundary.
+            selected = agent_qs.reshape(-1, self.n_agents, 1).transpose(0, 1)
+            unit_states = th.cat((unit_states, selected), dim=2)
 
-        if self.args.include_q_values_in_attention_keys:
-            unit_states = th.cat((unit_states, agent_qs.permute(2, 0, 1)), dim=2)
         # states: (batch_size, state_dim)
         all_head_selectors = [sel_ext(states) for sel_ext in self.selector_extractors]
         # all_head_selectors: (head_num, batch_size, embed_dim)
-        # unit_states: (agent_num, batch_size, unit_dim)
+        # unit_states: (agents, batch * time, unit_dim + optional utility column)
         all_head_keys = [[k_ext(enc) for enc in unit_states] for k_ext in self.key_extractors]
         # all_head_keys: (head_num, agent_num, batch_size, embed_dim)
 

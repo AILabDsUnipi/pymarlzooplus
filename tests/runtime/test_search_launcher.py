@@ -211,6 +211,7 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "qplex"}, "advantage_attention_heads", [10, 0]),
             ({"--config": "qplex"}, "advantage_hypernet_hidden_dim", [64, 0]),
             ({"--config": "cds"}, "mixer_attention_heads", [4, 0]),
+            ({"--config": "emc"}, "attention_key_mode", ["selected_q", "max_q"]),
             ({"--config": "emc"}, "adv_hypernet_layers", [3, 4]),
             ({"--config": "maddpg"}, "target_update_interval_or_tau", [0.01, -1]),
             ({"--config": "mappo"}, "prioritized_buffer", [False, True]),

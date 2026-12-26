@@ -642,8 +642,11 @@ widths and depth. The algorithm tests check that all four IQL and VDN presets
 update the mixer while retaining their original target schedules. Grid tests
 cover both hypernetwork depths and reject invalid dimensions before launch.
 
-A separate CLI run selects QPLEX with `mixer=qplex_qatten`. It reads all six
-attention options from the QPLEX preset and checks finite losses for two updates.
+Two CLI runs select QPLEX with `mixer=qplex_qatten` and check finite losses for
+two updates each. One uses the preset's `state` attention keys and one overrides
+`attention_key_mode=selected_q`. A controlled joint-action comparison shows how
+selected utilities in the keys can reverse the greedy ordering. Checkpoint tests
+verify that both key layouts round-trip and that switching between them fails.
 For QPLEX, CDS and EMC the tests check mixer widths, head counts and advantage
 depths at startup, in both grid commands and during direct construction. The
 simple advantage network supports one or two layers. Attention adds the

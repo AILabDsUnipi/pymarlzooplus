@@ -204,6 +204,30 @@ class TestCheckpointRegressions(unittest.TestCase):
             restored.load_models(directory)
         self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
 
+    def test_qatten_checkpoints_preserve_key_projection_layout(self) -> None:
+        """Load both version-1 key layouts and reject a switch between them.
+
+        Returns:
+            None. Matching models restore identical mixer weights. A different
+            key width fails metadata validation before reading the parameters.
+        """
+        for mode, other in (("state", "selected_q"), ("selected_q", "state")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                options = dict(mixer="qplex_qatten", attention_key_mode=mode)
+                _, _, source, _ = rollout("qplex", **options)
+                source.save_models(directory)
+                metadata = Path(directory) / "checkpoint_metadata.json"
+                saved = json.loads(metadata.read_text(encoding="utf-8"))
+                self.assertIs(saved["include_q_values_in_attention_keys"], mode == "selected_q")
+                _, _, restored, _ = rollout("qplex", **options)
+                restored.load_models(directory)
+                self.assert_state_equal(source.mixer.state_dict(), restored.mixer.state_dict())
+
+                options["attention_key_mode"] = other
+                _, _, incompatible, _ = rollout("qplex", **options)
+                with self.assertRaisesRegex(ValueError, "include_q_values_in_attention_keys"):
+                    incompatible.load_models(directory)
+
     def test_fixed_critic_inputs_ignore_only_the_redundant_observation_flag(self) -> None:
         """Restore checkpoints written before and after pruning the unused flag.
 

@@ -367,7 +367,7 @@ class TestAuxiliaryMasks(unittest.TestCase):
                 gradients through states/Q-keys and finite zero-mask behavior.
         """
         seed_everything(31)
-        case = make_case("cds", include_q_values_in_attention_keys=True)
+        case = make_case("cds", attention_key_mode="selected_q")
         network = case.learner.mixer.attention_weight.double()
         # Head h has raw score h * (sum of this agent's state features + its Q-value).
         # This supplies a closed-form check of the original head sum and agent mean.

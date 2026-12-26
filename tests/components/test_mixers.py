@@ -109,7 +109,9 @@ class TestMixers(unittest.TestCase):
             (qplex.qplexAdvantageWeights, "advantage_attention_heads", 1.0),
             (qplex.qplexAdvantageWeights, "advantage_hypernet_hidden_dim", 0),
             (qatten.qplexQattenMixer, "mixer_attention_heads", 0),
+            (qatten.qplexQattenMixer, "attention_key_mode", "max_q"),
             (qatten.qplexQattenMixer, "use_advantage_attention", "False"),
+            (qatten.qplexAttentionWeights, "attention_key_mode", True),
             (qatten.qplexAttentionWeights, "mixing_embed_dim", 0),
             (qatten.qplexAttentionWeights, "hypernet_hidden_dim", -1),
             (qatten.qplexSimpleAdvantageWeights, "advantage_hypernet_hidden_dim", 0),
@@ -174,6 +176,53 @@ class TestMixers(unittest.TestCase):
                     self.assertEqual(weights.shape, (8, 2))
                     self.assertTrue(torch.isfinite(weights).all())
                     self.assertTrue(torch.all(weights >= 0))
+
+    def test_qatten_key_modes_and_joint_greedy_order(self) -> None:
+        """Score two joint actions at one state with controlled attention weights.
+
+        Returns:
+            None. State keys preserve the greedy choice. The released nonlinear
+            variant can increase the joint score when agent one takes a worse action.
+        """
+        selected = torch.tensor([[[2.0, 3.0], [0.0, 3.0]]])
+        maxima = selected[:, :1].repeat(1, 2, 1)
+        states = torch.zeros(1, 2, 6)
+        actions = F.one_hot(torch.tensor([[[1, 1], [2, 1]]]), 3).float()
+        for mode in ("state", "selected_q"):
+            with self.subTest(mode=mode):
+                args = small_args(
+                    "cds",
+                    attention_key_mode=mode,
+                    use_mixer_state_weights=False,
+                    mixing_embed_dim=1,
+                    mixer_attention_heads=1,
+                    adv_hypernet_layers=1,
+                    advantage_attention_heads=1,
+                    hypernet_hidden_dim=1,
+                )
+                mixer = qatten.qplexQattenMixer(args)
+                with torch.no_grad():
+                    for parameter in mixer.parameters():
+                        parameter.zero_()
+                    # A unit query gives zero logits for the zero state. Appending
+                    # the selected utility makes that utility the entire logit.
+                    attention = mixer.attention_weight
+                    attention.selector_extractors[0][0].bias.fill_(1)
+                    attention.selector_extractors[0][2].weight.fill_(1)
+                    attention.key_extractors[0].weight.fill_(1)
+                    # One advantage head gives lambda = 2 * sigmoid(0)^2 = 0.5.
+                    mixer.si_weight.key_extractors[0].bias.fill_(2)
+
+                value = mixer(selected, states, is_v=True)[0]
+                advantage = mixer(selected, states, actions, max_q_i=maxima)[0]
+                scores = (value + advantage).flatten()
+                logits = selected if mode == "selected_q" else torch.zeros_like(selected)
+                expected = (logits.softmax(-1) * (maxima + 0.5 * (selected - maxima))).sum(-1)
+                torch.testing.assert_close(scores, expected.flatten())
+                if mode == "state":
+                    self.assertGreater(scores[0].item(), scores[1].item())
+                else:
+                    self.assertLess(scores[0].item(), scores[1].item())
 
     def test_qatten_attention_normalization_masking_and_diagnostics(self):
         args = small_args(
