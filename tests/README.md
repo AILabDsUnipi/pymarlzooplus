@@ -306,6 +306,10 @@ optimizers and the two COMA rates. Switching families on resume must fail even
 before the first update. Standalone COMA evaluation, replay and video capture
 can load Adam-trained policies under the RMSprop defaults.
 
+Optimizer checks cover FP32 underflow and overflow, zero-gradient coordinates,
+and the separate ICES learner and baseline epsilons. Both search commands reject
+an invalid epsilon anywhere in the grid before launching a training process.
+
 The clipping tests exercise both values of `use_grad_norm_clip` on every learner.
 They check live parameter updates, pre-clipping norms and rejection of invalid
 active limits at startup, in direct construction and in both grid commands.

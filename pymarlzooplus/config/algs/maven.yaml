@@ -37,7 +37,7 @@ hidden_dim: 64  # Hidden width of policy and critic networks using this setting
 # --- Optimization ---
 optimizer: "rmsprop"  # Options: rmsprop, adam
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.00001  # Numerical stability for either optimizer
+optim_eps: 0.00001  # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 
 # --- Returns, normalization, and target networks ---
 double_q: True                        # Select target actions with the online network and evaluate them with the target network. Options: true, false

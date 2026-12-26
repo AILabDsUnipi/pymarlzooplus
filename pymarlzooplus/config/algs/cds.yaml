@@ -36,7 +36,7 @@ use_rnn: True   # Keep true: the CDS agent requires recurrent sequence processin
 # --- Optimization ---
 optimizer: "rmsprop"  # Options: rmsprop, adam
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.00001  # Numerical stability for either optimizer
+optim_eps: 0.00001  # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 
 # --- Returns, normalization, and target networks ---
 double_q: True                        # Keep true: the CDS learner requires its sequence-based double-Q target path. Options: true

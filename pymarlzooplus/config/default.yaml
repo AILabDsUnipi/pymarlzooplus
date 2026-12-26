@@ -101,7 +101,10 @@ replay_burn_in_episodes: 0 # Minimum stored episodes before sampling; 0 adds no 
 # Resume training with the saved optimizer family, even before its first update.
 optimizer: "adam"       # Learner optimizer. Options: adam, rmsprop
 lr: 0.0005              # Learning rate unless a component specifies its own
-optim_eps: 0.00000001   # Denominator stabilizer. ICES reserves this for its world baselines.
+# For Adam and RMSprop, set a denominator stabilizer that stays finite and positive in FP32.
+# Write scientific notation as 1.0e-8 so the YAML loader reads a number. Values such as
+# 1.0e-50 round to zero and can produce NaNs on weights with zero gradients.
+optim_eps: 0.00000001   # ICES reserves this for its world-model baselines.
 optim_alpha: 0.99       # RMSprop squared-gradient decay. Ignored by Adam.
 weight_decay: 0.0       # L2 penalty applied by the learner optimizer
 # Where present, aux_optimizer independently selects the auxiliary model's optimizer.

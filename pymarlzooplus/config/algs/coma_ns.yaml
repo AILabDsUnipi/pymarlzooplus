@@ -58,7 +58,7 @@ optimizer: "rmsprop"  # Options: rmsprop, adam
 lr: 0.0005            # Actor learning rate
 critic_lr: 0.0005     # Critic learning rate per optimizer step
 optim_alpha: 0.99     # RMSprop squared-gradient decay. Ignored by Adam.
-optim_eps: 0.00001    # Numerical stability for both optimizers
+optim_eps: 0.00001    # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 weight_decay: 0.0     # L2 penalty for both networks
 # EPyMARL and previous COMA_NS runs used Adam with both rates set to 0.0005.
 # To reproduce those optimizer settings or resume such a checkpoint, use

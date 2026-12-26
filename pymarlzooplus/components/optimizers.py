@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from ctypes import c_float
 from dataclasses import dataclass
 from numbers import Real
 from types import SimpleNamespace
@@ -17,8 +18,8 @@ class OptimizerSettings:
 
     Args:
         lr: Learning rate for the component that owns the parameters.
-        eps: Denominator stabilizer. The same optimizer can use different values
-            for a policy and a separately trained auxiliary model.
+        eps: Denominator stabilizer that must remain finite and positive in FP32.
+            A policy and a separately trained auxiliary model can use different values.
         weight_decay: L2 penalty applied by the optimizer.
         alpha: Decay of the squared-gradient average for RMSprop only.
     """
@@ -41,7 +42,7 @@ def _adam(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer:
     """
     from torch.optim import Adam
 
-    return Adam(params, lr=settings.lr, eps=settings.eps, weight_decay=settings.weight_decay)
+    return Adam(params, lr=settings.lr, eps=float(settings.eps), weight_decay=settings.weight_decay)
 
 
 def _rmsprop(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer:
@@ -59,7 +60,7 @@ def _rmsprop(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer
     return RMSprop(
         params,
         lr=settings.lr,
-        eps=settings.eps,
+        eps=float(settings.eps),
         weight_decay=settings.weight_decay,
         alpha=settings.alpha,
     )
@@ -103,6 +104,39 @@ def optimizer_spec(name: str, field: str = "optimizer") -> OptimizerSpec:
     return REGISTRY[name]
 
 
+def validate_optimizer_epsilon(value: object, field: str = "optim_eps") -> None:
+    """Check that the denominator stabilizer survives conversion to FP32.
+
+    Args:
+        value: Raw configuration value before any conversion of booleans or strings.
+        field: Name of the setting to report, including ICES's learner_optim_eps.
+
+    Returns:
+        None. The FP32 conversion is only a check. Optimizers keep the configured
+        precision in their parameter groups and checkpoints.
+
+    Raises:
+        ValueError: The value is not a real number or is nonpositive or nonfinite
+            when represented in FP32.
+    """
+    # An unavailable action can have both zero gradient and zero second moment.
+    # Adam and RMSprop then compute 0/0 if epsilon rounds to zero, even when the
+    # loss and gradient norm are finite. A Python float such as 1e-50 passes a
+    # simple positivity check. Use a C float to check FP32 without importing torch
+    # or NumPy in the grid launcher.
+    try:
+        valid = (
+            isinstance(value, Real)
+            and not isinstance(value, bool)
+            and 0 < c_float(float(value)).value < math.inf
+        )
+    except OverflowError:
+        # A YAML integer can exceed even the range of a Python float.
+        valid = False
+    if not valid:
+        raise ValueError(f"{field} must be a finite positive number in FP32")
+
+
 def build_optimizer(
     name: str,
     params: Iterable[Tensor],
@@ -121,7 +155,10 @@ def build_optimizer(
     Raises:
         ValueError: The optimizer is unknown or its numerical settings are invalid.
     """
-    return optimizer_spec(name).build(params, settings)
+    spec = optimizer_spec(name)
+    # Auxiliary models and direct callers can bypass experiment validation.
+    validate_optimizer_epsilon(settings.eps)
+    return spec.build(params, settings)
 
 
 def validate_gradient_clipping(args: SimpleNamespace) -> None:
@@ -190,7 +227,8 @@ def learner_optimizer(
     validate_gradient_clipping(args)
     settings = OptimizerSettings(
         lr=float(args.lr if lr is None else lr),
-        eps=float(args.optim_eps if eps is None else eps),
+        # Preserve the raw type until build_optimizer can reject e.g. True.
+        eps=args.optim_eps if eps is None else eps,
         weight_decay=float(args.weight_decay),
         alpha=args.optim_alpha,
     )

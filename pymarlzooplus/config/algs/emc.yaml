@@ -34,7 +34,7 @@ use_rnn: True   # Keep true: the EMC agent requires recurrent sequence processin
 optimizer: "rmsprop"   # Main and curiosity value networks. Options: rmsprop, adam
 aux_optimizer: "adam"  # Curiosity predictor. Options: adam, rmsprop
 optim_alpha: 0.99   # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.00001  # Numerical stability for either optimizer
+optim_eps: 0.00001  # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 
 # --- Returns, normalization, and target networks ---
 double_q: True                        # Keep true: the EMC learner requires its sequence-based double-Q target path. Options: true

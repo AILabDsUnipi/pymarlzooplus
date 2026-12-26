@@ -5,7 +5,11 @@ from numbers import Real
 from types import SimpleNamespace
 from typing import Any, Optional, Type, Union
 
-from pymarlzooplus.components.optimizers import optimizer_spec, validate_gradient_clipping
+from pymarlzooplus.components.optimizers import (
+    optimizer_spec,
+    validate_gradient_clipping,
+    validate_optimizer_epsilon,
+)
 
 # These learners consume data from one behavior policy per update. MADDPG also
 # outputs policy logits, but its critic and actors explicitly train off-policy.
@@ -979,12 +983,15 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     Raises:
         AssertionError: A setting violates a supported component contract.
         AttributeError: A required configuration field is missing.
-        ValueError: An optimizer, gradient clipping setting, PPO epoch count,
+        ValueError: An optimizer, epsilon, gradient clipping setting, PPO epoch count,
             update schedule or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
     validate_wandb_resume(args)
     optimizer_spec(args.optimizer)
+    validate_optimizer_epsilon(args.optim_eps)
+    if args.learner == "ices_learner":
+        validate_optimizer_epsilon(args.learner_optim_eps, "learner_optim_eps")
     validate_gradient_clipping(args)
     if args.name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
         optimizer_spec(args.aux_optimizer, "aux_optimizer")

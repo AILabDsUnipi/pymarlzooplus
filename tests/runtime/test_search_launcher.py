@@ -203,10 +203,14 @@ class TestSearchPreflight(unittest.TestCase):
 
         Returns:
             None. Even selecting the valid first entry reports the second entry
-            and the offending clipping, exploration, target, replay or mixer field.
+            and the offending optimizer, clipping, exploration, target, replay or mixer field.
         """
         per = {"--config": "qmix", "prioritized_buffer": True}
         cases = (
+            ({"--config": "qmix"}, "optim_eps", [1e-8, 0.0]),
+            ({"--config": "qplex"}, "optim_eps", [1e-5, 1e-50]),
+            ({"--config": "ices"}, "optim_eps", [1e-5, False]),
+            ({"--config": "ices"}, "learner_optim_eps", [1e-8, 1e40]),
             ({"--config": "qmix"}, "grad_norm_clip", [10, -1]),
             ({"--config": "happo"}, "grad_norm_clip", [1.0, 0]),
             ({"--config": "iql"}, "use_grad_norm_clip", [True, 0]),

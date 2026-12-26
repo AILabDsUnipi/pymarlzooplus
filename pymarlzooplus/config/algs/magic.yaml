@@ -39,7 +39,7 @@ detach_gap: 10  # Positive interval in environment steps. 0 enables full-episode
 optimizer: "rmsprop"  # Options: rmsprop, adam
 lr: 0.0003           # Learning rate for the main policy/learner optimizer
 optim_alpha: 0.97    # RMSProp moving-average coefficient for squared gradients
-optim_eps: 0.000001  # Numerical stability for either optimizer
+optim_eps: 0.000001  # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 
 # --- Returns, normalization, and target networks ---
 standardise_returns: False  # Normalize return/value targets using running mean and variance. Options: true, false

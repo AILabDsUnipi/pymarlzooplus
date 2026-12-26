@@ -40,7 +40,7 @@ transformer_num_blocks: 1  # Number of stacked transformer blocks
 
 # --- Optimization ---
 lr: 0.0005                # Encoder, decoder and value head. The graph has its own edge_lr below.
-optim_eps: 0.00001        # Model optimizer epsilon. The separate edge optimizer uses 1e-8.
+optim_eps: 0.00001        # Model epsilon, finite and positive in FP32. Edge optimizer uses 1e-8.
 weight_decay: 0.0         # L2 penalty for the joint policy and critic
 # The released MATTrainer clips the model parameters, which exclude the edge
 # score matrix. This applies to both PPO graph modes. The SMAC scripts inherit

@@ -82,7 +82,7 @@ class matLearner:
 
         Raises:
             AssertionError: The critic normalization mode is invalid.
-            ValueError: The number of PPO optimization epochs is not a positive integer.
+            ValueError: The PPO epoch count or optimizer settings are invalid.
         """
         validate_ppo_epochs(args.ppo_epochs)
         self.args = args
@@ -97,12 +97,12 @@ class matLearner:
         self.critic = critic_registry[args.critic_type](scheme, args)
         self.mac.agent.critic = self.critic
         self.lr = float(args.lr)
-        self.optim_eps = float(args.optim_eps)
         self.weight_decay = float(args.weight_decay)
         # CommFormer reserves graph scores for its separate edge optimizer.
         # Both MAT and CommFormer expose their policy/value optimization group.
         self.actor_critic_params = list(self.mac.agent.model_parameters())
         self.optimizer = learner_optimizer(args, self.actor_critic_params)
+        self.optim_eps = self.optimizer.defaults["eps"]
         self.prep_rollout()
 
         # Hyperparameters

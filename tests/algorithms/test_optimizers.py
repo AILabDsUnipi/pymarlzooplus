@@ -219,6 +219,62 @@ class TestOptimizers(unittest.TestCase):
                         load_optimizer_state(receiving, saved.state_dict(), "policy")
                     assert_nested_equal(self, receiving.state_dict(), original)
 
+    def test_epsilon_validation_before_training(self) -> None:
+        """Reject unsafe denominators in merged settings and direct learner construction.
+
+        Returns:
+            None. Every learner rejects zero even with gradient clipping disabled.
+            ICES diagnoses its baseline and learner settings independently.
+        """
+        for name in ALGORITHMS:
+            field = "learner_optim_eps" if name == "ices" else "optim_eps"
+            options = {field: 0.0, "use_grad_norm_clip": False}
+            with self.subTest(algorithm=name):
+                with self.assertRaisesRegex(ValueError, f"^{field} "):
+                    validate_algorithm_config(small_args(name, **options))
+                with self.assertRaisesRegex(ValueError, f"^{field} "):
+                    make_case(name, **options)
+
+        invalid = (1e-50, 1e40, 10**400, -1, True, False, math.nan, math.inf, None, "1e-8")
+        for field in ("optim_eps", "learner_optim_eps"):
+            for value in invalid:
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, f"^{field} .*FP32"):
+                        validate_algorithm_config(small_args("ices", **{field: value}))
+                    with self.assertRaisesRegex(ValueError, f"^{field} .*FP32"):
+                        make_case("ices", **{field: value})
+
+        for name, value in (("qmix", True), ("mat_dec", None), ("commformer", 10**400)):
+            with self.subTest(algorithm=name, value=value):
+                with self.assertRaisesRegex(ValueError, "^optim_eps "):
+                    make_case(name, optim_eps=value)
+
+    def test_epsilon_in_direct_optimizer_steps(self) -> None:
+        """Exercise the shared factories with a zero-gradient coordinate on the first step.
+
+        Returns:
+            None. Validation precedes parameter consumption. Valid settings retain
+            their precision and update only the coordinate with a nonzero gradient.
+        """
+        for name in ("adam", "rmsprop"):
+            parameter = torch.nn.Parameter(torch.ones(2, dtype=torch.float32))
+            for value in (0, 1e-50, 1e40, True, math.nan, math.inf):
+                with self.subTest(optimizer=name, eps=value):
+                    params = iter([parameter])
+                    with self.assertRaisesRegex(ValueError, "^optim_eps "):
+                        build_optimizer(name, params, OptimizerSettings(lr=0.001, eps=value))
+                    self.assertIs(next(params), parameter)
+
+            with self.subTest(optimizer=name):
+                settings = OptimizerSettings(lr=0.001, eps=1.23456789e-8)
+                optimizer = build_optimizer(name, [parameter], settings)
+                self.assertEqual(optimizer.param_groups[0]["eps"], settings.eps)
+                parameter.grad = torch.tensor([0.0, 1.0], dtype=parameter.dtype)
+                optimizer.step()
+                self.assertTrue(torch.isfinite(parameter).all())
+                self.assertEqual(parameter[0].item(), 1.0)
+                self.assertLess(parameter[1].item(), 1.0)
+
     def test_gradient_clipping_validation(self) -> None:
         """Check startup and direct construction with the same shared settings.
 
