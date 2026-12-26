@@ -34,6 +34,15 @@ _LOCAL_VALUE_CRITICS = frozenset({"ac_critic", "ac_critic_ns"})
 _COMMUNICATION_CRITICS = frozenset({"commformer_critic", "magic_critic"})
 FIXED_OBSERVATION_CRITICS = _LOCAL_VALUE_CRITICS | _COMMUNICATION_CRITICS
 
+# Keep registry keys here so grid validation never needs to import PyTorch.
+# Sharing actor parameters and sharing critic parameters are independent choices.
+_VALUE_CRITICS = _LOCAL_VALUE_CRITICS | {"cv_critic", "cv_critic_ns"}
+_SELECTABLE_CRITICS = {
+    "actor_critic_learner": _VALUE_CRITICS,
+    "ppo_learner": _VALUE_CRITICS,
+    "coma_learner": frozenset({"coma_critic", "coma_critic_ns"}),
+}
+
 
 def _require(condition: bool, message: str) -> None:
     """Enforce component contracts even in optimized Python interpreters.
@@ -47,6 +56,33 @@ def _require(condition: bool, message: str) -> None:
     """
     if not condition:
         raise AssertionError(message)
+
+
+def validate_critic_type(learner: str, critic_type: str) -> None:
+    """Check that the selected critic produces the values the learner consumes.
+
+    A2C and PPO need one baseline per agent, shaped (batch, time, agents, 1).
+    COMA indexes the recorded action and averages over alternative actions,
+    so it needs (batch, time, agents, actions). A registry lookup alone cannot
+    establish that the outputs have the right meaning.
+
+    Args:
+        learner: Registry key of the A2C, PPO or COMA learner being constructed.
+        critic_type: Critic registry key from the merged experiment settings.
+
+    Returns:
+        None. Preserves both shared and independent critics in each family.
+
+    Raises:
+        AssertionError: The critic is unknown or incompatible with this learner.
+        KeyError: The learner does not offer a choice of critics.
+    """
+    allowed = _SELECTABLE_CRITICS[learner]
+    _require(
+        isinstance(critic_type, str) and critic_type in allowed,
+        f"Invalid critic_type={critic_type!r} for {learner}. "
+        f"Choose one of {', '.join(sorted(allowed))}.",
+    )
 
 
 def validate_critic_observations(args: SimpleNamespace) -> None:
@@ -917,11 +953,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         if args.name == "maddpg_ns":
             _require(not args.obs_agent_id, "MADDPG-NS requires obs_agent_id=False")
 
-    # Resolve each learner's critic contract first. A communication preset
-    # cannot switch to a critic that expects a configurable observation block.
-    if uses_critic:
-        validate_critic_observations(args)
-
     # The corresponding explorer produces data consumed by these learners.
     _require(
         args.has_explorer == (args.explorer is not None),
@@ -935,6 +966,13 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     if args.name == "eoi":
         validate_eoi_config(args)
+
+    # Resolve the learner before checking critic inputs. EOI's QMIX mode
+    # leaves the MAA2C critic settings in the preset but builds no value head.
+    if args.learner in _SELECTABLE_CRITICS:
+        validate_critic_type(args.learner, args.critic_type)
+    if uses_critic:
+        validate_critic_observations(args)
 
     if args.learner == "coma_learner":
         validate_coma_exploration(args)

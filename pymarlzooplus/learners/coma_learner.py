@@ -20,7 +20,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns, td_lambda_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns
+from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns, validate_critic_type
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, soft_update, to_cuda
 
 if TYPE_CHECKING:
@@ -76,8 +76,9 @@ class comaLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The critic mode, return estimator or target schedule is invalid.
+            AssertionError: Invalid critic type, update mode, return estimator or target schedule.
         """
+        validate_critic_type("coma_learner", args.critic_type)
         validate_coma_returns(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)

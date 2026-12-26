@@ -138,6 +138,62 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 validate_algorithm_config(args)
                 self.assertEqual(vars(args), values)
 
+    def test_critic_type_matches_the_learner_at_startup_and_direct_construction(self) -> None:
+        """Exercise every documented critic choice and reject incompatible registry keys.
+
+        Returns:
+            None. Shared and independent critics return the required number of values
+            per agent. Invalid choices fail before the learner uses its controller.
+        """
+        values = ("ac_critic", "ac_critic_ns", "cv_critic", "cv_critic_ns")
+        actions = ("coma_critic", "coma_critic_ns")
+        a2c = ("ia2c", "ia2c_ns", "maa2c", "maa2c_ns", "eoi")
+        ppo = ("ippo", "ippo_ns", "mappo", "mappo_ns")
+        coma = ("coma", "coma_ns")
+        for name in (*a2c, *ppo, *coma):
+            base = configured_args(name)
+            scheme, groups, batch, _ = make_data(base, count=2)
+            allowed = actions if name in coma else values
+            width = base.n_actions if name in coma else 1
+            for kind in (*values, *actions, "magic_critic", "typo", None):
+                with self.subTest(name=name, critic_type=kind):
+                    args = copy.copy(base)
+                    args.critic_type = kind
+                    if kind in allowed:
+                        validate_algorithm_config(args)
+                        _, learner, _ = make_learner(args, scheme, groups)
+                        with torch.no_grad():
+                            predictions = learner.critic(batch)
+                        self.assertEqual(
+                            predictions.shape,
+                            (batch.batch_size, batch.max_seq_length, args.n_agents, width),
+                        )
+                        self.assertTrue(torch.isfinite(predictions).all())
+                        continue
+
+                    with self.assertRaisesRegex(AssertionError, "critic_type") as startup:
+                        validate_algorithm_config(args)
+                    message = str(startup.exception)
+                    self.assertIn(args.learner, message)
+                    self.assertIn(repr(kind), message)
+                    for option in allowed:
+                        self.assertIn(option, message)
+                    with self.assertRaisesRegex(AssertionError, "critic_type") as direct:
+                        REGISTRIES["learners"][args.learner](mock.sentinel.mac, {}, Logger(), args)
+                    self.assertEqual(str(direct.exception), message)
+
+        # EOI shares one YAML file. Only MAA2C builds a separate value critic.
+        qmix = configured_args(
+            "eoi",
+            learner="q_learner",
+            agent_output_type="q",
+            action_selector="epsilon_greedy",
+        )
+        del qmix.critic_type
+        validate_algorithm_config(qmix)
+        scheme, groups, _, _ = make_data(qmix)
+        make_learner(qmix, scheme, groups)
+
     def test_individual_observation_option_follows_the_selected_critic(self) -> None:
         """Check startup and direct construction with default and swapped critics.
 
@@ -877,7 +933,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """Execute the actual run entry point with a runner that must never be reached.
 
         Returns:
-            None: Assertions ensure invalid policy settings fail before environment startup.
+            None. Invalid policy or critic settings fail before environment startup.
         """
         tree = ast.parse((ROOT / "pymarlzooplus/run.py").read_text())
         entry = next(
@@ -896,6 +952,9 @@ class TestAlgorithmConfigs(unittest.TestCase):
         exec(compile(module, "run.py", "exec"), namespace)
         with self.assertRaisesRegex(AssertionError, "agent_output_type"):
             namespace["run_sequential"](configured_args("happo", agent_output_type="q"), Logger())
+        for name, kind in (("coma", "cv_critic"), ("ippo", "coma_critic"), ("eoi", "typo")):
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, "critic_type"):
+                namespace["run_sequential"](configured_args(name, critic_type=kind), Logger())
         runner.assert_not_called()
 
     def test_required_settings_have_no_silent_fallback(self) -> None:

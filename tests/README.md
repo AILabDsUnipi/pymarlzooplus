@@ -375,6 +375,12 @@ on resume. Complete graphs use no scheduler parameters or random graph draws.
 
 `test_algorithm_configs` checks that policy presets require `soft_policies` and
 that both COMA variants validate their exploration settings before collection.
+It exercises all 40 supported learner and critic pairings across 11 presets.
+A2C and PPO require one value per agent. COMA requires one value per action
+for each agent. Startup and direct construction reject incompatible or unknown
+critics. Both grid commands check later combinations before launching any run.
+EOI uses the A2C check only when its MAA2C learner is active.
+
 `test_policy_consistency` checks the paper's episode schedule, PyMARL's environment-step
 schedule, custom endpoints and durations, constant and zero mixing, legal action masks
 and unmixed evaluation. It recomputes the counterfactual baseline, actor loss and

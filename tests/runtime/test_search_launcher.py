@@ -240,24 +240,30 @@ class TestSearchPreflight(unittest.TestCase):
         """Validate all critic choices even when only the first run was requested.
 
         Returns:
-            None. A later ineffective flag rejects the entire grid. A centralized
-            critic selected in the same grid supports both observation settings.
+            None. A later incompatible critic or ineffective observation flag
+            rejects the entire grid. Centralized critics support both settings.
         """
         args = ["run", "--config", "-", "--no-shuffle", "--yes", "--no-plot"]
         invalid = (
-            {"--config": "commformer", "obs_individual_obs": True},
-            {"--config": "magic", "obs_individual_obs": False},
-            {"--config": "ippo", "obs_individual_obs": [False, True]},
-            {
-                "--config": "mappo",
-                "critic_type": ["cv_critic", "ac_critic_ns"],
-                "obs_individual_obs": True,
-            },
+            ({"--config": "coma", "critic_type": ["coma_critic", "cv_critic"]}, "critic_type"),
+            ({"--config": "ippo", "critic_type": ["ac_critic", "coma_critic"]}, "critic_type"),
+            ({"--config": "eoi", "critic_type": ["cv_critic", "typo"]}, "critic_type"),
+            ({"--config": "commformer", "obs_individual_obs": True}, "obs_individual_obs"),
+            ({"--config": "magic", "obs_individual_obs": False}, "obs_individual_obs"),
+            ({"--config": "ippo", "obs_individual_obs": [False, True]}, "obs_individual_obs"),
+            (
+                {
+                    "--config": "mappo",
+                    "critic_type": ["cv_critic", "ac_critic_ns"],
+                    "obs_individual_obs": True,
+                },
+                "obs_individual_obs",
+            ),
         )
         with mock.patch.object(search, "work", return_value=0) as single, mock.patch.object(
             search, "_run_commands", return_value=[]
         ) as launch:
-            for grid in invalid:
+            for grid, field in invalid:
                 settings = {"grid-search": grid, "grid-search-groups": {}, "seeds": 1}
                 for command in (["locally"], ["single", "0"]):
                     with self.subTest(grid=grid, command=command):
@@ -267,7 +273,7 @@ class TestSearchPreflight(unittest.TestCase):
                             input=yaml.safe_dump(settings),
                         )
                         self.assertEqual(result.exit_code, 2, result.output)
-                        self.assertIn("obs_individual_obs", result.output.split("Error:")[-1])
+                        self.assertIn(field, result.output.split("Error:")[-1])
             launch.assert_not_called()
             single.assert_not_called()
 
