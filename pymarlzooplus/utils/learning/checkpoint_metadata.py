@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Dict, Sequence, Union
 
+from pymarlzooplus.utils.runtime.config_utils import FIXED_OBSERVATION_CRITICS
+
 _FILENAME = "checkpoint_metadata.json"
 _VERSION = 1
 
@@ -12,7 +14,6 @@ _VERSION = 1
 # their predictions belong here. Presets declare different subsets. In particular,
 # the PPO value normalizers and running reward/return moments are independent.
 _MODEL_FIELDS = (
-    "obs_individual_obs",
     "use_rnn",
     "use_rnn_critic",
     "use_feature_normalization",
@@ -108,6 +109,10 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
             fields["graph_encoder_num_heads"] = args.graph_encoder_num_heads
     if "critic_type" in preset and args.learner != "q_learner":
         fields["critic_type"] = args.critic_type
+        # The selected critic determines whether this switch changes the input
+        # columns. The algorithm name alone is insufficient for IPPO and A2C.
+        if args.critic_type not in FIXED_OBSERVATION_CRITICS:
+            fields["obs_individual_obs"] = args.obs_individual_obs
 
     # EOI also declares QMIX settings when its selected learner is MAA2C.
     if "mixer" in preset and args.learner != "actor_critic_learner":
@@ -184,6 +189,8 @@ def validate(path: str, args: SimpleNamespace) -> None:
 
     Returns:
         None. Validation reads only the metadata saved in this step directory.
+        A redundant Boolean observation flag from an earlier version-1 writer
+        is ignored only for layouts with no configurable observation block.
 
     Raises:
         FileNotFoundError: The checkpoint has no checkpoint_metadata.json.
@@ -205,6 +212,14 @@ def validate(path: str, args: SimpleNamespace) -> None:
     # Compare every field in both directions. JSON values distinguish True from
     # 1 even inside a shape. Report both sides of an equal-width input swap.
     current = _metadata(args)
+    # Earlier version-1 writers also stored this flag for fixed-input critics
+    # and two Q-learning presets. Only these layouts can have a redundant flag.
+    # Unexpected fields on other presets and non-Boolean values still fail.
+    fixed_inputs = current.get("critic_type") in FIXED_OBSERVATION_CRITICS or (
+        args.learner == "q_learner" and args.name in ("eoi", "updet")
+    )
+    if fixed_inputs and type(saved.get("obs_individual_obs")) is bool:
+        del saved["obs_individual_obs"]
     differences = []
     for key in sorted(saved.keys() | current.keys()):
         if key in saved and key in current and json.dumps(saved[key]) == json.dumps(current[key]):

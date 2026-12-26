@@ -236,6 +236,64 @@ class TestSearchPreflight(unittest.TestCase):
             launch.assert_not_called()
             single.assert_not_called()
 
+    def test_observation_grid_checks_the_critic_before_launching_any_run(self) -> None:
+        """Validate all critic choices even when only the first run was requested.
+
+        Returns:
+            None. A later ineffective flag rejects the entire grid. A centralized
+            critic selected in the same grid supports both observation settings.
+        """
+        args = ["run", "--config", "-", "--no-shuffle", "--yes", "--no-plot"]
+        invalid = (
+            {"--config": "commformer", "obs_individual_obs": True},
+            {"--config": "magic", "obs_individual_obs": False},
+            {"--config": "ippo", "obs_individual_obs": [False, True]},
+            {
+                "--config": "mappo",
+                "critic_type": ["cv_critic", "ac_critic_ns"],
+                "obs_individual_obs": True,
+            },
+        )
+        with mock.patch.object(search, "work", return_value=0) as single, mock.patch.object(
+            search, "_run_commands", return_value=[]
+        ) as launch:
+            for grid in invalid:
+                settings = {"grid-search": grid, "grid-search-groups": {}, "seeds": 1}
+                for command in (["locally"], ["single", "0"]):
+                    with self.subTest(grid=grid, command=command):
+                        result = CliRunner().invoke(
+                            search.cli,
+                            [*args, *command],
+                            input=yaml.safe_dump(settings),
+                        )
+                        self.assertEqual(result.exit_code, 2, result.output)
+                        self.assertIn("obs_individual_obs", result.output.split("Error:")[-1])
+            launch.assert_not_called()
+            single.assert_not_called()
+
+            for grid in (
+                {"--config": "ippo", "critic_type": "cv_critic"},
+                {"--config": "mat_dec"},
+            ):
+                with self.subTest(grid=grid):
+                    settings = {
+                        "grid-search": {**grid, "obs_individual_obs": [False, True]},
+                        "grid-search-groups": {},
+                        "seeds": 1,
+                    }
+                    launch.reset_mock()
+                    result = CliRunner().invoke(
+                        search.cli,
+                        [*args, "locally"],
+                        input=yaml.safe_dump(settings),
+                    )
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    launch.assert_called_once()
+                    commands = launch.call_args.args[0]
+                    self.assertEqual(len(commands), 2)
+                    self.assertIn("obs_individual_obs=False", commands[0])
+                    self.assertIn("obs_individual_obs=True", commands[1])
+
     def test_preflight_validates_environment_schema_and_algorithm_contracts(self) -> None:
         """Reject unknown nested overrides and incompatible values on later settings.
 
@@ -245,6 +303,7 @@ class TestSearchPreflight(unittest.TestCase):
         """
         cases = (
             ({"--config": "updet", "obs_last_action": [False, True]}, "obs_last_action"),
+            ({"--config": "magic", "critic_type": ["magic_critic", "cv_critic"]}, "magic_critic"),
             (
                 {
                     "--config": "qplex",

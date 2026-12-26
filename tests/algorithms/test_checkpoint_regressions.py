@@ -204,6 +204,72 @@ class TestCheckpointRegressions(unittest.TestCase):
             restored.load_models(directory)
         self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
 
+    def test_fixed_critic_inputs_ignore_only_the_redundant_observation_flag(self) -> None:
+        """Restore checkpoints written before and after pruning the unused flag.
+
+        Returns:
+            None. An old Boolean flag cannot block an equivalent model. Malformed
+            metadata and real changes to the observation layout still fail.
+        """
+        qmix = dict(learner="q_learner", agent_output_type="q", action_selector="epsilon_greedy")
+        for name, options in (
+            ("commformer", {"ppo_epochs": 5}),
+            ("magic", {}),
+            ("ia2c", {}),
+            ("ia2c_ns", {}),
+            ("ippo", {}),
+            ("ippo_ns", {}),
+            ("mappo", {"critic_type": "ac_critic"}),
+            ("eoi", qmix),
+            ("updet", {}),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                args, mac, source, _ = rollout(name, **options)
+                _, other_mac, restored, _ = rollout(name, **options)
+                source.save_models(directory)
+                path = Path(directory) / "checkpoint_metadata.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.assertNotIn("obs_individual_obs", data)
+                self.assertEqual("critic_type" in data, args.learner != "q_learner")
+                restored.load_models(directory)
+                for value in (True, False):
+                    data["obs_individual_obs"] = value
+                    path.write_text(json.dumps(data), encoding="utf-8")
+                    restored.load_models(directory)
+                    self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
+                    if "critic_type" in data:
+                        self.assert_state_equal(
+                            source.critic.state_dict(),
+                            restored.critic.state_dict(),
+                        )
+                for key, invalid in (
+                    ("obs_individual_obs", 1),
+                    ("obs_agent_id", not data["obs_agent_id"]),
+                    ("critic_type", "cv_critic"),
+                ):
+                    path.write_text(json.dumps({**data, key: invalid}), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, key):
+                        restored.load_models(directory)
+
+    def test_swapping_to_a_centralized_critic_requires_its_observation_setting(self) -> None:
+        """Check model inputs when the selected critic differs from the IPPO default.
+
+        Returns:
+            None. A missing or changed observation setting blocks all tensor reads.
+        """
+        _, _, learner, _ = rollout("ippo", critic_type="cv_critic", obs_individual_obs=True)
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIs(data.pop("obs_individual_obs"), True)
+            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                for content in (data, dict(data, obs_individual_obs=False)):
+                    path.write_text(json.dumps(content), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "obs_individual_obs"):
+                        learner.load_models(directory)
+                read.assert_not_called()
+
     def test_checkpoint_rejects_critic_and_normalization_changes(self) -> None:
         """Catch changes to critic inputs, target units or the normalization schedule.
 
@@ -212,6 +278,9 @@ class TestCheckpointRegressions(unittest.TestCase):
         """
         for name, key, saved, current in (
             ("mappo", "obs_individual_obs", False, True),
+            ("mappo_ns", "obs_individual_obs", True, False),
+            ("mat_dec", "obs_individual_obs", False, True),
+            ("coma", "obs_individual_obs", False, True),
             ("mappo_ns", "standardise_rewards", True, False),
             ("qmix", "standardise_returns", True, False),
             ("mat_dec", "value_normalization", "popart", "none"),
@@ -263,6 +332,7 @@ class TestCheckpointRegressions(unittest.TestCase):
                 (json.dumps(dict(data, version=2)), "version"),
                 (json.dumps(dict(data, version=True)), "version"),
                 (json.dumps(dict(data, obs_agent_id=1)), "obs_agent_id"),
+                (json.dumps(dict(data, obs_individual_obs=False)), "obs_individual_obs"),
                 (json.dumps({"version": 1}), "obs_last_action"),
             ):
                 with self.subTest(problem=problem):

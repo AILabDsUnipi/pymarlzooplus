@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_critic_observations
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -40,8 +41,12 @@ class acCritic(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: Local observations were requested a second time.
         """
         super(acCritic, self).__init__()
+        validate_critic_observations(args)
 
         self.args = args
         self.n_actions = args.n_actions

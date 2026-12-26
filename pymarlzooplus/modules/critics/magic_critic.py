@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
 import torch as th
 import torch.nn as nn
 
+from pymarlzooplus.utils.runtime.config_utils import validate_critic_observations
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -35,8 +37,12 @@ class magicCritic(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: An obsolete obs_individual_obs override was supplied.
         """
         super(magicCritic, self).__init__()
+        validate_critic_observations(args)
 
         self.args = args
         self.n_agents = args.n_agents

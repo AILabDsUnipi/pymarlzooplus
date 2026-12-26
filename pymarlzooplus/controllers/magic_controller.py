@@ -60,7 +60,7 @@ class magicController(basicController):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The action selector, policy output, interval or graph mode is invalid.
+            AssertionError: Invalid selector, policy output, critic, interval or graph mode.
         """
         assert args.agent_output_type == "pi_logits", (
             "MAGIC requires agent_output_type='pi_logits'"

@@ -138,6 +138,65 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 validate_algorithm_config(args)
                 self.assertEqual(vars(args), values)
 
+    def test_individual_observation_option_follows_the_selected_critic(self) -> None:
+        """Check startup and direct construction with default and swapped critics.
+
+        Returns:
+            None. Communication presets omit the switch, local critics require
+            False, and centralized critics still accept both input layouts.
+        """
+        for name in ("commformer", "magic"):
+            self.assertFalse(hasattr(configured_args(name), "obs_individual_obs"))
+            for value in (False, True):
+                with self.subTest(name=name, value=value):
+                    args = configured_args(name, obs_individual_obs=value)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, "obs_individual_obs"):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, "obs_individual_obs"):
+                        make_learner(args, scheme, groups)
+
+        for kind in ("ac_critic", "cv_critic"):
+            with self.subTest(name="magic", critic=kind):
+                args = configured_args("magic", critic_type=kind)
+                scheme, groups, _, _ = make_data(args)
+                with self.assertRaisesRegex(AssertionError, "magic_critic"):
+                    validate_algorithm_config(args)
+                with self.assertRaisesRegex(AssertionError, "magic_critic"):
+                    make_learner(args, scheme, groups)
+
+        for name in ("ia2c", "ia2c_ns", "ippo", "ippo_ns", "mappo", "maa2c_ns", "eoi"):
+            suffix = "_ns" if name.endswith("_ns") else ""
+            for kind in ("ac_critic", "cv_critic"):
+                with self.subTest(name=name, critic=kind):
+                    args = configured_args(name, critic_type=kind + suffix)
+                    self.assertIs(args.obs_individual_obs, False)
+                    validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    make_learner(args, scheme, groups)
+                    args.obs_individual_obs = True
+                    if kind == "cv_critic":
+                        validate_algorithm_config(args)
+                        make_learner(args, scheme, groups)
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "obs_individual_obs"):
+                            validate_algorithm_config(args)
+                        with self.assertRaisesRegex(AssertionError, "obs_individual_obs"):
+                            make_learner(args, scheme, groups)
+
+        qmix = configured_args(
+            "eoi",
+            learner="q_learner",
+            agent_output_type="q",
+            action_selector="epsilon_greedy",
+            obs_individual_obs=True,
+        )
+        with self.assertRaisesRegex(AssertionError, "obs_individual_obs"):
+            validate_algorithm_config(qmix)
+        scheme, groups, _, _ = make_data(qmix)
+        with self.assertRaisesRegex(AssertionError, "obs_individual_obs"):
+            make_learner(qmix, scheme, groups)
+
     def test_emc_integration_config_passes_validation(self) -> None:
         """Validate the real EMC smoke-test overrides without helper defaults masking errors.
 

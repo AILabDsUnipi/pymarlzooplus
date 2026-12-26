@@ -27,6 +27,13 @@ _EPISODE_TARGET_LEARNERS = frozenset(
 _Q_LEARNERS = _EPISODE_TARGET_LEARNERS | {"q_learner"}
 _PER_LEARNERS = _Q_LEARNERS | {"maddpg_learner"}
 
+# The local critics already consume each agent's observation. The communication
+# critics define their inputs in the architecture. Neither group has an optional
+# observation block to append or to record as part of the checkpoint layout.
+_LOCAL_VALUE_CRITICS = frozenset({"ac_critic", "ac_critic_ns"})
+_COMMUNICATION_CRITICS = frozenset({"commformer_critic", "magic_critic"})
+FIXED_OBSERVATION_CRITICS = _LOCAL_VALUE_CRITICS | _COMMUNICATION_CRITICS
+
 
 def _require(condition: bool, message: str) -> None:
     """Enforce component contracts even in optimized Python interpreters.
@@ -40,6 +47,37 @@ def _require(condition: bool, message: str) -> None:
     """
     if not condition:
         raise AssertionError(message)
+
+
+def validate_critic_observations(args: SimpleNamespace) -> None:
+    """Reject ineffective observation overrides before constructing a value network.
+
+    Args:
+        args: Merged settings after selecting the critic. The same IPPO or A2C
+            preset can select a local critic or a centralized state-value critic.
+
+    Returns:
+        None. Local critics require the preset's False setting. CommFormer and
+        MAGIC omit the field entirely. Centralized critics and MAT-Dec retain
+        both layouts, including MAT-Dec's optional second copy of local inputs.
+
+    Raises:
+        AssertionError: The requested setting cannot affect the selected critic.
+        AttributeError: The critic type or a local critic's required flag is missing.
+    """
+    if args.critic_type in _LOCAL_VALUE_CRITICS:
+        _require(
+            args.obs_individual_obs is False,
+            f"{args.critic_type} requires obs_individual_obs=False because it already "
+            "uses local observations. Use cv_critic or cv_critic_ns to append them to state.",
+        )
+    elif args.critic_type in _COMMUNICATION_CRITICS:
+        # Reject stale programmatic overrides of either sign. Removing the
+        # preset key alone only catches overrides checked against the YAML.
+        _require(
+            not hasattr(args, "obs_individual_obs"),
+            f"Remove obs_individual_obs. {args.critic_type} has fixed observation inputs.",
+        )
 
 
 def validate_ppo_epochs(epochs: int) -> None:
@@ -459,7 +497,7 @@ def validate_magic_graph_reuse_mode(mode: str) -> None:
 
 
 def validate_magic_config(args: SimpleNamespace) -> None:
-    """Validate how MAGIC constructs communication links and propagates gradients.
+    """Validate MAGIC's critic inputs, communication links and gradient boundaries.
 
     Args:
         args: Merged settings for the launcher or directly constructed controller.
@@ -468,8 +506,14 @@ def validate_magic_config(args: SimpleNamespace) -> None:
         None. All three graph choices support either rollout recovery path.
 
     Raises:
-        AssertionError: A mode is unknown or the interval is not a nonnegative integer.
+        AssertionError: Incompatible critic, unknown mode or invalid truncation interval.
     """
+    # MAGIC passes two feature tensors directly to the value head. Swapping in
+    # a batch-based critic cannot enable a different observation layout.
+    _require(
+        args.critic_type == "magic_critic",
+        "MAGIC requires critic_type='magic_critic' for recurrent and communicated features",
+    )
     validate_magic_graph_reuse_mode(args.graph_reuse_mode)
     _require(
         args.communication_graph_mode in ("independent", "shared", "complete"),
@@ -526,6 +570,10 @@ def validate_eoi_config(args: SimpleNamespace) -> str:
     mode = resolve_eoi_mode(args.learner, args.eoi_mode)
     if args.learner == "q_learner":
         _require(args.mixer == "qmix", "EOI with q_learner requires mixer='qmix'")
+        _require(
+            args.obs_individual_obs is False,
+            "EOI with QMIX requires obs_individual_obs=False because it has no separate critic",
+        )
     _require(
         type(args.eoi_batch_size) is int and args.eoi_batch_size > 0,
         "eoi_batch_size must be a positive integer",
@@ -755,6 +803,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     # Q learners consume unnormalized action values; policy learners consume
     # probabilities produced from logits. Swapping them silently changes the loss.
+    uses_critic = args.learner in ON_POLICY_LEARNERS or args.learner == "maddpg_learner"
     if args.learner in _Q_LEARNERS:
         _require(
             args.agent_output_type == "q",
@@ -764,7 +813,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.action_selector == "epsilon_greedy",
             f"{args.learner} requires action_selector='epsilon_greedy'",
         )
-    elif args.learner in ON_POLICY_LEARNERS or args.learner == "maddpg_learner":
+    elif uses_critic:
         _require(
             args.agent_output_type == "pi_logits",
             f"{args.learner} requires agent_output_type='pi_logits'",
@@ -867,6 +916,11 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         )
         if args.name == "maddpg_ns":
             _require(not args.obs_agent_id, "MADDPG-NS requires obs_agent_id=False")
+
+    # Resolve each learner's critic contract first. A communication preset
+    # cannot switch to a critic that expects a configurable observation block.
+    if uses_critic:
+        validate_critic_observations(args)
 
     # The corresponding explorer produces data consumed by these learners.
     _require(

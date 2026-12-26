@@ -7,7 +7,8 @@ mac: "commformer_mac"             # Multi-agent controller registered in control
 agent: "commformer_agent"         # Policy network registered in modules/agents/REGISTRY; must match this algorithm's other components. Options: commformer_agent
 agent_output_type: "pi_logits"    # Policy logits required by this actor-critic algorithm. Options: pi_logits
 learner: "commformer_learner"     # Training implementation required by this algorithm configuration. Options: commformer_learner
-critic_type: "commformer_critic"  # Critic network registered in modules/critics/REGISTRY; required by this algorithm. Options: commformer_critic
+# The graph critic always encodes each agent's local observation once.
+critic_type: "commformer_critic"  # Required by CommFormer.
 
 # --- Episode collection and replay ---
 batch_size_run: 16                        # Number of environments collecting episodes concurrently
@@ -24,7 +25,6 @@ action_selector: "soft_policies"  # Action selection required by the controller 
 # --- Observations ---
 obs_agent_id: False        # Keep false: the CommFormer controller rejects appended agent identifiers. Options: false
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
-obs_individual_obs: True   # The graph critic always encodes local observations once.
 
 # --- Policy and critic networks ---
 use_rnn: False                 # Keep False: this configuration uses a feed-forward transformer policy. Options: false

@@ -10,7 +10,10 @@ from pymarlzooplus.modules.agents.commformer_agent import (
     commformerGraphTransformerLayer,
 )
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.runtime.config_utils import validate_commformer_graph
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_commformer_graph,
+    validate_critic_observations,
+)
 from pymarlzooplus.utils.torch_utils import gumbel_softmax_topk, init_orthogonal
 
 if TYPE_CHECKING:
@@ -47,9 +50,11 @@ class commformerCritic(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Graph sparsity or schedule settings are invalid.
+            AssertionError: An obsolete observation override or invalid graph
+                density or schedule was supplied.
         """
         super().__init__()
+        validate_critic_observations(args)
         validate_commformer_graph(args)
         self.args = args
         self.n_actions = args.n_actions

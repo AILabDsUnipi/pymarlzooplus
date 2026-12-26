@@ -8,6 +8,7 @@ import torch.nn as nn
 
 from pymarlzooplus.modules.critics.independent_critic import IndependentCritic
 from pymarlzooplus.modules.critics.mlp_critic import mlpCritic
+from pymarlzooplus.utils.runtime.config_utils import validate_critic_observations
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -40,8 +41,12 @@ class acNonSharedCritic(IndependentCritic):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: Local observations were requested a second time.
         """
         super(acNonSharedCritic, self).__init__()
+        validate_critic_observations(args)
 
         self.args = args
         self.n_actions = args.n_actions
