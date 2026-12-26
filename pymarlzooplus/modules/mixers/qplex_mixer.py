@@ -9,6 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_qplex_advantage, validate_qplex_config
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -34,7 +35,11 @@ class qplexMixer(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: A value or advantage network dimension is invalid.
         """
+        validate_qplex_config(args, qatten=False)
         super(qplexMixer, self).__init__()
 
         self.args = args
@@ -232,9 +237,7 @@ class qplexAdvantageWeights(nn.Module):
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Multi-head state/action-conditioned weights for the QPLEX advantage term.
+        """Build the state and action projections for each advantage head.
 
         Args:
             args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -242,10 +245,11 @@ class qplexAdvantageWeights(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The head count, network depth or active width is invalid.
         """
-        assert args.adv_hypernet_layers in (1, 2, 3), (
-            "QPLEX requires adv_hypernet_layers in (1, 2, 3)"
-        )
+        validate_qplex_advantage(args, attention=True)
         super(qplexAdvantageWeights, self).__init__()
 
         self.args = args
@@ -266,15 +270,17 @@ class qplexAdvantageWeights(nn.Module):
         self.agents_extractors = nn.ModuleList()
         self.action_extractors = nn.ModuleList()
 
-        adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
-        for i in range(self.num_kernel):  # multi-head attention
+        for _ in range(self.num_kernel):
             if args.adv_hypernet_layers == 1:
                 self.key_extractors.append(nn.Linear(self.state_dim, 1))  # key
                 self.agents_extractors.append(nn.Linear(self.state_dim, self.n_agents))  # agent
                 self.action_extractors.append(
                     nn.Linear(self.state_action_dim, self.n_agents)
                 )  # action
-            elif args.adv_hypernet_layers == 2:
+                continue
+
+            adv_hypernet_embed = args.advantage_hypernet_hidden_dim
+            if args.adv_hypernet_layers == 2:
                 self.key_extractors.append(
                     nn.Sequential(
                         nn.Linear(self.state_dim, adv_hypernet_embed),
@@ -292,40 +298,38 @@ class qplexAdvantageWeights(nn.Module):
                 self.action_extractors.append(
                     nn.Sequential(
                         nn.Linear(self.state_action_dim, adv_hypernet_embed),
-                        nn.ReLU(),
-                        nn.Linear(adv_hypernet_embed, self.n_agents),
-                    )
-                )  # action
-            elif args.adv_hypernet_layers == 3:
-                self.key_extractors.append(
-                    nn.Sequential(
-                        nn.Linear(self.state_dim, adv_hypernet_embed),
-                        nn.ReLU(),
-                        nn.Linear(adv_hypernet_embed, adv_hypernet_embed),
-                        nn.ReLU(),
-                        nn.Linear(adv_hypernet_embed, 1),
-                    )
-                )  # key
-                self.agents_extractors.append(
-                    nn.Sequential(
-                        nn.Linear(self.state_dim, adv_hypernet_embed),
-                        nn.ReLU(),
-                        nn.Linear(adv_hypernet_embed, adv_hypernet_embed),
-                        nn.ReLU(),
-                        nn.Linear(adv_hypernet_embed, self.n_agents),
-                    )
-                )  # agent
-                self.action_extractors.append(
-                    nn.Sequential(
-                        nn.Linear(self.state_action_dim, adv_hypernet_embed),
-                        nn.ReLU(),
-                        nn.Linear(adv_hypernet_embed, adv_hypernet_embed),
                         nn.ReLU(),
                         nn.Linear(adv_hypernet_embed, self.n_agents),
                     )
                 )  # action
             else:
-                raise Exception("Error setting number of adv hypernet layers.")
+                self.key_extractors.append(
+                    nn.Sequential(
+                        nn.Linear(self.state_dim, adv_hypernet_embed),
+                        nn.ReLU(),
+                        nn.Linear(adv_hypernet_embed, adv_hypernet_embed),
+                        nn.ReLU(),
+                        nn.Linear(adv_hypernet_embed, 1),
+                    )
+                )  # key
+                self.agents_extractors.append(
+                    nn.Sequential(
+                        nn.Linear(self.state_dim, adv_hypernet_embed),
+                        nn.ReLU(),
+                        nn.Linear(adv_hypernet_embed, adv_hypernet_embed),
+                        nn.ReLU(),
+                        nn.Linear(adv_hypernet_embed, self.n_agents),
+                    )
+                )  # agent
+                self.action_extractors.append(
+                    nn.Sequential(
+                        nn.Linear(self.state_action_dim, adv_hypernet_embed),
+                        nn.ReLU(),
+                        nn.Linear(adv_hypernet_embed, adv_hypernet_embed),
+                        nn.ReLU(),
+                        nn.Linear(adv_hypernet_embed, self.n_agents),
+                    )
+                )  # action
 
     def forward(self, states: Tensor, actions: Tensor) -> Tensor:
         """Return per-agent advantage weights from state keys, agent selectors, and joint-action

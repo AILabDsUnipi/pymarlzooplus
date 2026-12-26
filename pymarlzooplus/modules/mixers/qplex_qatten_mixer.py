@@ -12,7 +12,11 @@ from pymarlzooplus.components.action_selection.selectors import masked_action_sc
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.modules.mixers.qplex_mixer import qplexAdvantageWeights
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.runtime.config_utils import validate_simple_advantage_depth
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_qplex_advantage,
+    validate_qplex_config,
+    validate_qplex_values,
+)
 from pymarlzooplus.utils.torch_utils import promote_fp16
 
 if TYPE_CHECKING:
@@ -29,9 +33,7 @@ class qplexQattenMixer(nn.Module):
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        QPLEX mixer with Qatten state-conditioned attention for agent-value transformation.
+        """Build the Qatten value network and the selected advantage network.
 
         Args:
             args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -39,7 +41,11 @@ class qplexQattenMixer(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The advantage selection or an active dimension is invalid.
         """
+        validate_qplex_config(args, qatten=True)
         super(qplexQattenMixer, self).__init__()
 
         self.args = args
@@ -242,9 +248,7 @@ class qplexAttentionWeights(nn.Module):
     """
 
     def __init__(self, args: SimpleNamespace) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        Multi-head attention producing agent weights, state bias, and attention diagnostics.
+        """Build the per-head value projections, optional head weights and state bias.
 
         Args:
             args (SimpleNamespace): Merged experiment settings, including the algorithm options
@@ -252,7 +256,11 @@ class qplexAttentionWeights(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The value head count or a projection width is invalid.
         """
+        validate_qplex_values(args, qatten=True)
         super(qplexAttentionWeights, self).__init__()
 
         self.name = "qatten_weight"
@@ -457,9 +465,10 @@ class qplexSimpleAdvantageWeights(nn.Module):
             None. Creates separate key and gating networks at the selected depth.
 
         Raises:
-            AssertionError: The simple networks require one or two layers.
+            AssertionError: The depth is outside one or two layers, or the hidden
+                width of a two-layer network is invalid.
         """
-        validate_simple_advantage_depth(args.adv_hypernet_layers)
+        validate_qplex_advantage(args, attention=False)
         super(qplexSimpleAdvantageWeights, self).__init__()
 
         self.args = args
@@ -474,11 +483,11 @@ class qplexSimpleAdvantageWeights(nn.Module):
         self.action_dim = args.n_agents * self.n_actions
         self.state_action_dim = self.state_dim + self.action_dim
 
-        adv_hypernet_embed = self.args.advantage_hypernet_hidden_dim
         if args.adv_hypernet_layers == 1:
             self.key = nn.Linear(self.state_action_dim, self.n_agents)  # key
             self.action = nn.Linear(self.state_action_dim, self.n_agents)  # action
-        elif args.adv_hypernet_layers == 2:
+        else:
+            adv_hypernet_embed = args.advantage_hypernet_hidden_dim
             self.key = nn.Sequential(
                 nn.Linear(self.state_action_dim, adv_hypernet_embed),
                 nn.ReLU(),

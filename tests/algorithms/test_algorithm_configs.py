@@ -4,6 +4,7 @@ import ast
 import copy
 import importlib
 import unittest
+from itertools import product
 from types import ModuleType, SimpleNamespace
 from typing import Any, Tuple
 from unittest import mock
@@ -933,7 +934,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """Execute the actual run entry point with a runner that must never be reached.
 
         Returns:
-            None. Invalid policy or critic settings fail before environment startup.
+            None. Invalid policy, critic and mixer settings fail before environment startup.
         """
         tree = ast.parse((ROOT / "pymarlzooplus/run.py").read_text())
         entry = next(
@@ -955,6 +956,9 @@ class TestAlgorithmConfigs(unittest.TestCase):
         for name, kind in (("coma", "cv_critic"), ("ippo", "coma_critic"), ("eoi", "typo")):
             with self.subTest(name=name), self.assertRaisesRegex(AssertionError, "critic_type"):
                 namespace["run_sequential"](configured_args(name, critic_type=kind), Logger())
+        args = configured_args("qplex", batch_size_run=1, advantage_hypernet_hidden_dim=0)
+        with self.assertRaisesRegex(AssertionError, "advantage_hypernet_hidden_dim"):
+            namespace["run_sequential"](args, Logger())
         runner.assert_not_called()
 
     def test_required_settings_have_no_silent_fallback(self) -> None:
@@ -1055,6 +1059,40 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 args = configured_args(name, batch_size_run=1, hypernet_layers=0)
                 validate_algorithm_config(args)
 
+    def test_qplex_validates_only_active_mixer_dimensions(self) -> None:
+        """Check both value mixers and each advantage branch on all three presets.
+
+        Returns:
+            None. Invalid widths, head counts and depths identify their setting.
+            Switching off mixing, attention or hidden layers leaves unused settings inert.
+        """
+        shared = ("hypernet_hidden_dim", "adv_hypernet_layers", "advantage_hypernet_hidden_dim")
+        value = ("mixing_embed_dim", "mixer_attention_heads")
+        advantage = ("advantage_attention_heads",)
+        variants = (
+            ("qplex", False, shared + advantage),
+            ("qplex_qatten", True, shared + value + advantage),
+            ("qplex_qatten", False, shared + value),
+            (None, False, ()),
+        )
+        for name in ("qplex", "cds", "emc"):
+            base = configured_args(name, batch_size_run=1, adv_hypernet_layers=2)
+            for mixer, attention, active in variants:
+                args = copy.copy(base)
+                args.mixer = mixer
+                args.use_advantage_attention = attention
+                with self.subTest(name=name, mixer=mixer, attention=attention):
+                    for field in shared + value + advantage:
+                        if field not in active:
+                            setattr(args, field, 0)
+                    validate_algorithm_config(args)
+                    for key, bad in product(active, (0, -1, True, 2.0, "2", None)):
+                        with self.subTest(key=key, bad=bad):
+                            invalid = copy.copy(args)
+                            setattr(invalid, key, bad)
+                            with self.assertRaisesRegex(AssertionError, key):
+                                validate_algorithm_config(invalid)
+
     def test_qatten_advantage_depth(self) -> None:
         """Check both advantage branches before training or direct mixer construction.
 
@@ -1075,10 +1113,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 batch_size_run=1,
                 mixer="qplex_qatten",
                 use_advantage_attention=False,
+                advantage_attention_heads=0,
             )
             for depth in (1, 2):
                 with self.subTest(name=name, depth=depth):
                     args.adv_hypernet_layers = depth
+                    args.advantage_hypernet_hidden_dim = 0 if depth == 1 else 8
                     validate_algorithm_config(args)
                     qplexSimpleAdvantageWeights(args)
             for depth in (0, 3, True, 1.5):

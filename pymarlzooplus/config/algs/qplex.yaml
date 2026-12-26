@@ -46,10 +46,12 @@ target_update_interval_episodes: 200  # Episodes between hard target-network cop
 # Enable Qatten on the bundled Foraging task with the default 50-step horizon.
 # python pymarlzooplus/main.py --config=qplex with mixer=qplex_qatten
 mixer: "qplex"
+# All active widths and head counts must be positive integers. Plain qplex always
+# uses advantage attention. Only qplex_qatten can select the simple advantage network.
 hypernet_hidden_dim: 64            # Width of the mixer hypernetworks in both variants
 adv_hypernet_layers: 3             # Advantage network depth (1, 2 or 3 with advantage attention)
-advantage_hypernet_hidden_dim: 64  # Hidden width of the advantage networks
-advantage_attention_heads: 10      # State-action heads for advantage weights
+advantage_hypernet_hidden_dim: 64  # Hidden width used only with two or three layers
+advantage_attention_heads: 10      # State-action heads used only with advantage attention
 
 # Subtract one so that the advantage branch adjusts the value branch's contribution.
 subtract_one_from_advantage_weights: True  # Options: true, false

@@ -44,14 +44,16 @@ standardise_rewards: True             # Normalize sampled rewards using running 
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
-mixer: "qplex_qatten"                       # Joint-value mixer; qplex uses hypernetworks and qplex_qatten adds Qatten value attention. Options: qplex, qplex_qatten, null (no mixer)
-mixing_embed_dim: 32                       # Qatten attention width, unused by plain qplex
-hypernet_hidden_dim: 64                    # Hidden width of mixer weight-generating hypernetworks
-adv_hypernet_layers: 1                     # Number of layers in advantage-weight hypernetworks; qplex_qatten with use_advantage_attention=false supports only 1 or 2. Options: 1, 2, 3
-advantage_hypernet_hidden_dim: 64          # Hidden width of advantage-weight hypernetworks
-advantage_attention_heads: 4               # Number of state-action weighting heads for advantage mixing
-subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights before mixing agent advantages. Options: true, false
-use_advantage_attention: True              # Use state-action attention rather than simple advantage weights; false requires adv_hypernet_layers=1 or 2. Options: true, false
+mixer: "qplex_qatten"  # Options: qplex, qplex_qatten (value attention), null (no mixer)
+# All active widths and head counts must be positive integers. Plain qplex always
+# uses advantage attention. Only qplex_qatten can select the simple advantage network.
+mixing_embed_dim: 32               # Query and key width per Qatten value head
+hypernet_hidden_dim: 64            # Width of the mixer hypernetworks in both variants
+adv_hypernet_layers: 1             # 1, 2 or 3 with advantage attention. 1 or 2 without it.
+advantage_hypernet_hidden_dim: 64  # Hidden width used only with two or three layers
+advantage_attention_heads: 4       # State-action heads used only with advantage attention
+subtract_one_from_advantage_weights: True  # Subtract 1 from learned weights. Options: true, false
+use_advantage_attention: True  # Qatten only. False keeps value attention and simplifies advantages.
 use_mixer_state_weights: False             # Learn state-dependent weights for Qatten attention heads. Options: true, false
 
 # --- Mixer attention ---

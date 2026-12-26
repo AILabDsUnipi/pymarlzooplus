@@ -644,8 +644,10 @@ cover both hypernetwork depths and reject invalid dimensions before launch.
 
 A separate CLI run selects QPLEX with `mixer=qplex_qatten`. It reads all six
 attention options from the QPLEX preset and checks finite losses for two updates.
-The launcher tests also reject the three-layer advantage network when advantage
-attention is disabled, before any grid worker starts.
+For QPLEX, CDS and EMC the tests check mixer widths, head counts and advantage
+depths at startup, in both grid commands and during direct construction. The
+simple advantage network supports one or two layers. Attention adds the
+three-layer option. Neither one-layer network needs a hidden width.
 
 Sacred uses its native capture mode (Python streams on Windows, file descriptors
 on POSIX). The short independent experiment waits for Sacred to capture both

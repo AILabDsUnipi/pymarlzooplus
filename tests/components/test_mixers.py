@@ -94,6 +94,47 @@ class TestMixers(unittest.TestCase):
         attention = qatten.qplexQattenMixer(args)
         self.assertEqual(attention.attention_weight.embed_dim, 7)
 
+    def test_qplex_constructors_reject_invalid_dimensions(self) -> None:
+        """Exercise direct construction without relying on the launcher's validation.
+
+        Returns:
+            None. The selected class determines the architecture even when the
+            preset names a different mixer or advantage branch.
+        """
+        for cls, key, value in (
+            (qplex.qplexMixer, "hypernet_hidden_dim", 0),
+            (qplex.qplexMixer, "advantage_attention_heads", 0),
+            (qplex.qplexAdvantageWeights, "adv_hypernet_layers", 4),
+            (qplex.qplexAdvantageWeights, "adv_hypernet_layers", True),
+            (qplex.qplexAdvantageWeights, "advantage_attention_heads", 1.0),
+            (qplex.qplexAdvantageWeights, "advantage_hypernet_hidden_dim", 0),
+            (qatten.qplexQattenMixer, "mixer_attention_heads", 0),
+            (qatten.qplexQattenMixer, "use_advantage_attention", "False"),
+            (qatten.qplexAttentionWeights, "mixing_embed_dim", 0),
+            (qatten.qplexAttentionWeights, "hypernet_hidden_dim", -1),
+            (qatten.qplexSimpleAdvantageWeights, "advantage_hypernet_hidden_dim", 0),
+        ):
+            with self.subTest(network=cls.__name__, key=key):
+                args = small_args("qplex", adv_hypernet_layers=2)
+                setattr(args, key, value)
+                with self.assertRaisesRegex(AssertionError, key):
+                    cls(args)
+
+    def test_one_layer_advantages_ignore_hidden_width(self) -> None:
+        """Run both linear advantage networks without a hidden width.
+
+        Returns:
+            None. Both branches produce finite weights. The simple branch also
+            works without an advantage head count.
+        """
+        args = small_args("qplex", adv_hypernet_layers=1)
+        del args.advantage_hypernet_hidden_dim
+        weights = qplex.qplexAdvantageWeights(args)(self.states, self.actions)
+        self.assertTrue(torch.isfinite(weights).all())
+        del args.advantage_attention_heads
+        weights = qatten.qplexSimpleAdvantageWeights(args)(self.states, self.actions)
+        self.assertTrue(torch.isfinite(weights).all())
+
     def test_qplex_advantage_is_zero_for_greedy_actions_and_nonpositive_otherwise(self):
         for cls in (qplex.qplexMixer, qatten.qplexQattenMixer):
             for attention in (False, True):

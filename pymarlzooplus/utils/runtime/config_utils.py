@@ -791,6 +791,101 @@ def validate_simple_advantage_depth(depth: int) -> None:
     )
 
 
+def validate_qplex_values(args: SimpleNamespace, *, qatten: bool) -> None:
+    """Check the value networks built by the selected QPLEX mixer.
+
+    Both mixers build state projections with hypernet_hidden_dim. Qatten also
+    stacks one set of attention weights per value head. Each head projects
+    queries and keys to mixing_embed_dim features. Value attention stays
+    active even when the advantage branch uses no attention.
+
+    Args:
+        args: Mixer settings from QPLEX, CDS or EMC.
+        qatten: Whether the value network uses Qatten.
+
+    Returns:
+        None. Plain QPLEX ignores the Qatten-only dimensions.
+
+    Raises:
+        AssertionError: A required width or head count is not a positive integer.
+    """
+    _require(
+        type(args.hypernet_hidden_dim) is int and args.hypernet_hidden_dim > 0,
+        "QPLEX requires hypernet_hidden_dim to be a positive integer",
+    )
+    if qatten:
+        _require(
+            type(args.mixing_embed_dim) is int and args.mixing_embed_dim > 0,
+            "qplex_qatten requires mixing_embed_dim to be a positive integer",
+        )
+        _require(
+            type(args.mixer_attention_heads) is int and args.mixer_attention_heads > 0,
+            "qplex_qatten requires mixer_attention_heads to be a positive integer",
+        )
+
+
+def validate_qplex_advantage(args: SimpleNamespace, *, attention: bool) -> None:
+    """Check the network that weights each agent's advantage.
+
+    A single linear projection needs no hidden width. At greater depths PyTorch
+    can construct a zero-width hidden layer and still produce finite outputs
+    from the final biases alone. The weights then lose their dependence on the
+    state and joint action, even though the optimizer can continue to step.
+
+    Args:
+        args: Mixer settings from QPLEX, CDS or EMC.
+        attention: Whether to build the multi-head network or the simple network.
+
+    Returns:
+        None. Only the multi-head network consumes advantage_attention_heads.
+
+    Raises:
+        AssertionError: The branch selection, depth, width or head count is invalid.
+    """
+    _require(
+        type(attention) is bool,
+        "qplex_qatten requires use_advantage_attention to be True or False",
+    )
+    depth = args.adv_hypernet_layers
+    if attention:
+        _require(
+            type(depth) is int and depth in (1, 2, 3),
+            "QPLEX advantage attention requires adv_hypernet_layers to be 1, 2 or 3 (integer)",
+        )
+        heads = args.advantage_attention_heads
+        _require(
+            type(heads) is int and heads > 0,
+            "QPLEX requires advantage_attention_heads to be a positive integer",
+        )
+    else:
+        validate_simple_advantage_depth(depth)
+    if depth > 1:
+        width = args.advantage_hypernet_hidden_dim
+        _require(
+            type(width) is int and width > 0,
+            "QPLEX requires advantage_hypernet_hidden_dim to be a positive integer",
+        )
+
+
+def validate_qplex_config(args: SimpleNamespace, *, qatten: bool) -> None:
+    """Check both branches before allocating any mixer layers or image encoders.
+
+    Args:
+        args: Merged settings for a run that uses a QPLEX mixer.
+        qatten: The actual mixer variant. Direct callers may construct either
+            class from the same preset regardless of its mixer registry key.
+
+    Returns:
+        None. Plain QPLEX always uses advantage attention. Only Qatten can opt out.
+
+    Raises:
+        AttributeError: A setting required by the selected architecture is missing.
+        AssertionError: An active architecture setting is invalid.
+    """
+    validate_qplex_values(args, qatten=qatten)
+    validate_qplex_advantage(args, attention=args.use_advantage_attention if qatten else True)
+
+
 def validate_wandb_resume(args: SimpleNamespace) -> None:
     """Require explicit W&B continuation for a training checkpoint.
 
@@ -1060,14 +1155,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
                     "their value branch does not receive actions"
                 ),
             )
-            _require(
-                type(args.use_advantage_attention) is bool,
-                "qplex_qatten requires use_advantage_attention to be True or False",
-            )
-            # Only the simple advantage branch lacks the three-layer option.
-            # Plain QPLEX always uses its attention-based advantage weights.
-            if not args.use_advantage_attention:
-                validate_simple_advantage_depth(args.adv_hypernet_layers)
+        if args.mixer is not None:
+            validate_qplex_config(args, qatten=args.mixer == "qplex_qatten")
     elif args.learner == "q_learner":
         _require(
             args.mixer in (None, "vdn", "qmix"),
