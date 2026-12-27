@@ -57,6 +57,14 @@ explorer: "maven"   # Exploration component registered in modules/explorers/REGI
 # sampling state in bandit_replay.th. Model-only loads start with an empty history.
 # The agent maps skill and agent ID directly to action weights of width hidden_dim.
 num_latent_skills: 16       # Number of discrete latent skills available to the MAVEN bandit
+# How the bandit scores replayed skills during training. Both modes use the same
+# return and regularizer, rollout sampling, evaluation rules and checkpoint format.
+# "original" (default) follows the released MAVEN code. PyTorch clamps softmax
+# probabilities before taking logs. In FP32 a replayed skill with probability
+# below about 1.19e-7 can therefore contribute zero gradient.
+# "logits" scores the same skill directly from the raw network outputs, retaining
+# the gradient even when its softmax probability rounds to zero.
+bandit_log_prob_mode: "original"  # Options: original, logits
 bandit_entropy_coef: 0.001  # Coefficient of the sampled log-probability regularizer in the bandit loss
 bandit_buffer_size: 512     # Maximum state/skill/return records retained by the bandit
 bandit_update_epochs: 8     # Bandit gradient updates after adding new episode returns

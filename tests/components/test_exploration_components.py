@@ -227,7 +227,53 @@ class TestExplorationComponents(unittest.TestCase):
                     value.untyped_storage().nbytes(), value.numel() * value.element_size()
                 )
 
-    def test_maven_skill_policy_sampling_learning_and_checkpoint(self):
+    def test_maven_replayed_skill_gradients(self) -> None:
+        """Compare a rewarded skill's bandit update with an FP64 log-softmax reference.
+
+        Returns:
+            None. Both modes agree at ordinary probabilities. Only the logits
+            mode retains the gradient below FP32 epsilon and after underflow.
+        """
+        for mode in ("original", "logits"):
+            for gap in (1.0, 20.0, 120.0):
+                with self.subTest(mode=mode, gap=gap):
+                    case = make_case(
+                        "maven",
+                        num_latent_skills=2,
+                        bandit_batch_size=1,
+                        bandit_update_epochs=1,
+                        bandit_log_prob_mode=mode,
+                    )
+                    explorer = case.explorer
+                    # The recorded skill is now less likely than its alternative.
+                    # A single record removes randomness from replay sampling.
+                    states = case.batch["state"][:1, 0]
+                    skill = torch.tensor([[0.0, 1.0]])
+                    head = explorer.policy.affine2
+                    with torch.no_grad():
+                        head.weight.zero_()
+                        head.bias.copy_(torch.tensor([0.0, -gap]))
+                    before = head.bias.detach().clone()
+                    scores = before.double().requires_grad_()
+                    loss = (case.args.bandit_entropy_coef - 1.0) * scores.log_softmax(0)[1]
+                    expected = torch.autograd.grad(loss, scores)[0].float()
+                    explorer.train(states, skill, [1.0], 10)
+
+                    if mode == "original" and gap >= 20:
+                        self.assertTrue(torch.equal(head.bias.grad, torch.zeros_like(before)))
+                        self.assertTrue(torch.equal(head.bias, before))
+                    else:
+                        torch.testing.assert_close(head.bias.grad, expected)
+                        self.assertGreater(head.bias[1].item(), before[1].item())
+                    self.assertTrue(torch.isfinite(head.bias).all())
+
+    def test_maven_skill_policy_sampling_learning_and_checkpoint(self) -> None:
+        """Switch replay scoring modes while restoring a trained skill policy.
+
+        Returns:
+            None. Weights, optimizer moments and seeded rollout draws survive
+            the switch from the released calculation to logits.
+        """
         case = make_case("maven", bandit_batch_size=2, bandit_update_epochs=1)
         explorer = case.explorer
         states = case.batch["state"][:, 0]
@@ -242,12 +288,22 @@ class TestExplorationComponents(unittest.TestCase):
         self.assertTrue(
             any(not torch.equal(p, q) for p, q in zip(before, explorer.policy.parameters()))
         )
-        restored = make_case("maven", bandit_batch_size=2, bandit_update_epochs=1).explorer
+        restored = make_case(
+            "maven",
+            bandit_batch_size=2,
+            bandit_update_epochs=1,
+            bandit_log_prob_mode="logits",
+        ).explorer
         with tempfile.TemporaryDirectory() as directory:
             explorer.save_models(directory)
             restored.load_models(directory)
         assert_nested_equal(self, restored.policy.state_dict(), explorer.policy.state_dict())
         assert_nested_equal(self, restored.optimizer.state_dict(), explorer.optimizer.state_dict())
+        torch.testing.assert_close(restored.policy(states), explorer.policy(states))
+        rng = torch.get_rng_state()
+        expected = explorer.sample(states)
+        torch.set_rng_state(rng)
+        self.assertTrue(torch.equal(restored.sample(states), expected))
 
     def test_ices_original_and_standard_intrinsic_rewards(self) -> None:
         """Check the default, the sign of the reward and averaging before the exponential."""

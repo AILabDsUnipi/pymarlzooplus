@@ -729,6 +729,24 @@ def validate_eoi_config(args: SimpleNamespace) -> str:
     return mode
 
 
+def validate_maven_bandit_log_prob_mode(mode: str) -> None:
+    """Check MAVEN replay scoring before launch or direct bandit construction.
+
+    Args:
+        mode: How to compute the log probability of a previously sampled skill.
+
+    Returns:
+        None. The choice applies only to bandit training.
+
+    Raises:
+        AssertionError: The mode is unknown.
+    """
+    _require(
+        isinstance(mode, str) and mode in ("original", "logits"),
+        "MAVEN bandit_log_prob_mode must be 'original' or 'logits'",
+    )
+
+
 def validate_ices_kl_mode(mode: str) -> None:
     """Check the ICES reward convention before allocating world models.
 
@@ -1329,6 +1347,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")
+        validate_maven_bandit_log_prob_mode(args.bandit_log_prob_mode)
         _require(
             type(args.evaluate_uniform_skills) is bool,
             "MAVEN evaluate_uniform_skills must be a boolean",

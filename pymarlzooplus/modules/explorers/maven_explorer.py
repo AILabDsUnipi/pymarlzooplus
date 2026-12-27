@@ -17,6 +17,7 @@ import torch.nn.functional as F
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_maven_bandit_log_prob_mode
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -51,9 +52,7 @@ class mavenExplorer:
         episode_limit: int,
         logger: Logger,
     ) -> None:
-        """Initialize the configured dimensions, networks, and component state.
-
-        State-conditioned latent bandit selecting an exploration skill for each episode.
+        """Validate replay scoring and initialize the skill policy and its history.
 
         Args:
             scheme: Rollout schema with state and compact image dimensions.
@@ -69,8 +68,14 @@ class mavenExplorer:
                 messages.
 
         Returns:
-            None: Initializes the instance in place.
+            None. The active configuration selects scoring even on checkpoint resume.
+
+        Raises:
+            AssertionError: The bandit log-probability mode is unknown.
+            ValueError: The auxiliary optimizer settings are invalid.
         """
+        validate_maven_bandit_log_prob_mode(args.bandit_log_prob_mode)
+        self._use_bandit_logits: bool = args.bandit_log_prob_mode == "logits"
         self.args = args
         self.lr = args.lr
 
@@ -115,26 +120,22 @@ class mavenExplorer:
     ) -> None:
         r"""Store completed episode returns and optimize the latent bandit on sampled history.
 
-        Policy log probabilities are weighted by episode returns; the configured entropy term
-        encourages exploration across latent skills.
+        Both modes use the released objective for replayed skills.
 
         .. math::
 
             L_z=-\sum_b R_b\log p_\theta(z_b\mid s_b)+c\sum_b\log p_\theta(z_b\mid s_b)
 
-        R is the episodic return and c is entropy_scaling. The second term is the sampled
-        log-probability expression used here; it is not an exact categorical-entropy
-        calculation. Exact entropy is computed separately for logging.
+        R is the episodic return and c is bandit_entropy_coef. The regularizer
+        uses the sampled log probability. Distribution entropy is logged separately
+        from the last minibatch. Training and ordinary evaluation still sample
+        skills from the softmax policy. Uniform evaluation bypasses the bandit.
 
         Args:
-            states (Tensor): Global state features with batch/time axes, used by centralized
-                critics or state-conditioned mixing networks.
-            actions (Tensor): Joint or per-agent actions aligned with the sampled episode and
-                time axes.
-            returns (Union[Tensor, Sequence[float]]): One episodic return per sampled latent,
-                used as the latent-policy training weight.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            states: Initial global states with one vector or set of images per episode.
+            actions: One-hot skills of shape (episodes, num_latent_skills).
+            returns: Undiscounted returns in the same episode order.
+            t: Training environment step for entropy logging.
 
         Returns:
             None: Adds independent CPU snapshots and updates the policy on its device.
@@ -159,14 +160,23 @@ class mavenExplorer:
             actions_ = to_cuda(torch.stack([x[1] for x in batch_elems]), states.device)
             returns_ = to_cuda(torch.stack([x[2] for x in batch_elems]), states.device)
 
-            probs = self.policy(states_)
-            m = torch.distributions.one_hot_categorical.OneHotCategorical(probs)
-            log_probs = m.log_prob(to_cuda(actions_, probs.device))
+            # A skill drawn by an earlier policy can now be very unlikely.
+            # The released reinforce_hierarchial.py passes probabilities to
+            # OneHotCategorical. PyTorch clamps them to [eps, 1 - eps] before
+            # taking logs, so a selected probability outside that range loses
+            # its gradient even if the replayed return is large.
+            #
+            # With logits, log p(z) = score[z] - logsumexp(scores).
+            # Its derivative with respect to the scores is one_hot(z) - p, even
+            # when p(z) underflows. Both loss terms below use this same log p(z).
+            output = self.policy(states_, return_logits=self._use_bandit_logits)
+            if self._use_bandit_logits:
+                distribution = torch.distributions.OneHotCategorical(logits=output)
+            else:
+                distribution = torch.distributions.OneHotCategorical(probs=output)
+            log_probs = distribution.log_prob(to_cuda(actions_, output.device))
             self.optimizer.zero_grad()
             # One log probability and return per sampled episode, each shape (M,).
-            # The dot product is the REINFORCE return objective; the additional
-            # sampled log-probability term is the existing exploration regularizer.
-            # Categorical entropy is computed separately below for logging.
             policy_loss = (
                 -torch.dot(log_probs, returns_)
                 + self.entropy_scaling * log_probs.sum()
@@ -174,7 +184,7 @@ class mavenExplorer:
             policy_loss.backward()
             self.optimizer.step()
 
-        mean_entropy = m.entropy().mean()
+        mean_entropy = distribution.entropy().mean()
         self.logger.log_stat("explorer_entropy", mean_entropy.item(), t)
 
     def cuda(self) -> None:
@@ -289,16 +299,17 @@ class mavenLatentPolicy(nn.Module):
         self.affine1 = to_cuda(nn.Linear(self.state_dim, 128), args.device)
         self.affine2 = to_cuda(nn.Linear(128, args.num_latent_skills), args.device)
 
-    def forward(self, x: Tensor) -> Tensor:
-        """Return categorical probabilities over latent skills for each initial state.
+    def forward(self, x: Tensor, *, return_logits: bool = False) -> Tensor:
+        """Score every skill for each initial state using the same policy parameters.
 
         Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
+            x: Batched initial state vectors or per-agent images.
+            return_logits: Return raw scores for stable replay scoring. The
+                default keeps the probability output used for skill sampling.
 
         Returns:
-            Tensor: Predicted features, intrinsic values/rewards, or latent samples with the
-                sample axes retained; the final axis follows the corresponding model output.
+            Differentiable logits or probabilities of shape (batch, num_latent_skills)
+            on the policy device.
         """
         if self.is_image:
             x = self.cnn(x).flatten(start_dim=-2)
@@ -306,4 +317,4 @@ class mavenLatentPolicy(nn.Module):
         x = self.affine1(x)
         x = F.relu(x)
         action_scores = self.affine2(x)
-        return F.softmax(action_scores, dim=1)
+        return action_scores if return_logits else F.softmax(action_scores, dim=1)

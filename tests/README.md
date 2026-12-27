@@ -107,6 +107,13 @@ and NumPy trajectories under `uniform_skills/` to keep ordinary recordings intac
 This follows the [original periodic evaluation](https://github.com/AnujMahajanOxf/MAVEN/blob/be975c5f80c74a17674d6b74905f15c8dc7175bf/maven_code/src/run.py#L193)
 and the [runner's separate skill sampling flag](https://github.com/AnujMahajanOxf/MAVEN/blob/be975c5f80c74a17674d6b74905f15c8dc7175bf/maven_code/src/runners/parallel_runner.py#L118).
 
+MAVEN's `bandit_log_prob_mode` tests compare gradients with an FP64 log-softmax
+reference. The default `original` follows the authors' released skill policy.
+Both modes agree at ordinary probabilities. The `logits` path also updates the
+policy when a replayed skill falls below FP32 epsilon or its probability rounds
+to zero. A checkpoint test compares the weights, optimizer state and seeded
+skill draws across modes.
+
 `test_cds_numerical_stability` checks CDS policy-diversity rewards against an independent
 double-precision probability-space reference, including large finite Q-values that
 underflow float32 probabilities. Real vector/image learner updates cover ordinary and

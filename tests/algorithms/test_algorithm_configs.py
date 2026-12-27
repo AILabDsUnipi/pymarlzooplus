@@ -1386,6 +1386,30 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "evaluate_uniform_skills"):
                     validate_algorithm_config(args)
 
+    def test_maven_bandit_log_prob_mode(self) -> None:
+        """Check the MAVEN default and reject unsupported replay scoring modes.
+
+        Returns:
+            None. Startup and direct bandit construction accept the same modes.
+        """
+        args = configured_args("maven", batch_size_run=1)
+        self.assertEqual(args.bandit_log_prob_mode, "original")
+        self.assertNotIn("bandit_log_prob_mode", vars(configured_args("qmix")))
+        scheme, groups, _, _ = make_data(args)
+        explorer = EXPLORERS[args.explorer]
+        for mode in ("original", "logits"):
+            with self.subTest(mode=mode):
+                args.bandit_log_prob_mode = mode
+                validate_algorithm_config(args)
+                explorer(scheme, groups, args, args.episode_limit, Logger())
+        for invalid in ("unknown", True, 1, None):
+            with self.subTest(mode=invalid):
+                args.bandit_log_prob_mode = invalid
+                with self.assertRaisesRegex(AssertionError, "bandit_log_prob_mode"):
+                    validate_algorithm_config(args)
+                with self.assertRaisesRegex(AssertionError, "bandit_log_prob_mode"):
+                    explorer(scheme, groups, args, args.episode_limit, Logger())
+
     def test_maven_bandit_updates_with_descriptive_config(self) -> None:
         """Verify maven bandit updates with descriptive config.
 
