@@ -744,6 +744,38 @@ def validate_ices_kl_mode(mode: str) -> None:
     )
 
 
+def validate_ices_intrinsic_schedule(args: SimpleNamespace) -> None:
+    """Check ICES action mixing before launch or direct controller construction.
+
+    Args:
+        args: Merged settings for the intrinsic policy's initial probability and floor.
+
+    Returns:
+        None. Equal endpoints keep the probability constant, including zero.
+
+    Raises:
+        AssertionError: An endpoint is outside [0, 1], is nonnumeric or Boolean,
+            or the floor exceeds the initial probability.
+    """
+    start = args.intrinsic_action_prob_start
+    finish = args.intrinsic_action_prob_finish
+    for key, value in (
+        ("intrinsic_action_prob_start", start),
+        ("intrinsic_action_prob_finish", finish),
+    ):
+        _require(
+            isinstance(value, Real) and not isinstance(value, bool) and 0 <= value <= 1,
+            f"ICES {key} must be a number in [0, 1]",
+        )
+    # The controller applies the floor from the first decision. A higher floor
+    # would silently replace the requested start for the entire training run.
+    _require(
+        finish <= start,
+        "ICES intrinsic_action_prob_finish must be at most intrinsic_action_prob_start. "
+        "Set both to 0 to disable intrinsic action selection.",
+    )
+
+
 def validate_ices_world_schedule(args: SimpleNamespace) -> None:
     """Check ICES world training before launch or direct explorer construction.
 
@@ -1304,6 +1336,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     elif args.learner == "ices_learner":
         _require(args.mixer == "qmix", "ICES requires mixer='qmix'")
         validate_ices_kl_mode(args.intrinsic_kl_mode)
+        validate_ices_intrinsic_schedule(args)
         validate_ices_world_schedule(args)
 
     # EOI also declares mixer="qmix" when its default MAA2C learner is active.

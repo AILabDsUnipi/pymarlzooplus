@@ -1053,6 +1053,47 @@ class TestAlgorithmConfigs(unittest.TestCase):
             base.world_train_steps = 0
             validate_algorithm_config(base)
 
+    def test_ices_intrinsic_schedule_validation(self) -> None:
+        """Check the intrinsic policy's start and floor at both ICES entry points.
+
+        Returns:
+            None. Startup and direct controller construction reject invalid
+            probabilities and a floor that would override the requested start.
+        """
+        base = configured_args("ices")
+        self.assertEqual(base.intrinsic_action_prob_start, 0.1)
+        self.assertEqual(base.intrinsic_action_prob_finish, 0.1)
+        scheme, groups, _, _ = make_data(base, count=2)
+        controller = REGISTRIES["controllers"][base.mac]
+        for start, finish in ((0, 0), (1, 1), (0.8, 0.1), (1.0, 0.0)):
+            with self.subTest(start=start, finish=finish):
+                args = copy.copy(base)
+                args.intrinsic_action_prob_start = start
+                args.intrinsic_action_prob_finish = finish
+                validate_algorithm_config(args)
+                controller(scheme, groups, args)
+
+        # Either Boolean would fit the numeric bounds at these endpoints.
+        base.intrinsic_action_prob_start = 1
+        base.intrinsic_action_prob_finish = 0
+        invalid = (-0.1, 1.1, True, False, float("nan"), float("inf"), float("-inf"), "0", None)
+        for key in ("intrinsic_action_prob_start", "intrinsic_action_prob_finish"):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    args = copy.copy(base)
+                    setattr(args, key, value)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        controller(scheme, groups, args)
+
+        # A start-only override leaves the preset's 0.1 floor active.
+        args = configured_args("ices", intrinsic_action_prob_start=0)
+        with self.assertRaisesRegex(AssertionError, "intrinsic_action_prob_finish"):
+            validate_algorithm_config(args)
+        with self.assertRaisesRegex(AssertionError, "intrinsic_action_prob_start"):
+            controller(scheme, groups, args)
+
     def test_ices_uses_explicit_evaluation_epsilon(self) -> None:
         """Use the common evaluation setting while disabling intrinsic-policy selection.
 

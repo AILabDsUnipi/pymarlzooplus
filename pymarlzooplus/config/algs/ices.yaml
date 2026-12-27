@@ -100,7 +100,10 @@ world_lr_decay_factor: 0.01      # Both modes require (0, 1]. Set 1 for a consta
 intrinsic_kl_mode: "original"      # Options: original, standard
 intrinsic_actor_lr: 0.01           # Learning rate for the intrinsic exploration policy
 intrinsic_critic_lr: 0.01          # Learning rate for the intrinsic value critic
-intrinsic_action_prob_start: 0.1   # Initial intrinsic-policy action probability before epsilon-random exploration
-intrinsic_action_prob_finish: 0.1  # Lower bound on the intrinsic-policy action probability during training
+# Before epsilon-random exploration, ICES uses max(start * (1 - t_env / t_max), finish).
+# Require 0 <= finish <= start <= 1. Equal values keep this probability constant.
+# Set both to 0 to disable intrinsic action selection. Evaluation always disables it.
+intrinsic_action_prob_start: 0.1   # Initial probability of choosing the intrinsic policy
+intrinsic_action_prob_finish: 0.1  # Floor applied from the first training decision
 intrinsic_entropy_coef: 0.1        # Entropy bonus coefficient for the intrinsic exploration policy
 extrinsic_step_penalty: -0.02      # Constant added to each environment reward before extrinsic TD targets

@@ -9,6 +9,7 @@ import torch as th
 from pymarlzooplus.controllers.basic_controller import basicController
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
 from pymarlzooplus.modules.agents.rnn_ices_agent import icesRnnAgent
+from pymarlzooplus.utils.runtime.config_utils import validate_ices_intrinsic_schedule
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -42,10 +43,7 @@ class icesController(basicController):
     def __init__(
         self, scheme: Dict[str, Dict[str, Any]], groups: Dict[str, int], args: SimpleNamespace
     ) -> None:
-        """Build the controller from the batch scheme, agent groups, and merged configuration.
-
-        The scheme describes stored tensor shapes; args selects the agent implementation and its
-        action-selection behavior.
+        """Validate intrinsic action mixing before building either recurrent network.
 
         Args:
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -57,8 +55,13 @@ class icesController(basicController):
                 and environment-provided dimensions.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Stores the validated schedule for training rollouts.
+
+        Raises:
+            AssertionError: The intrinsic probabilities, action selector, agent
+                output type or epsilon schedule are invalid.
         """
+        validate_ices_intrinsic_schedule(args)
         super(icesController, self).__init__(scheme, groups, args)
 
         self.t_max = args.t_max
@@ -114,6 +117,9 @@ class icesController(basicController):
             # action selector still applies its own configured evaluation behavior.
             int_ratio = 0.0
         else:
+            # Decay toward zero over t_max and hold at the floor once reached.
+            # Epsilon-random actions can still override the resulting choice,
+            # so the probability of using the intrinsic policy is (1 - epsilon) * int_ratio.
             int_ratio = self.int_ratio * (1.0 - t_env / self.t_max)
             int_ratio = max(int_ratio, self.int_finish)
 

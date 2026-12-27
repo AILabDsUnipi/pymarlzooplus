@@ -632,6 +632,35 @@ class TestICESExplorer(unittest.TestCase):
                     self.assertEqual(extras, {})
                     self.assertAlmostEqual(select.call_args.kwargs["int_ratio"], expected)
 
+    def test_constant_intrinsic_schedule_selects_the_requested_policy(self) -> None:
+        """Distinguish both policies using fixed action heads and no epsilon exploration.
+
+        Returns:
+            None. Zero selects the extrinsic action throughout training, one
+            selects the intrinsic action, and evaluation always uses the former.
+        """
+        for probability in (0, 1):
+            args = config(
+                epsilon_start=0,
+                epsilon_finish=0,
+                intrinsic_action_prob_start=probability,
+                intrinsic_action_prob_finish=probability,
+            )
+            scheme, groups, batch, _ = sample_data(args)
+            mac = icesController(scheme, groups, args)
+            with torch.no_grad():
+                # Make each policy choose a different legal action with certainty.
+                for action, agent in enumerate((mac.agent, mac.int_agent)):
+                    agent.fc2.weight.zero_()
+                    agent.fc2.bias.zero_()
+                    agent.fc2.bias[action] = 1000.0
+                for step, evaluation in ((0, False), (args.t_max, False), (0, True)):
+                    with self.subTest(probability=probability, step=step, evaluation=evaluation):
+                        mac.init_hidden(batch.batch_size)
+                        actions, _ = mac.select_actions(batch, 0, step, test_mode=evaluation)
+                        expected = 0 if evaluation else probability
+                        self.assertTrue(torch.equal(actions, torch.full_like(actions, expected)))
+
     def test_policy_training_reads_shared_explorer_without_updating_it(self) -> None:
         """Verify policy training reads shared explorer without updating it.
 

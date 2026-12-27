@@ -406,6 +406,12 @@ the independent evaluation probability and invalid durations. Startup, direct
 selector construction and both grid commands reject invalid active settings.
 EOI uses these checks only with its QMIX learner.
 
+ICES also checks its intrinsic action probabilities at startup, in both grid
+commands and during direct controller construction. A floor above the start
+must fail even when the start is zero. With epsilon exploration disabled, fixed
+action heads verify which policy acts at constant probabilities of zero and one
+and that evaluation always uses the extrinsic policy.
+
 `test_policy_consistency` checks the paper's episode schedule, PyMARL's environment-step
 schedule, custom endpoints and durations, constant and zero mixing, legal action masks
 and unmixed evaluation. It recomputes the counterfactual baseline, actor loss and
