@@ -1298,19 +1298,101 @@ class TestImageObservations(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "parameter group"):
                 learner.load_models(directory)
 
+    def test_critic_microbatches_bound_strided_pixel_copies(self) -> None:
+        """Train image critics on episode views with gaps between the stored sequences.
+
+        Returns:
+            None. Live and target CNNs may read replay directly or gather at most
+            three frames at once, including during backward. Each live CNN must update.
+        """
+        names = ("maddpg", "maddpg_ns", "coma_ns", "ia2c_ns", "ippo_ns", "maa2c_ns", "mappo_ns")
+        for name in names:
+            with self.subTest(algorithm=name):
+                torch.manual_seed(17)
+                # PPO's default GAE uses only the live critic. Exercise the delayed
+                # critic too by bootstrapping its n-step returns.
+                options = {}
+                if name in ("ippo_ns", "mappo_ns"):
+                    options["advantage_estimator"] = "nstep"
+                args, _, learner, batch, _ = image_rollout(
+                    name,
+                    episode_limit=4,
+                    cnn_microbatch_size=3,
+                    obs_individual_obs=name not in ("ia2c_ns", "ippo_ns"),
+                    **options,
+                )
+                # Trim the last slot of each episode as replay does. Give local and
+                # joint images distinct values and keep a truncated second episode.
+                batch = batch[:, :4]
+                batch["state"].copy_(255 - batch["obs"])
+                batch["terminated"][0, 1] = 1
+                batch["filled"][0, 3:] = 0
+                pixels = (batch["state"], batch["obs"])
+                originals = [x.clone() for x in pixels]
+                replay = {x.untyped_storage().data_ptr() for x in pixels}
+                live, target = learner.critic, learner.target_critic
+                if name == "maddpg":
+                    online = [live.critic.cnn]
+                    targets = [target.critic.cnn]
+                else:
+                    online = [head.cnn for head in live.critics]
+                    targets = [head.cnn for head in target.critics]
+                weights = [net.cnn[0].weight for net in online]
+                before = [w.detach().clone() for w in weights]
+                calls = {net: [] for net in online + targets}
+                encode = type(online[0])._encode
+
+                def watch_pixels(net: TrainableImageEncoder, images: torch.Tensor) -> torch.Tensor:
+                    """Measure the storage behind a CNN slice before normalization.
+
+                    Args:
+                        net: Encoder receiving this microbatch.
+                        images: Frames selected on the rollout device.
+
+                    Returns:
+                        Original CNN features with gradients intact.
+                    """
+                    if net in calls:
+                        storage = images.untyped_storage()
+                        frames = len(images)
+                        if storage.data_ptr() not in replay:
+                            # A small slice can keep a full reshaped rollout alive.
+                            frames = storage.nbytes() // (images[0].numel() * images.element_size())
+                        calls[net].append(frames)
+                    return encode(net, images)
+
+                with mock.patch.object(type(online[0]), "_encode", watch_pixels):
+                    learner.train(batch, 10, 0)
+                for sizes in calls.values():
+                    self.assertTrue(sizes)
+                    self.assertLessEqual(max(sizes), args.cnn_microbatch_size)
+                for old, new in zip(before, weights):
+                    self.assertTrue(torch.isfinite(new.grad).all())
+                    self.assertFalse(torch.equal(old, new))
+                for old, new in zip(originals, pixels):
+                    torch.testing.assert_close(old, new)
+
     def test_maddpg_shares_joint_image_state(self) -> None:
         """Check the visual state supplied to every shared MADDPG critic evaluation.
 
         Returns:
             None: Both agents must see both frames in environment order at each batch
-            and time index. Optional local observations and agent IDs stay agent-specific.
+            and time index, including when a microbatch splits a team. Optional local
+            observations and agent IDs stay agent-specific.
         """
-        for local in (False, True):
-            with self.subTest(obs_individual_obs=local), torch.no_grad():
-                args, _, learner, batch, _ = image_rollout("maddpg", obs_individual_obs=local)
+        for local, limit in ((False, 0), (True, 0), (False, 3), (True, 3)):
+            with self.subTest(obs_individual_obs=local, limit=limit), torch.no_grad():
+                args, _, learner, batch, _ = image_rollout(
+                    "maddpg",
+                    obs_individual_obs=local,
+                    cnn_microbatch_size=limit,
+                )
+                # Compare the dense reference to a strided successor slice.
+                if limit:
+                    batch = batch[:, 1:]
                 critic = learner.critic
                 head = critic.critic
-                features = head.cnn(batch["state"])
+                features = head.cnn(batch["state"].contiguous())
                 self.assertFalse(torch.equal(features[:, :, 0], features[:, :, 1]))
                 joint = torch.cat((features[:, :, 0], features[:, :, 1]), dim=-1)
                 actions = batch["actions_onehot"].flatten(2)

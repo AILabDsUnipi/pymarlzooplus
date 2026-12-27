@@ -85,7 +85,9 @@ replay_compression: "auto"     # auto compresses off-policy pixels. Options: aut
 # value limits agent frames per CNN pass and enables activation checkpointing.
 # Training uses less memory by recomputing CNN features during backward, even
 # when one step fits the limit. Inference with gradients off only splits batches.
-# HAPPO also applies a positive limit before gathering actor and critic pixels.
+# HAPPO applies a positive limit before gathering actor and critic pixels.
+# Shared MADDPG and the non-shared MLP critics also gather sliced state and
+# observation pixels within this limit. Contiguous frames can be read directly.
 # With raw images, ICES world models and CDS observation predictors also use this
 # limit for reward inference and training. Zero gives these paths 32 agent frames.
 # ICES keeps whole joint states together. CDS processes individual agent transitions.

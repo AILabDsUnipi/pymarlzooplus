@@ -7,7 +7,7 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -82,11 +82,41 @@ class mlpCritic(nn.Module):
         self.fc2 = nn.Linear(hidden_dim, hidden_dim)
         self.fc3 = nn.Linear(hidden_dim, output_dim)
 
+    def _encode_frames(self, pixels: Tensor) -> Tensor:
+        """Encode critic images in episode, timestep, then agent order.
+
+        Args:
+            pixels: Raw frames with shape (B, T, A, C, H, W) or (frames, C, H, W).
+                A local critic may see only one agent. Keep replay unchanged until
+                backward so checkpointed CNN calls can read the original pixels.
+
+        Returns:
+            One feature row per frame on the learner device, in the same order as
+            flattening the leading axes before convolution.
+
+        Raises:
+            NotImplementedError: The input has neither supported layout.
+        """
+        if pixels.ndim == 4:
+            return self.cnn(pixels)
+        if pixels.ndim != 6:
+            raise NotImplementedError(f"Unsupported input shape for CNN: {pixels.shape}")
+        if not self.cnn.microbatch or pixels.is_contiguous():
+            return self.cnn(pixels.reshape(-1, *pixels.shape[-3:]))
+
+        # Dropping the first or final timestep leaves gaps between episodes. A
+        # reshape can copy the entire slice for each independent critic, and the
+        # checkpoint for even one small chunk would then retain that full copy.
+        # Flatten only coordinates. The encoder gathers pixels after splitting,
+        # inside each checkpoint, and repeats that bounded gather during backward.
+        axes = [th.arange(size, device=pixels.device) for size in pixels.shape[:3]]
+        return self.cnn(IndexedFrames(pixels, th.cartesian_prod(*axes)))
+
     def forward(self, inputs: Union[Tensor, Sequence[Any]]) -> Tensor:
         """Encode optional images, concatenate auxiliary features, and apply the MLP value head.
 
-        Copy the input containers or vector tensor before feature assembly so repeated critic
-        evaluations can reuse the original inputs.
+        Assemble a fresh feature list so repeated critic evaluations can share the
+        original pixels. Only encoded features are grouped or repeated across agents.
 
         Args:
             inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
@@ -99,65 +129,33 @@ class mlpCritic(nn.Module):
         """
 
         if self.is_image is True:
-            # Use another variable than 'input' to avoid changing the original input which probably are used repeatedly
             x = [None]
             if self.obs_individual_obs:
                 x.append(None)
             if len(self.input_shape) > 2 and self.input_shape[2] > 0:
                 x.append(None)
 
-            if len(inputs[0].shape) == 4:
-                # shape: (bs * max_t * n_agents, ch, h, w) → (bs * max_t, n_agents * cnn_features_dim)
-                x[0] = self.cnn(inputs[0]).view(-1, self.n_agents * self.cnn.features_dim)
-            elif len(inputs[0].shape) == 6:
-                # shape: (bs, max_t, n_agents_for_state, ch, h, w)
-                n_agents_for_state, img_ch, img_h, img_w = inputs[0].shape[2:]
-                # shape (reshape): (bs, max_t, n_agents_for_state, ch, h, w) →
-                #                  (bs * max_t * n_agents_for_state, ch, h, w)
-                # shape (CNN): (bs * max_t * n_agents_for_state, ch, h, w) →
-                #              (bs * max_t * n_agents_for_state, cnn_features_dim)
-                x[0] = self.cnn(inputs[0].reshape(-1, img_ch, img_h, img_w))
-                if self.n_agents_for_state == self.n_agents:
-                    # Shared MADDPG evaluates one Q per agent. Group the N encoded frames
-                    # of each (batch, time) in environment order before sharing that state
-                    # across the N consecutive rows for agent-specific inputs. Repeating
-                    # features within a row would discard every teammate's observation.
-                    joint_state = x[0].reshape(-1, self.n_agents * self.cnn.features_dim)
-                    x[0] = joint_state.repeat_interleave(self.n_agents, dim=0)
-                else:
-                    assert self.n_agents_for_state == 1, (
-                        "'self.n_agents_for_state' should be 1 or 'n_agents'"
-                    )
-                    if n_agents_for_state == self.n_agents:
-                        # x shape: (bs * max_t * n_agents, cnn_features_dim) →
-                        #          (bs * max_t * n_agents_for_state, n_agents * cnn_features_dim)
-                        x[0] = x[0].view(-1, self.n_agents * self.cnn.features_dim)
-                    else:
-                        assert n_agents_for_state == 1, (
-                            "'n_agents_for_state' should be 1 or 'n_agents'"
-                        )
+            state = inputs[0]
+            x[0] = self._encode_frames(state)
+            joint_width = self.n_agents * self.cnn.features_dim
+            # Joint critics group the team's features in environment order, even
+            # when each agent has its own head. Local heads see a singleton axis.
+            if state.ndim == 4 or state.shape[2] == self.n_agents:
+                x[0] = x[0].reshape(-1, joint_width)
             else:
-                raise NotImplementedError(
-                    "Unsupported input shape for CNN: {}".format(inputs[0].shape)
+                assert state.shape[2] == self.n_agents_for_state == 1, (
+                    "Expected one local frame or a full joint state per timestep"
                 )
+            if state.ndim == 6 and self.critic_type == "maddpg_critic":
+                # Only shared MADDPG evaluates N focal agents in one head. Repeat
+                # the whole joint row for each of them. Repeating features within
+                # a row would discard every teammate's observation.
+                x[0] = x[0].repeat_interleave(self.n_agents, dim=0)
 
-            # observation
             if self.obs_individual_obs:
-                if len(inputs[1].shape) == 4:
-                    # shape: (bs * max_t * n_agents, ch, h, w) → (bs * max_t, n_agents * cnn_features_dim)
-                    x[1] = self.cnn(inputs[1]).view(-1, self.n_agents * self.cnn.features_dim)
-                elif len(inputs[1].shape) == 6:
-                    # shape: (bs, max_t, n_agents, ch, h, w)
-                    img_ch, img_h, img_w = inputs[1].shape[3:]
-                    # shape (reshape): (bs, max_t, n_agents_for_state, ch, h, w) →
-                    #                  (bs * max_t * n_agents_for_state, ch, h, w)
-                    # shape (CNN): (bs * max_t * n_agents_for_state, ch, h, w) →
-                    #              (bs * max_t * n_agents_for_state, cnn_features_dim)
-                    x[1] = self.cnn(inputs[1].reshape(-1, img_ch, img_h, img_w))
-                else:
-                    raise NotImplementedError(
-                        "Unsupported input shape for CNN: {}".format(inputs[1].shape)
-                    )
+                x[1] = self._encode_frames(inputs[1])
+                if inputs[1].ndim == 4 or self.critic_type == "cv_critic_ns":
+                    x[1] = x[1].reshape(-1, joint_width)
 
             # action / last action / agent id
             if len(self.input_shape) > 2 and self.input_shape[2] > 0:

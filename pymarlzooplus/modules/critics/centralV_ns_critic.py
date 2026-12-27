@@ -92,8 +92,9 @@ class centralVNonSharedCritic(IndependentCritic):
         """Assemble global state and configured auxiliary observations/actions for one timestep or
         the full episode.
 
-        Keep batch and time axes and return (inputs, batch_size, selected_timesteps). Image
-        features remain separate until the forward pass encodes them.
+        With a positive CNN frame limit, keep the original (batch, time, agent, C, H, W)
+        views so each head can gather pixels inside the encoder's microbatches. The
+        unrestricted path shares one flattened frame tensor across heads for each input.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -141,12 +142,11 @@ class centralVNonSharedCritic(IndependentCritic):
         if self.is_image is False:  # Vector observation
             inputs = th.cat([x.reshape(bs * max_t, -1) for x in inputs], dim=1)
         else:  # Image observation
-            # state
-            img_ch, img_h, img_w = inputs[0].shape[3:]
-            inputs[0] = inputs[0].reshape(bs * max_t * self.n_agents, img_ch, img_h, img_w)
-            # observations
-            if self.args.obs_individual_obs:
-                inputs[1] = inputs[1].reshape(bs * max_t * self.n_agents, img_ch, img_h, img_w)
+            # Flatten once for all heads only when full-batch copies are allowed.
+            # A time slice can otherwise allocate all pixels before the CNN limit.
+            if not self.args.cnn_microbatch_size:
+                for i in range(2 if self.args.obs_individual_obs else 1):
+                    inputs[i] = inputs[i].reshape(-1, *inputs[i].shape[-3:])
             # last actions
             if self.args.obs_last_action:
                 last_action_index = 2 if self.args.obs_individual_obs else 1
