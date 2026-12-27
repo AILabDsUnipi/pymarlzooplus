@@ -145,6 +145,7 @@ class eoiExplorer(object):
             args.eoi_entropy_coef,
             self.device,
             optimizer=args.aux_optimizer,
+            use_identity_logits=args.eoi_log_prob_mode == "logits",
         )
         self.trainer = eoiBatchTrainer(eoi_trainer, self.n_agents, args.eoi_batch_size)
         self.ivf_flag = [False]
@@ -489,15 +490,17 @@ class eoiIdentityNetwork(nn.Module):
         self.fc2 = nn.Linear(64, 64)
         self.fc3 = nn.Linear(64, n_agent)
 
-    def forward(self, x: Tensor) -> Tensor:
-        """Return agent-identity probabilities for observation features.
+    def forward(self, x: Tensor, *, return_logits: bool = False) -> Tensor:
+        """Score each agent identity with one pass through the observation encoder.
 
         Args:
             x: Float rows of flattened local observations on the learner device.
+            return_logits: Expose raw scores for log-softmax during classifier training.
+                Intrinsic rewards always use the default probabilities.
 
         Returns:
-            Normalized identity probabilities [rows, agents]. FP16 logits use FP32
-            for softmax and the classifier's log-probability and entropy terms.
+            Identity probabilities or logits [rows, agents]. Promote FP16 scores
+            to FP32 before either normalization and the entropy calculation.
         """
         if self.image_shape is not None:
             pixels = x[:, : self.pixel_width].reshape(-1, *self.image_shape)
@@ -505,8 +508,9 @@ class eoiIdentityNetwork(nn.Module):
             x = torch.cat((features, x[:, self.pixel_width :]), dim=-1)
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
-        # The 1e-8 stabilizer in train_identity rounds to zero in FP16.
-        return F.softmax(promote_fp16(self.fc3(y)), dim=1)
+        # In FP16 the released classifier loss would round its 1e-8 stabilizer to zero.
+        scores = promote_fp16(self.fc3(y))
+        return scores if return_logits else F.softmax(scores, dim=1)
 
 
 class eoiIntrinsicValueNetwork(nn.Module):
@@ -591,11 +595,12 @@ class eoiTrainer(object):
         eoi_b2_reg: Identity distribution entropy penalty.
         device: Learner device for features, labels and targets.
         optimizer: Registry key shared by the independent classifier and IVF fits.
+        use_identity_logits: Compute classifier log probabilities directly from the scores.
     """
 
     def __init__(
         self,
-        eoi_net: Module,
+        eoi_net: eoiIdentityNetwork,
         ivf: Optional[Module],
         ivf_tar: Optional[Module],
         n_agent: int,
@@ -608,6 +613,8 @@ class eoiTrainer(object):
         eoi_b2_reg: float,
         device: Union[str, device],
         optimizer: str = "adam",
+        *,
+        use_identity_logits: bool = False,
     ) -> None:
         """Create an optimizer for each trainable network.
 
@@ -625,6 +632,8 @@ class eoiTrainer(object):
             eoi_b2_reg: Classifier entropy penalty.
             device: Device for learner-side tensors.
             optimizer: Registry key for the auxiliary networks.
+            use_identity_logits: Apply log-softmax in the classifier loss. False keeps
+                the authors' probability-space calculation.
 
         Returns:
             None: The delayed network never receives an optimizer.
@@ -635,6 +644,7 @@ class eoiTrainer(object):
         self.tau = ivf_tau
         self.alpha_intrinsic_r = ivf_alpha_intrinsic_r
         self.b2_reg = eoi_b2_reg
+        self.use_identity_logits: bool = use_identity_logits
 
         # Networks
         self.eoi_net = eoi_net
@@ -661,20 +671,45 @@ class eoiTrainer(object):
         self.device = device
 
     def train_identity(self, features: Tensor, identities: Tensor) -> None:
-        """Fit P(i | o) with cross-entropy and the existing entropy penalty.
+        r"""Fit P(i | o) with cross-entropy and an entropy penalty in every EOI mode.
+
+        .. math::
+
+            L_{id}=-\operatorname{mean}(y\,\ell)-c\operatorname{mean}(p\,\ell)
+
+        For classifier scores z, p = softmax(z), y is the one-hot agent label
+        and c is eoi_entropy_coef. The default eoi_log_prob_mode="original" uses
+        :math:`\ell=\log(p+10^{-8})`. Our "logits" alternative uses
+        :math:`\ell=\operatorname{log\_softmax}(z)`. Both terms average over rows and
+        agents, matching the gradient scale of the released code. The entropy
+        term differentiates through both factors.
 
         Args:
             features: Flattened local observations [rows, features].
             identities: One-hot labels [rows, agents] separate from the features.
 
         Returns:
-            None: Updates the classifier once. Both means include the class axis
-            to preserve the original gradient scale in exploration mode.
+            None. Updates the classifier and its optional encoder once. Replay
+            features stay detached and the IVF has its own optimizer.
         """
         x = features.detach().to(device=self.device, dtype=torch.float32)
         y = identities.to(device=self.device, dtype=torch.float32)
-        p = self.eoi_net(x)
-        log_p = torch.log(p + 1e-8)
+
+        # In jiechuanjiang/eoi_pymarl (846dcd7, modules/EOI.py), adding eps
+        # inside the log scales the true label's cross-entropy gradient by
+        # p_i / (p_i + eps). At p_i = 1e-10 it retains about 1% of the signal.
+        # The label comes from the agent index, so even a prediction with zero
+        # probability can be the correct target in a training batch.
+        if self.use_identity_logits:
+            # log p_i = z_i - logsumexp(z) keeps the gradient of -log p_i
+            # equal to p - y before averaging, even if exp(log p_i) underflows.
+            # Reuse this normalization for the entropy weights. Reward scoring
+            # still calls the classifier's ordinary softmax with detached inputs.
+            log_p = F.log_softmax(self.eoi_net(x, return_logits=True), dim=1)
+            p = log_p.exp()
+        else:
+            p = self.eoi_net(x)
+            log_p = torch.log(p + 1e-8)
         loss = -(y * log_p).mean() - self.b2_reg * (p * log_p).mean()
         self.optimizer_eoi.zero_grad()
         loss.backward()
@@ -688,18 +723,12 @@ class eoiTrainer(object):
         episode_end: Tensor,
         next_available: Tensor,
     ) -> None:
-        r"""Update identity classification and intrinsic TD prediction on one transition minibatch.
+        """Update identity classification and intrinsic TD prediction on one transition minibatch.
 
-        Classifier probabilities supply intrinsic rewards; episode_end disables bootstrapping
-        and the intrinsic target network is softly updated afterward.
-
-        .. math::
-
-            L_{id}=-\operatorname{mean}(y\log(p+10^{-8}))-c\operatorname{mean}(p\log(p+10^{-8}))
-
-        p is the predicted agent-identity distribution, y is the one-hot identity target, and c
-        is b2_reg. The means include the identity axis. A separate mean-squared Bellman error
-        trains the intrinsic-value network.
+        train_identity fits successor observations with the configured log probabilities.
+        The updated classifier scores current observations for the intrinsic reward.
+        A separate mean-squared Bellman error trains the IVF. True terminals disable
+        bootstrapping and the intrinsic target network is softly updated afterward.
 
         Args:
             obs: Detached current features and one-hot identities, shaped (rows, features).

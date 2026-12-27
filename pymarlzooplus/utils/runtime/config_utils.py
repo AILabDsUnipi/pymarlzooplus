@@ -701,6 +701,11 @@ def validate_eoi_config(args: SimpleNamespace) -> str:
         type(args.eoi_batch_size) is int and args.eoi_batch_size > 0,
         "eoi_batch_size must be a positive integer",
     )
+    _require(
+        isinstance(args.eoi_log_prob_mode, str)
+        and args.eoi_log_prob_mode in ("original", "logits"),
+        "EOI eoi_log_prob_mode must be 'original' or 'logits'",
+    )
     if mode == "auxiliary_gradient":
         _require(
             args.mac in ("basic_mac", "non_shared_mac"),

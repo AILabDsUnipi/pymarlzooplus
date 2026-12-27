@@ -35,6 +35,14 @@ aux_optimizer: "adam"  # Identity classifier and optional IVF. Options: adam, rm
 eoi_lr: 0.0001         # Learning rate
 eoi_batch_size: 256    # Maximum number of agent observations per classifier update
 eoi_entropy_coef: 0.1  # Entropy penalty on the predicted agent distribution
+# How all three EOI modes compute log probabilities in the classifier loss.
+# "original" (default) follows jiechuanjiang/eoi_pymarl (846dcd7). It uses
+# log(p + 1e-8), which weakens the corrective gradient when the classifier
+# gives the true agent a probability much smaller than 1e-8.
+# "logits" uses log_softmax on the same scores for classification and entropy.
+# The gradient still corrects the true agent's score if its probability rounds to zero.
+# Intrinsic rewards always use p_i. The loss scaling and checkpoint format stay the same.
+eoi_log_prob_mode: "original"  # Options: original, logits
 
 # --- Reward shaping only ---
 # MAA2C adapts the paper's MAAC reward and learns from r + alpha * p_i.

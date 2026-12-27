@@ -1186,6 +1186,13 @@ Q-vectors. They check the gradient on legal actions, terminal and truncated
 targets, unchanged mixer gradients and replay priorities, and resumed IVF updates.
 The runner and image tests cover behavior Q-vectors and the scalar IVF encoder.
 
+For `eoi_log_prob_mode`, the component tests check both classifier gradients
+against FP64 references at ordinary probabilities, below 1e-8 and after FP32
+underflow. A checkpoint saved with `original` restores the same identity rewards
+and optimizer state under `logits`. In a controlled two-agent batch, the EOI
+tests check which way each loss moves a confidently wrong prediction for every
+supported combination of learner and EOI mode.
+
 Run the additional simulator tests with the pixel-job dependencies and pytest.
 
 ```bash

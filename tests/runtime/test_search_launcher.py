@@ -225,6 +225,7 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "ices"}, "intrinsic_action_prob_start", [0.1, 0.0]),
             ({"--config": "ices"}, "intrinsic_action_prob_finish", [0.0, 0.2]),
             ({"--config": "maven"}, "bandit_log_prob_mode", ["logits", "unknown"]),
+            ({"--config": "eoi"}, "eoi_log_prob_mode", ["logits", "unknown"]),
             (
                 {"--config": "ices", "world_lr_decay_mode": "env_steps"},
                 "world_prediction_horizon",

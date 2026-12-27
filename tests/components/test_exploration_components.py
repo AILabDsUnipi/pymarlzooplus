@@ -52,6 +52,41 @@ class TestExplorationComponents(unittest.TestCase):
         torch.testing.assert_close(explorer.select_actions(actions.clone(), 0, True, data), actions)
         np.testing.assert_array_equal(data["obs"], original_observations)
 
+    def test_eoi_identity_log_prob_gradients(self) -> None:
+        """Check each classifier loss against its FP64 gradient for a known label.
+
+        Returns:
+            None. A gap of 23 puts the true label below the released stabilizer.
+            At 120 its FP32 probability vanishes, but the logits update still
+            increases its score. Both checks include the entropy derivative.
+        """
+        for mode in ("original", "logits"):
+            for gap in (1.0, 23.0, 120.0):
+                with self.subTest(mode=mode, gap=gap):
+                    case = make_case("eoi", eoi_log_prob_mode=mode)
+                    trainer = case.explorer.trainer.eoi_trainer
+                    head = case.explorer.eoi_net.fc3
+                    with torch.no_grad():
+                        head.weight.zero_()
+                        head.bias.copy_(torch.tensor([0.0, -gap]))
+                    before = head.bias.detach().clone()
+                    scores = before.double().requires_grad_()
+                    p = scores.softmax(0)
+                    log_p = (p + 1e-8).log() if mode == "original" else scores.log_softmax(0)
+                    # The true identity is 1. Both terms average over the two classes.
+                    loss = -log_p[1] / 2 - case.args.eoi_entropy_coef * (p * log_p).mean()
+                    expected = torch.autograd.grad(loss, scores)[0].float()
+                    features = torch.zeros(1, trainer.n_feature, requires_grad=True)
+                    trainer.train_identity(features, torch.tensor([[0.0, 1.0]]))
+
+                    self.assertIsNone(features.grad)
+                    torch.testing.assert_close(head.bias.grad, expected, rtol=1e-5, atol=1e-7)
+                    self.assertTrue(torch.isfinite(head.bias).all())
+                    if mode == "original" and gap == 120:
+                        self.assertTrue(torch.equal(head.bias, before))
+                    else:
+                        self.assertGreater(head.bias[1].item(), before[1].item())
+
     def test_eoi_successor_availability_and_terminal_bootstrap(self) -> None:
         """Only legal successors on continuing or truncated rows affect the IVF gradient."""
         for terminal in (True, False):
@@ -114,14 +149,15 @@ class TestExplorationComponents(unittest.TestCase):
         self.assertTrue(all(p.grad is None for p in case.explorer.ivf_tar.parameters()))
 
     def test_eoi_checkpoint_restores_networks_and_both_optimizers(self) -> None:
-        """Restore the additional value networks required by exploration.
+        """Switch classifier scoring when restoring an exploration checkpoint.
 
         Returns:
-            None: Compares live, target and optimizer state after a real update.
+            None. The live and target networks, optimizer moments and detached
+            identity rewards agree immediately after the switch.
         """
         case = make_case("eoi", eoi_mode="exploration")
         case.explorer.train(case.batch)
-        restored = make_case("eoi", eoi_mode="exploration").explorer
+        restored = make_case("eoi", eoi_mode="exploration", eoi_log_prob_mode="logits").explorer
         with tempfile.TemporaryDirectory() as directory:
             case.explorer.save_models(directory)
             restored.load_models(directory)
@@ -135,6 +171,9 @@ class TestExplorationComponents(unittest.TestCase):
             before = vars(case.explorer.trainer.eoi_trainer)[name].state_dict()
             self.assertTrue(before["state"])
             assert_nested_equal(self, vars(restored.trainer.eoi_trainer)[name].state_dict(), before)
+        rewards = restored.get_intrinsic_rewards(case.batch)
+        self.assertFalse(rewards.requires_grad)
+        torch.testing.assert_close(rewards, case.explorer.get_intrinsic_rewards(case.batch))
 
     def test_eoi_and_maven_resume_their_own_rates_and_adam_moments(self) -> None:
         """Check separate EOI classifier, IVF and MAVEN bandit rates on real updates.

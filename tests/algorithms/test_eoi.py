@@ -122,21 +122,74 @@ class TestEOI(unittest.TestCase):
                 self.assertTrue(all(p.grad is None for p in case.explorer.eoi_net.parameters()))
                 torch.testing.assert_close(case.batch["reward"], task_reward)
 
+    def test_identity_update_with_one_confidently_wrong_prediction(self) -> None:
+        """Check the direction of a real classifier step for every supported integration.
+
+        Returns:
+            None. With a shared feature, the released loss favors the easy row.
+            Log-softmax restores the other row's influence on the same weights.
+        """
+        for options, mode in (
+            ({}, "reward_shaping"),
+            ({}, "exploration"),
+            (QMIX, "reward_shaping"),
+            (QMIX, "exploration"),
+            (QMIX, "auxiliary_gradient"),
+        ):
+            for scoring in ("original", "logits"):
+                with self.subTest(learner=options, mode=mode, scoring=scoring):
+                    case = make_case(
+                        "eoi",
+                        **options,
+                        eoi_mode=mode,
+                        eoi_log_prob_mode=scoring,
+                        eoi_batch_size=256,
+                    )
+                    validate_algorithm_config(case.args)
+                    # Give current and successor observations the same features so
+                    # every integration fits the same two identities in one step.
+                    obs = case.batch["obs"]
+                    obs.zero_()
+                    obs[:, :, 0, 0] = math.log(9) / 23
+                    obs[:, :, 1, 0] = 1.0
+                    net = case.explorer.eoi_net
+                    with torch.no_grad():
+                        for parameter in net.parameters():
+                            parameter.zero_()
+                        net.fc1.weight[0, 0] = 1.0
+                        net.fc2.weight[0, 0] = 1.0
+                        net.fc3.weight[0, 0] = 23.0
+                    # P(0 | obs_0) = 0.9 and P(1 | obs_1) is about 1e-10.
+                    before = net(obs[0, 0])[1, 1].item()
+                    case.explorer.train(case.batch)
+                    after = net(obs[0, 0])[1, 1].item()
+                    if scoring == "original":
+                        self.assertLess(after, before)
+                    else:
+                        self.assertGreater(after, before)
+
     def test_learner_defaults_and_auxiliary_validation(self) -> None:
         """Resolve defaults after learner selection and validate active options.
 
         Returns:
-            None. Explicit shaping still works for QMIX and the auxiliary mode
-            requires QMIX with a finite nonnegative coefficient.
+            None. Both learners default to the released classifier loss and reject
+            unknown scoring modes. The auxiliary mode requires QMIX with a finite
+            nonnegative coefficient.
         """
         for options, expected in (({}, "reward_shaping"), (QMIX, "exploration")):
             case = make_case("eoi", **options)
             self.assertEqual(case.args.eoi_mode, expected)
+            self.assertEqual(case.args.eoi_log_prob_mode, "original")
             self.assertEqual(case.explorer.mode, expected)
             self.assertNotIn("eoi_q_values", case.batch.scheme)
             case.args.eoi_mode = "auto"
             validate_algorithm_config(case.args)
             self.assertEqual(case.args.eoi_mode, "auto")
+            for invalid in ("unknown", True, 1, None):
+                with self.subTest(learner=options, scoring=invalid):
+                    case.args.eoi_log_prob_mode = invalid
+                    with self.assertRaisesRegex(AssertionError, "eoi_log_prob_mode"):
+                        validate_algorithm_config(case.args)
         with self.assertRaisesRegex(AssertionError, "requires QMIX"):
             make_case("eoi", eoi_mode="auxiliary_gradient")
         args = make_case("eoi", **QMIX, eoi_mode="auxiliary_gradient").args
