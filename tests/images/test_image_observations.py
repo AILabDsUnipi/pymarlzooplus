@@ -721,6 +721,132 @@ class TestImageObservations(unittest.TestCase):
                     torch.testing.assert_close(inference, features)
                     self.assertEqual([len(c.args[0]) for c in first.call_args_list], sizes)
 
+    def test_strided_rollout_recomputes_from_coordinates(self) -> None:
+        """Compare strided compact replay with a dense copy in the same frame order.
+
+        Returns:
+            None. Backward retains no private raw images, even if a single group
+            fits the entire slice. Inference, features and CNN gradients agree.
+        """
+        _, _, learner, _, _ = image_rollout("qmix")
+        encoder = learner.mixer.cnn
+        replay = torch.randint(256, (2, 5, 2, 3, 33, 17), dtype=torch.uint8)
+        original = replay.clone()
+        pixels = replay[:, 1:4]
+        weights = torch.randn(*pixels.shape[:3], encoder.features_dim)
+
+        def pack(tensor: torch.Tensor) -> torch.Tensor:
+            """Check storage saved by the encoder before backward recomputation.
+
+            Args:
+                tensor: Input or intermediate requested by autograd.
+
+            Returns:
+                A detached view sharing the same storage.
+            """
+            if tensor.dtype == torch.uint8:
+                self.assertEqual(tensor.untyped_storage().data_ptr(), replay.data_ptr())
+            return tensor.detach()
+
+        for limit in (5, 16):
+            with self.subTest(limit=limit):
+                encoder.microbatch = limit
+                encoder.zero_grad(set_to_none=True)
+                reference = encoder(pixels.contiguous())
+                reference.backward(weights)
+                gradients = [p.grad.clone() for p in encoder.parameters()]
+                encoder.zero_grad(set_to_none=True)
+                with torch.autograd.graph.saved_tensors_hooks(pack, torch.Tensor.detach):
+                    actual = encoder(pixels)
+                actual.backward(weights)
+                torch.testing.assert_close(actual, reference)
+                for param, expected in zip(encoder.parameters(), gradients):
+                    torch.testing.assert_close(param.grad, expected)
+                with torch.no_grad():
+                    torch.testing.assert_close(encoder(pixels), reference)
+                torch.testing.assert_close(replay, original)
+
+    def test_mixer_microbatches_bound_strided_pixel_copies(self) -> None:
+        """Check live, target and discriminator CNNs on compact current and next states.
+
+        Returns:
+            None. CNN inputs respect both the original grouping and the frame limit,
+            including during backward recomputation, and the live encoders train.
+        """
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+
+        for mixer in ("qmix", "qplex", "qplex_qatten", "maven"):
+            with self.subTest(mixer=mixer):
+                torch.manual_seed(17)
+                name = "qplex" if mixer == "qplex_qatten" else mixer
+                args, _, learner, _, _ = image_rollout(
+                    name,
+                    mixer=mixer,
+                    batch_size=4,
+                    episode_limit=3,
+                    cnn_microbatch_size=3,
+                )
+                info = {
+                    "obs_shape": args.unit_dim,
+                    "state_shape": args.state_shape,
+                    "image_layout": "pixels",
+                    "image_content_shape": (40, 13),
+                    "n_actions": args.n_actions,
+                }
+                scheme, groups, prep = build_episode_scheme(args, info)
+                batch = buffers.EpisodeBatch(scheme, groups, 4, 4, preprocess=prep)
+                batch["obs"].random_(256)
+                batch["avail_actions"].fill_(1)
+                batch["actions_onehot"][..., 0] = 1
+                batch["filled"].fill_(1)
+                batch["reward"].normal_()
+                if name == "maven":
+                    batch["noise"][..., 0] = 1
+                original = batch["obs"].clone()
+                replay = batch["state"].untyped_storage().data_ptr()
+                online = [learner.mixer.cnn]
+                if name == "maven":
+                    online.append(learner.rnn_agg.cnn)
+                target = learner.target_mixer.cnn
+                calls = {net: [] for net in online + [target]}
+                weights = [net.cnn[0].weight for net in online]
+                before = [w.detach().clone() for w in weights]
+                encode = type(target)._encode
+
+                def watch_pixels(net: TrainableImageEncoder, images: torch.Tensor) -> torch.Tensor:
+                    """Check the allocation behind each frame group, including target inference.
+
+                    Args:
+                        net: Encoder receiving this group.
+                        images: Compact pixels before padding or conversion.
+
+                    Returns:
+                        Features with their original gradient path.
+                    """
+                    if net in calls:
+                        storage = images.untyped_storage()
+                        if storage.data_ptr() != replay:
+                            frame_bytes = images[0].numel() * images.element_size()
+                            limit_bytes = args.cnn_microbatch_size * frame_bytes
+                            self.assertLessEqual(storage.nbytes(), limit_bytes)
+                        calls[net].append(len(images))
+                    return encode(net, images)
+
+                with mock.patch.object(type(target), "_encode", watch_pixels):
+                    learner.train(batch, 10, 0)
+                # Four episodes, three transitions and two agents give 24 frames.
+                # QMIX splits each four-frame group into 3+1. Both QPLEX branches
+                # see the same 24 frames. Targets run without recomputation.
+                expected = [3, 1] * 6 if mixer == "qmix" else [3] * 8
+                if name == "qplex":
+                    expected *= 2
+                self.assertEqual(calls[target], expected)
+                for net, old, new in zip(online, before, weights):
+                    self.assertCountEqual(calls[net], expected * 2)
+                    self.assertTrue(torch.isfinite(new.grad).all())
+                    self.assertFalse(torch.equal(old, new))
+                torch.testing.assert_close(batch["obs"], original)
+
     def test_cnn_checkpointing_preserves_qmix_update(self) -> None:
         """Compare a complete recurrent QMIX update with identical initial weights.
 
@@ -1305,20 +1431,21 @@ class TestImageObservations(unittest.TestCase):
             None. Live and target CNNs may read replay directly or gather at most
             three frames at once, including during backward. Each live CNN must update.
         """
+        shared = ("ia2c", "ippo", "maa2c", "mappo", "coma")
         names = ("maddpg", "maddpg_ns", "coma_ns", "ia2c_ns", "ippo_ns", "maa2c_ns", "mappo_ns")
-        for name in names:
+        for name in names + shared:
             with self.subTest(algorithm=name):
                 torch.manual_seed(17)
                 # PPO's default GAE uses only the live critic. Exercise the delayed
                 # critic too by bootstrapping its n-step returns.
                 options = {}
-                if name in ("ippo_ns", "mappo_ns"):
+                if name in ("ippo", "mappo", "ippo_ns", "mappo_ns"):
                     options["advantage_estimator"] = "nstep"
                 args, _, learner, batch, _ = image_rollout(
                     name,
                     episode_limit=4,
                     cnn_microbatch_size=3,
-                    obs_individual_obs=name not in ("ia2c_ns", "ippo_ns"),
+                    obs_individual_obs=name not in ("ia2c", "ippo", "ia2c_ns", "ippo_ns"),
                     **options,
                 )
                 # Trim the last slot of each episode as replay does. Give local and
@@ -1331,7 +1458,10 @@ class TestImageObservations(unittest.TestCase):
                 originals = [x.clone() for x in pixels]
                 replay = {x.untyped_storage().data_ptr() for x in pixels}
                 live, target = learner.critic, learner.target_critic
-                if name == "maddpg":
+                if name in shared:
+                    online = [live.cnn]
+                    targets = [target.cnn]
+                elif name == "maddpg":
                     online = [live.critic.cnn]
                     targets = [target.critic.cnn]
                 else:

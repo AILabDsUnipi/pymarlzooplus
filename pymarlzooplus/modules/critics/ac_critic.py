@@ -89,26 +89,12 @@ class acCritic(nn.Module):
                 agent axes; the final axis is one for V or the action count for
                 action-conditioned heads.
         """
-        inputs, bs, max_t = self._build_inputs(batch, t=t)
+        inputs, _, _ = self._build_inputs(batch, t=t)
 
-        if self.is_image is True:
-            ## Observations
-            channels = inputs[0].shape[3]
-            height = inputs[0].shape[4]
-            width = inputs[0].shape[5]
-            # Reshape the observations
-            # from [batch size, max steps, n_agents, channels, height, width]
-            # to [batch size x max steps x n_agents, channels, height, width]
-            inputs[0] = inputs[0].reshape(-1, channels, height, width)
-            # CNN
-            # from [batch size x max steps x n_agents, channels, height, width]
-            # to [batch size x max steps x n_agents, cnn features dim]
+        if self.is_image:
+            # The encoder preserves (batch, time, agent), including a singleton
+            # time slice. Let it gather strided pixels before appending agent IDs.
             inputs[0] = self.cnn(inputs[0])
-            # Reshape the encoded observations
-            # from [batch size x max steps x n_agents, cnn features dim]
-            # to [batch size, max steps, n_agents, cnn features dim]
-            inputs[0] = inputs[0].view(bs, max_t, self.n_agents, self.cnn_features_dim)
-            # Concatenate agent ids
             inputs = th.cat(inputs, dim=-1)
 
         # Linear layers transform only the final feature axis. Retain the

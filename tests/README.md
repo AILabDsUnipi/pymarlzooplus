@@ -140,11 +140,15 @@ with zero hidden state. Replay updates also start fresh target histories. Checks
 include feed-forward behavior, finite gradients/optimizer state and actual actor
 and critic updates. They run in the Python 3.8-3.14 core matrix.
 
-`test_critic_microbatches_bound_strided_pixel_copies` in `test_image_observations`
-measures the storage behind CNN inputs on trimmed episodes for MADDPG, MADDPG-NS,
-COMA-NS, IA2C-NS, IPPO-NS, MAA2C-NS and MAPPO-NS. It checks live and target critics,
-including optional observations and backward recomputation. Private pixel copies must
-fit the frame limit, replay must stay unchanged and every live critic CNN must update.
+In `test_image_observations`, `test_strided_rollout_recomputes_from_coordinates`
+checks saved pixel storage, inference, features and gradients against dense replay.
+`test_mixer_microbatches_bound_strided_pixel_copies` measures live and target CNN
+inputs in QMIX, both QPLEX variants and MAVEN, including the trajectory discriminator.
+It preserves QMIX's outer frame groups even when the CNN limit splits each group.
+`test_critic_microbatches_bound_strided_pixel_copies` covers shared and non-shared
+MADDPG, COMA, IA2C, IPPO, MAA2C and MAPPO critics on trimmed episodes. These tests
+check that private pixel copies fit the limit during training and recomputation,
+replay stays unchanged and each live CNN receives an optimizer update.
 
 `test_auxiliary_masks` checks Qatten attention penalties in CDS, EMC and QPLEX,
 plus CDS local-Q regularization. Padding changes and storage trimming must preserve

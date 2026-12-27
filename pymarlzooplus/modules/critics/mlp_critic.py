@@ -7,7 +7,7 @@ import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -97,20 +97,10 @@ class mlpCritic(nn.Module):
         Raises:
             NotImplementedError: The input has neither supported layout.
         """
-        if pixels.ndim == 4:
-            return self.cnn(pixels)
-        if pixels.ndim != 6:
+        if pixels.ndim not in (4, 6):
             raise NotImplementedError(f"Unsupported input shape for CNN: {pixels.shape}")
-        if not self.cnn.microbatch or pixels.is_contiguous():
-            return self.cnn(pixels.reshape(-1, *pixels.shape[-3:]))
-
-        # Dropping the first or final timestep leaves gaps between episodes. A
-        # reshape can copy the entire slice for each independent critic, and the
-        # checkpoint for even one small chunk would then retain that full copy.
-        # Flatten only coordinates. The encoder gathers pixels after splitting,
-        # inside each checkpoint, and repeats that bounded gather during backward.
-        axes = [th.arange(size, device=pixels.device) for size in pixels.shape[:3]]
-        return self.cnn(IndexedFrames(pixels, th.cartesian_prod(*axes)))
+        # Let the encoder split strided replay views before gathering any pixels.
+        return self.cnn(pixels).reshape(-1, self.cnn.features_dim)
 
     def forward(self, inputs: Union[Tensor, Sequence[Any]]) -> Tensor:
         """Encode optional images, concatenate auxiliary features, and apply the MLP value head.

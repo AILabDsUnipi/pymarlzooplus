@@ -89,45 +89,16 @@ class comaCritic(nn.Module):
                 agent axes; the final axis is one for V or the action count for
                 action-conditioned heads.
         """
-        inputs, bs, max_t = self._build_inputs(batch, t=t)
+        inputs, _, _ = self._build_inputs(batch, t=t)
 
-        if self.is_image is True:
-            # States
-            channels = inputs[0].shape[3]
-            height = inputs[0].shape[4]
-            width = inputs[0].shape[5]
-            # Reshape the states
-            # from [batch size, max steps, n_agents, channels, height, width]
-            # to [batch size x max steps x n_agents, channels, height, width]
-            inputs[0] = inputs[0].reshape(-1, channels, height, width)
-            # CNN
-            # from [batch size x max steps x n_agents, channels, height, width]
-            # to [batch size x max steps x n_agents, cnn features dim]
-            inputs[0] = self.cnn(inputs[0])
-            # Reshape the shape of the encoded states
-            # to [batch size x max steps, n_agents x cnn features dim]
-            inputs[0] = inputs[0].view(bs * max_t, self.n_agents * self.cnn_features_dim)
-            # to [batch size x max steps, n_agents, n_agents x cnn features dim]
-            inputs[0] = inputs[0].unsqueeze(1).repeat(1, self.n_agents, 1)
-            # to [batch size, max steps, n_agents, n_agents x cnn features dim]
-            inputs[0] = inputs[0].view(
-                bs, max_t, self.n_agents, self.n_agents * self.cnn_features_dim
-            )
-
-            # Individual observations
+        if self.is_image:
+            # Keep (B, T, N, C, H, W) slices intact until the CNN can split
+            # frames. Each focal agent sees the same joint state in team order,
+            # but only its own optional observation alongside the masked actions.
+            joint = self.cnn(inputs[0]).flatten(start_dim=-2)
+            inputs[0] = joint.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
             if self.args.obs_individual_obs:
-                # from [batch size, max steps, n_agents, channels, height, width]
-                # to [batch size x max steps x n_agents, channels, height, width]
-                inputs[1] = inputs[1].reshape(-1, channels, height, width)
-                # CNN
-                # from [batch size x max steps x n_agents, channels, height, width]
-                # to [batch size x max steps x n_agents, cnn features dim]
                 inputs[1] = self.cnn(inputs[1])
-                # Reshape the shape of the state
-                # to [batch size, max steps, n_agents, cnn features dim]
-                inputs[1] = inputs[1].view(bs, max_t, self.n_agents, self.cnn_features_dim)
-
-            # All inputs
             inputs = th.cat(inputs, dim=-1)
 
         x = F.relu(self.fc1(inputs))

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -94,46 +93,29 @@ class qmixMixer(nn.Module):
             Q_{\mathrm{tot}}=W_2\operatorname{ELU}(W_1\mathbf{q}+b_1)+V(s),\qquad W_1,W_2\geq0
 
         Hypernetworks generate weights whose absolute values enforce nonnegative dependence on
-        individual agent values. MAVEN also conditions these hypernetworks on its episode
-        latent. Batch and time axes are flattened for mixing and restored afterward.
+        individual agent values. Image states retain their rollout axes until the
+        encoder can split them into frame groups. Only encoded features are combined
+        into a joint state for each batch and time position.
 
         Args:
             agent_qs (Tensor): Selected per-agent action values, usually shaped (batch, time,
                 agents), before joint-value mixing.
-            states (Tensor): Global state features with batch/time axes, used by centralized
-                critics or state-conditioned mixing networks.
+            states (Tensor): Vector states or raw (batch, time, agents, C, H, W) pixels.
 
         Returns:
-            Tensor: Mixed joint value of shape (batch, time, 1), or a flattened per-transition
-                vector for the internal branch helpers. Weight heads retain a final agent axis.
+            Tensor: Mixed joint values of shape (batch, time, 1).
         """
 
         bs = agent_qs.size(0)
         agent_qs = agent_qs.view(-1, 1, self.n_agents)
 
-        if self.is_image is True:
-            channels = states.shape[3]
-            height = states.shape[4]
-            width = states.shape[5]
-            # Reshape the states
-            # from [batch size, max steps, n_agents, channels, height, width]
-            # to [batch size x max steps x n_agents, channels, height, width]
-            states = states.reshape(-1, channels, height, width)
-            total_samples = states.shape[0]
-            n_batches = math.ceil(total_samples / bs)
-
-            # state-images are processed in batches due to memory limitations
-            states_new = []
-            for batch in range(n_batches):
-                # from [batch size, channels, height, width]
-                # to [batch size, cnn features dim]
-                states_new.append(self.cnn(states[batch * bs : (batch + 1) * bs]))
-
-            # to [batch size x max steps x n_agents, cnn features dim]
-            states = th.concat(states_new, dim=0)
-            states = states.view(-1, self.state_dim)
-        else:
-            states = states.reshape(-1, self.state_dim)
+        if self.is_image:
+            # QMIX historically sends B consecutive frames per encoder call, even
+            # with no CNN limit. Keep the same boundaries and short microbatches
+            # within each group. A group can end midway through a team.
+            groups = self.cnn.split_frames(states, bs)
+            states = th.cat([self.cnn(group) for group in groups], dim=0)
+        states = states.reshape(-1, self.state_dim)
 
         # First layer
         # Nonnegative weights enforce the monotonicity needed to recover a greedy

@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Iterator, NamedTuple, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -526,13 +526,56 @@ class TrainableImageEncoder(nn.Module):
             self.device_cnn_modules,
         )
 
+    def _flatten_frames(self, pixels: Tensor) -> Union[Tensor, IndexedFrames]:
+        """Flatten images in rollout order without materializing a strided replay slice.
+
+        Args:
+            pixels: Raw images with trailing CHW axes, including views of a
+                (batch, time, agent, C, H, W) rollout on the replay device.
+
+        Returns:
+            Flat images for contiguous rollouts, unrestricted CNNs and other layouts.
+            A microbatched strided rollout gives one coordinate triple per frame
+            referencing the original pixels.
+        """
+        if self.microbatch and pixels.ndim == 6 and not pixels.is_contiguous():
+            # Dropping the first or final timestep leaves gaps between episodes.
+            # Reshaping before splitting would make a full copy that even a small
+            # checkpointed slice would keep alive. Index the supplied view itself
+            # so offsets, singleton agent axes and compact crops stay aligned.
+            axes = [torch.arange(size, device=pixels.device) for size in pixels.shape[:3]]
+            return IndexedFrames(pixels, torch.cartesian_prod(*axes))
+        return pixels.reshape(-1, *pixels.shape[-3:])
+
+    def split_frames(
+        self,
+        pixels: Tensor,
+        group_size: int,
+    ) -> Iterator[Union[Tensor, IndexedFrames]]:
+        """Preserve outer frame groups before applying the CNN limit within each group.
+
+        Args:
+            pixels: Images in batch, time, agent, CHW order.
+            group_size: Positive number of consecutive frames per encoder call.
+
+        Yields:
+            Flat frame views or groups of coordinates suitable for ``forward``.
+            With a positive limit, only the encoder gathers a group's pixels.
+        """
+        frames = self._flatten_frames(pixels)
+        if isinstance(frames, IndexedFrames):
+            for indices in frames.indices.split(group_size):
+                yield IndexedFrames(frames.pixels, indices)
+        else:
+            yield from frames.split(group_size)
+
     def forward(self, observations: Union[Tensor, IndexedFrames]) -> Tensor:
         """Encode images while preserving their batch, time, and agent dimensions.
 
         Device transfers remain differentiable so the learner can optimize the CNN end to end.
-        The final three dimensions describe an image. Leading dimensions are flattened
-        for convolution and restored after the feature projection. A positive frame limit
-        also trades extra computation in backward for fewer saved CNN activations.
+        A positive frame limit splits strided rollout coordinates before gathering pixels
+        and recomputes CNN activations during backward. Contiguous rollout frames can
+        be read directly. Keep replay unchanged until the backward pass completes.
 
         Args:
             observations: Raw pixels in [0, 255] with trailing CHW axes or coordinates
@@ -543,14 +586,18 @@ class TrainableImageEncoder(nn.Module):
                 device. Gradients propagate through the convolutional network.
         """
         if isinstance(observations, IndexedFrames):
-            # Flatten coordinates only. Reshaping strided episode slices or gathering
-            # shuffled frames here could copy a complete rollout before splitting.
             leading_shape = observations.indices.shape[:-1]
+        else:
+            leading_shape = observations.shape[:-3]
+            observations = self._flatten_frames(observations)
+
+        if isinstance(observations, IndexedFrames):
+            # Explicit recurrent selections and strided rollouts share the same
+            # gather inside each checkpoint. Preserve the requested feature layout.
             rows = observations.indices.reshape(-1, 3)
             encode = partial(self._encode_indexed, observations.pixels)
         else:
-            leading_shape = observations.shape[:-3]
-            rows = observations.reshape(-1, *observations.shape[-3:])
+            rows = observations
             encode = self._encode
         if self.microbatch and torch.is_grad_enabled():
             from torch.utils.checkpoint import checkpoint
