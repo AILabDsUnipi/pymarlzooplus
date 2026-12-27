@@ -199,15 +199,34 @@ class TestImageObservations(unittest.TestCase):
             None: Unequal episode lengths and subsequent writes to the shared pixel
             storage preserve finite CNN gradients and an actual parameter update.
         """
-        _, mac, learner, batch, _ = image_rollout("magic")
+        for limit in (0, 1):
+            with self.subTest(cnn_microbatch_size=limit):
+                self._check_magic_snapshot(limit)
+
+    def _check_magic_snapshot(self, limit: int) -> None:
+        """Exercise MAGIC's live collection graph while the runner changes replay.
+
+        Args:
+            limit: Zero for ordinary convolutions or one for checkpointed frames.
+
+        Returns:
+            None. Backward must use the original pixels even after later writes.
+        """
+        _, mac, learner, batch, _ = image_rollout("magic", cnn_microbatch_size=limit)
         before = mac.agent.cnn.cnn[0].weight.detach().clone()
         batch["filled"][0, 2:] = 0
         mac.init_hidden(batch.batch_size)
-        with torch.no_grad():
+        cnn = mac.agent.cnn
+        replay = batch["obs"].untyped_storage().data_ptr()
+        with mock.patch.object(cnn, "forward", wraps=cnn.forward) as encode, torch.no_grad():
             for t in range(batch.max_seq_length - 1):
                 active = [0, 1] if t == 0 else [1]
                 batch["obs"][:, t].add_(1)
                 actions, _ = mac.select_actions(batch, t, 0, bs=active)
+                frames = encode.call_args.args[0]
+                snapshot = frames if torch.is_tensor(frames) else frames.pixels
+                self.assertNotEqual(snapshot.untyped_storage().data_ptr(), replay)
+                self.assertEqual(snapshot.numel(), batch["obs"][:, t].numel())
                 batch["actions"][active, t] = actions.unsqueeze(-1)
             batch["obs"][:, -1].zero_()
         self.assertFalse(batch["magic_output_index"][0, 1:].any())
@@ -846,6 +865,133 @@ class TestImageObservations(unittest.TestCase):
                     self.assertTrue(torch.isfinite(new.grad).all())
                     self.assertFalse(torch.equal(old, new))
                 torch.testing.assert_close(batch["obs"], original)
+
+    @torch.no_grad()
+    def test_indexed_policy_rows_match_dense_histories(self) -> None:
+        """Check recurrent outputs across agents, observations and time prefixes.
+
+        Returns:
+            None. Identically initialized dense and microbatched controllers must
+            agree on action values and hidden states for each episode and agent.
+        """
+        for name in ("qmix_ns", "updet", "ices", "emc"):
+            with self.subTest(algorithm=name):
+                torch.manual_seed(17)
+                _, dense, _, batch, _ = image_rollout(name, batch_size=3, episode_limit=4)
+                torch.manual_seed(17)
+                _, indexed, _, _, _ = image_rollout(
+                    name,
+                    batch_size=3,
+                    episode_limit=4,
+                    cnn_microbatch_size=2,
+                )
+                batch["state"].copy_(255 - batch["obs"])
+                for mac in (dense, indexed):
+                    mac.init_hidden(batch.batch_size)
+                for t in range(batch.max_seq_length):
+                    torch.testing.assert_close(indexed.forward(batch, t), dense.forward(batch, t))
+                    torch.testing.assert_close(indexed.hidden_states, dense.hidden_states)
+                    if name == "ices":
+                        expected = dense.int_forward(batch, t)
+                        torch.testing.assert_close(indexed.int_forward(batch, t), expected)
+                        torch.testing.assert_close(
+                            indexed.int_hidden_states,
+                            dense.int_hidden_states,
+                        )
+                if name == "emc":
+                    # The prefix path transposes time and agent axes before the GRU.
+                    for mac in (dense, indexed):
+                        mac.init_hidden(batch.batch_size)
+                    expected = dense.forward(batch, 4, batch_inf=True)
+                    torch.testing.assert_close(indexed.forward(batch, 4, batch_inf=True), expected)
+                    torch.testing.assert_close(indexed.hidden_states, dense.hidden_states)
+
+    def test_policy_microbatches_bound_strided_pixel_copies(self) -> None:
+        """Measure private CNN inputs and retained pixels during real policy updates.
+
+        Returns:
+            None. A three-frame limit must split the eight observations at each
+            step before copying pixels, including for targets and independent CNNs.
+            No private frame group should be saved for backward.
+        """
+        cases = ("qmix", "qmix_ns", "maddpg_ns", "maven", "updet", "emc", "ices", "magic")
+        for name in cases:
+            with self.subTest(algorithm=name):
+                torch.manual_seed(17)
+                options = {"graph_reuse_mode": "replay_noise"} if name == "magic" else {}
+                args, mac, learner, batch, _ = image_rollout(
+                    name,
+                    batch_size=4,
+                    episode_limit=4,
+                    cnn_microbatch_size=3,
+                    world_train_steps=0,
+                    **options,
+                )
+                batch = batch[:, :4]
+                batch["state"].copy_(255 - batch["obs"])
+                pixels = (batch["obs"], batch["state"])
+                originals = [x.clone() for x in pixels]
+                replay = {x.untyped_storage().data_ptr() for x in pixels}
+                if name.endswith("_ns"):
+                    online = [agent.cnn for agent in mac.agent.agents]
+                else:
+                    online = [mac.agent.cnn]
+                if name == "ices":
+                    for net in (mac.int_agent, learner.int_critic):
+                        online.extend([net.cnn, net.state_cnn])
+                weights = [net.cnn[0].weight for net in online]
+                before = [w.detach().clone() for w in weights]
+                encode = type(online[0])._encode
+                private_sizes = []
+                saved = []
+
+                def watch_pixels(net: TrainableImageEncoder, images: torch.Tensor) -> torch.Tensor:
+                    """Measure the backing allocation of live and target CNN calls.
+
+                    Args:
+                        net: Encoder running inference, training or recomputation.
+                        images: Raw frames before normalization.
+
+                    Returns:
+                        Original encoded features with gradients intact.
+                    """
+                    storage = images.untyped_storage()
+                    if storage.data_ptr() not in replay:
+                        frame_bytes = images[0].numel() * images.element_size()
+                        private_sizes.append(storage.nbytes() // frame_bytes)
+                    return encode(net, images)
+
+                def pack(tensor: torch.Tensor) -> torch.Tensor:
+                    """Detect checkpoint inputs that keep even a small RGB copy alive.
+
+                    Args:
+                        tensor: Tensor requested by autograd for backward.
+
+                    Returns:
+                        A detached view sharing the saved storage.
+                    """
+                    if tensor.ndim == 4 and tensor.shape[1:] == args.unit_dim:
+                        if tensor.untyped_storage().data_ptr() not in replay:
+                            saved.append(tuple(tensor.shape))
+                    return tensor.detach()
+
+                kwargs = {}
+                if name == "emc":
+                    memory = EpisodicMemoryBuffer(args, batch.scheme)
+                    memory.update_ec(batch)
+                    memory.update_kdtree()
+                    kwargs["ec_buffer"] = memory
+                with mock.patch.object(type(online[0]), "_encode", watch_pixels):
+                    with torch.autograd.graph.saved_tensors_hooks(pack, torch.Tensor.detach):
+                        learner.train(batch, 10, 0, **kwargs)
+                self.assertTrue(private_sizes)
+                self.assertLessEqual(max(private_sizes), args.cnn_microbatch_size)
+                self.assertEqual(saved, [])
+                for old, new in zip(before, weights):
+                    self.assertTrue(torch.isfinite(new.grad).all())
+                    self.assertFalse(torch.equal(old, new))
+                for old, new in zip(originals, pixels):
+                    torch.testing.assert_close(old, new)
 
     def test_cnn_checkpointing_preserves_qmix_update(self) -> None:
         """Compare a complete recurrent QMIX update with identical initial weights.

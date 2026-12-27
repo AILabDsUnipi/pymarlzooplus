@@ -7,6 +7,7 @@ import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.modules.agents.rnn_agent import rnnAgent
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -63,53 +64,35 @@ class rnnNonSharedAgent(nn.Module):
     ) -> Tuple[Tensor, Tensor]:
         """Dispatch each agent's inputs and hidden state to its own network.
 
-        Return concatenated action outputs and hidden states in the controller's batch/agent
-        ordering; both single-sample and batched layouts are supported.
+        Input rows interleave agents within each episode. Taking every Nth row gives
+        an independent network one observation per episode, including when B=1.
 
         Args:
-            inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
-                Image-capable paths accept image tensors plus appended scalar features.
+            inputs: Flattened (B * N, features) vectors, or dense or indexed frames
+                with matching optional scalar features in episode and agent order.
             hidden_state (Tensor): Recurrent state at the beginning of the step or chunk. The
                 controller supplies batch/agent axes and the network uses hidden_dim features.
 
         Returns:
-            Tuple[Tensor, Tensor]: Per-action outputs and updated recurrent hidden state. Action
-                outputs have a final n_actions axis; the hidden state has a final hidden_dim or
-                transformer embedding axis.
+            Action outputs (B * N, actions) and updated hidden states (B, N, hidden_dim)
+            in the same agent order. Each CNN receives only its own frames.
         """
         hiddens = []
         qs = []
-
-        if (self.is_image is False and inputs.size(0) == self.n_agents) or (
-            self.is_image is True and inputs[0].size(0) == self.n_agents
-        ):  # Single sample
-            for i in range(self.n_agents):
-                if self.is_image is True:  # Image observation
-                    agent_inputs = [inputs[0][i].unsqueeze(0), []]
-                    if len(inputs[1]) > 0:
-                        agent_inputs[1] = inputs[1][i].unsqueeze(0)
-                else:  # Vector observation
-                    agent_inputs = inputs[i].unsqueeze(0)
-                q, h = self.agents[i](agent_inputs, hidden_state[:, i])
-                hiddens.append(h)
-                qs.append(q)
-            return th.cat(qs), th.cat(hiddens).unsqueeze(0)
-
-        else:  # Multiple samples
-            if self.is_image is True:  # Image observation
-                inputs[0] = inputs[0].reshape(-1, self.n_agents, *inputs[0].shape[-3:])
-                if len(inputs[1]) > 0:
-                    inputs[1] = inputs[1].view(-1, self.n_agents, self.input_shape[1])
-            else:  # Vector observation
-                inputs = inputs.view(-1, self.n_agents, self.input_shape)
-            for i in range(self.n_agents):
-                if self.is_image is True:  # Image observation
-                    agent_inputs = [inputs[0][:, i], []]
-                    if len(inputs[1]) > 0:
-                        agent_inputs[1] = inputs[1][:, i]
-                else:  # Vector observation
-                    agent_inputs = inputs[:, i]
-                q, h = self.agents[i](agent_inputs, hidden_state[:, i])
-                hiddens.append(h.unsqueeze(1))
-                qs.append(q.unsqueeze(1))
-            return th.cat(qs, dim=-1).view(-1, q.size(-1)), th.cat(hiddens, dim=1)
+        for i, agent in enumerate(self.agents):
+            rows = slice(i, None, self.n_agents)
+            if self.is_image:
+                frames, extras = inputs
+                # Split the small coordinate table before the independent CNNs
+                # gather their own microbatches. All heads share replay storage.
+                if isinstance(frames, IndexedFrames):
+                    local = IndexedFrames(frames.pixels, frames.indices[rows])
+                else:
+                    local = frames[rows]
+                agent_inputs = [local, extras[rows]]
+            else:
+                agent_inputs = inputs[rows]
+            q, h = agent(agent_inputs, hidden_state[:, i])
+            qs.append(q)
+            hiddens.append(h)
+        return th.stack(qs, dim=1).flatten(0, 1), th.stack(hiddens, dim=1)

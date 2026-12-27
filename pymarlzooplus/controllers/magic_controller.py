@@ -7,6 +7,7 @@ import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_magic_config
 
 if TYPE_CHECKING:
@@ -199,10 +200,16 @@ class magicController(basicController):
         """
         agent_inputs = self._build_inputs(ep_batch, t)
         if self.is_image and th.is_grad_enabled() and self.graph_reuse_mode == "original":
-            # The runner writes future frames into the same storage. A convolution
-            # can save the current frame for backward, so give it an independent
-            # copy whose version counter cannot change during collection.
-            agent_inputs = [agent_inputs[0].clone(), agent_inputs[1]]
+            # The runner keeps writing to this rollout after we save the live
+            # graph. Even checkpointed convolutions must recompute from a private
+            # snapshot. The indexed view here contains just the current step.
+            # replay_noise rebuilds the graph later from a stable training batch.
+            frames, extras = agent_inputs
+            if isinstance(frames, IndexedFrames):
+                frames = IndexedFrames(frames.pixels.clone(), frames.indices)
+            else:
+                frames = frames.clone()
+            agent_inputs = [frames, extras]
         avail_actions = ep_batch["avail_actions"][:, t]
 
         graph_noise = None

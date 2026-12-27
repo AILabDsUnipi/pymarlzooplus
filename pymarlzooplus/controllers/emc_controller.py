@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
 
 import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
+from pymarlzooplus.components.data_processing.agent_inputs import agent_frames
 from pymarlzooplus.controllers.basic_controller import basicController
 
 if TYPE_CHECKING:
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.components.data_processing.agent_inputs import AgentInputs
 
 
 # This multi-agent controller shares parameters between agents
@@ -201,9 +203,7 @@ class emcController(basicController):
         else:
             raise ValueError(f"self.args.agent: {self.args.agent}")
 
-    def _build_inputs(
-        self, batch: EpisodeBatch, t: int, batch_inf: bool
-    ) -> Union[Tensor, List[Union[Tensor, List[Any]]]]:
+    def _build_inputs(self, batch: EpisodeBatch, t: int, batch_inf: bool) -> AgentInputs:
         """Build observations and optional previous-action and ID features for a step or prefix.
 
         Sequence inputs group each agent's complete history before flattening batch and agent
@@ -212,20 +212,14 @@ class emcController(basicController):
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            t: Observation step or exclusive end of the sequence when batch_inf is true.
             batch_inf (bool): Whether to evaluate an episode sequence in one call instead of a
                 single timestep.
 
         Returns:
-            Union[Tensor, List[Union[Tensor, List[Any]]]]: Concatenated observation,
-                previous-action, and identity features; image paths return image tensors and a
-                separate auxiliary-feature tensor or empty list. Leading dimensions follow the
-                rollout or sequence-inference mode.
+            Vector features or a pair of dense or indexed frames and optional
+            extras, with leading axes (batch * agents, steps).
         """
-
-        # Assumes homogenous agents.
-        # Other MACs might want to, e.g., delegate building inputs to each agent
         bs = batch.batch_size
 
         if batch_inf is False:
@@ -244,9 +238,13 @@ class emcController(basicController):
             if self.is_image is False:
                 inputs = th.cat([x.reshape(bs * self.n_agents, 1, -1) for x in inputs], dim=2)
             else:
-                img_ch, img_h, img_w = inputs[0].shape[2:]
+                images = agent_frames(
+                    inputs[0].unsqueeze(1),
+                    (bs * self.n_agents, 1),
+                    self.args.cnn_microbatch_size,
+                )
                 inputs = [
-                    inputs[0].reshape(bs * self.n_agents, 1, img_ch, img_h, img_w),
+                    images,
                     []
                     if len(inputs) == 1
                     else th.cat([x.reshape(bs * self.n_agents, 1, -1) for x in inputs[1:]], dim=-1),
@@ -266,8 +264,10 @@ class emcController(basicController):
                 )
 
             if self.is_image:
-                images = (
-                    inputs[0].transpose(1, 2).reshape(bs * self.n_agents, t, *inputs[0].shape[-3:])
+                images = agent_frames(
+                    inputs[0],
+                    (bs * self.n_agents, t),
+                    self.args.cnn_microbatch_size,
                 )
                 extras = (
                     []

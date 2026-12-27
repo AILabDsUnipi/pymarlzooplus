@@ -85,10 +85,12 @@ replay_compression: "auto"     # auto compresses off-policy pixels. Options: aut
 # value limits agent frames per CNN pass and enables activation checkpointing.
 # Training uses less memory by recomputing CNN features during backward, even
 # when one step fits the limit. Inference with gradients off only splits batches.
-# A positive limit also bounds pixel copies from sliced rollouts in the mixers,
-# MAVEN discriminator and image critics. The encoder reads contiguous frames
-# directly and gathers strided views inside each microbatch. QMIX still groups
-# frames by episode batch size before applying the limit within each group.
+# A positive limit also bounds pixel copies from sliced rollouts in policies,
+# mixers, the MAVEN discriminator and image critics. The encoder reads contiguous
+# frames directly and gathers strided views inside each microbatch. This includes
+# independent policies, EMC histories, ICES intrinsic networks and MAGIC replay_noise.
+# MAGIC original keeps one private snapshot per step for its live collection graph.
+# QMIX still groups mixer frames by episode batch size before applying the limit.
 # HAPPO also applies it before gathering shuffled actor and critic pixels.
 # With raw images, ICES world models and CDS observation predictors also use this
 # limit for reward inference and training. Zero gives these paths 32 agent frames.

@@ -142,6 +142,13 @@ and critic updates. They run in the Python 3.8-3.14 core matrix.
 
 In `test_image_observations`, `test_strided_rollout_recomputes_from_coordinates`
 checks saved pixel storage, inference, features and gradients against dense replay.
+`test_policy_microbatches_bound_strided_pixel_copies` checks the backing storage of
+CNN inputs and the pixels saved for backward across shared and independent policies,
+UPDeT, EMC histories, ICES intrinsic networks and MAGIC with `replay_noise`.
+`test_indexed_policy_rows_match_dense_histories` compares action values and recurrent
+states with dense execution, including EMC prefixes and ICES's intrinsic policy.
+`test_magic_retains_image_gradients_across_runner_writes` separately exercises the
+live collection graph with checkpointing both enabled and disabled.
 `test_mixer_microbatches_bound_strided_pixel_copies` measures live and target CNN
 inputs in QMIX, both QPLEX variants and MAVEN, including the trajectory discriminator.
 It preserves QMIX's outer frame groups even when the CNN limit splits each group.

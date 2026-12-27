@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, Union
 
+from pymarlzooplus.components.data_processing.agent_inputs import agent_frames
 from pymarlzooplus.controllers.basic_controller import basicController
 
 if TYPE_CHECKING:
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 
 
 class updetController(basicController):
@@ -99,7 +101,7 @@ class updetController(basicController):
             self.agent.init_hidden().unsqueeze(0).expand(batch_size, self.n_agents, 1, -1).clone()
         )
 
-    def _build_inputs(self, batch: EpisodeBatch, t: int) -> Tensor:
+    def _build_inputs(self, batch: EpisodeBatch, t: int) -> Union[Tensor, IndexedFrames]:
         """Supply one private observation per acting agent for local tokenization.
 
         Args:
@@ -107,9 +109,15 @@ class updetController(basicController):
             t: Timestep within each episode.
 
         Returns:
-            Tensor: Local inputs shaped (batch * agents, 1, *observation_shape).
-            The agent splits each row into entity tokens before appending memory.
+            Local observations or indexed frames with leading axes (batch * agents, 1).
+            These rows match the flattened visual boxes and private memory tokens.
             Keeping observers in the batch dimension prevents cross-agent attention.
         """
         obs = batch["obs"][:, t]
+        if self.is_image:
+            return agent_frames(
+                obs.unsqueeze(1),
+                (batch.batch_size * self.n_agents, 1),
+                self.args.cnn_microbatch_size,
+            )
         return obs.reshape(batch.batch_size * self.n_agents, 1, *obs.shape[2:])

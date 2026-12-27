@@ -15,6 +15,8 @@ from pymarlzooplus.utils.updet.updet_tokens_utils import ObservationTokens, Vect
 if TYPE_CHECKING:
     from torch import Tensor
 
+    from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
+
 
 class updetAgent(nn.Module):
     """UPDeT action values from the local self, visible entities and private memory.
@@ -90,14 +92,15 @@ class updetAgent(nn.Module):
 
     def forward(
         self,
-        inputs: Tensor,
+        inputs: Union[Tensor, IndexedFrames],
         hidden_state: Tensor,
         boxes: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
         """Use a fixed action head on the self token and retain only the last token as memory.
 
         Args:
-            inputs: One local observation per (batch, agent), with a singleton token axis.
+            inputs: One local observation or frame coordinate per (batch, agent),
+                with a singleton token axis.
             hidden_state: Private memory (batch * agents, 1, embedding).
             boxes: Optional local visual records (batch * agents, slots, 5) from replay.
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Tuple, Type, Union
 
 import torch as th
 import torch.nn.functional as F
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.components.data_processing.agent_inputs import AgentInputs
     from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
 
@@ -255,29 +256,22 @@ class maddpgController:
         """
         self.agent = agent_REGISTRY[self.args.agent](input_shape, self.args)
 
-    def _build_inputs(
-        self, batch: EpisodeBatch, t: int
-    ) -> Union[Tensor, List[Union[Tensor, List[Any]]]]:
+    def _build_inputs(self, batch: EpisodeBatch, t: int) -> AgentInputs:
         """Assemble per-agent inputs at episode timestep t.
 
-        Optional previous actions are zero at t=0; optional agent IDs distinguish agents sharing
-        parameters. Vector observations are concatenated with these features, while
-        image-capable paths retain a separate image tensor.
+        At the first step, previous-action features are zero. Optional agent IDs
+        distinguish agents sharing parameters. Images stay separate from these
+        scalar features until the policy CNN encodes the frames.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            t: Observation timestep within each episode.
 
         Returns:
-            Union[Tensor, List[Union[Tensor, List[Any]]]]: Concatenated observation,
-                previous-action, and identity features; image paths return image tensors and a
-                separate auxiliary-feature tensor or empty list. Leading dimensions follow the
-                rollout or sequence-inference mode.
+            Vector features or a list of dense or indexed images and optional
+            extras, with one row per episode and agent.
         """
-        # Assumes homogenous agents with flat observations.
-        # Other MACs might want to, e.g., delegate building inputs to each agent
         return build_agent_inputs(
             batch,
             t,
@@ -285,6 +279,7 @@ class maddpgController:
             last_action=self.args.obs_last_action,
             agent_id=self.args.obs_agent_id,
             is_image=self.is_image,
+            cnn_microbatch_size=self.args.cnn_microbatch_size if self.is_image else 0,
         )
 
     def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Sequence, Tuple, Union
 
 import numpy as np
 import torch as th
 
+from pymarlzooplus.components.data_processing.agent_inputs import agent_frames
 from pymarlzooplus.controllers.basic_controller import basicController
 from pymarlzooplus.modules.agents import REGISTRY as agent_REGISTRY
 from pymarlzooplus.modules.agents.rnn_ices_agent import icesRnnAgent
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_ices_intrinsic_schedule
 from pymarlzooplus.utils.torch_utils import to_cuda
 
@@ -17,6 +19,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+    from pymarlzooplus.components.data_processing.agent_inputs import AgentInputs
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
 
@@ -301,30 +304,37 @@ class icesController(basicController):
                 input_shape + int(np.prod(self.args.state_shape)), self.args
             )
 
-    def _build_int_inputs(
-        self, batch: EpisodeBatch, t: int
-    ) -> Union[Tensor, List[Union[Tensor, List[Any]]]]:
-        """Concatenate local observations, repeated global state, and optional previous actions and
-        IDs.
+    def _build_int_inputs(self, batch: EpisodeBatch, t: int) -> AgentInputs:
+        """Build local and joint inputs for the intrinsic actor and critic.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            t: Observation timestep within each episode.
 
         Returns:
-            Union[Tensor, List[Union[Tensor, List[Any]]]]: Concatenated observation,
-                previous-action, and identity features; image paths return image tensors and a
-                separate auxiliary-feature tensor or empty list. Leading dimensions follow the
-                rollout or sequence-inference mode.
+            Vector features or [local frames, state frames, extras]. Local inputs
+            retain (batch, agents) axes. Each state image is encoded once per
+            environment at this step before its features are shared across agents.
         """
         if self.is_image:
             images, extras = super()._build_inputs(batch, t)
-            images = images.reshape(batch.batch_size, self.n_agents, *images.shape[-3:])
+            # Restore the agent axis without gathering flattened observation rows.
+            # State images may have a different count or storage from local images.
+            shape = (batch.batch_size, self.n_agents)
+            if isinstance(images, IndexedFrames):
+                images = IndexedFrames(images.pixels, images.indices.view(*shape, 3))
+            else:
+                images = images.reshape(*shape, *images.shape[-3:])
+            state = batch["state"][:, t]
+            states = agent_frames(
+                state.unsqueeze(1),
+                state.shape[:2],
+                self.args.cnn_microbatch_size,
+            )
             if len(extras) > 0:
                 extras = extras.reshape(batch.batch_size, self.n_agents, -1)
-            return [images, batch["state"][:, t], extras]
+            return [images, states, extras]
 
         # Assumes homogenous agents with flat observations.
         # Other MACs might want to e.g. delegate building inputs to each agent
@@ -345,26 +355,21 @@ class icesController(basicController):
         inputs = th.cat([x.reshape(bs, self.n_agents, -1) for x in inputs], dim=-1)
         return inputs
 
-    def _build_inputs(
-        self, batch: EpisodeBatch, t: int
-    ) -> Union[Tensor, List[Union[Tensor, List[Any]]]]:
+    def _build_inputs(self, batch: EpisodeBatch, t: int) -> AgentInputs:
         """Assemble per-agent inputs at episode timestep t.
 
-        Optional previous actions are zero at t=0; optional agent IDs distinguish agents sharing
-        parameters. Vector observations are concatenated with these features, while
-        image-capable paths retain a separate image tensor.
+        At the first step, previous-action features are zero. Optional agent IDs
+        distinguish agents sharing parameters. Images stay separate from these
+        scalar features until the policy CNN encodes the frames.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
                 axes; the final observation is reserved for bootstrapping.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            t: Observation timestep within each episode.
 
         Returns:
-            Union[Tensor, List[Union[Tensor, List[Any]]]]: Concatenated observation,
-                previous-action, and identity features; image paths return image tensors and a
-                separate auxiliary-feature tensor or empty list. Leading dimensions follow the
-                rollout or sequence-inference mode.
+            Vector features or a list of dense or indexed images and optional
+            extras, with one row per episode and agent.
         """
 
         if self.is_image:

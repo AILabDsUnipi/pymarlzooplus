@@ -694,7 +694,7 @@ def encode_image_inputs(
 def encode_state_conditioned_images(
     observation_encoder: TrainableImageEncoder,
     state_encoder: TrainableImageEncoder,
-    inputs: Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]],
+    inputs: Sequence[Union[torch.Tensor, IndexedFrames, Sequence[torch.Tensor]]],
 ) -> torch.Tensor:
     """Encode local images and the global image state for ICES's intrinsic networks.
 
@@ -705,9 +705,9 @@ def encode_state_conditioned_images(
     Args:
         observation_encoder (TrainableImageEncoder): Encoder of each agent's observation.
         state_encoder (TrainableImageEncoder): Encoder of the global state's agent images.
-        inputs (Sequence[Union[torch.Tensor, Sequence[torch.Tensor]]]): Local images
-            ``(B, N, C, H, W)``, state images ``(B, S, C, H, W)``, and optional
-            vector features ``(B, N, D)`` in that order.
+        inputs: Local (B, N) frames, state (B, S) frames and optional (B, N, D)
+            vector features in that order. Both sets of frames can be dense CHW
+            images or coordinates into the corresponding rollout.
 
     Returns:
         torch.Tensor: Features of shape ``(B, N, F + S * F + D)`` ordered as
@@ -716,7 +716,7 @@ def encode_state_conditioned_images(
     observations, states, extras = inputs
     local_features = observation_encoder(observations)
     state_features = state_encoder(states).flatten(start_dim=-2)
-    state_features = state_features.unsqueeze(1).expand(-1, observations.shape[1], -1)
+    state_features = state_features.unsqueeze(1).expand(-1, local_features.shape[1], -1)
     features = [local_features, state_features]
     if len(extras) > 0:
         features.append(to_cuda(extras, local_features.device))
