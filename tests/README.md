@@ -331,7 +331,10 @@ checks distinct groups and override logs. `test_exploration_components` covers t
 EOI and MAVEN optimizers. `test_ices_explorer` checks ICES's original per-horizon
 decay and the optional environment-step schedule. It verifies both logged rates
 through an in-memory W&B transport, warm-up, repeated updates at one step, short
-budgets, and unequal global and local optimizer histories. Checkpoint tests cover
+budgets, and unequal global and local optimizer histories. With a decay factor of
+one, both variational priors must learn at the configured constant rate. Configuration
+and grid tests reject invalid factors, horizons and update counts before training
+while preserving zero world-training steps. Checkpoint tests cover
 changed budgets and immediate resaves before Pyro consumes the restored moments.
 
 `test_checkpoint_evaluation` checks that incompatible inputs stop model-only and

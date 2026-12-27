@@ -456,6 +456,30 @@ class TestICESExplorer(unittest.TestCase):
                 self.assertEqual(explorer.world_flag, steps % 2 == 0)
                 self.assertEqual(changed(before, explorer.world_model), steps > 0)
 
+    def test_unit_decay_keeps_both_variational_models_learning(self) -> None:
+        """Verify that disabling decay keeps the configured rate on both branches.
+
+        Returns:
+            None. Each prior learns from a real Pyro update at the budget boundary.
+            Baselines have separate optimizers and cannot satisfy these checks.
+        """
+        for mode in ("original", "env_steps"):
+            with self.subTest(mode=mode):
+                args = config(world_lr_decay_mode=mode, world_lr_decay_factor=1)
+                scheme, groups, _, buffer = sample_data(args)
+                explorer = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+                model = explorer.world_model
+                priors = (model.prior_net_global, model.prior_net_local)
+                before = [snapshot(prior) for prior in priors]
+                explorer.train(buffer, args.t_max)
+                for prior, saved in zip(priors, before):
+                    self.assertTrue(changed(saved, prior))
+                    self.assertTrue(all(torch.isfinite(p).all() for p in prior.parameters()))
+                for optimizer in (explorer.world_optimizer_global, explorer.world_optimizer_local):
+                    self.assertTrue(optimizer.optim_objs)
+                    for live in optimizer.optim_objs.values():
+                        self.assertEqual(live.param_groups[0]["lr"], args.world_lr)
+
     def test_decay_supports_budgets_shorter_than_one_episode(self) -> None:
         """Check short/zero budgets, prediction horizons, and unchanged long-run decay.
 

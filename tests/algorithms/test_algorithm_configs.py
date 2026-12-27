@@ -323,11 +323,6 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("ices", {"mixer": "vdn"}, "mixer"),
             ("ices", {"intrinsic_kl_mode": "unknown"}, "intrinsic_kl_mode"),
             ("ices", {"world_lr_decay_mode": "unknown"}, "world_lr_decay_mode"),
-            (
-                "ices",
-                {"world_lr_decay_mode": "env_steps", "world_lr_decay_factor": 0.0},
-                "world_lr_decay_factor",
-            ),
             ("eoi", {"eoi_mode": "unknown"}, "eoi_mode"),
             ("eoi", {"eoi_intrinsic_reward_coef": -1}, "eoi_intrinsic_reward_coef"),
             ("eoi", {"eoi_intrinsic_reward_coef": float("nan")}, "eoi_intrinsic_reward_coef"),
@@ -1029,6 +1024,34 @@ class TestAlgorithmConfigs(unittest.TestCase):
         del args.test_greedy
         with self.assertRaisesRegex(AttributeError, "test_greedy"):
             validate_algorithm_config(args)
+
+    def test_ices_world_schedule_validation(self) -> None:
+        """Check both schedules at startup and when constructing the explorer directly.
+
+        Returns:
+            None. Each failure identifies the offending setting. A constant rate
+            and an explicit request to skip world training remain valid.
+        """
+        invalid = {
+            "world_lr_decay_factor": (0.0, -0.5, 1.01, True, float("nan"), float("inf"), "1"),
+            "world_prediction_horizon": (0, -1, 1.5, True, "1"),
+            "world_train_steps": (-1, 1.5, False, True, "2"),
+        }
+        for mode in ("original", "env_steps"):
+            base = configured_args("ices", world_lr_decay_mode=mode)
+            for key, values in invalid.items():
+                for value in values:
+                    with self.subTest(mode=mode, key=key, value=value):
+                        args = copy.copy(base)
+                        setattr(args, key, value)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            validate_algorithm_config(args)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            EXPLORERS[args.explorer]({}, {}, args, args.episode_limit, Logger())
+
+            base.world_lr_decay_factor = 1
+            base.world_train_steps = 0
+            validate_algorithm_config(base)
 
     def test_ices_uses_explicit_evaluation_epsilon(self) -> None:
         """Use the common evaluation setting while disabling intrinsic-policy selection.

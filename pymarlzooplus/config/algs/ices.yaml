@@ -68,8 +68,11 @@ explorer: "ices"    # Exploration component registered in modules/explorers/REGI
 aux_optimizer: "adam"  # World-model baselines only. Options: adam, rmsprop
 world_action_embed_dim: 4    # Action-embedding width in the world models and their baselines
 world_latent_dim: 16         # Latent-variable width of the conditional variational world models
-world_prediction_horizon: 1  # Maximum future-state offset; train prediction offsets 1 through this value
-world_train_steps: 2         # World-model updates per policy update, alternating global and local models
+# Each replay draw trains one branch on valid future-state offsets from 1 through
+# the prediction horizon. Draws alternate between the global and local models.
+# Set world_train_steps to 0 to skip world-model updates and keep training the policy.
+world_prediction_horizon: 1  # Positive integer, even when world training is disabled
+world_train_steps: 2         # Replay draws per policy update, a nonnegative integer
 world_baseline_lr: 0.0001    # Learning rate for deterministic world-model baselines
 world_lr: 0.0001             # Initial ClippedAdam rate for the variational world models
 # Pyro clamps each variational gradient component to this finite positive limit.
@@ -87,7 +90,7 @@ world_grad_clip: 0.1
 # If an earlier checkpoint lacks these times, env_steps begins on the next fit.
 # The logger records world_lr_global and world_lr_local at learner_log_interval.
 world_lr_decay_mode: "original"  # Options: original, env_steps
-world_lr_decay_factor: 0.01      # Planned multiplier. Use (0, 1] for env_steps, 1 for no decay.
+world_lr_decay_factor: 0.01      # Both modes require (0, 1]. Set 1 for a constant rate.
 
 # --- ICES intrinsic policy ---
 # "original" (default) matches the authors' SMAC and GRF code. It uses log2 only for the

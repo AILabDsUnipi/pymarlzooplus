@@ -745,24 +745,42 @@ def validate_ices_kl_mode(mode: str) -> None:
 
 
 def validate_ices_world_schedule(args: SimpleNamespace) -> None:
-    """Validate the ICES learning-rate schedule before creating Pyro optimizers.
+    """Check ICES world training before launch or direct explorer construction.
 
     Args:
-        args: Merged ICES settings for the variational world models.
+        args: Merged ICES settings for the alternating global and local models.
+
+    Returns:
+        None. A factor of one keeps the rate constant. Zero steps skip world training.
 
     Raises:
-        AssertionError: The mode is unknown or the exponential decay is invalid.
+        AssertionError: The mode, decay factor, prediction horizon or step count is invalid.
     """
     _require(
         args.world_lr_decay_mode in ("original", "env_steps"),
         "ICES world_lr_decay_mode must be 'original' or 'env_steps'",
     )
-    if args.world_lr_decay_mode == "env_steps":
-        factor = args.world_lr_decay_factor
-        _require(
-            type(factor) in (float, int) and 0 < factor <= 1,
-            "ICES world_lr_decay_factor must be in (0, 1] for env_steps",
-        )
+    # ClippedAdam multiplies the rate by factor**(1 / planned_steps) before
+    # the first update in original mode. A zero factor freezes both variational
+    # models immediately while the separately optimized baselines keep learning.
+    # In env_steps mode the same factor sets the rate relative to world_lr at t_max.
+    factor = args.world_lr_decay_factor
+    _require(
+        isinstance(factor, Real) and not isinstance(factor, bool) and 0 < factor <= 1,
+        "ICES world_lr_decay_factor must be a number in (0, 1] for both schedules",
+    )
+    # The horizon counts prediction offsets starting at one. It also enters
+    # the original schedule's denominator even when no replay draws are requested.
+    horizon = args.world_prediction_horizon
+    _require(
+        type(horizon) is int and horizon > 0,
+        "ICES world_prediction_horizon must be a positive integer",
+    )
+    steps = args.world_train_steps
+    _require(
+        type(steps) is int and steps >= 0,
+        "ICES world_train_steps must be a nonnegative integer",
+    )
 
 
 def validate_maser_losses(args: SimpleNamespace) -> None:
