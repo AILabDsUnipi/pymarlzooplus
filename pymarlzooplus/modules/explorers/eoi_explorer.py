@@ -198,24 +198,45 @@ class eoiExplorer(object):
         agents: Tensor,
         q_values: Tensor,
         available: Tensor,
+        *,
+        train_encoder: bool,
     ) -> Tensor:
         """Evaluate the same continuous input convention for replay, target and live Q.
 
         Args:
             network: Online or delayed scalar intrinsic value function.
-            observations: Current or successor features for valid agent rows.
+            observations: Current or successor observations for valid agent rows.
+                Pixels may be flattened or in channel-first order.
             agents: Corresponding agent indices.
             q_values: Individual action values [rows, actions] before selection.
             available: Legal actions for those observations, with the same shape as Q.
+            train_encoder: Only the replay regression fits the online image encoder.
+                Target and live evaluations treat its features as constants.
 
         Returns:
             One scalar per row. Illegal coordinates are constant zero so neither
             large argmax sentinels nor gradients on unavailable actions enter learning.
         """
+        # A tensor that joins detached pixels with live Q-values requires gradients
+        # even on its pixel slice. Encoding that slice would keep CNN activations
+        # for every chunk until QMIX backward. With activation checkpointing the
+        # CNN would also run again after the IVF weights regain requires_grad,
+        # changing which tensors autograd saves and invalidating the checkpoint.
+        # Keep raw pixels separate and let the CNN convert byte frames per chunk.
+        if network.image_shape is None:
+            features = observations.detach().flatten(1).to(q_values)
+        else:
+            pixels = observations.detach().reshape(-1, *network.image_shape)
+            with torch.set_grad_enabled(train_encoder and torch.is_grad_enabled()):
+                features = network.cnn(pixels)
+
+        # The frozen head still needs to differentiate its score with respect
+        # to legal live Q-values. Keep both masking and scoring outside the
+        # encoder's gradient context.
         identities = F.one_hot(agents, self.n_agents).to(q_values)
-        features = observations.detach().flatten(1).to(q_values)
         legal_q = q_values.masked_fill(available == 0, 0.0)
-        return network(torch.cat((features, identities, legal_q), dim=-1)).squeeze(-1)
+        inputs = torch.cat((features, identities, legal_q), dim=-1)
+        return network.value_head(inputs).squeeze(-1)
 
     def auxiliary_gradient(
         self,
@@ -276,6 +297,7 @@ class eoiExplorer(object):
                 i,
                 batch["eoi_q_values"][b, t, i].detach(),
                 available[b, t, i],
+                train_encoder=True,
             )
             with torch.no_grad():
                 following = batch["obs"][b, t + 1, i]
@@ -288,6 +310,7 @@ class eoiExplorer(object):
                     i,
                     target_q[b, t, i],
                     legal,
+                    train_encoder=False,
                 )
                 # Time-limit cutoffs retain the final observation and bootstrap.
                 done = batch["terminated"][b, t, 0].bool() | ~legal.any(dim=-1)
@@ -304,8 +327,8 @@ class eoiExplorer(object):
         # -------------- End Scalar IVF regression -------------- #
 
         # ---------------- Individual agent objective ---------------- #
-        # no_grad would also sever the path to live_q. Freeze only the IVF
-        # parameters for this forward pass, preserving any already-frozen layers.
+        # Hold the fitted IVF fixed, preserving any already-frozen layers.
+        # Only the image encoder can run without autograd during this pass.
         trainable = [p for p in self.ivf.parameters() if p.requires_grad]
         objective = live_q.new_zeros(())
         try:
@@ -318,6 +341,7 @@ class eoiExplorer(object):
                     i,
                     live_q[b, t, i],
                     available[b, t, i],
+                    train_encoder=False,
                 )
                 objective = objective + (weights[b] * values).sum()
         finally:
@@ -555,11 +579,14 @@ class eoiIntrinsicValueNetwork(nn.Module):
         self.fc3 = nn.Linear(hidden_dim, n_action)
 
     def forward(self, x: Tensor) -> Tensor:
-        """Predict intrinsic values from local features and optional Q-vectors.
+        """Predict intrinsic values from a packed observation and agent inputs.
+
+        Exploration supplies the flattened observation and identity together.
+        Scalar IVF updates encode pixels separately before calling the same
+        value head so the live Q-vector never enters the CNN.
 
         Args:
-            x (Tensor): Input features on the model device. Image-capable paths accept image
-                tensors plus appended scalar features.
+            x: Rows of local observations, one-hot identities and optional Q-vectors.
 
         Returns:
             Tensor: One value per legal or illegal action in exploration mode, or one
@@ -569,6 +596,19 @@ class eoiIntrinsicValueNetwork(nn.Module):
             pixels = x[:, : self.pixel_width].reshape(-1, *self.image_shape)
             features = self.cnn(pixels)
             x = torch.cat((features, x[:, self.pixel_width :]), dim=-1)
+        return self.value_head(x)
+
+    def value_head(self, x: Tensor) -> Tensor:
+        """Score agent inputs after any image encoding.
+
+        Args:
+            x: Rows of observation features, one-hot identities and, for the
+                scalar IVF, legal action values with unavailable entries zeroed.
+
+        Returns:
+            Values shaped [rows, actions] for exploration or [rows, 1] for the
+            auxiliary objective. Frozen weights still propagate gradients to x.
+        """
         y = F.relu(self.fc1(x))
         y = F.relu(self.fc2(y))
         y = self.fc3(y)

@@ -1912,31 +1912,110 @@ class TestImageObservations(unittest.TestCase):
             torch.testing.assert_close(target, (1 - tau) * before + tau * current)
 
     def test_eoi_auxiliary_ivf_learns_from_images_and_q_vectors(self) -> None:
-        """Exercise image observations with a partial last IVF minibatch.
+        """Exercise QMIX backward after the scalar IVF restores its trainable weights.
 
         Returns:
-            None. QMIX trains the scalar IVF's encoder without modifying pixels.
+            None. The IVF learns without modifying float or compact byte replay.
+            Checkpointing must work even when the frame limit exceeds the batch.
         """
-        _, mac, learner, batch, explorer = image_rollout(
+        for limit in (0, 2, 64):
+            with self.subTest(cnn_microbatch_size=limit):
+                _, mac, learner, batch, explorer = image_rollout(
+                    "eoi",
+                    learner="q_learner",
+                    agent_output_type="q",
+                    action_selector="epsilon_greedy",
+                    eoi_mode="auxiliary_gradient",
+                    eoi_batch_size=3,
+                    cnn_microbatch_size=limit,
+                )
+                if limit:
+                    # Compact replay stores only the image content and lets the
+                    # local observations and joint image state share its bytes.
+                    pixels = batch["obs"][..., 4:-5].to(torch.uint8)
+                    batch.data.transition_data["obs"] = pixels
+                    batch.data.transition_data["state"] = pixels
+                original = batch["obs"].clone()
+                mac.init_hidden(batch.batch_size)
+                with torch.no_grad():
+                    for step in range(batch.max_seq_length - 1):
+                        mac.select_actions(batch, step, 0)
+                encoder = explorer.ivf.cnn
+                before = [p.detach().clone() for p in encoder.parameters()]
+                explorer.train(batch)
+                learner.train(batch, 10, 0)
+                self.assertTrue(
+                    any(not torch.equal(p, q) for p, q in zip(before, encoder.parameters()))
+                )
+                self.assertTrue(all(torch.isfinite(p).all() for p in encoder.parameters()))
+                torch.testing.assert_close(original, batch["obs"])
+
+    def test_eoi_live_image_objective_tracks_only_legal_q_values(self) -> None:
+        """Compare the live gradient with a direct evaluation of the fitted scalar IVF.
+
+        Returns:
+            None. Only regression needs CNN gradients. The agent objective retains
+            the weighted derivatives for legal actions even across a partial chunk.
+        """
+        args, _, _, batch, explorer = image_rollout(
             "eoi",
             learner="q_learner",
             agent_output_type="q",
             action_selector="epsilon_greedy",
             eoi_mode="auxiliary_gradient",
             eoi_batch_size=3,
+            cnn_microbatch_size=0,
         )
-        original = batch["obs"].clone()
-        mac.init_hidden(batch.batch_size)
-        with torch.no_grad():
-            for step in range(batch.max_seq_length - 1):
-                mac.select_actions(batch, step, 0)
-        before = [p.detach().clone() for p in explorer.ivf.cnn.parameters()]
-        explorer.train(batch)
-        learner.train(batch, 10, 0)
-        self.assertTrue(
-            any(not torch.equal(p, q) for p, q in zip(before, explorer.ivf.cnn.parameters()))
-        )
-        torch.testing.assert_close(original, batch["obs"])
+        batch["avail_actions"][0, 0, 1, 0] = 0
+        live = torch.randn_like(batch["eoi_q_values"][:, :-1], requires_grad=True)
+        target = torch.randn_like(live, requires_grad=True)
+        weights = torch.tensor([0.25, 1.0])
+        ivf = explorer.ivf
+        frozen_rows = []
+
+        def watch_encoder(
+            module: torch.nn.Module,
+            inputs: Tuple[torch.Tensor, ...],
+            features: torch.Tensor,
+        ) -> None:
+            """Record graph ownership during the live pass through the fitted CNN.
+
+            Args:
+                module: Online IVF encoder used for both regression and live scoring.
+                inputs: Current image rows in channel-first order.
+                features: Encoded rows before adding agent identities and Q-values.
+
+            Returns:
+                None. Frozen image features must have no path back to the Q-vector.
+            """
+            if not next(module.parameters()).requires_grad:
+                frozen_rows.append(len(features))
+                self.assertFalse(torch.is_grad_enabled())
+                self.assertFalse(inputs[0].requires_grad)
+                self.assertFalse(features.requires_grad)
+
+        with ivf.cnn.register_forward_hook(watch_encoder):
+            objective, loss = explorer.auxiliary_gradient(batch, live, target, weights)
+        objective.backward()
+        self.assertEqual(sum(frozen_rows), live.numel() // args.n_actions)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertIsNone(target.grad)
+        self.assertTrue(all(p.grad is None and p.requires_grad for p in ivf.parameters()))
+
+        # Evaluate all valid rows together with the fitted weights held constant.
+        # Each episode has the same length. Sum agents before averaging transitions.
+        reference = live.detach().requires_grad_()
+        legal = batch["avail_actions"][:, :-1].bool()
+        ids = torch.eye(args.n_agents).expand(*live.shape[:-1], -1)
+        pixels = batch["obs"][:, :-1].flatten(3)
+        inputs = torch.cat((pixels, ids, reference.masked_fill(~legal, 0.0)), dim=-1)
+        values = ivf(inputs.flatten(0, 2)).reshape(live.shape[:-1])
+        expected = (values.sum(-1) * weights[:, None]).mean()
+        expected_grad = torch.autograd.grad(expected, reference)[0]
+        self.assertGreater(expected_grad.abs().sum().item(), 0.0)
+        torch.testing.assert_close(objective, expected)
+        torch.testing.assert_close(live.grad, expected_grad)
+        self.assertEqual(live.grad[~legal].count_nonzero().item(), 0)
 
     def test_maser_distance_encoder_is_optimized(self) -> None:
         """MASER's distance loss must own and update the distance CNN and prediction head.
