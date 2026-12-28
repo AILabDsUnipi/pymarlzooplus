@@ -610,6 +610,24 @@ def validate_maddpg_teammate_actions(mode: str) -> None:
     )
 
 
+def validate_maddpg_logit_penalty(value: object) -> None:
+    """Validate the raw-score L2 coefficient for either MADDPG actor architecture.
+
+    Args:
+        value: Raw actor_logit_l2_coef before any conversion to a Python float.
+
+    Returns:
+        None. Numeric zero disables the entire regularization term.
+
+    Raises:
+        AssertionError: The coefficient is negative, nonnumeric or outside FP32 range.
+    """
+    _require(
+        is_valid_optimizer_rate(value),
+        "actor_logit_l2_coef must be zero or a finite positive number in FP32",
+    )
+
+
 def validate_maddpg_target_action_mode(mode: str) -> None:
     """Check how MADDPG target policies supply actions for critic bootstrapping.
 
@@ -1338,6 +1356,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     )
 
     if args.learner == "maddpg_learner":
+        validate_maddpg_logit_penalty(args.actor_logit_l2_coef)
         validate_maddpg_teammate_actions(args.actor_teammate_actions)
         validate_maddpg_target_action_mode(args.target_action_mode)
         _require(args.mac == "maddpg_mac", "MADDPG requires maddpg_mac")

@@ -46,4 +46,5 @@ target_action_mode: "greedy"  # Options: greedy, gumbel_soft
 # replay uses teammates' recorded actions as in MADDPG (Lowe et al., Eq. 5).
 # current_policy uses detached samples from teammates' current policies, as in earlier runs.
 actor_teammate_actions: "replay"  # Options: replay, current_policy
-actor_logit_l2_coef: 0.001  # L2 penalty coefficient for raw actor logits
+# L2 on raw legal logits. Use a finite positive FP32 coefficient or 0 to skip the term.
+actor_logit_l2_coef: 0.001

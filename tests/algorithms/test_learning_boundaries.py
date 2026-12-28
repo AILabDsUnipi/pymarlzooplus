@@ -261,6 +261,37 @@ class TestLearningBoundaries(unittest.TestCase):
                     self.assertEqual(gradient[0].item(), 0.0)
                     self.assertTrue((gradient[1:] > 0).all())
 
+    def test_disabled_maddpg_penalty_does_not_square_logits(self) -> None:
+        """Check that the unregularized loss is invariant to a large common offset.
+
+        Returns:
+            None. Both MADDPG presets keep finite actor gradients and perform the
+            same critic-driven update even when the unused square would overflow.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            losses = []
+            norms = []
+            for offset in (0.0, torch.finfo(torch.float32).min):
+                with self.subTest(algorithm=name, offset=offset):
+                    seed_everything()
+                    case = make_case(name, actor_logit_l2_coef=0.0)
+                    actors = (case.mac.agent,) if name == "maddpg" else case.mac.agent.agents
+                    with torch.no_grad():
+                        for actor in actors:
+                            actor.fc2.weight.zero_()
+                            actor.fc2.bias.fill_(offset)
+                    case.batch["avail_actions"].fill_(1)
+                    case.batch["avail_actions"][..., 0] = 0
+                    train_case(case)
+                    stats = case.learner.logger.stats
+                    losses.append(stats["pg_loss"])
+                    norms.append(stats["agent_grad_norm"])
+                    self.assertTrue(all(torch.isfinite(p).all() for p in case.mac.parameters()))
+                    self.assertTrue(any(actor.fc2.weight.ne(0).any() for actor in actors))
+            self.assertEqual(losses[0], losses[1])
+            self.assertGreater(norms[0], 0.0)
+            self.assertEqual(norms[0], norms[1])
+
     def test_half_outputs_in_real_learner_updates(self) -> None:
         """Exercise half network outputs without requiring native CPU autocast kernels.
 

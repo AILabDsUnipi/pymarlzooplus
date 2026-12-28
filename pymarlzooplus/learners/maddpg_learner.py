@@ -29,6 +29,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.runtime.config_utils import (
+    validate_maddpg_logit_penalty,
     validate_maddpg_teammate_actions,
     validate_target_interval_or_tau,
 )
@@ -90,9 +91,11 @@ class maddpgLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The teammate action mode, critic input or target update is invalid.
+            AssertionError: The teammate mode, logit penalty, critic input or target
+                update is invalid.
         """
         validate_target_interval_or_tau(args.target_update_interval_or_tau)
+        validate_maddpg_logit_penalty(args.actor_logit_l2_coef)
         validate_maddpg_teammate_actions(args.actor_teammate_actions)
         self._use_replay_teammates: bool = args.actor_teammate_actions == "replay"
         self.args = args
@@ -188,8 +191,9 @@ class maddpgLearner:
         use target policies with target_action_mode selecting greedy one-hot actions or
         one soft Gumbel sample per agent. Each Q_i sees the same sampled joint action.
         Only the actor objective uses actor_teammate_actions to choose the other agents'
-        actions. A configurable logit L2 penalty is added separately. True terminals
-        remove the next-state bootstrap. Both losses exclude padding.
+        actions. A positive actor_logit_l2_coef adds a separate raw-logit L2 penalty.
+        Zero skips its computation. True terminals remove the next-state bootstrap.
+        Both losses exclude padding.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -294,38 +298,38 @@ class maddpgLearner:
 
         # Train the actor
         self.mac.init_hidden(batch_size)
-        pis = []
+        coefficient = self.args.actor_logit_l2_coef
+        pis = [] if coefficient > 0 else None
         policy_actions = []
         for t in range(batch.max_seq_length - 1):
             raw, scores = self.mac.policy_logits(batch, t)
             policy_actions.append(gumbel_softmax(scores.unsqueeze(1), hard=True))
-            pis.append(raw)
+            if pis is not None:
+                pis.append(raw)
         new_actions = self._actor_joint_actions(th.cat(policy_actions, dim=1), replay_actions)
 
-        # A common offset cancels in the action probabilities but changes the
-        # squared penalty. Use the same actor pass before centering. Remove
-        # illegal actions and padding before squaring to avoid 0 * infinity.
-        pis = th.stack(pis, dim=1)
-        excluded = (batch["avail_actions"][:, :-1] == 0) | (mask == 0)
-        logit_penalty = promote_fp16(pis.masked_fill(excluded, 0.0)).square()
-        logit_penalty = logit_penalty.reshape(batch_size, -1, 1)
         if self.is_image is False:  # Vector observation
             q = self.critic(inputs[:, :-1], new_actions)
         else:  # Image observation
             q = self.critic([x[:, :-1] for x in inputs], new_actions)
         q = q.reshape(-1, 1)
-        mask = mask.reshape(-1, 1)
+        # Maximize the critic value for each valid agent transition.
+        flat_mask = mask.reshape(-1, 1)
+        masked_q = (q * flat_mask).reshape(batch_size, -1, 1)
+        pg_loss = -weight_episodes(masked_q, per_weights).sum() / mask_elems
 
-        # Maximize the critic value for each valid agent transition. Penalize
-        # squared policy logits separately, also averaging over A actions.
-        pg_loss = (
-            -weight_episodes((q * mask).reshape(batch_size, -1, 1), per_weights).sum() / mask_elems
-        )
-        pg_loss += (
-            self.args.actor_logit_l2_coef
-            * weight_episodes(logit_penalty, per_weights).sum()
-            / (mask_elems * self.n_actions)
-        )
+        # Large finite scores can overflow when squared, even though their
+        # centered action distribution is well defined. Multiplying an infinite
+        # penalty by zero would still poison the loss and potentially gradients.
+        if pis is not None:
+            # Use raw [batch, time, agent, action] scores from the same recurrent
+            # pass. Exclude padding and unavailable actions before squaring and
+            # retain the original denominator over all A action coordinates.
+            logits = th.stack(pis, dim=1)
+            excluded = (batch["avail_actions"][:, :-1] == 0) | (mask == 0)
+            squared = promote_fp16(logits.masked_fill(excluded, 0.0)).square()
+            penalty = weight_episodes(squared.reshape(batch_size, -1, 1), per_weights)
+            pg_loss += coefficient * penalty.sum() / (mask_elems * self.n_actions)
 
         # Optimise agents
         self.agent_optimiser.zero_grad()
@@ -356,10 +360,10 @@ class maddpgLearner:
             self.logger.log_stat(
                 "td_error_abs", masked_td_error.abs().sum().item() / mask_elems, t_env
             )
-            self.logger.log_stat(
-                "q_taken_mean", (q_taken.reshape(-1, 1) * mask).sum().item() / mask_elems, t_env
-            )
-            self.logger.log_stat("target_mean", (targets * mask).sum().item() / mask_elems, t_env)
+            taken_mean = (q_taken.reshape(-1, 1) * flat_mask).sum().item() / mask_elems
+            target_mean = (targets * flat_mask).sum().item() / mask_elems
+            self.logger.log_stat("q_taken_mean", taken_mean, t_env)
+            self.logger.log_stat("target_mean", target_mean, t_env)
             self.logger.log_stat("pg_loss", pg_loss.item(), t_env)
             self.log_stats_t = t_env
 

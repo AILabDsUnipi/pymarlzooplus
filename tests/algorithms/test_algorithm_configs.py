@@ -679,6 +679,26 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "actor_teammate_actions"):
                         make_learner(args, scheme, groups)
 
+    def test_maddpg_logit_penalty(self) -> None:
+        """Check the actor L2 coefficient in both MADDPG entry points.
+
+        Returns:
+            None. Only explicit numeric zero disables the penalty. A negative
+            sign would reward increasing the magnitude of the raw logits.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            for value in (0, 0.001, -1, 1e-50, 1e40, True, None, float("nan"), "0"):
+                with self.subTest(name=name, coefficient=value):
+                    args = configured_args(name, batch_size_run=1, actor_logit_l2_coef=value)
+                    if value in (0, 0.001):
+                        validate_algorithm_config(args)
+                        continue
+                    with self.assertRaisesRegex(AssertionError, "actor_logit_l2_coef"):
+                        validate_algorithm_config(args)
+                    scheme, groups, _, _ = make_data(args)
+                    with self.assertRaisesRegex(AssertionError, "actor_logit_l2_coef"):
+                        make_learner(args, scheme, groups)
+
     def test_maddpg_target_action_modes(self) -> None:
         """Check target sampling defaults and reject invalid modes in both entry points.
 
