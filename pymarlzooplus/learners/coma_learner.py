@@ -81,7 +81,8 @@ class comaLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid critic type, update mode, return estimator or target schedule.
+            AssertionError: Invalid critic type, rate, update mode, estimator or target schedule.
+            ValueError: The learner optimizer settings are invalid.
         """
         validate_critic_type("coma_learner", args.critic_type)
         validate_coma_returns(args)

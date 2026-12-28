@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Optional, Type, Union
 
 from pymarlzooplus.components.optimizers import (
+    is_valid_optimizer_rate,
     optimizer_spec,
     validate_gradient_clipping,
     validate_optimizer_epsilon,
@@ -438,18 +439,40 @@ def validate_coma_exploration(args: SimpleNamespace) -> None:
     )
 
 
+def _require_optimizer_rate(field: str, value: object) -> None:
+    """Validate an active learning rate or weight decay under its actual config key.
+
+    Args:
+        field: User-facing key for the optimizer or independently trained component.
+        value: Raw setting before Python float conversion or a learner fallback.
+
+    Returns:
+        None. Explicit zero rates are valid, including for a frozen actor.
+
+    Raises:
+        AssertionError: The setting is neither zero nor finite and positive in FP32.
+    """
+    _require(
+        is_valid_optimizer_rate(value),
+        f"{field} must be zero or a finite positive number in FP32",
+    )
+
+
 def validate_coma_returns(args: SimpleNamespace) -> None:
     """Validate how both COMA critic architectures estimate and fit returns.
 
     Args:
-        args: Merged settings with a fitting mode, cutoff policy and estimator parameters.
+        args: Merged settings with a critic rate, fitting mode, cutoff policy and estimator.
 
     Returns:
         None. Only the selected estimator's horizon or trace decay is required.
 
     Raises:
-        AssertionError: The fit mode, estimator, cutoff flag or active parameter is invalid.
+        AssertionError: The rate, fit mode, estimator, cutoff flag or active parameter is invalid.
     """
+    # A null critic rate would otherwise inherit the actor rate when a direct
+    # caller bypasses experiment validation and supplies the optional override.
+    _require_optimizer_rate("critic_lr", args.critic_lr)
     _require(
         args.critic_update_mode in ("sequential", "pymarl_sequential", "batch"),
         "COMA critic_update_mode must be 'sequential', 'pymarl_sequential' or 'batch'",
@@ -485,8 +508,9 @@ def validate_commformer_objectives(args: SimpleNamespace) -> None:
         refreshes use the number of completed PPO batches as their only clock.
 
     Raises:
-        AssertionError: A mode, hard interval or interpolation weight is invalid.
+        AssertionError: The edge rate, a mode, hard interval or interpolation weight is invalid.
     """
+    _require_optimizer_rate("edge_lr", args.edge_lr)
     _require(
         args.advantage_mode in ("per_agent", "joint"),
         "CommFormer advantage_mode must be 'per_agent' or 'joint'",
@@ -691,6 +715,10 @@ def validate_eoi_config(args: SimpleNamespace) -> str:
         AssertionError: The learner, mode, controller or active hyperparameter is invalid.
     """
     mode = resolve_eoi_mode(args.learner, args.eoi_mode)
+    _require_optimizer_rate("eoi_lr", args.eoi_lr)
+    # Only exploration and auxiliary gradients train an intrinsic value network.
+    if mode != "reward_shaping":
+        _require_optimizer_rate("ivf_lr", args.ivf_lr)
     if args.learner == "q_learner":
         _require(args.mixer == "qmix", "EOI with q_learner requires mixer='qmix'")
         _require(
@@ -799,6 +827,26 @@ def validate_ices_intrinsic_schedule(args: SimpleNamespace) -> None:
     )
 
 
+def validate_ices_learner_optimizer(args: SimpleNamespace) -> None:
+    """Check ICES overrides before an omitted value can select a different optimizer rate.
+
+    Args:
+        args: Merged ICES settings for the extrinsic and both intrinsic optimizers.
+
+    Returns:
+        None. The baseline uses its own epsilon and learning rate.
+
+    Raises:
+        AssertionError: Either intrinsic learning rate is invalid.
+        ValueError: The learner epsilon is invalid in FP32.
+    """
+    # The shared factory treats None as "use the learner default". These
+    # settings are required, so null must not select lr or the baseline epsilon.
+    _require_optimizer_rate("intrinsic_actor_lr", args.intrinsic_actor_lr)
+    _require_optimizer_rate("intrinsic_critic_lr", args.intrinsic_critic_lr)
+    validate_optimizer_epsilon(args.learner_optim_eps, "learner_optim_eps")
+
+
 def validate_ices_world_schedule(args: SimpleNamespace) -> None:
     """Check ICES world training before launch or direct explorer construction.
 
@@ -809,8 +857,11 @@ def validate_ices_world_schedule(args: SimpleNamespace) -> None:
         None. A factor of one keeps the rate constant. Zero steps skip world training.
 
     Raises:
-        AssertionError: The mode, decay factor, prediction horizon or step count is invalid.
+        AssertionError: A rate, mode, decay factor, prediction horizon or step count is invalid.
     """
+    # Pyro creates its optimizers lazily outside the shared Adam/RMSprop factory.
+    _require_optimizer_rate("world_lr", args.world_lr)
+    _require_optimizer_rate("world_baseline_lr", args.world_baseline_lr)
     _require(
         args.world_lr_decay_mode in ("original", "env_steps"),
         "ICES world_lr_decay_mode must be 'original' or 'env_steps'",
@@ -1154,12 +1205,14 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     # Grid search and training validate the same keys before opening environments.
     validate_wandb_resume(args)
     optimizer_spec(args.optimizer)
+    _require_optimizer_rate("lr", args.lr)
+    _require_optimizer_rate("weight_decay", args.weight_decay)
     validate_optimizer_epsilon(args.optim_eps)
     # Only the learner reads optim_alpha. Auxiliary RMSprop groups have their own decay.
     if args.optimizer == "rmsprop":
         validate_rmsprop_alpha(args.optim_alpha)
     if args.learner == "ices_learner":
-        validate_optimizer_epsilon(args.learner_optim_eps, "learner_optim_eps")
+        validate_ices_learner_optimizer(args)
     validate_gradient_clipping(args)
     if args.name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
         optimizer_spec(args.aux_optimizer, "aux_optimizer")
@@ -1325,12 +1378,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.learner == "coma_learner":
         validate_coma_exploration(args)
         validate_coma_returns(args)
-        _require(
-            type(args.critic_lr) in (float, int)
-            and math.isfinite(args.critic_lr)
-            and args.critic_lr >= 0,
-            "COMA critic_lr must be a finite nonnegative number",
-        )
 
     if args.name == "cds":
         _require(

@@ -112,8 +112,8 @@ class commformerLearner(matLearner):
             None. Neither optimizer owns any delayed parameters.
 
         Raises:
-            AssertionError: An objective or the target update schedule is invalid.
-            ValueError: The number of PPO epochs is invalid.
+            AssertionError: An objective, the edge learning rate or the target schedule is invalid.
+            ValueError: The number of PPO epochs or the optimizer settings are invalid.
         """
 
         validate_commformer_objectives(args)
@@ -136,13 +136,13 @@ class commformerLearner(matLearner):
         # --lr 5e-4 goes to the model optimizer only. See TransformerPolicy.__init__
         # in algorithms/mat/algorithm/transformer_policy.py. Keep overrides independent
         # when constructing the optimizers and when restoring their moments.
-        self.edge_lr = float(args.edge_lr)
         self.edge_params = list(self.critic.edge_parameters())
         self.edge_optimizer = build_optimizer(
             args.aux_optimizer,
             self.edge_params,
-            OptimizerSettings(lr=self.edge_lr),
+            OptimizerSettings(lr=args.edge_lr),
         )
+        self.edge_lr = self.edge_optimizer.defaults["lr"]
 
         self.use_bilevel: bool = args.use_bilevel and self.critic.dec_agent
         self.bilevel_rollout_mode: str = args.bilevel_rollout_mode

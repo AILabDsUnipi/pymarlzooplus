@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
-from pymarlzooplus.components.optimizers import learner_optimizer, validate_optimizer_epsilon
+from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -25,7 +25,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.learning.rl_utils import td_lambda_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_ices_learner_optimizer,
+    validate_target_interval_episodes,
+)
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -82,13 +85,11 @@ class icesLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target copy interval is not a positive episode count.
-            ValueError: The learner optimizer epsilon is invalid.
+            AssertionError: The target copy interval or an intrinsic rate is invalid.
+            ValueError: The learner optimizer settings are invalid.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
-        # A null learner epsilon would otherwise select the baseline epsilon via
-        # learner_optimizer's optional override when constructing ICES directly.
-        validate_optimizer_epsilon(args.learner_optim_eps, "learner_optim_eps")
+        validate_ices_learner_optimizer(args)
         self.args = args
         self.mac = mac
         self.logger = logger

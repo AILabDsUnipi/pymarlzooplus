@@ -127,12 +127,12 @@ class matLearner:
         self.mac = mac
         self.critic = critic_registry[args.critic_type](scheme, args)
         self.mac.agent.critic = self.critic
-        self.lr = float(args.lr)
-        self.weight_decay = float(args.weight_decay)
         # CommFormer reserves graph scores for its separate edge optimizer.
         # Both MAT and CommFormer expose their policy/value optimization group.
         self.actor_critic_params = list(self.mac.agent.model_parameters())
         self.optimizer = learner_optimizer(args, self.actor_critic_params)
+        self.lr = self.optimizer.defaults["lr"]
+        self.weight_decay = self.optimizer.defaults["weight_decay"]
         self.optim_eps = self.optimizer.defaults["eps"]
         self.prep_rollout()
 

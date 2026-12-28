@@ -139,6 +139,9 @@ replay_burn_in_episodes: 0 # Integer from 0 to buffer_size. Sampling still requi
 # Changing the optimizer alone preserves the configured rate, epsilon and weight decay.
 # Resume training with the saved optimizer family, even before its first update.
 optimizer: "adam"       # Learner optimizer. Options: adam, rmsprop
+# Use numbers for all learning rates and weight decay, including component overrides.
+# Zero freezes a group's weights or disables the L2 penalty. Positive values must
+# remain finite and nonzero in FP32. A frozen optimizer can still update its moments.
 lr: 0.0005              # Learning rate unless a component specifies its own
 # For Adam and RMSprop, set a denominator stabilizer that stays finite and positive in FP32.
 # Write scientific notation as 1.0e-8 so the YAML loader reads a number. Values such as

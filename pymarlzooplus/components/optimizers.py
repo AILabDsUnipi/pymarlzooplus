@@ -17,10 +17,10 @@ class OptimizerSettings:
     """Hyperparameters for one parameter group, independent of its training schedule.
 
     Args:
-        lr: Learning rate for the component that owns the parameters.
+        lr: Finite nonnegative learning rate. Zero freezes the parameter updates.
         eps: Denominator stabilizer that must remain finite and positive in FP32.
             A policy and a separately trained auxiliary model can use different values.
-        weight_decay: L2 penalty applied by the optimizer.
+        weight_decay: Finite nonnegative L2 penalty. Zero disables the penalty.
         alpha: RMSprop squared-gradient decay in [0, 1). Adam ignores this value.
     """
 
@@ -42,7 +42,12 @@ def _adam(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer:
     """
     from torch.optim import Adam
 
-    return Adam(params, lr=settings.lr, eps=float(settings.eps), weight_decay=settings.weight_decay)
+    return Adam(
+        params,
+        lr=float(settings.lr),
+        eps=float(settings.eps),
+        weight_decay=float(settings.weight_decay),
+    )
 
 
 def _rmsprop(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer:
@@ -65,9 +70,9 @@ def _rmsprop(params: Iterable[Tensor], settings: OptimizerSettings) -> Optimizer
 
     return RMSprop(
         params,
-        lr=settings.lr,
+        lr=float(settings.lr),
         eps=float(settings.eps),
-        weight_decay=settings.weight_decay,
+        weight_decay=float(settings.weight_decay),
         alpha=settings.alpha,
     )
 
@@ -130,6 +135,22 @@ def _is_positive_fp32(value: object) -> bool:
     except OverflowError:
         # A YAML integer can exceed even the range of a Python float.
         return False
+
+
+def is_valid_optimizer_rate(value: object) -> bool:
+    """Check a component's learning rate or weight decay before type conversion.
+
+    Args:
+        value: Raw setting from a preset, command line or direct optimizer call.
+
+    Returns:
+        True for an explicit numeric zero or a finite positive FP32 value. A
+        nonzero rate that underflows would silently freeze a group or erase its
+        L2 penalty. An infinite rate can produce NaNs even on a zero gradient.
+    """
+    if isinstance(value, Real) and not isinstance(value, bool) and value == 0:
+        return True
+    return _is_positive_fp32(value)
 
 
 def validate_optimizer_epsilon(value: object, field: str = "optim_eps") -> None:
@@ -195,6 +216,9 @@ def build_optimizer(
     """
     spec = optimizer_spec(name)
     # Auxiliary models and direct callers can bypass experiment validation.
+    for field, value in (("lr", settings.lr), ("weight_decay", settings.weight_decay)):
+        if not is_valid_optimizer_rate(value):
+            raise ValueError(f"{field} must be zero or a finite positive number in FP32")
     validate_optimizer_epsilon(settings.eps)
     return spec.build(params, settings)
 
@@ -256,11 +280,12 @@ def learner_optimizer(
     """
     # Direct learner construction can bypass the training and grid launchers.
     validate_gradient_clipping(args)
+    # Validate raw values before converting to the Python floats stored in the
+    # parameter groups. Otherwise a boolean override silently becomes 0 or 1.
     settings = OptimizerSettings(
-        lr=float(args.lr if lr is None else lr),
-        # Preserve the raw type until build_optimizer can reject e.g. True.
+        lr=args.lr if lr is None else lr,
         eps=args.optim_eps if eps is None else eps,
-        weight_decay=float(args.weight_decay),
+        weight_decay=args.weight_decay,
         alpha=args.optim_alpha,
     )
     return build_optimizer(args.optimizer, params, settings)

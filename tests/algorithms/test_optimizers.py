@@ -222,6 +222,70 @@ class TestOptimizers(unittest.TestCase):
                         load_optimizer_state(receiving, saved.state_dict(), "policy")
                     assert_nested_equal(self, receiving.state_dict(), original)
 
+    def test_optimizer_rates_before_training(self) -> None:
+        """Check startup, direct learners and the independent auxiliary optimizers.
+
+        Returns:
+            None. Zero is explicit, never a fallback for a missing or underflowing
+            rate. Reward shaping builds no intrinsic value network in EOI.
+        """
+        groups = (
+            ("qmix", "lr"),
+            ("mat_dec", "weight_decay"),
+            ("coma", "critic_lr"),
+            ("coma_ns", "critic_lr"),
+            ("commformer", "edge_lr"),
+            ("eoi", "eoi_lr"),
+            ("eoi", "ivf_lr"),
+            ("ices", "intrinsic_actor_lr"),
+            ("ices", "intrinsic_critic_lr"),
+            ("ices", "world_lr"),
+            ("ices", "world_baseline_lr"),
+        )
+        for name, field in groups:
+            active = {"eoi_mode": "exploration"} if field == "ivf_lr" else {}
+            with self.subTest(algorithm=name, field=field):
+                validate_algorithm_config(small_args(name, **active, **{field: 0}))
+            for value in (True, None, 1e-50, 1e40, math.inf):
+                options = {**active, field: value}
+                with self.subTest(algorithm=name, field=field, value=value):
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(small_args(name, **options))
+                    with self.assertRaisesRegex((AssertionError, ValueError), field):
+                        make_case(name, **options)
+
+        shaping = dict(eoi_mode="reward_shaping", ivf_lr=None)
+        validate_algorithm_config(small_args("eoi", **shaping))
+        case = make_case("eoi", **shaping)
+        self.assertIsNone(case.explorer.trainer.eoi_trainer.optimizer_ivf)
+
+    def test_direct_optimizer_rates(self) -> None:
+        """Exercise both optimizer factories with raw values and real FP32 updates.
+
+        Returns:
+            None. Invalid values fail before consuming parameters. An explicit
+            zero rate freezes the weights and can still accumulate moments.
+        """
+        invalid = (1e-50, 1e40, 10**400, -1, True, False, math.nan, math.inf, None, "0.001")
+        for name in ("adam", "rmsprop"):
+            parameter = torch.nn.Parameter(torch.ones(2, dtype=torch.float32))
+            for field in ("lr", "weight_decay"):
+                for value in invalid:
+                    with self.subTest(optimizer=name, field=field, value=value):
+                        options = {"lr": 0.001, field: value}
+                        params = iter([parameter])
+                        with self.assertRaisesRegex(ValueError, f"^{field} "):
+                            build_optimizer(name, params, OptimizerSettings(**options))
+                        self.assertIs(next(params), parameter)
+
+            settings = OptimizerSettings(lr=0.0, weight_decay=0.123456789)
+            optimizer = build_optimizer(name, [parameter], settings)
+            self.assertEqual(optimizer.param_groups[0]["weight_decay"], settings.weight_decay)
+            parameter.grad = torch.tensor([0.0, 1.0], dtype=parameter.dtype)
+            optimizer.step()
+            self.assertTrue(torch.equal(parameter, torch.ones_like(parameter)))
+            self.assertTrue(optimizer.state[parameter])
+
     def test_epsilon_validation_before_training(self) -> None:
         """Reject unsafe denominators in merged settings and direct learner construction.
 
