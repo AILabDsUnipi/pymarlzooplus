@@ -162,10 +162,11 @@ minibatches. CommFormer cases include separate graph episodes and TD targets.
 For uncompressed CPU replay, both samplers must write compact pixels directly
 into the ring across wraparound and preserve masks and terminal observations.
 The tests also check frame order when only some parallel workers are active.
-CPU replay tests simulate CUDA memory limits and check the peak across decoding,
-transfer and learning. They distinguish uniform views of the whole ring from
-prioritized gathers, check the compressed payload allowance and disk prefetch
-space, and retry suggested sizes against the combined RAM and VRAM budget.
+Replay tests simulate CUDA memory limits and check the peak across decoding,
+transfer and learning. A full uniform sample shares the dense ring on its own
+device. Tests retain the cost of a CUDA destination, partial or prioritized
+gathers, compressed records and disk prefetch, and recheck suggested sizes
+against the combined RAM and VRAM budget.
 `test_mixer_microbatches_bound_strided_pixel_copies` measures live and target CNN
 inputs in QMIX, both QPLEX variants and MAVEN, including the trajectory discriminator.
 It preserves QMIX's outer frame groups even when the CNN limit splits each group.

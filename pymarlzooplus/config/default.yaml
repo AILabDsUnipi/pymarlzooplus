@@ -85,11 +85,11 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 # largest stage determines the space needed alongside the rollout, replay and cache.
 # Insertion copies compact pixels directly from the rollout into uncompressed
 # RAM replay, including when a write wraps around the end of the buffer.
-# Transferring a sample to the learner holds both the CPU and CUDA copies.
-# Uniform sampling of the whole uncompressed RAM ring shares its CPU storage.
-# Prioritized or compressed replay and disk reads allocate a separate CPU sample.
-# Reduce batch_size to shrink the transfer. cnn_microbatch_size only limits
-# subsequent CNN work.
+# With uniform sampling, an uncompressed ring on CPU or CUDA returns a view
+# when batch_size equals buffer_size. Smaller batches, prioritized samples
+# and compressed or disk reads can allocate a separate sample. Moving a CPU
+# sample to a CUDA learner always needs space for the CUDA copy as well.
+# cnn_microbatch_size limits subsequent CNN work independently of sampling.
 # For compressed RAM replay, leave room above the startup estimate for the actual
 # records. The replay buffer checks their sizes as each episode is stored.
 # The image budget includes rollout, replay, sampling, cache and image preparation

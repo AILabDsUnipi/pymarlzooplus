@@ -146,12 +146,10 @@ class _ReplayTransfer(NamedTuple):
     Attributes:
         episode: Bytes per full-length episode in the sampled CPU batch.
         scratch: Temporary codec and prefetch bytes used while decoding.
-        dense_uniform: The CPU sampler can return a view of the entire ring.
     """
 
     episode: int
     scratch: int
-    dense_uniform: bool
 
 
 class _Budget(NamedTuple):
@@ -165,6 +163,8 @@ class _Budget(NamedTuple):
         collected: Bytes per episode in the current rollout.
         fixed: Bytes reserved independently of the requested batch sizes.
         cache: Whether this resource holds the disk replay cache.
+        dense_uniform: This resource holds a dense ring whose uniform sampler
+            can return a view when the batch covers every slot.
         workspace: Additional images prepared during the learner update.
         transfer: CPU source and decoding costs for a batch moving to CUDA.
             Only the combined limit and host RAM account for the source.
@@ -177,6 +177,7 @@ class _Budget(NamedTuple):
     collected: int = 0
     fixed: int = 0
     cache: bool = False
+    dense_uniform: bool = False
     workspace: Optional[_Workspace] = None
     transfer: Optional[_ReplayTransfer] = None
 
@@ -193,16 +194,17 @@ class _Budget(NamedTuple):
         episodes = sizes.batch_size
         sample = self.sampled * episodes
         workspace = self.workspace.required(episodes) if self.workspace is not None else 0
+        # ReplayBuffer.sample slices all occupied rows when their count equals
+        # the batch size. Only a full-capacity draw guarantees this after warm-up.
+        # Recheck each proposed size because a smaller batch can require a gather.
+        shared = self.dense_uniform and episodes == sizes.buffer_size
         if self.transfer is None:
-            return sample + workspace
+            # A local view still needs the learner's image preparation workspace.
+            return workspace if shared else sample + workspace
 
-        # ReplayBuffer.sample slices the ring when all occupied rows are needed.
-        # Budget for a full ring even during warm-up. PER uses indexed gathers
-        # and external stores decode into new tensors, even at full capacity.
-        source = self.transfer.episode * episodes
-        if self.transfer.dense_uniform and episodes == sizes.buffer_size:
-            source = 0
-
+        # A view of CPU replay saves only the source allocation. The destination
+        # still needs a complete sample on CUDA, regardless of the sampler.
+        source = 0 if shared else self.transfer.episode * episodes
         # EpisodeBatch.to keeps the CPU source alive while allocating the CUDA
         # destination. Decoding has already finished, and learner preparation
         # starts after the transfer releases the source. The host-only budget
@@ -593,6 +595,9 @@ def plan_memory(
     image = configured is not None
     stored = 0 if external or direct else episode
     sample = 0 if direct else episode
+    # PER gathers rows by index and external records decode into new tensors.
+    # Only the budget containing the dense ring can reuse its storage.
+    dense_uniform = not (direct or external or args.prioritized_buffer)
     gpu = th.device(args.device).type == "cuda"
     cpu_buffer = args.buffer_cpu_only or not gpu
     cnn_only_cuda = not gpu and cuda is not None
@@ -622,7 +627,7 @@ def plan_memory(
     # already own the rollout on the learner device and never sample replay.
     transfer = None
     if image and gpu and cpu_buffer and not direct:
-        transfer = _ReplayTransfer(episode, scratch, not external and not args.prioritized_buffer)
+        transfer = _ReplayTransfer(episode, scratch)
     # The transfer calculation includes decoding in the sampling peak. Only
     # paths without a transfer need a separate fixed codec allowance.
     fixed_scratch = scratch if transfer is None else 0
@@ -639,6 +644,7 @@ def plan_memory(
             sampled=sample,
             fixed=reserve,
             cache=True,
+            dense_uniform=dense_uniform,
             workspace=workspace,
             transfer=transfer,
         )
@@ -652,6 +658,7 @@ def plan_memory(
         sampled=sample if cpu_buffer and transfer is None else 0,
         fixed=reserve,
         cache=True,
+        dense_uniform=dense_uniform and cpu_buffer,
         workspace=host_workspace,
         transfer=transfer,
     )
@@ -662,6 +669,7 @@ def plan_memory(
             cuda._replace(
                 stored=0 if cpu_buffer else stored,
                 sampled=sample if gpu else 0,
+                dense_uniform=dense_uniform and not cpu_buffer,
                 workspace=cuda_workspace,
             ),
         )

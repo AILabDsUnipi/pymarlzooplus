@@ -875,6 +875,51 @@ class TestReplayStorage(unittest.TestCase):
             args.buffer_size = 3
             replay_scheme(args, scheme, False, False)
 
+    def test_full_ring_view_on_the_learner_device(self) -> None:
+        """Charge a dense uniform ring once on CPU and on the learner's CUDA device.
+
+        Returns:
+            None. Check the exact storage boundary and the suggested capacity.
+            A smaller sample and a prioritized draw must still allocate copies.
+        """
+        args = self.args
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        args.batch_size = args.buffer_size = 3
+        args.image_memory_limit_mib = 2
+        scheme, _ = self._batch("features")
+        scheme["obs"]["vshape"] = 16384
+        scheme["state"]["vshape"] = 32768
+        # Four frames per episode and two agents give 512 KiB per episode.
+        # One rollout and the three replay slots use exactly 2 MiB.
+        limit = 2 * 1024**2
+        for device in ("cpu", "cuda:1"):
+            args.device = args.device_cnn_modules = device
+            args.buffer_cpu_only = device == "cpu"
+            host = SimpleNamespace(available=limit if device == "cpu" else 0)
+            memory = mock.patch("psutil.virtual_memory", return_value=host)
+            gpu = mock.patch.object(torch.cuda, "mem_get_info", return_value=(limit, limit))
+            with self.subTest(device=device), memory, gpu as free:
+                replay_scheme(args, scheme, False, False)
+                for settings, message in (
+                    ({"buffer_size": 4}, "  - buffer_size=3"),
+                    ({"batch_size": 2}, r"3\.00 MiB required"),
+                    ({"prioritized_buffer": True}, r"3\.50 MiB required"),
+                ):
+                    with mock.patch.multiple(args, **settings), self.assertRaisesRegex(
+                        ValueError,
+                        message,
+                    ):
+                        replay_scheme(args, scheme, False, False)
+
+                # Exceed only the physical limit on the device holding the ring.
+                if device == "cpu":
+                    host.available -= 1
+                resource = "Host RAM" if device == "cpu" else "VRAM on cuda:1"
+                free.return_value = (limit - 1, limit)
+                with self.assertRaisesRegex(ValueError, resource):
+                    replay_scheme(args, scheme, False, False)
+
     def test_uniform_full_ring_transfer_reuses_host_storage(self) -> None:
         """Distinguish a dense uniform slice from a prioritized gather.
 
