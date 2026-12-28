@@ -447,6 +447,9 @@ class EpisodeBatch:
             return ret
         else:
             item = self._parse_slices(item)
+            # Resolve physical slots once for observations, independent state
+            # and any stored object boxes. Keep dense indexing on its device.
+            indices = self._replay_slots(item[0]) if self.stored_fields else ()
             new_data = self._new_data_sn()
             transitions = self.data.transition_data
             shared = self._shared()
@@ -454,10 +457,6 @@ class EpisodeBatch:
                 if k == "state" and shared:
                     continue
                 if k in self.stored_fields:
-                    rows = item[0]
-                    if isinstance(rows, th.Tensor):
-                        rows = rows.detach().cpu().numpy()
-                    indices = np.arange(self.batch_size)[rows].tolist()
                     new_data.transition_data[k] = self.store.gather(k, indices, item[1], v)
                 else:
                     new_data.transition_data[k] = v[item]
@@ -495,10 +494,41 @@ class EpisodeBatch:
         new_data.episode_data = {}
         return new_data
 
+    def _replay_slots(self, rows: Union[slice, ndarray, Tensor]) -> Sequence[int]:
+        """Resolve the selected external records in the same order as tensor indexing.
+
+        Args:
+            rows: Parsed batch slice, integer vector or boolean mask. Tensor
+                selectors may live on an accelerator even for a host-side store.
+
+        Returns:
+            Physical slot numbers, preserving duplicate draws and negative
+            indexing. Slices stay lazy, including full-ring samples.
+
+        Raises:
+            IndexError: A mask has the wrong length, an index is out of bounds
+                or the selector has a nonintegral dtype.
+        """
+        # A dense arange costs O(capacity) per field even for a one-row read.
+        # Index a lazy range instead. It also checks both bounds before a
+        # negative index is converted to the corresponding physical slot.
+        slots = range(self.batch_size)
+        if isinstance(rows, slice):
+            return slots[rows]
+        if isinstance(rows, th.Tensor):
+            rows = rows.detach().cpu().numpy()
+        if rows.dtype == np.bool_:
+            if len(rows) != self.batch_size:
+                raise IndexError("Replay mask length must match the number of batch rows")
+            return np.flatnonzero(rows).tolist()
+        if not np.issubdtype(rows.dtype, np.integer):
+            raise IndexError("Expected integer replay indices or a boolean mask")
+        return [slots[index] for index in rows.tolist()]
+
     def _parse_slices(
         self,
         items: Union[int, slice, Tuple[Any, ...], Sequence[int], ndarray, Tensor],
-    ) -> Tuple[Union[slice, Sequence[int], ndarray, Tensor], slice]:
+    ) -> Tuple[Union[slice, ndarray, Tensor], slice]:
         """Preserve both leading dimensions and keep replay transitions consecutive.
 
         Args:

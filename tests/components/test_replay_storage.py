@@ -221,6 +221,39 @@ class TestReplayStorage(unittest.TestCase):
                 torch.testing.assert_close(duplicate["reward"], batch["reward"][[1, 0, 1]])
                 replay.close()
 
+    def test_external_lookup_only_resolves_requested_slots(self) -> None:
+        """Check sparse selection on a ring with independently stored observations and states.
+
+        Returns:
+            None. Every field uses the same slot order, including negative
+            indices, masks, stepped slices and duplicate draws. A small read
+            never builds a NumPy index vector as long as the entire ring.
+        """
+        scheme, batch = self._batch("vector")
+        # Distinguish state rows independently of the observations.
+        batch["state"][:, 0, 0] = torch.tensor([1.0, 2.0, 3.0])
+        replay = self._buffer(scheme)
+        replay.insert_episode_batch(batch)
+        selectors = (
+            slice(0, None, 2),
+            torch.tensor([-1, 0, -1]),
+            np.array([1, 0], dtype=np.int32),
+            np.array([False, True, True]),
+            [],
+        )
+        for rows in selectors:
+            with self.subTest(rows=rows):
+                expected = batch[rows, :2]
+                with mock.patch.object(np, "arange", wraps=np.arange) as arange:
+                    actual = replay[rows, :2]
+                arange.assert_not_called()
+                for field in ("obs", "state", "filled"):
+                    torch.testing.assert_close(actual[field], expected[field])
+
+        for invalid in ([3], [-4], [True], torch.tensor([False, True])):
+            with self.subTest(invalid=invalid), self.assertRaises(IndexError):
+                replay[invalid]
+
     def test_disk_order_cache_invalidation_and_cleanup(self) -> None:
         """Check duplicate draws, partial time slices and overwrites in the physical ring."""
         sentinel = self.root / "unrelated"
