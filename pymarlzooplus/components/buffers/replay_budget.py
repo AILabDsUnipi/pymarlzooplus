@@ -4,10 +4,15 @@ import math
 import shutil
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple, Union
 
 import psutil
 import torch as th
+
+from pymarlzooplus.utils.learning.training_utils import (
+    COMMFORMER_EDGE_UPDATE_INTERVAL,
+    commformer_graph_episodes,
+)
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -62,6 +67,72 @@ class _HappoWorkspace(NamedTuple):
         return frames * self.frame_bytes
 
 
+class _TransformerWorkspace(NamedTuple):
+    """Temporary observation storage for MAT-Dec and CommFormer on one resource.
+
+    Attributes:
+        horizon: Maximum decisions per episode, excluding the bootstrap row.
+        partitions: Requested PPO minibatches per epoch.
+        agents: Frames per team decision, kept together during shuffling.
+        frame_bytes: Compact pixels or frozen features per frame on the learner.
+        cnn_bytes: Extra bytes per frame for a device copy or restored pixel border.
+        limit: Frame cap for indexed pixels. Zero denotes dense preparation.
+        td_target: Whether CommFormer can encode successors before PPO.
+        graph_fraction: CommFormer's fraction when every update splits episodes.
+    """
+
+    horizon: int
+    partitions: int
+    agents: int
+    frame_bytes: int
+    cnn_bytes: int
+    limit: int
+    td_target: bool
+    graph_fraction: Optional[float]
+
+    def required(self, episodes: int) -> int:
+        """Bound the largest live set of images across target evaluation and PPO.
+
+        Args:
+            episodes: Requested batch size or a candidate from the size search.
+
+        Returns:
+            Temporary bytes in addition to the rollout or replay sample. Observation
+            and state share storage. Model activations and gradients are separate.
+        """
+        rows = episodes * self.horizon
+        # Both sets of prepared rows stay live, but only one optimizer shuffles
+        # at a time. Recompute the split for each suggested batch size. A larger
+        # group can belong to either optimizer, depending on the graph fraction.
+        group = episodes
+        if self.graph_fraction is not None:
+            graph = commformer_graph_episodes(episodes, self.graph_fraction)
+            group = max(graph, episodes - graph)
+        # tensor_split gives the first partition any extra team row.
+        minibatch = math.ceil(group * self.horizon / self.partitions) * self.agents
+        if self.limit:
+            # _ppo_rows shuffles coordinates. The CNN gathers individual frames
+            # inside each checkpoint, even when the limit splits a team. Before
+            # PPO, a TD critic may bootstrap every decision, including truncations.
+            frames = rows * self.agents if self.td_target else minibatch
+            return min(frames, self.limit) * (self.frame_bytes + self.cnn_bytes)
+
+        # Dense pixels and frozen features keep all valid rows. One partition
+        # uses a view. A shuffle additionally holds just its largest selection.
+        prepared = rows * self.agents * self.frame_bytes
+        if self.partitions > 1:
+            prepared += minibatch * self.frame_bytes
+        ppo = prepared + minibatch * self.cnn_bytes
+        if self.td_target:
+            # Without a frame cap the raw TD gather handles one step's worth
+            # of teams at once and releases them before PPO prepares its rows.
+            return max(ppo, episodes * self.agents * (self.frame_bytes + self.cnn_bytes))
+        return ppo
+
+
+_Workspace = Union[_HappoWorkspace, _TransformerWorkspace]
+
+
 class _Budget(NamedTuple):
     """One resource constraint, with byte costs per episode and a fixed reserve."""
 
@@ -72,7 +143,7 @@ class _Budget(NamedTuple):
     collected: int
     fixed: int = 0
     cache: bool = False
-    happo: Optional[_HappoWorkspace] = None
+    workspace: Optional[_Workspace] = None
 
     def sampling_bytes(self, episodes: int) -> int:
         """Account for sampling and any learner-side image preparation.
@@ -83,7 +154,7 @@ class _Budget(NamedTuple):
         Returns:
             Bytes reserved on this resource during a learner update.
         """
-        workspace = self.happo.required(episodes) if self.happo is not None else 0
+        workspace = self.workspace.required(episodes) if self.workspace is not None else 0
         return self.sampled * episodes + workspace
 
     def required(self, sizes: _Sizes) -> int:
@@ -109,6 +180,7 @@ def _suggest(
     sizes: _Sizes,
     burn_in: int,
     direct: bool,
+    min_batch: int,
 ) -> List[str]:
     """Find feasible reductions across every resource, preserving valid sampler settings.
 
@@ -117,6 +189,7 @@ def _suggest(
         sizes: Requested capacity, learning batch, collection width and disk cache.
         burn_in: Minimum replay capacity required before learning can start.
         direct: An aligned on-policy rollout must keep both batch sizes equal.
+        min_batch: Minimum learning batch that can supply all optimizer groups.
 
     Returns:
         Independent alternatives. If no single knob suffices, check a joint reduction.
@@ -132,6 +205,8 @@ def _suggest(
         low = 0 if field == "replay_cache_size_mib" else 1
         if field == "buffer_size":
             low = max(burn_in, sizes.batch_size)
+        elif field == "batch_size":
+            low = min_batch
         if direct:
             low = max(low, burn_in)
         high = current - 1
@@ -154,7 +229,7 @@ def _suggest(
                 option += f" and batch_size_run={best}"
             suggestions.append(option)
     if not suggestions and not direct:
-        minimum = _Sizes(max(1, burn_in), 1, 1, 0)
+        minimum = _Sizes(max(min_batch, burn_in), min_batch, 1, 0)
         if fits(minimum):
             changes = [
                 f"{key}={value}"
@@ -171,6 +246,7 @@ def _check(
     cache: int,
     direct: bool,
     on_policy: bool,
+    min_batch: int,
 ) -> None:
     """Reject known overallocations and report concrete settings for the current host.
 
@@ -180,6 +256,7 @@ def _check(
         cache: Reserved host cache in bytes, zero for in-memory replay.
         direct: Whether the rollout goes straight to the learner.
         on_policy: Disk replay is only a possible alternative for off-policy runs.
+        min_batch: Smallest learning batch to consider for a size recommendation.
 
     Raises:
         ValueError: Observation storage alone exceeds at least one limit.
@@ -198,7 +275,7 @@ def _check(
         f"Current buffer_size={sizes.buffer_size}, batch_size={sizes.batch_size}, "
         f"batch_size_run={sizes.batch_size_run}."
     )
-    choices = _suggest(budgets, sizes, args.replay_burn_in_episodes, direct)
+    choices = _suggest(budgets, sizes, args.replay_burn_in_episodes, direct, min_batch)
     if len(failures) == 1 and failures[0].name.startswith("image_memory_limit_mib"):
         minimum = (failures[0].required(sizes) + MIB - 1) // MIB
         choices.append(f"image_memory_limit_mib={minimum}")
@@ -256,6 +333,77 @@ def _field_bytes(field: Dict[str, Any], agents: int) -> int:
     return width * count * th.empty((), dtype=field.get("dtype", th.float32)).element_size()
 
 
+def _image_workspace(
+    args: SimpleNamespace,
+    obs: Dict[str, Any],
+    cnn_only_cuda: bool,
+    separate: bool,
+) -> Optional[_Workspace]:
+    """Describe PPO image preparation independently of the requested batch size.
+
+    Args:
+        args: Resolved learner, rollout and image settings.
+        obs: Image field with its logical and stored observation shapes.
+        cnn_only_cuda: A CPU learner transfers its raw CNN inputs to CUDA.
+        separate: CommFormer schedules separate model and graph rollouts.
+
+    Returns:
+        A workspace evaluated again for each size suggestion, or None for learners
+        without a separate preparation estimate.
+
+    Raises:
+        ValueError: A partition count, recurrent chunk length or frame cap is invalid.
+    """
+    if args.learner not in ("happo_learner", "mat_learner", "commformer_learner"):
+        return None
+
+    pixels = obs["image_layout"] == "pixels"
+    limit = args.cnn_microbatch_size if pixels else 0
+    if type(limit) is not int or limit < 0:
+        raise ValueError("cnn_microbatch_size must be a nonnegative integer")
+    if args.ppo_num_minibatches < 1:
+        raise ValueError("ppo_num_minibatches must be positive")
+
+    frame_bytes = _field_bytes(obs, 1)
+    if args.learner == "happo_learner":
+        chunk = args.data_chunk_length if args.use_rnn else 1
+        if chunk < 1:
+            raise ValueError("Recurrent chunk length must be positive")
+        return _HappoWorkspace(
+            args.episode_limit,
+            chunk,
+            args.ppo_num_minibatches,
+            args.n_agents,
+            frame_bytes,
+            limit,
+        )
+
+    # NatureCNN transfers the compact gather first. Restoring a cropped border
+    # then allocates a full uint8 frame while the compact input is still live.
+    cnn_bytes = frame_bytes if cnn_only_cuda else 0
+    full_frame = math.prod(obs["vshape"]) if pixels else 0
+    if full_frame > frame_bytes:
+        cnn_bytes += full_frame
+    # Frozen feature targets fit within the dense row allocation. Only the raw
+    # target CNN can need a larger gather than the largest PPO minibatch.
+    td_target = (
+        pixels
+        and args.learner == "commformer_learner"
+        and args.critic_target_mode == "td_target"
+        and args.gamma != 0
+    )
+    return _TransformerWorkspace(
+        args.episode_limit,
+        args.ppo_num_minibatches,
+        args.n_agents,
+        frame_bytes,
+        cnn_bytes,
+        limit,
+        td_target,
+        args.graph_training_fraction if separate and not args.freeze_communication_graph else None,
+    )
+
+
 def plan_memory(
     args: SimpleNamespace,
     scheme: Dict[str, Dict[str, Any]],
@@ -281,7 +429,7 @@ def plan_memory(
         and host bytes reserved for sampling and codec work during insertion.
 
     Raises:
-        ValueError: A memory limit or HAPPO preparation size is invalid, or the
+        ValueError: A memory limit or PPO preparation size is invalid, or the
             required observation storage exceeds a configured or physical limit.
     """
     obs = scheme["obs"]
@@ -290,30 +438,30 @@ def plan_memory(
     episode = (args.episode_limit + 1) * width
     stored = 0 if external or direct else episode
     sample = 0 if direct else episode
-    # MAT/CommFormer keep one compact set of valid transitions and, when
-    # partitioned, one indexed minibatch on the learner device. Charge whole
-    # episodes conservatively so size suggestions also cover uneven splits.
-    prepared = 0
-    happo = None
-    if image and args.learner in ("mat_learner", "commformer_learner"):
-        prepared = args.episode_limit * width * (1 + int(args.ppo_num_minibatches > 1))
-    elif image and args.learner == "happo_learner":
-        # Size suggestions must recompute the largest partition after changing the
-        # batch size. A fixed per-episode charge would overcount a shared frame cap.
-        chunk = args.data_chunk_length if args.use_rnn else 1
-        limit = args.cnn_microbatch_size if obs["image_layout"] == "pixels" else 0
-        if args.ppo_num_minibatches < 1 or chunk < 1:
-            raise ValueError("Minibatch count and recurrent chunk length must be positive")
-        if type(limit) is not int or limit < 0:
-            raise ValueError("cnn_microbatch_size must be a nonnegative integer")
-        happo = _HappoWorkspace(
-            args.episode_limit,
-            chunk,
-            args.ppo_num_minibatches,
-            args.n_agents,
-            _field_bytes(obs, 1),
-            limit,
-        )
+    device = th.device(args.device)
+    gpu = device.type == "cuda"
+    cpu_buffer = args.buffer_cpu_only or not gpu
+    pixels = obs.get("image_layout") == "pixels"
+    cnn_only_cuda = not gpu and pixels and th.device(args.device_cnn_modules).type == "cuda"
+    # With no edge epoch all episodes train the model. Optional freezing can
+    # also restore that full batch later, even if early updates need two groups.
+    separate = (
+        image
+        and args.learner == "commformer_learner"
+        and args.bilevel_rollout_mode == "separate"
+        and args.use_bilevel
+        and args.use_decentralized_actor
+        and args.ppo_epochs >= COMMFORMER_EDGE_UPDATE_INTERVAL
+    )
+    workspace = _image_workspace(args, obs, cnn_only_cuda, separate) if image else None
+    host_workspace = None if gpu else workspace
+    cuda_workspace = workspace if gpu else None
+    if cnn_only_cuda and isinstance(workspace, _TransformerWorkspace):
+        # The configured budget covers both devices. Physical limits only see
+        # their own allocations, including the compact copy on each side.
+        host_workspace = workspace._replace(cnn_bytes=0)
+        cuda_workspace = workspace._replace(frame_bytes=0)
+
     scratch = 0
     if external:
         scratch = episode * (3 + int(disk and args.replay_prefetch))
@@ -331,33 +479,29 @@ def plan_memory(
             f"image_memory_limit_mib={limit}",
             limit * MIB,
             stored,
-            sample + prepared,
+            sample,
             episode,
             reserve,
             True,
-            happo=happo,
+            workspace=workspace,
         )
         budgets.append(configured)
         remaining = limit * MIB - configured.required(sizes) + (reserve - scratch)
 
-    device = th.device(args.device)
-    gpu = device.type == "cuda"
-    cpu_buffer = args.buffer_cpu_only or not gpu
     host = _Budget(
         "Host RAM",
         psutil.virtual_memory().available,
         stored if cpu_buffer else 0,
-        (sample if cpu_buffer else 0) + (0 if gpu else prepared),
+        sample if cpu_buffer else 0,
         0 if gpu else episode,
         reserve,
         True,
-        happo=None if gpu else happo,
+        workspace=host_workspace,
     )
     budgets.append(host)
     # A CPU replay sample and its CUDA copy coexist during transfer. If only
     # the CNN uses CUDA, its input still needs space for at least one frame.
-    pixels = obs.get("image_layout") == "pixels"
-    if gpu or (pixels and th.device(args.device_cnn_modules).type == "cuda"):
+    if gpu or cnn_only_cuda:
         cuda = device if gpu else th.device(args.device_cnn_modules)
         free, _ = th.cuda.mem_get_info(cuda)
         frame = math.prod(obs["vshape"]) * 4 if pixels else 0
@@ -366,11 +510,11 @@ def plan_memory(
                 f"VRAM on {cuda} (minimum)",
                 free,
                 0 if cpu_buffer else stored,
-                sample + prepared if gpu else 0,
+                sample if gpu else 0,
                 episode if gpu else 0,
                 frame,
-                happo=happo if gpu else None,
+                workspace=cuda_workspace,
             )
         )
-    _check(args, budgets, cache, direct, on_policy)
+    _check(args, budgets, cache, direct, on_policy, min_batch=2 if separate else 1)
     return episode, remaining, scratch + host.sampling_bytes(sizes.batch_size)

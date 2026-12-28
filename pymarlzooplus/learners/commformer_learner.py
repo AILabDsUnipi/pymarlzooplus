@@ -19,6 +19,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import standardize_advantages
+from pymarlzooplus.utils.learning.training_utils import (
+    COMMFORMER_EDGE_UPDATE_INTERVAL,
+    commformer_graph_episodes,
+)
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_commformer_objectives
 from pymarlzooplus.utils.torch_utils import (
@@ -77,7 +81,7 @@ class commformerLearner(matLearner):
     """
 
     supports_per = False
-    EDGE_UPDATE_INTERVAL = 5
+    EDGE_UPDATE_INTERVAL = COMMFORMER_EDGE_UPDATE_INTERVAL
 
     def __init__(
         self,
@@ -359,7 +363,7 @@ class commformerLearner(matLearner):
 
         # The paper specifies no split ratio. Round half up and reserve at least
         # one usable episode per group even for small batches or extreme fractions.
-        n_graph = min(count - 1, max(1, int(count * self.graph_training_fraction + 0.5)))
+        n_graph = commformer_graph_episodes(count, self.graph_training_fraction)
         # Like PPO minibatch shuffling, draw on the seeded CPU stream. Only the
         # selected indices move to the device. Never copy a padded image batch.
         order = th.randperm(count, device="cpu")[:n_graph].to(mask.device, non_blocking=True)

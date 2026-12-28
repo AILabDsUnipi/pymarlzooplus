@@ -72,7 +72,13 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 
 # --- Replay storage ---
 # Disk replay uses temporary files for observations and states. Checkpoints are separate.
-# The image budget includes rollout, replay, sampling, cache and HAPPO image preparation.
+# The image budget includes rollout, replay, sampling, cache and image preparation
+# for HAPPO, MAT-Dec and CommFormer. A positive cnn_microbatch_size bounds the
+# temporary pixel gather. MAT-Dec and CommFormer also count restored borders and
+# copies to a separate CNN device. Their dense batches (zero cap or frozen features)
+# keep all decision rows plus the largest shuffled minibatch, if any.
+# CommFormer sizes that minibatch for the larger group when every update splits
+# episodes. A TD target can gather successors across both groups before PPO.
 # Allow extra room for the model, gradients and CNN activations.
 replay_storage: "ram"          # ram or disk. Only off-policy learners support disk.
 replay_storage_path: null      # Parent directory for disk replay. null uses system temp.

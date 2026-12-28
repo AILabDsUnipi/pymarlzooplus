@@ -7,6 +7,27 @@ import torch as th
 
 from pymarlzooplus.components.data_processing.transforms import OneHot
 
+# The replay planner needs the same first edge epoch as the learner to know
+# whether a rollout can be split between the model and graph optimizers.
+COMMFORMER_EDGE_UPDATE_INTERVAL = 5
+
+
+def commformer_graph_episodes(episodes: int, fraction: float) -> int:
+    """Count episodes reserved for CommFormer graph updates in separate mode.
+
+    Args:
+        episodes: Usable training episodes, or the full batch at planning time.
+        fraction: Fraction allocated to the graph, strictly between zero and one.
+
+    Returns:
+        The nearest count, with ties rounded up and at least one episode left
+        per group. A batch smaller than two cannot be split. The learner checks
+        that condition when scheduling an edge update.
+    """
+    if episodes < 2:
+        return 0
+    return min(episodes - 1, max(1, int(episodes * fraction + 0.5)))
+
 
 def build_episode_scheme(
     args: SimpleNamespace, env_info: Dict[str, Any]

@@ -154,6 +154,11 @@ CommFormer on compact replay through full and shuffled PPO updates, including
 separate model and graph episodes. `test_indexed_transformer_minibatches_match_dense_rows`
 compares action log probabilities, values and CNN gradients against explicit pixel selection
 with independent observation and state storage.
+The transformer budget tests in `test_replay_storage` check the matching startup
+estimates for dense rows, indexed pixels, CommFormer TD targets and frozen features.
+They cover uneven partitions, separate graph episodes, suggested batch sizes,
+compact image borders, CPU and simulated CUDA placement, and compressed replay
+reserves.
 `test_mixer_microbatches_bound_strided_pixel_copies` measures live and target CNN
 inputs in QMIX, both QPLEX variants and MAVEN, including the trajectory discriminator.
 It preserves QMIX's outer frame groups even when the CNN limit splits each group.

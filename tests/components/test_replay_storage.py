@@ -240,13 +240,25 @@ class TestReplayStorage(unittest.TestCase):
                     load_replay_buffer(str(self.root), target, self.args)
                 self.assertEqual(target.episodes_in_buffer, 0)
 
-    def test_direct_rollout_accounts_for_prepared_images(self) -> None:
-        """Charge valid image rows and any separate minibatch to the configured limit."""
+    def _transformer_scheme(self, learner: str) -> Dict[str, Any]:
+        """Set up two direct rollouts of four team observations each.
+
+        Args:
+            learner: MAT-Dec or CommFormer's learner registry key.
+
+        Returns:
+            An image scheme with 48 KiB per agent frame and a shared state view.
+        """
         args = self.args
+        args.learner = learner
         args.batch_size_run = args.batch_size = 2
-        args.episode_limit = 3
         args.replay_storage = "ram"
         args.replay_compression = "none"
+        args.ppo_num_minibatches = 1
+        args.cnn_microbatch_size = 0
+        args.critic_target_mode = "gae"
+        args.bilevel_rollout_mode = "shared"
+        args.image_memory_limit_mib = 1
         info = {
             "image_layout": "pixels",
             "obs_shape": (3, 128, 128),
@@ -254,16 +266,155 @@ class TestReplayStorage(unittest.TestCase):
             "n_actions": 3,
         }
         scheme, _, _ = build_episode_scheme(args, info)
+        return scheme
+
+    def test_direct_rollout_accounts_for_prepared_images(self) -> None:
+        """Charge dense rows once, plus the largest shuffled team partition if used."""
+        args = self.args
         for learner in ("mat_learner", "commformer_learner"):
             with self.subTest(learner=learner):
-                args.learner = learner
-                args.ppo_num_minibatches = 1
-                args.image_memory_limit_mib = 1
-                # One rollout needs 0.75 MiB. Prepared rows add 0.5625 MiB.
-                with self.assertRaisesRegex(ValueError, "image_memory_limit_mib"):
+                scheme = self._transformer_scheme(learner)
+                # The rollout uses 768 KiB. Six team decisions add 576 KiB.
+                with self.assertRaisesRegex(ValueError, "1.31 MiB required"):
                     replay_scheme(args, scheme, on_policy=True, direct=True)
                 args.image_memory_limit_mib = 2
                 replay_scheme(args, scheme, on_policy=True, direct=True)
+                args.image_memory_limit_mib = 1
+                args.ppo_num_minibatches = 4
+                # The largest of four partitions holds two teams, or 192 KiB.
+                with self.assertRaisesRegex(ValueError, "1.50 MiB required"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+
+                # Frozen features are dense even with a positive pixel limit.
+                args.cnn_microbatch_size = 1
+                info = {
+                    "image_layout": "features",
+                    "obs_shape": 12288,
+                    "state_shape": 24576,
+                    "n_actions": 3,
+                }
+                features, _, _ = build_episode_scheme(args, info)
+                with self.assertRaisesRegex(ValueError, "1.50 MiB required"):
+                    replay_scheme(args, features, on_policy=True, direct=True)
+
+    def test_transformer_budget_limits_gathered_frames_and_rechecks_suggestions(self) -> None:
+        """Apply one frame cap across episodes and split only whole team decisions."""
+        args = self.args
+        for learner in ("mat_learner", "commformer_learner"):
+            with self.subTest(learner=learner):
+                scheme = self._transformer_scheme(learner)
+                # Five individual frames fit beside the rollout. Six exceed 1 MiB.
+                args.cnn_microbatch_size = 5
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+                args.cnn_microbatch_size = 6
+                with self.assertRaisesRegex(ValueError, "1.03 MiB required"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+
+                # A nonbinding cap leaves the largest shuffled partition as the bound.
+                # Going from three to two episodes reduces it from three to two teams.
+                args.ppo_num_minibatches = 4
+                args.cnn_microbatch_size = 64
+                args.batch_size_run = args.batch_size = 3
+                with self.assertRaisesRegex(ValueError, "batch_size=2 and batch_size_run=2"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+                args.batch_size_run = args.batch_size = 2
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+
+    def test_commformer_budget_respects_separate_optimizer_groups(self) -> None:
+        """Bound each shuffle by the larger group only when every update splits."""
+        args = self.args
+        scheme = self._transformer_scheme("commformer_learner")
+        args.bilevel_rollout_mode = "separate"
+        args.graph_training_fraction = 0.25
+        args.use_decentralized_actor = args.use_bilevel = True
+        args.freeze_communication_graph = False
+        args.ppo_epochs = 5
+        args.ppo_num_minibatches = 2
+        args.cnn_microbatch_size = 64
+        # Each group has one episode. Its larger minibatch uses four frames.
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+        # With no edge epoch the model can use all six frames per minibatch.
+        for settings in (
+            {"freeze_communication_graph": True},
+            {"use_bilevel": False},
+            {"use_decentralized_actor": False},
+            {"ppo_epochs": 4},
+        ):
+            with self.subTest(settings=settings), mock.patch.multiple(args, **settings):
+                with self.assertRaisesRegex(ValueError, "1.03 MiB required"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.cnn_microbatch_size = 0
+        # Both dense groups stay live, plus one four-frame shuffle. The learner
+        # cannot divide one episode between the model and graph optimizers.
+        with self.assertRaisesRegex(ValueError, "1.50 MiB required") as caught:
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        self.assertNotIn("batch_size=1 and batch_size_run=1", str(caught.exception))
+
+    def test_commformer_budget_includes_unsplit_td_successors(self) -> None:
+        """Allow all time-limit bootstraps before PPO, without adding both peaks."""
+        args = self.args
+        scheme = self._transformer_scheme("commformer_learner")
+        args.ppo_num_minibatches = 4
+        args.cnn_microbatch_size = 64
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.critic_target_mode = "td_target"
+        # All twelve frames can bootstrap, including both final successor teams.
+        with self.assertRaisesRegex(ValueError, "1.31 MiB required"):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.cnn_microbatch_size = 5
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.cnn_microbatch_size = 8
+        args.gamma = 0.0
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+
+        # With small crops and many partitions, a dense TD call (four restored
+        # frames) can cost more than dense PPO (a single team per minibatch).
+        args.gamma = 0.99
+        args.cnn_microbatch_size = 0
+        args.ppo_num_minibatches = 8
+        scheme["obs"]["storage_shape"] = (3, 8, 128)
+        # The rollout uses 48 KiB. TD gathers 12 KiB and restores 192 KiB.
+        host = SimpleNamespace(available=252 * 1024)
+        with mock.patch("psutil.virtual_memory", return_value=host):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+            host.available -= 1
+            with self.assertRaisesRegex(ValueError, "Host RAM"):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+
+    def test_transformer_budget_places_compact_and_restored_frames(self) -> None:
+        """Keep replay crops on the learner and count restored borders on the CNN device."""
+        args = self.args
+        scheme = self._transformer_scheme("mat_learner")
+        scheme["obs"]["storage_shape"] = (3, 64, 128)
+        args.cnn_microbatch_size = 4
+        # The rollout needs 384 KiB and one gather needs 96 KiB. The CNN also
+        # restores 192 KiB of pixels. CUDA reserves a minimum 192 KiB float input.
+        args.device_cnn_modules = "cuda"
+        host = SimpleNamespace(available=480 * 1024)
+        with mock.patch("psutil.virtual_memory", return_value=host):
+            with mock.patch("torch.cuda.mem_get_info", return_value=(480 * 1024, 2**30)):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+            with mock.patch("torch.cuda.mem_get_info", return_value=(480 * 1024 - 1, 2**30)):
+                with self.assertRaisesRegex(ValueError, "VRAM on cuda"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+            args.device = "cuda"
+            with mock.patch("torch.cuda.mem_get_info", return_value=(864 * 1024, 2**30)):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+                args.cnn_microbatch_size = 5
+                with self.assertRaisesRegex(ValueError, "VRAM on cuda"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+
+    def test_transformer_budget_preserves_sampling_and_codec_reserves(self) -> None:
+        """Deduct the bounded frame gather from compressed RAM payload capacity."""
+        args = self.args
+        scheme = self._transformer_scheme("commformer_learner")
+        args.replay_compression = "zlib"
+        args.image_memory_limit_mib = 4
+        args.cnn_microbatch_size = 2
+        options = replay_scheme(args, scheme, on_policy=True, direct=False)["obs"]["replay_store"]
+        # Three codec episodes, two sampled episodes and two private frames.
+        self.assertEqual(options.reserve, (5 * 384 + 2 * 48) * 1024)
+        self.assertEqual(options.limit, 4 * 1024**2 - options.reserve - 768 * 1024)
 
     def test_happo_image_budget_tracks_the_largest_live_gather(self) -> None:
         """Charge one shared joint minibatch or a bounded number of agent frames.
