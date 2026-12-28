@@ -933,6 +933,51 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     self.namespace["run_sequential"](args, mock.Mock())
             self.assertEqual(list(Path(parent).iterdir()), [])
 
+    def test_standalone_modes_check_the_live_rollout_before_loading(self) -> None:
+        """Reject an oversized two-worker rollout before model I/O or recording.
+
+        Returns:
+            None. Each worker needs 0.75 MiB including the bootstrap observation.
+            No replay is constructed and both workers close on every failure.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "12").mkdir()
+            for mode in ("evaluate", "save_replay", "save_video"):
+                with self.subTest(mode=mode), runner_case("qmix", parallel=True) as pair:
+                    case, runner = pair
+                    args = case.args
+                    args.runner = "parallel"
+                    args.checkpoint_path = directory
+                    args.results_path = directory
+                    args.image_memory_limit_mib = 1
+                    args.evaluate = mode == "evaluate"
+                    args.save_replay = mode == "save_replay"
+                    args.save_video = mode == "save_video"
+                    runner.episode_limit = 31
+                    runner.env_info.update(
+                        episode_limit=runner.episode_limit,
+                        image_layout="pixels",
+                        obs_shape=(3, 64, 64),
+                        state_shape=(2, 3, 64, 64),
+                    )
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                    )
+                    with mock.patch.object(
+                        case.learner,
+                        "load_models",
+                        side_effect=AssertionError("Oversized rollout reached checkpoint loading"),
+                    ):
+                        with self.assertRaisesRegex(ValueError, r"1\.50 MiB required") as caught:
+                            self.namespace["run_sequential"](args, mock.Mock())
+                    self.assertIn("batch_size_run=1", str(caught.exception))
+                    self.assertNotIn("buffer_size=", str(caught.exception))
+                    self.buffer_factory.assert_not_called()
+                    self.assertIsNone(runner.batch)
+                    self.assertTrue(runner._closed)
+
     def test_input_mismatch_stops_resume_evaluation_and_recording(self) -> None:
         """Check model settings independently of episode replay in every load mode.
 

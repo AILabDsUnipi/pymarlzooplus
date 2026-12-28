@@ -371,8 +371,13 @@ and grid tests reject invalid factors, horizons and update counts before trainin
 while preserving zero world-training steps. Checkpoint tests cover
 changed budgets and immediate resaves before Pyro consumes the restored moments.
 
-`test_checkpoint_evaluation` checks that incompatible inputs stop model-only and
-replay resumes, evaluation and recording before collection. It also loads trained
+The evaluation tests in `test_replay_storage` check compact frames, frozen features,
+object boxes and worker counts against the configured, host and simulated CUDA
+limits. `test_checkpoint_evaluation` verifies that the runner closes its workers
+when the rollout exceeds the budget for evaluation, trajectory export or video
+recording. Each mode rejects the rollout before model loading. Incompatible
+inputs stop model-only and replay resumes, evaluation and recording before
+collection. The same module loads trained
 QMIX checkpoints through production orchestration and collects complete episodes
 with the episode and parallel runners.
 Four parallel environments with an eight-episode budget must collect two batches,

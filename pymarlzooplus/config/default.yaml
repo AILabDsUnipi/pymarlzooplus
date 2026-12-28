@@ -72,6 +72,9 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 
 # --- Replay storage ---
 # Disk replay uses temporary files for observations and states. Checkpoints are separate.
+# Standalone evaluation, replay export and video recording check one live rollout
+# of batch_size_run episodes, including the final observation. Successive batches
+# reuse that space. Training replay, cache and update costs do not apply.
 # The image budget includes rollout, replay, sampling, cache and image preparation
 # for HAPPO, MAT-Dec and CommFormer. All three count compact pixels, restored
 # image borders and copies to a separate CNN device. A positive cnn_microbatch_size

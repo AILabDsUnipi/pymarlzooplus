@@ -356,7 +356,12 @@ def run_sequential(
             and not args.save_replay_buffer
             and args.replay_compression in ("auto", "none")
         )
-        if not evaluating:
+        if evaluating:
+            from pymarlzooplus.components.buffers.replay_budget import check_evaluation_memory
+
+            # The runner still reserves a complete rollout when no replay exists.
+            check_evaluation_memory(args, scheme)
+        else:
             from pymarlzooplus.components.buffers.replay_storage import replay_scheme
 
             storage_scheme = replay_scheme(args, scheme, on_policy, direct)

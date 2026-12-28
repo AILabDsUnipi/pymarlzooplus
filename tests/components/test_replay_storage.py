@@ -13,6 +13,7 @@ import torch
 
 from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, ReplayBuffer
+from pymarlzooplus.components.buffers.replay_budget import check_evaluation_memory
 from pymarlzooplus.components.buffers.replay_checkpoint import (
     load_replay_buffer,
     save_replay_buffer,
@@ -571,6 +572,73 @@ class TestReplayStorage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     replay_scheme(args, scheme, False, False)
                 args.buffer_size = 5000
+
+    def test_evaluation_budgets_only_simultaneous_observations(self) -> None:
+        """Check frozen feature sharing, exact limits and feasible worker reductions.
+
+        Returns:
+            None. Four workers fit in 2 MiB even with large training and cache
+            settings. A tighter host limit constrains the suggestion independently.
+        """
+        args = self.args
+        args.learner = "happo_learner"
+        args.batch_size_run = 4
+        args.test_nepisode = 100
+        args.buffer_size = args.batch_size = args.replay_burn_in_episodes = 512
+        args.replay_cache_size_mib = 256
+        args.image_memory_limit_mib = 2
+        scheme, _ = self._batch("features")
+        # Four time positions, two agents and 16,384 float32 features per agent.
+        scheme["obs"]["vshape"] = 16384
+        scheme["state"]["vshape"] = 32768
+        check_evaluation_memory(args, scheme)
+
+        args.image_memory_limit_mib = 1
+        with self.assertRaisesRegex(ValueError, "batch_size_run=2") as caught:
+            check_evaluation_memory(args, scheme)
+        self.assertIn("image_memory_limit_mib=2", str(caught.exception))
+        with mock.patch("psutil.virtual_memory", return_value=SimpleNamespace(available=524288)):
+            with self.assertRaisesRegex(ValueError, "batch_size_run=1") as caught:
+                check_evaluation_memory(args, scheme)
+            self.assertNotIn("image_memory_limit_mib=2", str(caught.exception))
+            self.assertNotIn("batch_size=", str(caught.exception))
+        self.assertEqual(args.batch_size_run, 4)
+        args.batch_size_run = 2
+        check_evaluation_memory(args, scheme)
+        args.image_memory_limit_mib = 0
+        with self.assertRaisesRegex(ValueError, "image_memory_limit_mib"):
+            check_evaluation_memory(args, scheme)
+        # Ordinary vector environments have no image budget.
+        vectors, _ = self._batch("vector")
+        check_evaluation_memory(args, vectors)
+
+    def test_evaluation_budget_uses_rollout_device_and_compact_frames(self) -> None:
+        """Charge raw images, object boxes and the minimum CUDA input on their devices.
+
+        Returns:
+            None. The CUDA learner stores the rollout once. A CPU learner with a
+            CUDA encoder keeps only the encoder input reserve on that device.
+        """
+        args = self.args
+        scheme, batch = self._batch()
+        scheme["updet_boxes"] = {"vshape": (3, 5), "group": "agents", "dtype": torch.uint8}
+        episode = batch["obs"][0].numel() + 4 * 2 * 3 * 5
+        frame = 3 * 10 * 11 * 4
+        args.device = args.device_cnn_modules = "cuda:1"
+        with mock.patch.object(torch.cuda, "mem_get_info") as free:
+            free.return_value = (episode + frame, 8192)
+            check_evaluation_memory(args, scheme)
+            free.assert_called_once_with(torch.device("cuda:1"))
+            free.return_value = (episode + frame - 1, 8192)
+            with self.assertRaisesRegex(ValueError, "VRAM on cuda:1") as caught:
+                check_evaluation_memory(args, scheme)
+            self.assertNotIn("batch_size_run=0", str(caught.exception))
+            args.device = "cpu"
+            free.return_value = (frame, 8192)
+            check_evaluation_memory(args, scheme)
+            free.return_value = (frame - 1, 8192)
+            with self.assertRaisesRegex(ValueError, "VRAM on cuda:1"):
+                check_evaluation_memory(args, scheme)
 
     def test_feature_budget_and_direct_batches(self) -> None:
         """Charge frozen features once and preserve aligned on-policy collection widths."""

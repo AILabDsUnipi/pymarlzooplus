@@ -21,7 +21,7 @@ MIB = 1024**2
 
 
 class _Sizes(NamedTuple):
-    """Configurable episode counts and cache size used by the training loop."""
+    """Simultaneous storage sizes. Standalone evaluation uses only batch_size_run."""
 
     buffer_size: int
     batch_size: int
@@ -144,9 +144,9 @@ class _Budget(NamedTuple):
 
     name: str
     limit: int
-    stored: int
-    sampled: int
-    collected: int
+    stored: int = 0
+    sampled: int = 0
+    collected: int = 0
     fixed: int = 0
     cache: bool = False
     workspace: Optional[_Workspace] = None
@@ -234,7 +234,9 @@ def _suggest(
             if direct:
                 option += f" and batch_size_run={best}"
             suggestions.append(option)
-    if not suggestions and not direct:
+    # Standalone evaluation has only a worker count to reduce. A joint
+    # reduction of the replay and learning batch applies only to training.
+    if not suggestions and not direct and sizes.batch_size > 0:
         minimum = _Sizes(max(min_batch, burn_in), min_batch, 1, 0)
         if fits(minimum):
             changes = [
@@ -247,47 +249,57 @@ def _suggest(
 
 
 def _check(
-    args: SimpleNamespace,
+    sizes: _Sizes,
     budgets: List[_Budget],
-    cache: int,
-    direct: bool,
-    on_policy: bool,
-    min_batch: int,
+    *,
+    burn_in: int = 0,
+    direct: bool = False,
+    on_policy: bool = False,
+    min_batch: int = 1,
 ) -> None:
     """Reject known overallocations and report concrete settings for the current host.
 
     Args:
-        args: Validated batch sizes, replay capacity and warm-up requirement.
+        sizes: Active allocations. A zero learning batch denotes standalone evaluation.
         budgets: Separate image budget, host RAM and any active CUDA memory limits.
-        cache: Reserved host cache in bytes, zero for in-memory replay.
+        burn_in: Minimum replay capacity required before learning starts.
         direct: Whether the rollout goes straight to the learner.
         on_policy: Disk replay is only a possible alternative for off-policy runs.
         min_batch: Smallest learning batch to consider for a size recommendation.
 
+    Returns:
+        None. A fitting configuration is left unchanged.
+
     Raises:
         ValueError: Observation storage alone exceeds at least one limit.
     """
-    sizes = _Sizes(args.buffer_size, args.batch_size, args.batch_size_run, cache // MIB)
     failures = [b for b in budgets if b.required(sizes) > b.limit]
     if not failures:
         return
-    lines = ["Insufficient replay resources for observations and states."]
+    evaluating = sizes.batch_size == 0
+    stage = "evaluation" if evaluating else "replay"
+    lines = [f"Insufficient {stage} resources for observations and states."]
     for b in budgets:
         needed = b.required(sizes)
         lines.append(
             f"{b.name}: {needed / MIB:,.2f} MiB required, {b.limit / MIB:,.2f} MiB available."
         )
-    lines.append(
-        f"Current buffer_size={sizes.buffer_size}, batch_size={sizes.batch_size}, "
-        f"batch_size_run={sizes.batch_size_run}."
-    )
-    choices = _suggest(budgets, sizes, args.replay_burn_in_episodes, direct, min_batch)
+    if evaluating:
+        lines.append(f"Current batch_size_run={sizes.batch_size_run}.")
+    else:
+        lines.append(
+            f"Current buffer_size={sizes.buffer_size}, batch_size={sizes.batch_size}, "
+            f"batch_size_run={sizes.batch_size_run}."
+        )
+    choices = _suggest(budgets, sizes, burn_in, direct, min_batch)
     if len(failures) == 1 and failures[0].name.startswith("image_memory_limit_mib"):
         minimum = (failures[0].required(sizes) + MIB - 1) // MIB
         choices.append(f"image_memory_limit_mib={minimum}")
     if choices:
         lines.append("Alternatives that fit this storage estimate (choose one):")
         lines.extend(f"  - {choice}" for choice in choices)
+    elif evaluating:
+        lines.append("Even one worker exceeds the budget. Free memory or shorten episodes.")
     else:
         lines.append("Even a small batch exceeds the budget. Free memory or shorten episodes.")
     if not direct and any(b.stored for b in failures):
@@ -414,6 +426,79 @@ def _image_workspace(
     )
 
 
+def _rollout_budgets(
+    args: SimpleNamespace,
+    scheme: Dict[str, Dict[str, Any]],
+) -> Tuple[int, Optional[_Budget], _Budget, Optional[_Budget]]:
+    """Calculate rollout storage before adding any training allocations.
+
+    Args:
+        args: Resolved episode horizon, agent count, devices and image limit.
+        scheme: Runner fields with physical shapes and any shared image layout.
+
+    Returns:
+        Bytes per episode, the optional configured image budget, host RAM budget
+        and optional CUDA budget. Each worker reserves the full horizon plus its
+        bootstrap observation even when an episode can terminate early.
+
+    Raises:
+        ValueError: The configured image limit is invalid for an image environment.
+    """
+    obs = scheme["obs"]
+    width = sum(_field_bytes(scheme[key], args.n_agents) for key in observation_fields(scheme))
+    episode = (args.episode_limit + 1) * width
+    configured = None
+    if "image_layout" in obs:
+        limit = args.image_memory_limit_mib
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("image_memory_limit_mib must be a positive integer")
+        configured = _Budget(f"image_memory_limit_mib={limit}", limit * MIB, collected=episode)
+
+    # Runners allocate directly on the policy device, independently of replay
+    # placement. A CUDA-only CNN still needs at least one full float32 input.
+    device = th.device(args.device)
+    gpu = device.type == "cuda"
+    host = _Budget("Host RAM", psutil.virtual_memory().available, collected=0 if gpu else episode)
+    pixels = obs.get("image_layout") == "pixels"
+    cuda = None
+    if gpu or (pixels and th.device(args.device_cnn_modules).type == "cuda"):
+        target = device if gpu else th.device(args.device_cnn_modules)
+        free, _ = th.cuda.mem_get_info(target)
+        cuda = _Budget(
+            f"VRAM on {target} (minimum)",
+            free,
+            collected=episode if gpu else 0,
+            fixed=math.prod(obs["vshape"]) * 4 if pixels else 0,
+        )
+    return episode, configured, host, cuda
+
+
+def check_evaluation_memory(args: SimpleNamespace, scheme: Dict[str, Dict[str, Any]]) -> None:
+    """Check one live rollout for checkpoint evaluation and trajectory or video recording.
+
+    Args:
+        args: Evaluation settings with the runner's resolved dimensions and devices.
+        scheme: Collection fields before any replay storage options are applied.
+
+    Returns:
+        None. Consecutive collections and MAVEN evaluation passes reuse the same
+        space. No training batches, replay records, cache or optimizer workspaces
+        are needed, regardless of the settings used to train the checkpoint.
+
+    Raises:
+        ValueError: An image limit is invalid or the rollout cannot fit.
+    """
+    _, configured, host, cuda = _rollout_budgets(args, scheme)
+    budgets = [budget for budget in (configured, host, cuda) if budget is not None]
+    sizes = _Sizes(
+        buffer_size=0,
+        batch_size=0,
+        batch_size_run=args.batch_size_run,
+        replay_cache_size_mib=0,
+    )
+    _check(sizes, budgets)
+
+
 def plan_memory(
     args: SimpleNamespace,
     scheme: Dict[str, Dict[str, Any]],
@@ -442,17 +527,14 @@ def plan_memory(
         ValueError: A memory limit or PPO preparation size is invalid, or the
             required observation storage exceeds a configured or physical limit.
     """
+    episode, configured, host, cuda = _rollout_budgets(args, scheme)
     obs = scheme["obs"]
-    image = "image_layout" in obs
-    width = sum(_field_bytes(scheme[key], args.n_agents) for key in observation_fields(scheme))
-    episode = (args.episode_limit + 1) * width
+    image = configured is not None
     stored = 0 if external or direct else episode
     sample = 0 if direct else episode
-    device = th.device(args.device)
-    gpu = device.type == "cuda"
+    gpu = th.device(args.device).type == "cuda"
     cpu_buffer = args.buffer_cpu_only or not gpu
-    pixels = obs.get("image_layout") == "pixels"
-    cnn_only_cuda = not gpu and pixels and th.device(args.device_cnn_modules).type == "cuda"
+    cnn_only_cuda = not gpu and cuda is not None
     # With no edge epoch all episodes train the model. Optional freezing can
     # also restore that full batch later, even if early updates need two groups.
     separate = (
@@ -481,50 +563,40 @@ def plan_memory(
     sizes = _Sizes(args.buffer_size, args.batch_size, args.batch_size_run, cache // MIB)
     budgets = []
     remaining = None
-    if image:
-        limit = args.image_memory_limit_mib
-        if type(limit) is not int or limit <= 0:
-            raise ValueError("image_memory_limit_mib must be a positive integer")
-        configured = _Budget(
-            f"image_memory_limit_mib={limit}",
-            limit * MIB,
-            stored,
-            sample,
-            episode,
-            reserve,
-            True,
+    if configured is not None:
+        configured = configured._replace(
+            stored=stored,
+            sampled=sample,
+            fixed=reserve,
+            cache=True,
             workspace=workspace,
         )
         budgets.append(configured)
-        remaining = limit * MIB - configured.required(sizes) + (reserve - scratch)
+        remaining = configured.limit - configured.required(sizes) + (reserve - scratch)
 
-    host = _Budget(
-        "Host RAM",
-        psutil.virtual_memory().available,
-        stored if cpu_buffer else 0,
-        sample if cpu_buffer else 0,
-        0 if gpu else episode,
-        reserve,
-        True,
+    host = host._replace(
+        stored=stored if cpu_buffer else 0,
+        sampled=sample if cpu_buffer else 0,
+        fixed=reserve,
+        cache=True,
         workspace=host_workspace,
     )
     budgets.append(host)
-    # A CPU replay sample and its CUDA copy coexist during transfer. If only
-    # the CNN uses CUDA, its input still needs space for at least one frame.
-    if gpu or cnn_only_cuda:
-        cuda = device if gpu else th.device(args.device_cnn_modules)
-        free, _ = th.cuda.mem_get_info(cuda)
-        frame = math.prod(obs["vshape"]) * 4 if pixels else 0
+    # A CPU replay sample and its CUDA copy coexist during transfer.
+    if cuda is not None:
         budgets.append(
-            _Budget(
-                f"VRAM on {cuda} (minimum)",
-                free,
-                0 if cpu_buffer else stored,
-                sample if gpu else 0,
-                episode if gpu else 0,
-                frame,
+            cuda._replace(
+                stored=0 if cpu_buffer else stored,
+                sampled=sample if gpu else 0,
                 workspace=cuda_workspace,
-            )
+            ),
         )
-    _check(args, budgets, cache, direct, on_policy, min_batch=2 if separate else 1)
+    _check(
+        sizes,
+        budgets,
+        burn_in=args.replay_burn_in_episodes,
+        direct=direct,
+        on_policy=on_policy,
+        min_batch=2 if separate else 1,
+    )
     return episode, remaining, scratch + host.sampling_bytes(sizes.batch_size)
