@@ -9,7 +9,7 @@ import torch.nn as nn
 from pymarlzooplus.modules.agents.commformer_agent import (
     commformerGraphTransformerLayer,
 )
-from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder, select_frame_steps
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_commformer_graph,
     validate_critic_observations,
@@ -230,7 +230,7 @@ class commformerCritic(nn.Module):
 
     def _build_inputs(
         self, batch: Union[EpisodeBatch, Dict[str, Any]], t: Optional[int] = None
-    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
+    ) -> Tuple[Tensor, int, int]:
         """Select local observations at t or across the complete sequence, retaining batch and time
         metadata.
 
@@ -243,9 +243,8 @@ class commformerCritic(nn.Module):
                 Defaults to ``None``.
 
         Returns:
-            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
-                number of selected time positions. Image inputs remain separate from appended
-                scalar features until encoding.
+            Encoded local features, batch size and selected step count. Direct
+            critic queries accept both dense rollouts and indexed PPO minibatches.
         """
         bs = batch["batch_size"]
         max_t = batch["max_seq_length"] if t is None else 1
@@ -253,7 +252,7 @@ class commformerCritic(nn.Module):
 
         if self.is_image:
             # Preserve B, T, and agent ordering before the graph transformer consumes tokens.
-            return self.cnn(batch["obs"][:, ts]), bs, max_t
+            return self.cnn(select_frame_steps(batch["obs"], ts)), bs, max_t
         inputs = [batch["obs"][:, ts]]
 
         inputs = torch.cat([x.reshape(bs, max_t, self.n_agents, -1) for x in inputs], dim=-1)

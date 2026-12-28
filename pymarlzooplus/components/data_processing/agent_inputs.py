@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
 
 import torch as th
 
-from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, select_frame_steps
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
@@ -100,7 +100,8 @@ def build_agent_inputs(
     """
     # EpisodeBatch exposes the same metadata keys as minibatch dictionaries.
     bs = batch["batch_size"]
-    inputs = [batch["obs"][:, t]]
+    obs = batch["obs"]
+    inputs = [select_frame_steps(obs, t) if is_image else obs[:, t]]
     if last_action:
         inputs.append(
             th.zeros_like(batch["actions_onehot"][:, t])
@@ -111,7 +112,11 @@ def build_agent_inputs(
         inputs.append(th.eye(n_agents, device=batch["device"]).unsqueeze(0).expand(bs, -1, -1))
     if not is_image:
         return th.cat([value.reshape(bs * n_agents, -1) for value in inputs], dim=1)
-    image = agent_frames(inputs[0].unsqueeze(1), (bs * n_agents,), cnn_microbatch_size)
+    if isinstance(inputs[0], IndexedFrames):
+        # Flatten the selected teams in exactly the order used for agent IDs.
+        image = IndexedFrames(inputs[0].pixels, inputs[0].indices.reshape(bs * n_agents, 3))
+    else:
+        image = agent_frames(inputs[0].unsqueeze(1), (bs * n_agents,), cnn_microbatch_size)
     features = (
         []
         if len(inputs) == 1

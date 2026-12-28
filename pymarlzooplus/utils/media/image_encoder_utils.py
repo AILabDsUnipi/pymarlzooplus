@@ -450,6 +450,25 @@ class IndexedFrames(NamedTuple):
     indices: Tensor
 
 
+def select_frame_steps(
+    frames: Union[Tensor, IndexedFrames],
+    steps: Union[int, slice],
+) -> Union[Tensor, IndexedFrames]:
+    """Select time positions from a dense rollout or an indexed PPO minibatch.
+
+    Args:
+        frames: Images or frame coordinates with leading batch, time and agent axes.
+        steps: An integer for one policy step or a slice retaining the critic time axis.
+
+    Returns:
+        A view of the selected images or coordinates. For PPO, time zero is the
+        minibatch's single decision, whose replay time is already in its coordinates.
+    """
+    if isinstance(frames, IndexedFrames):
+        return IndexedFrames(frames.pixels, frames.indices[:, steps])
+    return frames[:, steps]
+
+
 class TrainableImageEncoder(nn.Module):
     """NatureCNN network, or in other words,
     CNN from DQN Nature paper:

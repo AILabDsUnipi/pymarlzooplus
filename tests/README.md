@@ -149,6 +149,11 @@ UPDeT, EMC histories, ICES intrinsic networks and MAGIC with `replay_noise`.
 states with dense execution, including EMC prefixes and ICES's intrinsic policy.
 `test_magic_retains_image_gradients_across_runner_writes` separately exercises the
 live collection graph with checkpointing both enabled and disabled.
+`test_transformer_ppo_bounds_pixel_copies_before_shuffling` checks MAT-Dec and
+CommFormer on compact replay through full and shuffled PPO updates, including
+separate model and graph episodes. `test_indexed_transformer_minibatches_match_dense_rows`
+compares action log probabilities, values and CNN gradients against explicit pixel selection
+with independent observation and state storage.
 `test_mixer_microbatches_bound_strided_pixel_copies` measures live and target CNN
 inputs in QMIX, both QPLEX variants and MAVEN, including the trajectory discriminator.
 It preserves QMIX's outer frame groups even when the CNN limit splits each group.

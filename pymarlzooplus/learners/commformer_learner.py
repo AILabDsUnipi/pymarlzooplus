@@ -393,7 +393,16 @@ class commformerLearner(matLearner):
             # Using the full batch's advantage moments here would let held-out
             # rewards alter the policy gradient even with disjoint row indices.
             advantages = self.compute_advantages(batch, gae_returns, mask=mask)
-            groups.append(self.prepare_data(batch, critic_targets, advantages, mask=mask))
+            # Both groups reference the same replay pixels. Their coordinate
+            # tables contain only the decisions assigned to their optimizer.
+            rows = self.prepare_data(
+                batch,
+                critic_targets,
+                advantages,
+                mask=mask,
+                cnn_microbatch_size=self.args.cnn_microbatch_size,
+            )
+            groups.append(rows)
         model, graph = groups
         # Both sets of advantages must use the original behavior scale. Only now
         # fit PopArt on model returns and map both clipping anchors to the new scale.
@@ -595,7 +604,7 @@ class commformerLearner(matLearner):
             graph_data = model_data
         # -------------- End Assign episodes to PPO epochs -------------- #
 
-        if len(model_data["obs"]) == 0:
+        if len(model_data["actions"]) == 0:
             return
 
         # ---------------- Optimize the model and graph ---------------- #
@@ -605,7 +614,7 @@ class commformerLearner(matLearner):
 
         for epoch, update_edges in enumerate(edge_epochs):
             prepared_data = graph_data if update_edges else model_data
-            rows = prepared_data["obs"]
+            rows = prepared_data["actions"]
             for indices in self.minibatch_indices(len(rows), rows.device):
                 mini_batch = self.create_mini_batch(
                     prepared_data,

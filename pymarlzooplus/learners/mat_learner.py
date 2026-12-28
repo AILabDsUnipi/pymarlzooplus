@@ -18,6 +18,7 @@ from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
+from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -34,6 +35,36 @@ if TYPE_CHECKING:
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
     from pymarlzooplus.controllers.non_shared_controller import nonSharedController
     from pymarlzooplus.utils.logger_utils import Logger
+
+
+def _ppo_rows(
+    field: Tensor,
+    episodes: Tensor,
+    times: Tensor,
+    cnn_microbatch_size: int,
+) -> Union[Tensor, IndexedFrames]:
+    """Select whole teams for PPO without copying a rollout of raw images.
+
+    Args:
+        field: Observation or state tensor with episode and time axes. Raw
+            image fields have shape (episodes, time, agents, C, H, W).
+        episodes: One episode index per valid decision on the rollout device.
+        times: Matching time indices in the order used for actions and returns.
+        cnn_microbatch_size: Existing CNN frame limit. Zero keeps dense selection.
+
+    Returns:
+        Dense rows or replay coordinates with leading axes (rows, 1, agents).
+        Indexed pixels must remain unchanged through the last PPO backward pass.
+    """
+    if not cnn_microbatch_size or field.ndim != 6:
+        return field[episodes, times].unsqueeze(1)
+
+    # Advanced indexing here would keep every valid frame alive across epochs.
+    # Shuffling would allocate another pixel batch. Only reorder coordinates,
+    # keeping agents together until each CNN splits its own frame requests.
+    agents = th.arange(field.shape[2], device=field.device)
+    coords = th.broadcast_tensors(episodes[:, None], times[:, None], agents)
+    return IndexedFrames(field, th.stack(coords, dim=-1).unsqueeze(1))
 
 
 class matLearner:
@@ -305,9 +336,9 @@ class matLearner:
         returns = self.compute_returns(batch)
         advantages = self.compute_advantages(batch, returns)
         prepared_data = self.prepare_training_data(batch, returns, advantages)
-        rows = prepared_data["obs"]
-        # Valid rows were gathered once for all epochs. Their length is host
-        # metadata, so checking it avoids a separate CUDA mask reduction.
+        # Actions always have one row per valid decision, even when observations
+        # are a pair of replay pixels and indices. Reading their length stays local.
+        rows = prepared_data["actions"]
         if len(rows) == 0:
             return
 
@@ -430,7 +461,12 @@ class matLearner:
             Dict: Valid rows for minibatch selection. Clipping anchors follow the
             rescaled critic. Stored rollout values remain in their original units.
         """
-        data = self.prepare_data(batch, returns, advantages)
+        data = self.prepare_data(
+            batch,
+            returns,
+            advantages,
+            cnn_microbatch_size=self.args.cnn_microbatch_size,
+        )
         self._rescale_popart(data)
         return data
 
@@ -468,6 +504,7 @@ class matLearner:
         advantages: Tensor,
         *,
         mask: Optional[Tensor] = None,
+        cnn_microbatch_size: int = 0,
     ) -> Dict[str, Any]:
         """Gather valid transitions once in time-major order, preserving shared image storage.
 
@@ -481,10 +518,13 @@ class matLearner:
             mask: Optional (episodes, time, 1) valid rows for a subset of episodes.
                 Select these directly from the source batch to avoid copying padded
                 images. If omitted, use all valid transitions.
+            cnn_microbatch_size: A positive limit keeps raw images in replay
+                through both valid-row selection and PPO minibatch shuffling.
 
         Returns:
-            Dict[str, Any]: Tensors with axes (valid rows, 1, ...), plus the
-            image layout used to reconstruct state views when sampling.
+            Fields with leading axes (valid rows, 1), including dense or indexed
+            observations and state. A declared pixel layout shares both the
+            source and the coordinates between these fields.
         """
         if mask is None:
             mask = transition_mask(batch)
@@ -492,7 +532,6 @@ class matLearner:
         # a transposed pixel tensor first would copy the entire padded batch.
         times, episodes = mask.squeeze(-1).transpose(0, 1).nonzero(as_tuple=True)
         fields = (
-            "obs",
             "actions",
             "actions_onehot",
             "avail_actions",
@@ -502,16 +541,20 @@ class matLearner:
             "log_probs",
             "values",
         )
-        data = {key: batch[key][episodes, times].unsqueeze(1) for key in fields}
+        data: Dict[str, Any] = {key: batch[key][episodes, times].unsqueeze(1) for key in fields}
+        data["obs"] = _ppo_rows(batch["obs"], episodes, times, cnn_microbatch_size)
         data["terminated"] = data["terminated"].float()
         data["filled"] = data["filled"].float()
         data["mask"] = mask[episodes, times].unsqueeze(1)
         data["returns"] = returns[episodes, times].unsqueeze(1)
         data["advantages"] = advantages[episodes, times].unsqueeze(1)
-        if batch.image_layout:
+        if batch.image_layout == "pixels":
+            # The state is the same team, including its exact coordinate table.
+            data["state"] = data["obs"]
+        elif batch.image_layout == "features":
             data["state"] = batch._state_view(data["obs"])
         else:
-            data["state"] = batch["state"][episodes, times].unsqueeze(1)
+            data["state"] = _ppo_rows(batch["state"], episodes, times, cnn_microbatch_size)
         return {**data, "image_layout": batch.image_layout}
 
     def minibatch_indices(
@@ -554,8 +597,8 @@ class matLearner:
         critic APIs.
 
         Args:
-            prepared_data (Dict[str, Any]): Prepared minibatch fields and batch metadata. Tensor
-                values keep their agent and feature axes.
+            prepared_data: Valid PPO rows, including dense inputs or indexed
+                images. Actions supply the row count and shuffle device.
             indices (Union[Sequence[int], ndarray, Tensor]): Selected entry indices in the
                 ordering used by the buffer or minibatch sampler.
             mini_batch_size (int): Number of episodes, samples, or recurrent chunks in the
@@ -566,25 +609,29 @@ class matLearner:
                 for example cpu or cuda:0.
 
         Returns:
-            Dict[str, Any]: Indexed tensors with a singleton time dimension.
-            Raw state shares pixels with observations. Feature state is a flat view.
+            A minibatch with a singleton time dimension. Indexed fields retain
+            their source pixels and select only the requested coordinate rows.
+            Declared image layouts preserve observation and state sharing.
         """
         layout = prepared_data["image_layout"]
-        observations = prepared_data["obs"]
-        if (isinstance(indices, range) and indices == range(len(observations))) or (
+        rows = prepared_data["actions"]
+        if (isinstance(indices, range) and indices == range(len(rows))) or (
             isinstance(indices, np.ndarray)
-            and np.array_equal(indices, np.arange(len(observations)))
+            and np.array_equal(indices, np.arange(len(rows)))
         ):
             # One full minibatch is the default. Keep the existing zero-copy views.
             indices = slice(None)
         else:
             # Also convert explicit list/NumPy selections just once for all fields.
-            indices = th.as_tensor(indices, dtype=th.long, device=observations.device)
-        mini_batch = {
-            key: value[indices]
-            for key, value in prepared_data.items()
-            if key != "image_layout" and not (key == "state" and layout)
-        }
+            indices = th.as_tensor(indices, dtype=th.long, device=rows.device)
+        mini_batch: Dict[str, Any] = {}
+        for key, value in prepared_data.items():
+            if key == "image_layout" or (key == "state" and layout):
+                continue
+            if isinstance(value, IndexedFrames):
+                mini_batch[key] = IndexedFrames(value.pixels, value.indices[indices])
+            else:
+                mini_batch[key] = value[indices]
         if layout:
             obs = mini_batch["obs"]
             mini_batch["state"] = obs.flatten(start_dim=2) if layout == "features" else obs

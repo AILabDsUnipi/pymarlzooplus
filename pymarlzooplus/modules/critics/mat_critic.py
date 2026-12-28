@@ -8,7 +8,11 @@ import torch as th
 import torch.nn as nn
 from torch.nn import functional as F
 
-from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import (
+    IndexedFrames,
+    TrainableImageEncoder,
+    select_frame_steps,
+)
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
@@ -110,7 +114,7 @@ class matCritic(nn.Module):
         self,
         batch: Union[EpisodeBatch, Dict[str, Any]],
         t: Optional[int] = None,
-    ) -> Tuple[Union[Tensor, List[Tensor]], int, int]:
+    ) -> Tuple[Union[Tensor, List[Union[Tensor, IndexedFrames]]], int, int]:
         """Combine joint observations with configured features available before acting.
 
         Current actions, previous actions, and placeholder columns are excluded. MAT-DEC
@@ -120,25 +124,20 @@ class matCritic(nn.Module):
         Args:
             batch (Union[EpisodeBatch, Dict[str, Any]]): Episode fields or prepared on-policy
                 minibatch, with obs, device, batch_size and max_seq_length. Observations
-                have (batch, time, agents, features) or (batch, time, agents, C, H, W)
-                axes. No action fields are required or read, and no fields are mutated.
+                have batch, time and agent axes followed by features, CHW pixels
+                or replay coordinates. No action fields are required or read.
             t (Optional[int]): Episode timestep, or None for the full stored sequence.
 
         Returns:
-            Tuple[Union[Tensor, List[Tensor]], int, int]: Critic input features, batch size, and
-                number of selected time positions. Image inputs remain separate from appended
-                scalar features until encoding. When no scalar features are enabled,
-                their tensor has shape (batch, selected_timesteps, agents, 0) and adds
-                no columns to the encoder input.
+            Critic inputs, batch size and selected step count. Dense or indexed
+            frames stay separate from the optional scalar features until encoding.
+            With no scalar features their tensor has shape (batch, steps, agents, 0).
         """
         bs = batch["batch_size"]
         max_t = batch["max_seq_length"] if t is None else 1
         ts = slice(None) if t is None else slice(t, t + 1)
-        inputs = []
-        # observations
-        inputs.append(batch["obs"][:, ts])
-
-        # observation
+        obs = batch["obs"]
+        inputs = [select_frame_steps(obs, ts) if self.is_image else obs[:, ts]]
         if self.args.obs_individual_obs and not self.is_image:
             inputs.append(batch["obs"][:, ts])
 
@@ -158,7 +157,8 @@ class matCritic(nn.Module):
                 scalars = th.cat(scalar_inputs, dim=-1)
             else:
                 # A zero-width tensor keeps the image/scalar pair without adding features.
-                scalars = inputs[0].new_empty((bs, max_t, self.n_agents, 0))
+                pixels = obs.pixels if isinstance(obs, IndexedFrames) else obs
+                scalars = pixels.new_empty((bs, max_t, self.n_agents, 0))
             inputs = [inputs[0], scalars]
         return inputs, bs, max_t
 

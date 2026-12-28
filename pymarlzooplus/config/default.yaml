@@ -92,6 +92,9 @@ replay_compression: "auto"     # auto compresses off-policy pixels. Options: aut
 # MAGIC original keeps one private snapshot per step for its live collection graph.
 # QMIX still groups mixer frames by episode batch size before applying the limit.
 # HAPPO also applies it before gathering shuffled actor and critic pixels.
+# MAT-Dec and CommFormer keep raw images in replay and shuffle frame coordinates
+# across PPO epochs. This also applies to CommFormer's separate model and graph
+# rollouts. Zero keeps dense PPO batches. Frozen image features are unchanged.
 # With raw images, ICES world models and CDS observation predictors also use this
 # limit for reward inference and training. Zero gives these paths 32 agent frames.
 # ICES keeps whole joint states together. CDS processes individual agent transitions.

@@ -437,6 +437,152 @@ class TestImageObservations(unittest.TestCase):
             self.assertTrue(torch.isfinite(new.grad).all())
             self.assertFalse(torch.equal(old, new))
 
+    def test_indexed_transformer_minibatches_match_dense_rows(self) -> None:
+        """Check time-major PPO selection, independent states and shuffled team order.
+
+        Returns:
+            None. Indexed rows match explicit pixel selection for policy outputs,
+            direct value queries and gradients through each trainable encoder.
+        """
+        for name in ("mat_dec", "commformer"):
+            with self.subTest(algorithm=name):
+                _, mac, learner, batch, _ = image_rollout(
+                    name,
+                    batch_size=3,
+                    episode_limit=3,
+                    cnn_microbatch_size=3,
+                    ppo_epochs=5,
+                    obs_agent_id=False,
+                )
+                batch["filled"][0, 2:] = 0
+                batch["terminated"][0, 0] = 1
+                batch["state"].copy_(255 - batch["obs"])
+                targets = torch.zeros_like(batch["values"][:, :-1])
+                data = learner.prepare_training_data(batch, targets, targets)
+                # Times 0, 1, 2 have three, two and two valid episodes respectively.
+                index = [5, 2, 3, 0]
+                episodes, times = [1, 2, 1, 0], [2, 0, 1, 0]
+                sample = learner.create_mini_batch(data, index, len(index), 1, "cpu")
+                dense = sample.copy()
+                for key in ("obs", "state"):
+                    self.assertIs(data[key].pixels, batch[key])
+                    self.assertIs(sample[key].pixels, batch[key])
+                    dense[key] = batch[key][episodes, times].unsqueeze(1)
+                    coords = sample[key].indices.unbind(-1)
+                    torch.testing.assert_close(batch[key][coords], dense[key])
+                torch.testing.assert_close(sample["reward"][:, 0], batch["reward"][episodes, times])
+
+                weights = [learner.critic.cnn.cnn[0].weight]
+                if name == "mat_dec":
+                    weights.append(mac.agent.cnn.cnn[0].weight)
+                results = []
+                for rows in (dense, sample):
+                    torch.manual_seed(17)
+                    values, logs, entropy = mac.evaluate_actions(rows, 0)
+                    gradients = torch.autograd.grad(values.sum() + logs.sum(), weights)
+                    with torch.no_grad():
+                        direct = learner.critic(rows, t=0)
+                        if name == "commformer":
+                            direct = direct[0]
+                    results.append((values, logs, entropy, direct, *gradients))
+                torch.testing.assert_close(results[0], results[1], rtol=0, atol=0)
+
+    def test_transformer_ppo_bounds_pixel_copies_before_shuffling(self) -> None:
+        """Track compact replay through full, shuffled and bilevel PPO updates.
+
+        Returns:
+            None. Every trainable CNN updates while the frame limit bounds private
+            storage during both forward and backward. PPO retains no copied pixels.
+        """
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+
+        for name in ("mat_dec", "commformer"):
+            for parts in (1, 3):
+                with self.subTest(algorithm=name, minibatches=parts):
+                    torch.manual_seed(17)
+                    options = {}
+                    if name == "commformer":
+                        options["bilevel_rollout_mode"] = "shared" if parts == 1 else "separate"
+                    args, mac, learner, _, _ = image_rollout(
+                        name,
+                        batch_size=4,
+                        episode_limit=3,
+                        cnn_microbatch_size=3,
+                        ppo_num_minibatches=parts,
+                        ppo_epochs=5 if name == "commformer" else 1,
+                        **options,
+                    )
+                    info = {
+                        "obs_shape": args.unit_dim,
+                        "state_shape": args.state_shape,
+                        "image_layout": "pixels",
+                        "image_content_shape": (40, 13),
+                        "n_actions": args.n_actions,
+                    }
+                    scheme, groups, prep = build_episode_scheme(args, info)
+                    batch = buffers.EpisodeBatch(scheme, groups, 4, 4, preprocess=prep)
+                    batch["obs"].random_(256)
+                    batch["avail_actions"].fill_(1)
+                    batch["actions_onehot"][..., 0] = 1
+                    batch["reward"].normal_()
+                    batch["filled"].fill_(1)
+                    batch["filled"][0, -1] = 0
+                    batch["terminated"][0, 1] = 1
+                    self.assertEqual(batch["obs"].dtype, torch.uint8)
+                    targets = torch.zeros_like(batch["values"][:, :-1])
+                    data = learner.prepare_training_data(batch, targets, targets)
+                    self.assertIs(data["state"], data["obs"])
+                    self.assertIs(data["obs"].pixels, batch["obs"])
+                    self.assertEqual(data["obs"].indices.shape, (11, 1, args.n_agents, 3))
+                    original = batch["obs"].clone()
+                    nets = [learner.critic.cnn]
+                    if name == "mat_dec":
+                        nets.append(mac.agent.cnn)
+                    weights = [net.cnn[0].weight for net in nets]
+                    before = [w.detach().clone() for w in weights]
+                    encode = type(nets[0])._encode
+                    sizes = []
+                    saved = []
+
+                    def watch(net: TrainableImageEncoder, images: torch.Tensor) -> torch.Tensor:
+                        """Measure the allocation behind each compact frame group.
+
+                        Args:
+                            net: The policy or value encoder being exercised.
+                            images: Raw frames before padding and normalization.
+
+                        Returns:
+                            Features computed by the original network.
+                        """
+                        storage = images.untyped_storage()
+                        if storage.data_ptr() != batch["obs"].data_ptr():
+                            sizes.append(storage.nbytes() // images[0].numel())
+                        return encode(net, images)
+
+                    def pack(tensor: torch.Tensor) -> torch.Tensor:
+                        """Record private raw frames kept alive for recomputation.
+
+                        Args:
+                            tensor: Tensor requested by autograd for backward.
+
+                        Returns:
+                            Detached view sharing the saved storage.
+                        """
+                        if tensor.dtype == torch.uint8 and tensor.ndim == 4:
+                            saved.append(tensor.untyped_storage().data_ptr())
+                        return tensor.detach()
+
+                    with mock.patch.object(type(nets[0]), "_encode", watch):
+                        with torch.autograd.graph.saved_tensors_hooks(pack, torch.Tensor.detach):
+                            learner.train(batch, 10, 0)
+                    self.assertTrue(sizes)
+                    self.assertLessEqual(max(sizes), args.cnn_microbatch_size)
+                    self.assertTrue(all(ptr == batch["obs"].data_ptr() for ptr in saved))
+                    for old, new in zip(before, weights):
+                        self.assertTrue(torch.isfinite(new).all())
+                        self.assertFalse(torch.equal(old, new))
+                    torch.testing.assert_close(batch["obs"], original)
+
     def test_transformer_batches_share_only_declared_image_layouts(self) -> None:
         """Retain one storage block for raw or frozen images through minibatch indexing."""
         from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
