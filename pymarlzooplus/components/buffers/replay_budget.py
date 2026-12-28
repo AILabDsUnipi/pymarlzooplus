@@ -30,14 +30,15 @@ class _Sizes(NamedTuple):
 
 
 class _HappoWorkspace(NamedTuple):
-    """Image staging shared by sequential HAPPO agents on the learner device.
+    """Image staging shared by sequential HAPPO agents on one resource.
 
     Attributes:
         horizon: Maximum transitions per episode, excluding the bootstrap row.
         chunk: Recurrent chunk length, or one for feed-forward updates.
         partitions: Requested PPO minibatches per epoch.
         agents: Number of image frames in a joint observation.
-        frame_bytes: Physical size of one compact image or frozen feature vector.
+        frame_bytes: Compact pixels or frozen features per frame on the learner.
+        cnn_bytes: Extra bytes per frame for a device copy or restored pixel border.
         limit: Maximum frames per indexed CNN call, or zero for dense preparation.
     """
 
@@ -46,6 +47,7 @@ class _HappoWorkspace(NamedTuple):
     partitions: int
     agents: int
     frame_bytes: int
+    cnn_bytes: int
     limit: int
 
     def required(self, episodes: int) -> int:
@@ -64,7 +66,11 @@ class _HappoWorkspace(NamedTuple):
         frames = max(episodes * self.horizon, rows * self.agents)
         if self.limit:
             frames = min(frames, self.limit)
-        return frames * self.frame_bytes
+        # A recurrent tail adds frame positions before the CNN limit applies.
+        # Restoring spatial borders then allocates full images for just those
+        # frames, while their compact inputs are still live. The sequential
+        # agents reuse this space across actor and critic passes.
+        return frames * (self.frame_bytes + self.cnn_bytes)
 
 
 class _TransformerWorkspace(NamedTuple):
@@ -365,6 +371,15 @@ def _image_workspace(
         raise ValueError("ppo_num_minibatches must be positive")
 
     frame_bytes = _field_bytes(obs, 1)
+    # NatureCNN transfers a compact gather when only the CNN uses CUDA.
+    # Restoring a cropped border then allocates a full uint8 frame alongside
+    # the crop. Full-size images already have their borders, and frozen
+    # features bypass the trainable CNN entirely.
+    cnn_bytes = frame_bytes if cnn_only_cuda else 0
+    full_frame = math.prod(obs["vshape"]) if pixels else 0
+    if full_frame > frame_bytes:
+        cnn_bytes += full_frame
+
     if args.learner == "happo_learner":
         chunk = args.data_chunk_length if args.use_rnn else 1
         if chunk < 1:
@@ -375,15 +390,10 @@ def _image_workspace(
             args.ppo_num_minibatches,
             args.n_agents,
             frame_bytes,
+            cnn_bytes,
             limit,
         )
 
-    # NatureCNN transfers the compact gather first. Restoring a cropped border
-    # then allocates a full uint8 frame while the compact input is still live.
-    cnn_bytes = frame_bytes if cnn_only_cuda else 0
-    full_frame = math.prod(obs["vshape"]) if pixels else 0
-    if full_frame > frame_bytes:
-        cnn_bytes += full_frame
     # Frozen feature targets fit within the dense row allocation. Only the raw
     # target CNN can need a larger gather than the largest PPO minibatch.
     td_target = (
@@ -456,7 +466,7 @@ def plan_memory(
     workspace = _image_workspace(args, obs, cnn_only_cuda, separate) if image else None
     host_workspace = None if gpu else workspace
     cuda_workspace = workspace if gpu else None
-    if cnn_only_cuda and isinstance(workspace, _TransformerWorkspace):
+    if cnn_only_cuda and workspace is not None:
         # The configured budget covers both devices. Physical limits only see
         # their own allocations, including the compact copy on each side.
         host_workspace = workspace._replace(cnn_bytes=0)

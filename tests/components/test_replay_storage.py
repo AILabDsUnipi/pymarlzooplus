@@ -416,6 +416,35 @@ class TestReplayStorage(unittest.TestCase):
         self.assertEqual(options.reserve, (5 * 384 + 2 * 48) * 1024)
         self.assertEqual(options.limit, 4 * 1024**2 - options.reserve - 768 * 1024)
 
+    def _happo_scheme(self, height: int) -> Dict[str, Any]:
+        """Build a direct HAPPO rollout with a padded final recurrent position.
+
+        Args:
+            height: Rows stored per frame before restoring the 128-row CNN input.
+
+        Returns:
+            The shared observation and state scheme for two agents and three decisions.
+        """
+        args = self.args
+        args.learner = "happo_learner"
+        args.use_rnn = True
+        args.data_chunk_length = 4
+        args.ppo_num_minibatches = 1
+        args.cnn_microbatch_size = 0
+        args.batch_size_run = args.batch_size = 2
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        args.image_memory_limit_mib = 1
+        info = {
+            "image_layout": "pixels",
+            "image_content_shape": (height, 128),
+            "obs_shape": (3, 128, 128),
+            "state_shape": (2, 3, 128, 128),
+            "n_actions": 3,
+        }
+        scheme, _, _ = build_episode_scheme(args, info)
+        return scheme
+
     def test_happo_image_budget_tracks_the_largest_live_gather(self) -> None:
         """Charge one shared joint minibatch or a bounded number of agent frames.
 
@@ -424,24 +453,9 @@ class TestReplayStorage(unittest.TestCase):
             same storage constraint on a simulated CUDA device.
         """
         args = self.args
-        args.learner = "happo_learner"
-        args.use_rnn = True
-        args.data_chunk_length = 4
-        args.ppo_num_minibatches = 1
-        args.batch_size_run = args.batch_size = 2
-        args.replay_storage = "ram"
-        args.replay_compression = "none"
-        args.image_memory_limit_mib = 1
-        info = {
-            "image_layout": "pixels",
-            "obs_shape": (3, 128, 128),
-            "state_shape": (2, 3, 128, 128),
-            "n_actions": 3,
-        }
-        scheme, _, _ = build_episode_scheme(args, info)
+        scheme = self._happo_scheme(128)
         # Sixteen rollout frames take 768 KiB. Each frame costs another 48 KiB.
         # With three transitions per episode the last position in each chunk is padding.
-        args.cnn_microbatch_size = 0
         with self.assertRaisesRegex(ValueError, "1.50 MiB required"):
             replay_scheme(args, scheme, on_policy=True, direct=True)
         args.ppo_num_minibatches = 2
@@ -461,6 +475,66 @@ class TestReplayStorage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "VRAM on cuda"):
                 replay_scheme(args, scheme, on_policy=True, direct=True)
             args.cnn_microbatch_size = 4
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+
+    def test_happo_budget_counts_restored_frames_and_rechecks_suggestions(self) -> None:
+        """Recompute the live crop and full frame counts for each proposed batch."""
+        args = self.args
+        scheme = self._happo_scheme(64)
+        args.batch_size_run = args.batch_size = 3
+        args.ppo_num_minibatches = 2
+        # Three episodes cost 576 KiB. The larger partition has two chunks,
+        # including their padded tails, so 16 frames each need 24 + 48 KiB.
+        with self.assertRaisesRegex(ValueError, "1.69 MiB required") as caught:
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        self.assertIn("batch_size=2 and batch_size_run=2", str(caught.exception))
+        self.assertIn("image_memory_limit_mib=2", str(caught.exception))
+        args.batch_size_run = args.batch_size = 2
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+
+        # One partition now needs both chunks. Eight indexed frames fit beside
+        # the 384 KiB rollout, while a ninth would take the total to 1,032 KiB.
+        args.ppo_num_minibatches = 1
+        args.cnn_microbatch_size = 9
+        with self.assertRaisesRegex(ValueError, "1.01 MiB required"):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+        args.cnn_microbatch_size = 8
+        replay_scheme(args, scheme, on_policy=True, direct=True)
+
+        # With one team per feed-forward minibatch, the six-frame actor pass
+        # determines the peak. Its pixels are released before the critic runs.
+        args.use_rnn = False
+        args.ppo_num_minibatches = 6
+        host = SimpleNamespace(available=(384 + 6 * 72) * 1024)
+        with mock.patch("psutil.virtual_memory", return_value=host):
+            replay_scheme(args, scheme, on_policy=True, direct=True)
+            host.available -= 1
+            with self.assertRaisesRegex(ValueError, "Host RAM"):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+
+    def test_happo_budget_places_cnn_copies_on_their_device(self) -> None:
+        """Charge a separate CUDA CNN for transfers and borders, keeping crops on CPU."""
+        args = self.args
+        scheme = self._happo_scheme(64)
+        args.device_cnn_modules = "cuda:1"
+        args.cnn_microbatch_size = 4
+        # CPU holds 384 KiB of rollout plus 96 KiB of crops. CUDA holds 96 KiB
+        # of transferred crops, 192 KiB of padded pixels and one 192 KiB float input.
+        host = SimpleNamespace(available=480 * 1024)
+        with mock.patch("psutil.virtual_memory", return_value=host):
+            with mock.patch("torch.cuda.mem_get_info", return_value=(480 * 1024, 2**30)):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+            with mock.patch("torch.cuda.mem_get_info", return_value=(480 * 1024 - 1, 2**30)):
+                with self.assertRaisesRegex(ValueError, "VRAM on cuda:1"):
+                    replay_scheme(args, scheme, on_policy=True, direct=True)
+
+        # The configured image limit covers both copies. A CUDA learner already
+        # owns the crops, so it only needs space for the restored pixels.
+        args.cnn_microbatch_size = 7
+        with mock.patch("torch.cuda.mem_get_info", return_value=(2**30, 2**30)):
+            with self.assertRaisesRegex(ValueError, "1.03 MiB required"):
+                replay_scheme(args, scheme, on_policy=True, direct=True)
+            args.device = args.device_cnn_modules
             replay_scheme(args, scheme, on_policy=True, direct=True)
 
     def test_actual_ram_and_configured_limit(self) -> None:
