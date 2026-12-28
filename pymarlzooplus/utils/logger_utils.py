@@ -15,6 +15,7 @@ from rich.table import Table
 from rich.traceback import install as install_rich_traceback
 from torch import Tensor
 
+from pymarlzooplus.utils.runtime.evaluation import preserve_training_rng
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
 from pymarlzooplus.utils.runtime.wandb_utils import (
     WandbCheckpoint,
@@ -69,6 +70,9 @@ class Logger:
 
         self.stats = defaultdict(lambda: [])
 
+    # Startup runs after seeding and before the networks are initialized.
+    # Include lazy imports and writer construction in the same RNG boundary.
+    @preserve_training_rng()
     def setup_tb(self, directory_name: str) -> None:
         """Open an independent TensorBoard writer for this experiment.
 
@@ -77,7 +81,8 @@ class Logger:
 
         Returns:
             None. Reusing the logger closes its previous writer first. Writers
-            owned by other experiments in this interpreter remain open.
+            owned by other experiments in this interpreter remain open. Setup
+            leaves model initialization and replay sampling streams unchanged.
 
         Raises:
             ImportError: TensorBoard is unavailable when explicitly enabled.
@@ -131,6 +136,7 @@ class Logger:
         self.sacred_info = sacred_run_dict.info
         self.use_sacred = True
 
+    @preserve_training_rng()
     def setup_wandb(
         self,
         args: SimpleNamespace,
@@ -147,6 +153,9 @@ class Logger:
         Unusable or already active history falls back to a new run. All metrics,
         checkpoint metadata and cleanup use the handle opened by this logger.
         Repeated setup keeps the current handle until finish_wandb releases it.
+        Restore the caller's random streams even if initialization fails and
+        training proceeds without logging. This covers fresh runs and standalone
+        evaluation as well as a delayed checkpoint resume.
 
         Args:
             args (SimpleNamespace): SimpleNamespace produced from the experiment config.

@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -146,6 +147,57 @@ class TestWandbCheckpoint(unittest.TestCase):
         for request in self.service.init.call_args_list:
             self.assertEqual(request.kwargs.get("reinit"), "create_new")
             self.assertIs(request.kwargs.get("sync_tensorboard"), False)
+
+    def test_logger_startup_preserves_model_and_sampler_randomness(self) -> None:
+        """Exercise startup draws before the first model and replay buffer exist.
+
+        Returns:
+            None. Check successful and failed SDK initialization as well as a
+            TensorBoard writer. No network request or real run is created.
+        """
+        python = random.getstate()
+        numpy = np.random.get_state()
+        cpu = torch.get_rng_state()
+        self.addCleanup(random.setstate, python)
+        self.addCleanup(np.random.set_state, numpy)
+        self.addCleanup(torch.set_rng_state, cpu)
+        self.addCleanup(self.logger.finish_tb)
+
+        def initialize(**options: object) -> SimpleNamespace:
+            """Simulate a logger that consumes all three process-wide generators.
+
+            Args:
+                **options: SDK run options or the writer's local event directory.
+
+            Returns:
+                A local writer or a fresh W&B run.
+
+            Raises:
+                OSError: Simulate an unavailable service after consuming draws.
+            """
+            random.random()
+            np.random.random()
+            torch.rand(())
+            if "log_dir" in options:
+                return SimpleNamespace(add_scalar=Mock(), flush=Mock(), close=Mock())
+            if backend == "unavailable":
+                raise OSError("service unavailable")
+            return self.fresh
+
+        self.service.init.side_effect = initialize
+        for backend in ("tensorboard", "unavailable", "wandb"):
+            with self.subTest(backend=backend):
+                if backend == "tensorboard":
+                    with patch("torch.utils.tensorboard.SummaryWriter", side_effect=initialize):
+                        self.logger.setup_tb(str(self.root))
+                    self.assertTrue(self.logger.use_tb)
+                else:
+                    self.start(fresh=True)
+                    self.assertEqual(self.logger.use_wandb, backend == "wandb")
+                    self.service.init.assert_called()
+                self.assertEqual(random.getstate(), python)
+                np.testing.assert_equal(np.random.get_state(), numpy)
+                self.assertTrue(torch.equal(torch.get_rng_state(), cpu))
 
     def test_disabled_sdk_leaves_parent_and_checkpoint_untouched(self) -> None:
         """Skip SDK initialization when disabled mode would install a global dummy run.

@@ -262,7 +262,9 @@ The core suite also uses PyTorch's `SummaryWriter` in `test_logger_utils`.
 TensorBoard's event reader checks the saved tags, values and environment steps
 for multiple experiments in one process. The tests verify that closing one
 writer leaves the others active and that Sacred and W&B receive only the
-metrics and steps intended for each backend.
+metrics and steps intended for each backend. In-memory startup tests also
+make the clients draw random numbers and check that Python, NumPy and PyTorch
+retain their original states, including after a failed W&B connection.
 
 Output directory components use reversible percent escapes: `lbforaging:task`
 becomes `lbforaging%3Atask`, and a literal percent becomes `%25`. Ordinary names and
