@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
-from typing import TYPE_CHECKING, BinaryIO, Callable, Dict, Iterator, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Dict, Iterator, Sequence, Tuple
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 
@@ -15,6 +17,134 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
 
 FrameSink = Callable[[int, np.ndarray], None]
+_COPY_BYTES = 64 * 1024
+
+
+def trajectory_workspace_bytes(obs: Dict[str, Any], on_cuda: bool) -> int:
+    """Estimate the host image buffers used while exporting a single episode.
+
+    Args:
+        obs: Image observation scheme with logical and optional compact shapes.
+        on_cuda: Whether a compact agent frame must be transferred to the host.
+
+    Returns:
+        Peak explicit image payload bytes beyond the rollout. The state copy can
+        hold two successive chunks, but starts after the conversion buffers are
+        released. Leave headroom for ZIP internals and non-image fields.
+    """
+    shape = obs["vshape"]
+    if obs["image_layout"] == "pixels":
+        compact = obs.get("storage_shape", shape)
+        plane = math.prod(shape[-2:])
+        conversion = 4 * plane  # Reusable FP32 output channel.
+        if compact[-2:] != shape[-2:]:
+            conversion += plane  # Border restoration produces one uint8 channel.
+        if on_cuda:
+            conversion += math.prod(compact)
+    else:
+        conversion = 4 * shape if on_cuda else 0
+    return max(conversion, 2 * _COPY_BYTES)
+
+
+def _write_image_header(output: BinaryIO, shape: Tuple[int, ...]) -> None:
+    """Start a C-order FP32 NPY member without allocating its logical array.
+
+    Args:
+        output: Writable ZIP member.
+        shape: Complete array dimensions, including the final observation.
+
+    Returns:
+        None. The next write starts the array payload.
+    """
+    np.lib.format.write_array_header_1_0(
+        output,
+        {"descr": np.dtype(np.float32).str, "fortran_order": False, "shape": shape},
+    )
+
+
+def _write_observations(output: BinaryIO, batch: EpisodeBatch, index: int, count: int) -> None:
+    """Stream one worker's observations in time, agent, channel, row and column order.
+
+    Args:
+        output: Writable obs.npy member.
+        batch: Rollout with compact uint8 pixels or FP32 feature vectors.
+        index: Worker in the rollout.
+        count: Number of observations including the bootstrap row, excluding padding.
+
+    Returns:
+        None. The member contains a detached FP32 array of shape (time, agents,
+        channels, height, width) for pixels or (time, agents, features) otherwise.
+    """
+    obs = batch["obs"][index, :count].detach()
+    pixels = batch.image_layout == "pixels"
+    if pixels:
+        from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
+
+        shape = batch.scheme["obs"]["vshape"]
+        _write_image_header(output, (count, obs.shape[1], *shape))
+        plane = np.empty(shape[-2:], dtype=np.float32)
+    else:
+        _write_image_header(output, tuple(obs.shape))
+
+    for step in range(count):
+        for agent in range(obs.shape[1]):
+            frame = obs[step, agent].cpu()
+            if pixels:
+                # Restore padding before casting. Export preserves the original
+                # pixel scale, independently of normalization inside the CNN.
+                for channel in range(frame.shape[0]):
+                    np.copyto(plane, restore_image_border(frame[channel], plane.shape).numpy())
+                    output.write(memoryview(plane).cast("B"))
+            else:
+                output.write(memoryview(frame.contiguous().numpy()).cast("B"))
+            del frame  # Release the host copy before transferring the next frame.
+
+
+def _save_image_trajectory(
+    path: Path,
+    batch: EpisodeBatch,
+    index: int,
+    count: int,
+    data: Dict[str, Any],
+) -> None:
+    """Write both model-facing views of the same image payload into a staged NPZ.
+
+    Args:
+        path: Private staging path, published only after both ZIP handles close.
+        batch: Rollout whose state aliases observations.
+        index: Worker in the rollout.
+        count: Observations to export, including the final one.
+        data: Non-image arrays and episode metadata.
+
+    Returns:
+        None. Closes the archive before the caller publishes the completed file.
+
+    Raises:
+        OSError: Reading or writing the staging file failed. The caller owns cleanup.
+    """
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        with archive.open("obs.npy", "w", force_zip64=True) as output:
+            _write_observations(output, batch, index, count)
+
+    # ZIP permits only one active writer. Read the finished member through an
+    # independent handle while appending after it. This avoids a second GPU
+    # transfer and conversion, without an uncompressed episode on disk or in RAM.
+    with ZipFile(path) as source, ZipFile(path, "a", compression=ZIP_DEFLATED) as archive:
+        with source.open("obs.npy") as obs, archive.open(
+            "state.npy",
+            "w",
+            force_zip64=True,
+        ) as state:
+            if batch.image_layout == "features":
+                # Only the header changes. Flattening (agents, features) within
+                # each timestep preserves the byte order of the FP32 payload.
+                np.lib.format.read_magic(obs)
+                np.lib.format.read_array_header_1_0(obs)
+                _write_image_header(state, (count, batch["state"].shape[-1]))
+            shutil.copyfileobj(obs, state, length=_COPY_BYTES)
+        for name, value in data.items():
+            with archive.open(name + ".npy", "w", force_zip64=True) as output:
+                np.save(output, value, allow_pickle=False)
 
 
 def save_trajectories(
@@ -37,6 +167,11 @@ def save_trajectories(
         None. Arrays are detached CPU copies on disk with time as the leading axis.
         Observations, states and masks include the final observation. Actions and
         rewards only cover actual steps, excluding padding and the bootstrap action.
+        For image rollouts, each worker reuses the same host memory allowance.
+
+    Raises:
+        OSError: An episode could not be saved. Staging files are discarded and
+            any previously published copy of the affected episode remains intact.
     """
     directory = Path(args.results_path) / "replays"
     directory.mkdir(parents=True, exist_ok=True)
@@ -45,24 +180,19 @@ def save_trajectories(
         for index, count in enumerate(lengths):
             steps = int(count) - 1
             episode = first_episode + index
-            data = {}
-            for field in ("obs", "state", "avail_actions", "actions", "reward", "terminated"):
+            data: Dict[str, Any] = {}
+            fields: Tuple[str, ...] = ("avail_actions", "actions", "reward", "terminated")
+            if batch.image_layout is None:
+                # Vector environments can supply an independent global state.
+                fields = ("obs", "state", *fields)
+            for field in fields:
                 stop = steps + 1 if field in ("obs", "state", "avail_actions") else steps
-                value = batch[field][index, :stop].detach().cpu()
-                if field in ("state", "obs") and value.ndim == 5:
-                    from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
-
-                    # Export model-facing observations, independent of replay layout.
-                    size = batch.scheme["obs"]["vshape"][-2:]
-                    value = restore_image_border(value, size).float()
-                data[field] = value.numpy()
+                data[field] = batch[field][index, :stop].detach().cpu().numpy()
             # Runners store only genuine terminal events in the learner bootstrap mask.
             truncated = np.zeros_like(data["terminated"], dtype=bool)
             truncated[-1] = ~data["terminated"][-1].astype(bool)
             path = Path(staging) / f"episode_{episode:06d}.npz"
-            np.savez_compressed(
-                path,
-                **data,
+            data.update(
                 truncated=truncated,
                 episode=episode,
                 checkpoint_step=timestep,
@@ -73,6 +203,10 @@ def save_trajectories(
                 environment=args.env,
                 scenario=str(args.env_args.get("key", args.env_args.get("map_name", ""))),
             )
+            if batch.image_layout is None:
+                np.savez_compressed(path, **data)
+            else:
+                _save_image_trajectory(path, batch, index, steps + 1, data)
             path.replace(directory / path.name)
 
 

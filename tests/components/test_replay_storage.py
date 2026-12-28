@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Tuple, Union
 from unittest import mock
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import torch
@@ -21,6 +22,7 @@ from pymarlzooplus.components.buffers.replay_checkpoint import (
 from pymarlzooplus.components.buffers.replay_storage import replay_scheme
 from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
+from pymarlzooplus.utils.media.recording import save_trajectories
 
 
 class TestReplayStorage(unittest.TestCase):
@@ -58,6 +60,7 @@ class TestReplayStorage(unittest.TestCase):
             image_disk_limit_mib=4,
             replay_cache_size_mib=1,
             replay_prefetch=True,
+            save_replay=False,
         )
         self.groups = {"agents": 2}
 
@@ -572,6 +575,105 @@ class TestReplayStorage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     replay_scheme(args, scheme, False, False)
                 args.buffer_size = 5000
+
+    def test_image_trajectory_streams_each_plane_once(self) -> None:
+        """Check the compressed image members against the original dense values.
+
+        Returns:
+            None. Unequal episode lengths include the bootstrap frame. Pixel
+            conversion sees one channel at a time and never revisits it for state.
+        """
+        self.args.results_path = str(self.root)
+        self.args.env_args["seed"] = 17
+        _, batch = self._batch()
+        original = batch["obs"].clone()
+        with mock.patch(
+            "pymarlzooplus.utils.media.image_encoder_utils.restore_image_border",
+            wraps=restore_image_border,
+        ) as restore:
+            save_trajectories(self.args, batch, 3, 42, [12, 14, 16])
+        self.assertEqual(restore.call_count, (4 + 2 + 4) * 2 * 3)
+        for call in restore.call_args_list:
+            self.assertEqual(tuple(call.args[0].shape), (7, 6))
+        torch.testing.assert_close(batch["obs"], original)
+        for index, count in enumerate((4, 2, 4)):
+            path = self.root / "replays" / f"episode_{index + 3:06d}.npz"
+            expected = restore_image_border(original[index, :count], (10, 11)).float().numpy()
+            with ZipFile(path) as archive:
+                self.assertTrue(
+                    all(info.compress_type == ZIP_DEFLATED for info in archive.infolist())
+                )
+            with np.load(path, allow_pickle=False) as data:
+                for field in ("obs", "state"):
+                    self.assertEqual(data[field].dtype, np.float32)
+                    np.testing.assert_array_equal(data[field], expected)
+                self.assertEqual(len(data["actions"]), count - 1)
+                self.assertEqual(len(data["avail_actions"]), count)
+                self.assertEqual(data["truncated"][-1].item(), index != 1)
+                self.assertEqual(data["worker_seed"], 12 + 2 * index)
+                self.assertEqual(data["checkpoint_step"], 42)
+
+    def test_feature_trajectory_preserves_flattened_state_and_atomic_writes(self) -> None:
+        """Keep distinct feature shapes and publish only complete trajectories.
+
+        Returns:
+            None. Interrupting the state write preserves an existing episode and
+            releases the staged file, including its partially appended ZIP member.
+        """
+        self.args.results_path = str(self.root)
+        self.args.env_args["seed"] = 19
+        _, batch = self._batch("features")
+        save_trajectories(self.args, batch, 1, 21, [3, 4, 5])
+        directory = self.root / "replays"
+        path = directory / "episode_000002.npz"
+        with np.load(path, allow_pickle=False) as data:
+            np.testing.assert_array_equal(data["obs"], batch["obs"][1, :2].numpy())
+            np.testing.assert_array_equal(data["state"], batch["state"][1, :2].numpy())
+        before = {item.name: item.read_bytes() for item in directory.iterdir()}
+        with mock.patch("shutil.copyfileobj", side_effect=OSError("interrupted state write")):
+            with self.assertRaisesRegex(OSError, "interrupted state write"):
+                save_trajectories(self.args, batch, 1, 22, [3, 4, 5])
+        self.assertEqual({item.name: item.read_bytes() for item in directory.iterdir()}, before)
+
+    def test_trajectory_workspace_is_shared_across_workers(self) -> None:
+        """Reserve export buffers on the host only when trajectory writing is requested.
+
+        Returns:
+            None. Check the exact host boundary for compact CUDA frames and the
+            combined image limit for CPU rollouts and sequential worker exports.
+        """
+        args = self.args
+        args.batch_size_run = 2
+        args.image_memory_limit_mib = 1
+        info = {
+            "image_layout": "pixels",
+            "obs_shape": (3, 224, 224),
+            "image_content_shape": (224, 90),
+            "state_shape": (2, 3, 224, 224),
+            "n_actions": 3,
+        }
+        scheme, _, _ = build_episode_scheme(args, info)
+        # Two compact rollouts fit in 1 MiB. The additional padded byte plane
+        # and its FP32 conversion put them over the limit during export.
+        check_evaluation_memory(args, scheme)
+        args.save_replay = True
+        with self.assertRaisesRegex(ValueError, "batch_size_run=1") as caught:
+            check_evaluation_memory(args, scheme)
+        self.assertIn("image_memory_limit_mib=2", str(caught.exception))
+        args.image_memory_limit_mib = 2
+        args.device = args.device_cnn_modules = "cuda:1"
+        host = SimpleNamespace(available=224 * 224 * 5 + 3 * 224 * 90)
+        vram = 2 * 4 * 2 * 3 * 224 * 90 + 3 * 224 * 224 * 4
+        with mock.patch("psutil.virtual_memory", return_value=host), mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(vram, vram)
+        ):
+            check_evaluation_memory(args, scheme)
+            host.available -= 1
+            with self.assertRaisesRegex(ValueError, "Host RAM") as caught:
+                check_evaluation_memory(args, scheme)
+            self.assertNotIn("batch_size_run=1", str(caught.exception))
+            args.save_replay = False
+            check_evaluation_memory(args, scheme)
 
     def test_evaluation_budgets_only_simultaneous_observations(self) -> None:
         """Check frozen feature sharing, exact limits and feasible worker reductions.

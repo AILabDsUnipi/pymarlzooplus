@@ -63,6 +63,8 @@ render: False # Show interactive rendering during evaluation, independently of s
 load_step: 0 # Checkpoint training step to restore. Options: 0 (latest checkpoint), positive step (nearest available checkpoint)
 # Either recording option evaluates checkpoint_path for test_nepisode episodes and exits.
 # One file per episode under the evaluation run, with matching numbers across both folders.
+# Image replays keep separate FP32 obs and state arrays. Pixels retain their original
+# scale and padding. Frozen features use a flattened state for each timestep.
 save_replay: False # replays/*.npz with state, obs, avail_actions, actions, reward and end flags
 save_video: False # videos/*.mp4 requires RGB rendering and FFmpeg with libx264 on PATH
 video_fps: 30 # Positive integer playback rate. One frame at reset and one per environment step.
@@ -75,6 +77,9 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 # Standalone evaluation, replay export and video recording check one live rollout
 # of batch_size_run episodes, including the final observation. Successive batches
 # reuse that space. Training replay, cache and update costs do not apply.
+# save_replay also reserves host space for streaming one image episode at a time.
+# The writer converts one channel at a time and copies state in chunks, independently
+# of cnn_microbatch_size. Leave extra room for ZIP compression and non-image fields.
 # The image budget includes rollout, replay, sampling, cache and image preparation
 # for HAPPO, MAT-Dec and CommFormer. All three count compact pixels, restored
 # image borders and copies to a separate CNN device. A positive cnn_microbatch_size

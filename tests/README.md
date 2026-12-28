@@ -373,7 +373,10 @@ changed budgets and immediate resaves before Pyro consumes the restored moments.
 
 The evaluation tests in `test_replay_storage` check compact frames, frozen features,
 object boxes and worker counts against the configured, host and simulated CUDA
-limits. `test_checkpoint_evaluation` verifies that the runner closes its workers
+limits. Trajectory tests check the shared host allowance for sequential exports,
+FP32 pixels with restored borders, flattened feature states and unequal episode
+lengths. An interrupted state write must preserve the previous archive and remove
+staging files. `test_checkpoint_evaluation` verifies that the runner closes its workers
 when the rollout exceeds the budget for evaluation, trajectory export or video
 recording. Each mode rejects the rollout before model loading. Incompatible
 inputs stop model-only and replay resumes, evaluation and recording before

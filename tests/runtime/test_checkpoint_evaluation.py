@@ -938,7 +938,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
 
         Returns:
             None. Each worker needs 0.75 MiB including the bootstrap observation.
-            No replay is constructed and both workers close on every failure.
+            Only trajectory export adds two 64 KiB copy buffers, shared by both
+            workers. No replay is constructed and both workers close on failure.
         """
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "12").mkdir()
@@ -970,8 +971,10 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         "load_models",
                         side_effect=AssertionError("Oversized rollout reached checkpoint loading"),
                     ):
-                        with self.assertRaisesRegex(ValueError, r"1\.50 MiB required") as caught:
+                        with self.assertRaises(ValueError) as caught:
                             self.namespace["run_sequential"](args, mock.Mock())
+                    required = "1.62" if mode == "save_replay" else "1.50"
+                    self.assertIn(f"{required} MiB required", str(caught.exception))
                     self.assertIn("batch_size_run=1", str(caught.exception))
                     self.assertNotIn("buffer_size=", str(caught.exception))
                     self.buffer_factory.assert_not_called()

@@ -13,6 +13,7 @@ from pymarlzooplus.utils.learning.training_utils import (
     COMMFORMER_EDGE_UPDATE_INTERVAL,
     commformer_graph_episodes,
 )
+from pymarlzooplus.utils.media.recording import trajectory_workspace_bytes
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -484,11 +485,20 @@ def check_evaluation_memory(args: SimpleNamespace, scheme: Dict[str, Dict[str, A
         None. Consecutive collections and MAVEN evaluation passes reuse the same
         space. No training batches, replay records, cache or optimizer workspaces
         are needed, regardless of the settings used to train the checkpoint.
+        Image trajectory export reserves one additional host workspace while
+        all workers' observations remain live.
 
     Raises:
         ValueError: An image limit is invalid or the rollout cannot fit.
     """
     _, configured, host, cuda = _rollout_budgets(args, scheme)
+    if configured is not None and args.save_replay:
+        # Export workers sequentially while the entire rollout is still live.
+        # Restoration, FP32 conversion and copying the state member all run on
+        # the host, even for CUDA rollouts. No additional VRAM is needed.
+        workspace = trajectory_workspace_bytes(scheme["obs"], th.device(args.device).type == "cuda")
+        configured = configured._replace(fixed=configured.fixed + workspace)
+        host = host._replace(fixed=host.fixed + workspace)
     budgets = [budget for budget in (configured, host, cuda) if budget is not None]
     sizes = _Sizes(
         buffer_size=0,
