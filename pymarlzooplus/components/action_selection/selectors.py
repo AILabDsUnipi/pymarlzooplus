@@ -43,13 +43,20 @@ def masked_policy_logits(logits: Tensor, available: Tensor) -> Tensor:
         available: Matching action availability on the same device.
 
     Returns:
-        Differentiable logits. FP16 scores are promoted before masking so even
-        the lowest finite half score beats the mask. Padded rows use equal
-        finite scores for distribution construction and carry no loss weight.
+        Differentiable scores relative to the best legal action on the last
+        axis. FP16 inputs are promoted to FP32. Padded rows use equal finite
+        scores for distribution construction and carry no loss weight.
     """
-    # Keep the original FP32 logits, including the finite value used by the
-    # straight-through sampler. Only the availability tensor identifies padding.
-    return promote_fp16(logits).masked_fill(available == 0, -1e10)
+    # A fixed mask applied to raw logits can beat every legal action. Remove
+    # the common offset first. This also keeps log(2) and unit-scale Gumbel
+    # noise representable when two legal scores tie near e.g. -2e10 in FP32.
+    # The shift cancels in softmax, so its derivative is unnecessary.
+    masked = masked_action_scores(promote_fp16(logits), available)
+    centered = masked - masked.amax(dim=-1, keepdim=True).detach()
+    # The best legal score is now zero. Bound the negative tail, including
+    # overflow from opposite finite extremes, at the existing finite mask.
+    # Such weights already underflow to zero in all supported policy dtypes.
+    return centered.clamp_min(-1e10)
 
 
 def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -> Tensor:

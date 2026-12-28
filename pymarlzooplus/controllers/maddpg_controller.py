@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 class maddpgController:
     """Control shared or separate discrete MADDPG policies.
 
-    The runner samples hard actions with select_actions. The learner uses forward for
-    live actor logits and target_actions on a separate copy for critic bootstrapping.
+    The runner samples hard actions with select_actions. The learner uses policy_logits
+    for raw and masked actor scores, and target_actions on a separate copy for bootstrapping.
     Each controller owns its hidden states and resets them at the start of an unroll.
     Only target_actions uses the configured target_action_mode.
 
@@ -140,26 +140,35 @@ class maddpgController:
         # unavailable on a padded row, softmax would still assign it unit mass.
         return samples.masked_fill_(ep_batch["avail_actions"][:, t_ep] == 0, 0.0)
 
-    def forward(self, ep_batch: EpisodeBatch, t: int) -> Tensor:
-        """Return [batch, agents, actions] policy logits with unavailable actions set to a large
-        negative value.
+    def policy_logits(self, ep_batch: EpisodeBatch, t: int) -> Tuple[Tensor, Tensor]:
+        """Advance the actor once and separate its regularizer from its action distribution.
 
         Args:
-            ep_batch (EpisodeBatch): Collected episodes with leading batch and time axes,
-                including the final observation used for bootstrapping.
-            t (int): Timestep within the episode or step counter used by the containing
-                operation; None selects the complete sequence where supported.
+            ep_batch: Episodes holding observations and per-agent action availability.
+            t: Current decision or successor timestep in the recurrent unroll.
 
         Returns:
-            Tensor: Per-agent action outputs of shape (batch, agents, actions), with an
-                additional time axis for sequence inference. Outputs are Q values, logits, or
-                probabilities according to agent_output_type.
+            Two differentiable [batch, agents, actions] tensors. The first retains
+            raw network scores for the actor L2 term, whose caller excludes illegal
+            actions. The second centers legal logits for greedy and Gumbel selection.
         """
         agent_inputs = self._build_inputs(ep_batch, t)
         avail_actions = ep_batch["avail_actions"][:, t]
         agent_outs, self.hidden_states = self.agent(agent_inputs, self.hidden_states)
         agent_outs = agent_outs.view(ep_batch.batch_size, self.n_agents, -1)
-        return masked_policy_logits(agent_outs, avail_actions)
+        return agent_outs, masked_policy_logits(agent_outs, avail_actions)
+
+    def forward(self, ep_batch: EpisodeBatch, t: int) -> Tensor:
+        """Advance the policy and return the scores used by action selection.
+
+        Args:
+            ep_batch: Collected episodes including the final bootstrap observation.
+            t: Timestep within the recurrent unroll.
+
+        Returns:
+            Masked [batch, agents, actions] logits on the actor device.
+        """
+        return self.policy_logits(ep_batch, t)[1]
 
     def init_hidden(self, batch_size: int) -> None:
         """Initialize recurrent state for a new batch of episodes before stepping through time.

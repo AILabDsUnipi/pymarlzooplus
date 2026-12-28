@@ -44,9 +44,7 @@ if TYPE_CHECKING:
     from numpy import ndarray
     from torch import Tensor
 
-    from pymarlzooplus.controllers.basic_controller import basicController
     from pymarlzooplus.controllers.maddpg_controller import maddpgController
-    from pymarlzooplus.controllers.non_shared_controller import nonSharedController
     from pymarlzooplus.utils.logger_utils import Logger
 
 
@@ -54,8 +52,7 @@ class maddpgLearner:
     """Discrete MADDPG actor and centralized critic updates using target networks.
 
     Args:
-        mac (Union[basicController, nonSharedController, maddpgController]): Controller
-            providing the policy network and recurrent-state/action-selection interface.
+        mac: MADDPG controller providing shared or independent actors and their logits.
         scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
             shape, dtype, optional agent group, and whether it is constant within an
             episode.
@@ -69,7 +66,7 @@ class maddpgLearner:
 
     def __init__(
         self,
-        mac: Union[basicController, nonSharedController, maddpgController],
+        mac: maddpgController,
         scheme: Dict[str, Dict[str, Any]],
         logger: Logger,
         args: SimpleNamespace,
@@ -80,8 +77,7 @@ class maddpgLearner:
         merged arguments. The runner and learner share the live controller.
 
         Args:
-            mac (Union[basicController, nonSharedController, maddpgController]): Controller
-                providing the policy network and recurrent-state/action-selection interface.
+            mac: MADDPG controller providing shared or independent actors and their logits.
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
                 shape, dtype, optional agent group, and whether it is constant within an
                 episode.
@@ -301,16 +297,18 @@ class maddpgLearner:
         pis = []
         policy_actions = []
         for t in range(batch.max_seq_length - 1):
-            pi = self.mac.forward(batch, t=t).view(batch_size, 1, self.n_agents, -1)
-            policy_actions.append(gumbel_softmax(pi, hard=True))
-            pis.append(pi)
+            raw, scores = self.mac.policy_logits(batch, t)
+            policy_actions.append(gumbel_softmax(scores.unsqueeze(1), hard=True))
+            pis.append(raw)
         new_actions = self._actor_joint_actions(th.cat(policy_actions, dim=1), replay_actions)
 
-        pis = th.cat(pis, dim=1)
-        # Penalize only legal logits. Comparing against a mask constant is fragile
-        # across dtypes, and even a finite FP16 floor overflows when squared.
-        pis = pis.masked_fill(batch["avail_actions"][:, :-1] == 0, 0.0)
-        logit_penalty = (promote_fp16(pis).square() * mask).reshape(batch_size, -1, 1)
+        # A common offset cancels in the action probabilities but changes the
+        # squared penalty. Use the same actor pass before centering. Remove
+        # illegal actions and padding before squaring to avoid 0 * infinity.
+        pis = th.stack(pis, dim=1)
+        excluded = (batch["avail_actions"][:, :-1] == 0) | (mask == 0)
+        logit_penalty = promote_fp16(pis.masked_fill(excluded, 0.0)).square()
+        logit_penalty = logit_penalty.reshape(batch_size, -1, 1)
         if self.is_image is False:  # Vector observation
             q = self.critic(inputs[:, :-1], new_actions)
         else:  # Image observation

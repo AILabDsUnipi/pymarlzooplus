@@ -191,6 +191,76 @@ class TestLearningBoundaries(unittest.TestCase):
             self.assertGreater(gradient[1].abs().sum().item(), 0)
         torch.testing.assert_close(logits, original, rtol=0, atol=0)
 
+    def test_extreme_policy_offsets_keep_legal_support(self) -> None:
+        """Check categorical and Gumbel selection when legal scores fall below the mask.
+
+        Returns:
+            None. Shifting every legal score preserves log probabilities, entropy,
+            gradients and seeded noise. Empty replay rows keep finite scores.
+        """
+        selectors, controller = load_modules(
+            "components.action_selection.selectors",
+            "controllers.maddpg_controller",
+        )
+        available = torch.tensor([[0, 1, 1], [0, 1, 0], [0, 0, 0]])
+        for dtype in (torch.float32, torch.float64):
+            with self.subTest(dtype=dtype):
+                floor = torch.finfo(dtype).min
+                logits = torch.tensor(
+                    [[0.0, -2e10, -2e10], [0.0, floor, 1.0], [0.0, 0.0, 0.0]],
+                    dtype=dtype,
+                    requires_grad=True,
+                )
+                masked = selectors.masked_policy_logits(logits, available)
+                self.assertTrue(torch.isfinite(masked).all())
+                dist = torch.distributions.Categorical(logits=masked)
+                expected = logits.new_tensor([[0.0, 0.5, 0.5], [0.0, 1.0, 0.0]])
+                torch.testing.assert_close(dist.probs[:2], expected)
+                log_prob = dist.log_prob(torch.tensor([1, 1, 0]))
+                torch.testing.assert_close(log_prob[:2], expected[:, 1].log())
+                torch.testing.assert_close(dist.entropy()[:2], -expected[:, 1].log())
+                log_prob[0].backward()
+                gradient = torch.zeros_like(logits)
+                gradient[0, 1:] = logits.new_tensor([0.5, -0.5])
+                torch.testing.assert_close(logits.grad, gradient)
+
+                baseline = selectors.masked_policy_logits(torch.zeros_like(logits), available)
+                for hard in (True, False):
+                    torch.manual_seed(12)
+                    reference = controller.gumbel_softmax(baseline, hard=hard)
+                    torch.manual_seed(12)
+                    actual = controller.gumbel_softmax(masked, hard=hard)
+                    torch.testing.assert_close(actual[:2], reference[:2])
+                    self.assertTrue(actual[:2][available[:2] == 0].eq(0).all())
+
+    def test_maddpg_logit_penalty_uses_raw_legal_scores(self) -> None:
+        """Separate the actor regularizer from the shift used for action probabilities.
+
+        Returns:
+            None. A zero critic isolates the L2 term in the real actor loss.
+            Illegal scores and padding contribute neither loss nor gradient.
+        """
+        for name in ("maddpg", "maddpg_ns"):
+            with self.subTest(algorithm=name):
+                case = make_case(name, lr=0.0, actor_logit_l2_coef=1.0)
+                agents = (case.mac.agent,) if name == "maddpg" else case.mac.agent.agents
+                with torch.no_grad():
+                    for parameter in case.learner.critic.parameters():
+                        parameter.zero_()
+                    for agent in agents:
+                        agent.fc2.weight.zero_()
+                        agent.fc2.bias.copy_(torch.tensor([7.0, 2.0, 3.0]))
+                case.batch["avail_actions"].fill_(1)
+                case.batch["avail_actions"][..., 0] = 0
+                case.batch["filled"][0, 2:] = 0
+                case.batch["terminated"][0, 0] = 1
+                train_case(case)
+                self.assertAlmostEqual(case.learner.logger.stats["pg_loss"], 13 / 3, places=5)
+                for agent in agents:
+                    gradient = agent.fc2.bias.grad
+                    self.assertEqual(gradient[0].item(), 0.0)
+                    self.assertTrue((gradient[1:] > 0).all())
+
     def test_half_outputs_in_real_learner_updates(self) -> None:
         """Exercise half network outputs without requiring native CPU autocast kernels.
 
