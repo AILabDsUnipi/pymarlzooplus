@@ -340,7 +340,7 @@ class TestOptimizers(unittest.TestCase):
 
         Returns:
             None. Every preset clips by default. Only a boolean switch can
-            disable clipping, and only active limits must be finite and positive.
+            disable clipping. Active limits must stay finite and positive in FP32.
         """
         for name in ALGORITHMS:
             with self.subTest(algorithm=name):
@@ -355,12 +355,15 @@ class TestOptimizers(unittest.TestCase):
                 args.use_grad_norm_clip = False
                 validate_algorithm_config(args)
 
+        invalid = (0, -0.5, True, False, math.nan, math.inf, 1e-50, 1e40, 10**400, None, "1")
         for field in ("grad_norm_clip", "world_grad_clip"):
-            for value in (0, -0.5, True, False, float("nan"), float("inf"), 10**400, None, "1"):
+            for value in invalid:
                 with self.subTest(field=field, value=value):
                     args = small_args("ices", **{field: value})
                     with self.assertRaisesRegex(ValueError, field):
                         validate_algorithm_config(args)
+                    with self.assertRaisesRegex(ValueError, field):
+                        make_case("ices", **{field: value})
                     args.use_grad_norm_clip = False
                     validate_algorithm_config(args)
         for name in ("qmix", "mat_dec", "commformer"):

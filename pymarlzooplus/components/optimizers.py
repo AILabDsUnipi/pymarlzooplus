@@ -110,6 +110,28 @@ def optimizer_spec(name: str, field: str = "optimizer") -> OptimizerSpec:
     return REGISTRY[name]
 
 
+def _is_positive_fp32(value: object) -> bool:
+    """Test a raw scalar at the precision of the gradients and optimizer state.
+
+    Args:
+        value: Unconverted setting. Strings and booleans are not numeric overrides.
+
+    Returns:
+        True for real numbers that remain finite and strictly positive in FP32.
+        The check leaves the configured value unchanged.
+    """
+    # Use a C float so the grid launcher needs neither torch nor NumPy.
+    try:
+        return (
+            isinstance(value, Real)
+            and not isinstance(value, bool)
+            and 0 < c_float(float(value)).value < math.inf
+        )
+    except OverflowError:
+        # A YAML integer can exceed even the range of a Python float.
+        return False
+
+
 def validate_optimizer_epsilon(value: object, field: str = "optim_eps") -> None:
     """Check that the denominator stabilizer survives conversion to FP32.
 
@@ -128,18 +150,8 @@ def validate_optimizer_epsilon(value: object, field: str = "optim_eps") -> None:
     # An unavailable action can have both zero gradient and zero second moment.
     # Adam and RMSprop then compute 0/0 if epsilon rounds to zero, even when the
     # loss and gradient norm are finite. A Python float such as 1e-50 passes a
-    # simple positivity check. Use a C float to check FP32 without importing torch
-    # or NumPy in the grid launcher.
-    try:
-        valid = (
-            isinstance(value, Real)
-            and not isinstance(value, bool)
-            and 0 < c_float(float(value)).value < math.inf
-        )
-    except OverflowError:
-        # A YAML integer can exceed even the range of a Python float.
-        valid = False
-    if not valid:
+    # simple positivity check.
+    if not _is_positive_fp32(value):
         raise ValueError(f"{field} must be a finite positive number in FP32")
 
 
@@ -199,7 +211,7 @@ def validate_gradient_clipping(args: SimpleNamespace) -> None:
 
     Raises:
         ValueError: The switch is not a boolean or an active limit is not a
-            finite, strictly positive number.
+            finite, strictly positive number in FP32.
     """
     if type(args.use_grad_norm_clip) is not bool:
         raise ValueError("use_grad_norm_clip must be a boolean")
@@ -213,18 +225,11 @@ def validate_gradient_clipping(args: SimpleNamespace) -> None:
     if args.learner == "ices_learner":
         limits["world_grad_clip"] = args.world_grad_clip
     for field, limit in limits.items():
-        # Check the float that PyTorch will use. A YAML integer can exceed
-        # the range of a Python float even though it parsed successfully.
-        try:
-            valid = (
-                isinstance(limit, Real)
-                and not isinstance(limit, bool)
-                and 0 < float(limit) < math.inf
-            )
-        except OverflowError:
-            valid = False
-        if not valid:
-            raise ValueError(f"{field} must be a finite positive number")
+        # A tiny Python float can become a zero multiplier on FP32 gradients.
+        # At the other extreme Pyro's elementwise clamp can overflow at the
+        # first step, even when every gradient already lies inside the limit.
+        if not _is_positive_fp32(limit):
+            raise ValueError(f"{field} must be a finite positive number in FP32")
 
 
 def learner_optimizer(
