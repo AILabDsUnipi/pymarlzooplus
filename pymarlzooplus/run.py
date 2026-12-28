@@ -535,10 +535,12 @@ def run_sequential(
                     if args.prioritized_buffer:
                         buffer.update_priority(sample_indices, priorities)
 
-                    # In the case of ICES, train the world model.
-                    explorer_hooks.after_learning(buffer, runner.t_env)
-                    # Release the previous sample before fetching the next one.
+                    # The policy update and any priority writes are complete. The
+                    # trimmed view can keep the full image batch alive, so release
+                    # it before ICES draws its own replay batches for the world models.
                     del episode_sample
+                    explorer_hooks.after_learning(buffer, runner.t_env)
+
                     if args.learner in ON_POLICY_LEARNERS and not direct:
                         # Accumulate as many collections as needed for one update, then
                         # discard every episode from the old policy, including unsampled rows.

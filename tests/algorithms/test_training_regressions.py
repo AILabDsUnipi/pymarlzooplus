@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 import unittest
+import weakref
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -324,6 +325,63 @@ class TestTrainingTime(unittest.TestCase):
         self.args.save_model = False
         self.run_sequential(self.args, self.logger)
         self.learner.load_models.assert_called_once_with(str(models / "1"))
+
+    def test_ices_releases_policy_sample_before_world_model_replay(self) -> None:
+        """Check that the policy's trimmed image view expires before ICES samples again.
+
+        Returns:
+            None. A real replay buffer supplies both draws in one training iteration.
+        """
+        self.args.t_max = 1
+        self.args.save_model = False
+        self.args.has_explorer = True
+        self.args.explorer = "ices"
+        scheme = {"obs": {"vshape": (3, 8, 8), "dtype": torch.uint8}}
+        self.batch = buffers.EpisodeBatch(scheme, {}, 1, 3)
+        self.batch["filled"][:, :2].fill_(1)
+        replay = buffers.ReplayBuffer(scheme, {}, 2, 3)
+        # With two episodes and a draw of one, replay gathers a separate image
+        # tensor instead of returning a view into the entire occupied ring.
+        replay.insert_episode_batch(self.batch)
+        self.buffer_factory.return_value = replay
+        policy_views = []
+
+        def learn(sample: buffers.EpisodeBatch, t_env: int, episode: int) -> None:
+            """Observe the policy input without retaining it in mock call history.
+
+            Args:
+                sample: Replay draw truncated to the two filled observations.
+                t_env: Interaction count at the update.
+                episode: Episode count before collection.
+
+            Returns:
+                None. Uniform replay needs no priorities.
+            """
+            self.assertEqual(sample.max_seq_length, 2)
+            policy_views.append(weakref.ref(sample["obs"]))
+
+        def train_world(buffer: buffers.ReplayBuffer, t_env: int) -> None:
+            """Check the lifetime at the start of the independent world-model draw.
+
+            Args:
+                buffer: Shared episode replay.
+                t_env: Interaction count at the update.
+
+            Returns:
+                None. The second sample is immediately discarded.
+            """
+            self.assertEqual(len(policy_views), 1)
+            self.assertIsNone(policy_views[0]())
+            buffer.sample(self.args.batch_size)
+
+        self.learner.train = learn
+        explorer = mock.Mock()
+        explorer.train.side_effect = train_world
+        self.run_sequential.__globals__["explorer_REGISTRY"] = {
+            "ices": mock.Mock(return_value=explorer),
+        }
+        self.run_sequential(self.args, self.logger)
+        explorer.train.assert_called_once_with(replay, 1)
 
     def test_duration_includes_training_evaluation_and_saving_only(self) -> None:
         """Record two loop iterations while excluding setup and environment cleanup.
