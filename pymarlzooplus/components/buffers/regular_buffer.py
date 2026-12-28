@@ -502,8 +502,9 @@ class EpisodeBatch:
         """Preserve both leading dimensions and keep replay transitions consecutive.
 
         Args:
-            items: Episode selection or pair of episode and time selectors. A batch
-                mask or index vector selects rows in the tensor's own indexing order.
+            items: Episode selection or pair of episode and time selectors. Boolean
+                and legacy uint8 vectors mask rows. Integer indices preserve order
+                and repetitions. A scalar index keeps both leading dimensions.
 
         Returns:
             Tuple: Batch selector and contiguous time slice for PyTorch tuple indexing.
@@ -531,6 +532,15 @@ class EpisodeBatch:
                     item = np.asarray(item) if len(item) else np.empty(0, dtype=np.int64)
                 if not isinstance(item, (np.ndarray, th.Tensor)) or item.ndim != 1:
                     raise IndexError("Expected a one-dimensional batch selector")
+                # PyTorch treats uint8 vectors as masks, but NumPy would use
+                # the same bytes as slot numbers for disk or compressed fields.
+                # Normalize before either backend sees the selector. Otherwise
+                # even an all-ones mask silently repeats observation 1 while
+                # rewards, actions and episode constants retain every row.
+                if isinstance(item, th.Tensor) and item.dtype == th.uint8:
+                    item = item.bool()
+                elif isinstance(item, np.ndarray) and item.dtype == np.uint8:
+                    item = item.astype(np.bool_)
             parsed.append(item)
         return parsed[0], parsed[1]
 

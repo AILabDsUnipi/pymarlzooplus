@@ -191,6 +191,36 @@ class TestReplayStorage(unittest.TestCase):
         torch.testing.assert_close(batch["obs"].cpu(), expected)
         self.assertIs(batch["obs"], batch["state"])
 
+    def test_byte_masks_keep_replay_fields_aligned(self) -> None:
+        """Check that the same episode rows supply all dense and external fields.
+
+        Returns:
+            None. A legacy byte mask selects the same rows as a boolean mask,
+            even when all entries are true and the wrong row count would go
+            unnoticed. Integer index vectors still support duplicate draws.
+        """
+        for layout in ("pixels", "features", "vector"):
+            scheme, batch = self._batch(layout)
+            batch["reward"][:, 0, 0] = torch.tensor([5, 6, 7])
+            for storage in ("ram", "disk"):
+                self.args.replay_storage = storage
+                replay = self._buffer(scheme)
+                replay.insert_episode_batch(batch)
+                for flags in ([1, 0, 1], [1, 1, 1], [0, 0, 0]):
+                    mask = np.array(flags, dtype=np.uint8)
+                    rows = np.flatnonzero(mask)
+                    expected = batch[rows, :3]
+                    for selector in (mask, torch.from_numpy(mask)):
+                        with self.subTest(layout=layout, storage=storage, selector=selector):
+                            actual = replay[selector, :3]
+                            self.assertEqual(actual.batch_size, len(rows))
+                            for field in ("obs", "state", "reward", "filled"):
+                                torch.testing.assert_close(actual[field], expected[field])
+                duplicate = replay[[1, 0, 1]]
+                torch.testing.assert_close(duplicate["obs"], batch["obs"][[1, 0, 1]])
+                torch.testing.assert_close(duplicate["reward"], batch["reward"][[1, 0, 1]])
+                replay.close()
+
     def test_disk_order_cache_invalidation_and_cleanup(self) -> None:
         """Check duplicate draws, partial time slices and overwrites in the physical ring."""
         sentinel = self.root / "unrelated"
