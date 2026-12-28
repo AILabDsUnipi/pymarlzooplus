@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -211,6 +212,82 @@ class TestReplayStorage(unittest.TestCase):
                 replay.close()
                 replay.close()
                 self.assertEqual(list(self.root.iterdir()), [sentinel])
+
+    def test_compressed_decode_working_memory(self) -> None:
+        """Measure temporary bytes while decoding several nearly full zlib records.
+
+        Returns:
+            None. Python's allocator sees the encoded and decoded bytes but not
+            the destination tensor, which the planner charges as a separate sample.
+            Repeated slots and early termination must preserve order and padding.
+        """
+        info = {
+            "obs_shape": (3, 384, 384),
+            "state_shape": (2, 3, 384, 384),
+            "image_content_shape": (384, 384),
+            "image_layout": "pixels",
+            "n_actions": 3,
+        }
+        scheme, groups, _ = build_episode_scheme(self.args, info)
+        batch = EpisodeBatch(scheme, groups, 3, 4)
+        pixels = batch["obs"]
+        # A small constant patch makes zlib worthwhile while keeping the encoded
+        # bytes close to the raw size. Solid-color images hide extra input copies.
+        noise = np.random.default_rng(42).integers(256, size=pixels.shape, dtype=np.uint8)
+        pixels.copy_(torch.from_numpy(noise))
+        pixels[..., :40, :] = 0
+        pixels[1, 2:] = 0
+        batch["filled"].fill_(1)
+        batch["filled"][1, 2:] = 0
+        self.args.image_memory_limit_mib = 96
+        self.args.image_disk_limit_mib = 32
+        self.args.replay_cache_size_mib = 0
+        draws = [2, 0, 2, 1]
+        episode = pixels[0].numel()
+        for storage, prefetch in (("ram", False), ("disk", False), ("disk", True)):
+            with self.subTest(storage=storage, prefetch=prefetch):
+                self.args.replay_storage = storage
+                self.args.replay_prefetch = prefetch
+                replay = self._buffer(scheme)
+                replay.insert_episode_batch(batch)
+                self.assertLess(replay.store.used, 2.5 * episode)
+                # Respect an existing tracer, including its high-water mark.
+                tracing = tracemalloc.is_tracing()
+                if not tracing:
+                    tracemalloc.start()
+                try:
+                    before = tracemalloc.get_traced_memory()[1]
+                    sample = replay[draws]
+                    peak = tracemalloc.get_traced_memory()[1] - before
+                finally:
+                    if not tracing:
+                        tracemalloc.stop()
+                # Allow small codec, thread and Python object overhead. A single
+                # extra frame already costs substantially more than this slack.
+                self.assertLessEqual(peak, episode * (3 + int(prefetch)) + 256 * 1024)
+                torch.testing.assert_close(sample["obs"], pixels[draws])
+                sample["obs"][0].zero_()
+                torch.testing.assert_close(sample["obs"][2], pixels[2])
+                torch.testing.assert_close(replay[2]["obs"][0], pixels[2])
+                replay.close()
+
+    def test_decode_checks_the_recorded_prefix(self) -> None:
+        """Distinguish a valid short episode from a truncated decoded payload.
+
+        Returns:
+            None. A mismatch fails before zero padding can turn missing frames
+            into valid-looking observations. The stored data stays readable.
+        """
+        scheme, batch = self._batch()
+        self.args.replay_storage = "ram"
+        replay = self._buffer(scheme)
+        replay.insert_episode_batch(batch)
+        records = replay.store._records
+        # Both records decode cleanly, but slot 1 ends two frames earlier.
+        with mock.patch.dict(records, {("obs", 0): records["obs", 1]}):
+            with self.assertRaisesRegex(ValueError, "record length"):
+                replay[0]
+        torch.testing.assert_close(replay[[0, 1], 1:]["obs"], batch["obs"][:2, 1:])
 
     def test_priorities_and_checkpoint_portability(self) -> None:
         """Resume from temporary storage into compressed and dense RAM and back."""

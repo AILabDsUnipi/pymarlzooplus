@@ -346,6 +346,63 @@ class EpisodeStore:
             if pending is not None and not pending.cancel():
                 pending.result()
 
+    def _copy_record(
+        self,
+        record: bytes,
+        expected: int,
+        destination: Tensor,
+        times: slice,
+        horizon: int,
+    ) -> None:
+        """Decode one field into its sample row and release all views before the next row.
+
+        Args:
+            record: Tagged bytes owned by the store, disk reader or cache.
+            expected: Uncompressed byte count for this physical slot's filled prefix.
+            destination: Zeroed [requested time, ...] row with the original field dtype.
+            times: Time bounds normalized against the full episode, including bootstrap.
+            horizon: Maximum number of frames in one unsliced episode.
+
+        Returns:
+            None. A short episode leaves the rest of the destination zero.
+
+        Raises:
+            ValueError: The record tag, decoded length or episode shape is invalid.
+        """
+        # A bytes slice would duplicate the full payload, including incompressible
+        # records. For zlib the stored prefix length also avoids repeated output
+        # growth and a final join of several episode-sized buffers.
+        payload = memoryview(record)[1:]
+        if record[:1] == b"R":
+            raw = payload
+        elif record[:1] == b"C":
+            if self.codec == "zlib":
+                raw = self._decompress(payload, bufsize=expected)
+            else:
+                raw = self._decompress(payload)
+        else:
+            raise ValueError("Invalid replay record")
+        if len(raw) != expected:
+            raise ValueError("Replay record length differs from its stored prefix")
+
+        host = destination.numpy() if destination.device.type == "cpu" else None
+        if host is None:
+            dtype = th.empty((), dtype=destination.dtype, device="cpu").numpy().dtype
+        else:
+            dtype = host.dtype
+        frames = np.frombuffer(raw, dtype=dtype).reshape(-1, *destination.shape[1:])
+        if len(frames) > horizon:
+            raise ValueError("Replay record exceeds the episode horizon")
+        chunk = frames[times]
+        if len(chunk):
+            # The input may alias immutable cached bytes. Copy straight into the
+            # owned CPU sample. For a CUDA row, stage only the requested prefix
+            # so PyTorch never wraps a read-only NumPy view as a writable tensor.
+            if host is not None:
+                np.copyto(host[: len(chunk)], chunk)
+            else:
+                destination[: len(chunk)].copy_(th.from_numpy(chunk.copy()))
+
     def gather(self, name: str, indices: Sequence[int], times: slice, template: Tensor) -> Tensor:
         """Decode only requested rows into a compact, zero-padded sample.
 
@@ -357,21 +414,25 @@ class EpisodeStore:
 
         Returns:
             Newly owned storage with batch and time axes, independent of cached bytes.
+
+        Raises:
+            ValueError: A record disagrees with its stored size or tensor schema.
+            OSError: Reading a disk record failed.
         """
         start, stop, _ = times.indices(template.shape[1])
         shape = (len(indices), max(0, stop - start), *template.shape[2:])
         output = template.new_zeros(shape)
-        dtype = th.empty((), dtype=template.dtype).numpy().dtype
+        # Keep the decoded bytes and all NumPy aliases local to one call.
+        # Loop variables otherwise keep the previous episode alive during the
+        # next decompression, exceeding the scratch space reserved by plan_memory.
         for row, record in enumerate(self._selected(name, indices)):
-            if record[:1] not in (b"C", b"R"):
-                raise ValueError("Invalid replay record")
-            raw = self._decompress(record[1:]) if record[:1] == b"C" else record[1:]
-            array = np.frombuffer(raw, dtype=dtype).reshape(-1, *shape[2:])
-            if len(array) > template.shape[1]:
-                raise ValueError("Replay record exceeds the episode horizon")
-            chunk = array[start:stop]
-            if len(chunk):
-                output[row, : len(chunk)].copy_(th.from_numpy(chunk.copy()))
+            self._copy_record(
+                record,
+                self._raw_sizes[name, indices[row]],
+                output[row],
+                slice(start, stop),
+                template.shape[1],
+            )
         return output
 
     def clear(self) -> None:
