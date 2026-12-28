@@ -80,6 +80,15 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 # save_replay also reserves host space for streaming one image episode at a time.
 # The writer converts one channel at a time and copies state in chunks, independently
 # of cnn_microbatch_size. Leave extra room for ZIP compression and non-image fields.
+# With buffer_cpu_only=True and use_cuda=True, image_memory_limit_mib covers RAM
+# and VRAM together. Replay decoding, transfer and learning run in sequence. The
+# largest stage determines the space needed alongside the rollout, replay and cache.
+# A transfer holds both the CPU sample and the CUDA copy. A uniform sample of a
+# whole uncompressed RAM ring shares its CPU storage. Prioritized or compressed
+# replay and disk reads allocate a separate CPU sample. Reduce batch_size to
+# shrink the transfer. cnn_microbatch_size only limits subsequent CNN work.
+# For compressed RAM replay, leave room above the startup estimate for the actual
+# records. The replay buffer checks their sizes as each episode is stored.
 # The image budget includes rollout, replay, sampling, cache and image preparation
 # for HAPPO, MAT-Dec and CommFormer. All three count compact pixels, restored
 # image borders and copies to a separate CNN device. A positive cnn_microbatch_size

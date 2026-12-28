@@ -159,6 +159,10 @@ MAT-Dec and CommFormer. They cover dense rows, indexed pixels, frozen features,
 restored image borders, CPU and simulated CUDA placement, compressed replay and
 suggested batch sizes. HAPPO cases compare full actor passes with padded recurrent
 minibatches. CommFormer cases include separate graph episodes and TD targets.
+CPU replay tests simulate CUDA memory limits and check the peak across decoding,
+transfer and learning. They distinguish uniform views of the whole ring from
+prioritized gathers, check the compressed payload allowance and disk prefetch
+space, and retry suggested sizes against the combined RAM and VRAM budget.
 `test_mixer_microbatches_bound_strided_pixel_copies` measures live and target CNN
 inputs in QMIX, both QPLEX variants and MAVEN, including the trajectory discriminator.
 It preserves QMIX's outer frame groups even when the CNN limit splits each group.

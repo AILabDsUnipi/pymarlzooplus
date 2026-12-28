@@ -140,8 +140,35 @@ class _TransformerWorkspace(NamedTuple):
 _Workspace = Union[_HappoWorkspace, _TransformerWorkspace]
 
 
+class _ReplayTransfer(NamedTuple):
+    """CPU storage used before a CUDA learner receives an image replay sample.
+
+    Attributes:
+        episode: Bytes per full-length episode in the sampled CPU batch.
+        scratch: Temporary codec and prefetch bytes used while decoding.
+        dense_uniform: The CPU sampler can return a view of the entire ring.
+    """
+
+    episode: int
+    scratch: int
+    dense_uniform: bool
+
+
 class _Budget(NamedTuple):
-    """One resource constraint, with byte costs per episode and a fixed reserve."""
+    """One resource constraint for a rollout, replay and learner.
+
+    Attributes:
+        name: Configured image limit, host RAM or a specific CUDA device.
+        limit: Available bytes on this resource.
+        stored: Bytes per episode in a dense ring.
+        sampled: Bytes per episode in the learner's sample on this resource.
+        collected: Bytes per episode in the current rollout.
+        fixed: Bytes reserved independently of the requested batch sizes.
+        cache: Whether this resource holds the disk replay cache.
+        workspace: Additional images prepared during the learner update.
+        transfer: CPU source and decoding costs for a batch moving to CUDA.
+            Only the combined limit and host RAM account for the source.
+    """
 
     name: str
     limit: int
@@ -151,18 +178,36 @@ class _Budget(NamedTuple):
     fixed: int = 0
     cache: bool = False
     workspace: Optional[_Workspace] = None
+    transfer: Optional[_ReplayTransfer] = None
 
-    def sampling_bytes(self, episodes: int) -> int:
-        """Account for sampling and any learner-side image preparation.
+    def sampling_bytes(self, sizes: _Sizes) -> int:
+        """Bound the peak across replay decoding, device transfer and learning.
 
         Args:
-            episodes: Requested or suggested learning batch size.
+            sizes: Requested or suggested ring capacity and learning batch size.
 
         Returns:
-            Bytes reserved on this resource during a learner update.
+            Bytes needed on this resource in addition to the live rollout, stored
+            records, cache and fixed reserves.
         """
+        episodes = sizes.batch_size
+        sample = self.sampled * episodes
         workspace = self.workspace.required(episodes) if self.workspace is not None else 0
-        return self.sampled * episodes + workspace
+        if self.transfer is None:
+            return sample + workspace
+
+        # ReplayBuffer.sample slices the ring when all occupied rows are needed.
+        # Budget for a full ring even during warm-up. PER uses indexed gathers
+        # and external stores decode into new tensors, even at full capacity.
+        source = self.transfer.episode * episodes
+        if self.transfer.dense_uniform and episodes == sizes.buffer_size:
+            source = 0
+
+        # EpisodeBatch.to keeps the CPU source alive while allocating the CUDA
+        # destination. Decoding has already finished, and learner preparation
+        # starts after the transfer releases the source. The host-only budget
+        # sees neither the CUDA destination nor its learner workspace.
+        return max(source + self.transfer.scratch, source + sample, sample + workspace)
 
     def required(self, sizes: _Sizes) -> int:
         """Count simultaneous observation allocations for the supplied configuration.
@@ -175,7 +220,7 @@ class _Budget(NamedTuple):
         """
         return (
             self.stored * sizes.buffer_size
-            + self.sampling_bytes(sizes.batch_size)
+            + self.sampling_bytes(sizes)
             + self.collected * sizes.batch_size_run
             + self.fixed
             + (sizes.replay_cache_size_mib * MIB if self.cache else 0)
@@ -218,8 +263,9 @@ def _suggest(
             low = max(low, burn_in)
         high = current - 1
         best = None
-        # The byte formulas are monotone. Check the combined host, GPU and
-        # configured limits rather than recommending a size for just one.
+        # Costs are monotone over these reductions. A dense uniform sample can
+        # become a view at the smallest ring size. When reducing a replay batch,
+        # every candidate is smaller than the ring and must allow for a gather.
         while low <= high:
             mid = (low + high) // 2
             candidate = sizes._replace(**{field: mid})
@@ -257,6 +303,7 @@ def _check(
     direct: bool = False,
     on_policy: bool = False,
     min_batch: int = 1,
+    compressed_ram: bool = False,
 ) -> None:
     """Reject known overallocations and report concrete settings for the current host.
 
@@ -267,6 +314,7 @@ def _check(
         direct: Whether the rollout goes straight to the learner.
         on_policy: Disk replay is only a possible alternative for off-policy runs.
         min_batch: Smallest learning batch to consider for a size recommendation.
+        compressed_ram: Stored record sizes are unknown until the encoder runs.
 
     Returns:
         None. A fitting configuration is left unchanged.
@@ -295,7 +343,8 @@ def _check(
     choices = _suggest(budgets, sizes, burn_in, direct, min_batch)
     if len(failures) == 1 and failures[0].name.startswith("image_memory_limit_mib"):
         minimum = (failures[0].required(sizes) + MIB - 1) // MIB
-        choices.append(f"image_memory_limit_mib={minimum}")
+        note = " (minimum for live buffers)" if compressed_ram else ""
+        choices.append(f"image_memory_limit_mib={minimum}{note}")
     if choices:
         lines.append("Alternatives that fit this storage estimate (choose one):")
         lines.extend(f"  - {choice}" for choice in choices)
@@ -307,6 +356,8 @@ def _check(
         lines.append("Lossless replay_compression=zstd may help. Savings depend on the data.")
         if not on_policy:
             lines.append("Off-policy replay can also use replay_storage=disk if space permits.")
+    if compressed_ram:
+        lines.append("Allow extra room for compressed replay records. Sizes depend on the data.")
     lines.append("Leave extra room for models, gradients and other fields. Free memory varies.")
     raise ValueError("\n".join(lines))
 
@@ -567,9 +618,18 @@ def plan_memory(
     scratch = 0
     if external:
         scratch = episode * (3 + int(disk and args.replay_prefetch))
+    # Moving only the CNN to CUDA does not move the replay batch. Direct on-policy updates
+    # already own the rollout on the learner device and never sample replay.
+    transfer = None
+    if image and gpu and cpu_buffer and not direct:
+        transfer = _ReplayTransfer(episode, scratch, not external and not args.prioritized_buffer)
+    # The transfer calculation includes decoding in the sampling peak. Only
+    # paths without a transfer need a separate fixed codec allowance.
+    fixed_scratch = scratch if transfer is None else 0
     # Variable RAM records need some room beyond the live tensors, even before
     # their compression ratio and actual episode lengths are known.
-    reserve = scratch + int(external and not disk)
+    minimum_payload = int(external and not disk)
+    reserve = fixed_scratch + minimum_payload
     sizes = _Sizes(args.buffer_size, args.batch_size, args.batch_size_run, cache // MIB)
     budgets = []
     remaining = None
@@ -580,16 +640,20 @@ def plan_memory(
             fixed=reserve,
             cache=True,
             workspace=workspace,
+            transfer=transfer,
         )
         budgets.append(configured)
-        remaining = configured.limit - configured.required(sizes) + (reserve - scratch)
+        # The byte used to require positive space for compressed records is
+        # part of their payload allowance. The store checks actual sizes on write.
+        remaining = configured.limit - configured.required(sizes) + minimum_payload
 
     host = host._replace(
         stored=stored if cpu_buffer else 0,
-        sampled=sample if cpu_buffer else 0,
+        sampled=sample if cpu_buffer and transfer is None else 0,
         fixed=reserve,
         cache=True,
         workspace=host_workspace,
+        transfer=transfer,
     )
     budgets.append(host)
     # A CPU replay sample and its CUDA copy coexist during transfer.
@@ -608,5 +672,6 @@ def plan_memory(
         direct=direct,
         on_policy=on_policy,
         min_batch=2 if separate else 1,
+        compressed_ram=external and not disk,
     )
-    return episode, remaining, scratch + host.sampling_bytes(sizes.batch_size)
+    return episode, remaining, fixed_scratch + host.sampling_bytes(sizes)

@@ -44,6 +44,7 @@ class TestReplayStorage(unittest.TestCase):
             device="cpu",
             device_cnn_modules="cpu",
             buffer_cpu_only=True,
+            prioritized_buffer=False,
             episode_limit=3,
             n_agents=2,
             n_actions=3,
@@ -107,6 +108,7 @@ class TestReplayStorage(unittest.TestCase):
         Returns:
             A replay instance with the current storage settings.
         """
+        self.args.prioritized_buffer = prioritized
         planned = replay_scheme(self.args, scheme, on_policy=False, direct=False)
         if prioritized:
             buffer = PrioritizedReplayBuffer(planned, self.groups, 3, 4, alpha=0.6)
@@ -783,6 +785,151 @@ class TestReplayStorage(unittest.TestCase):
             free.assert_called_once_with(torch.device("cuda:1"))
             args.batch_size = 2
             replay_scheme(args, scheme, False, False)
+
+    def test_combined_budget_counts_cpu_and_cuda_samples_during_transfer(self) -> None:
+        """Check the combined limit independently of the physical device limits.
+
+        Returns:
+            None. A half-MiB feature episode contributes once per live copy.
+            Each proposed reduction must work when passed back to the planner.
+        """
+        args = self.args
+        args.replay_storage = "ram"
+        args.replay_compression = "auto"
+        args.buffer_size = 5
+        args.image_memory_limit_mib = 4
+        scheme, _ = self._batch("features")
+        scheme["obs"]["vshape"] = 16384
+        scheme["state"]["vshape"] = 32768
+        # Five stored episodes, one rollout and one two-episode sample fit exactly
+        # on a single device. Moving that sample needs another MiB temporarily.
+        replay_scheme(args, scheme, False, False)
+        args.device = args.device_cnn_modules = "cuda:1"
+        with mock.patch.object(torch.cuda, "mem_get_info", return_value=(4 * 1024**2, 2**30)):
+            args.buffer_cpu_only = False
+            replay_scheme(args, scheme, False, False)
+            args.buffer_cpu_only = True
+            with self.assertRaisesRegex(ValueError, r"5\.00 MiB required") as caught:
+                replay_scheme(args, scheme, False, False)
+            message = str(caught.exception)
+            self.assertIn("Host RAM: 3.50 MiB required", message)
+            self.assertIn("VRAM on cuda:1 (minimum): 1.50 MiB required", message)
+            self.assertIn("image_memory_limit_mib=5", message)
+            self.assertIn("  - batch_size=1", message)
+            self.assertIn("  - buffer_size=3", message)
+            args.batch_size = 1
+            replay_scheme(args, scheme, False, False)
+            args.batch_size = 2
+            args.buffer_size = 3
+            replay_scheme(args, scheme, False, False)
+
+    def test_uniform_full_ring_transfer_reuses_host_storage(self) -> None:
+        """Distinguish a dense uniform slice from a prioritized gather.
+
+        Returns:
+            None. Shrinking the ring to the sample size removes the host copy
+            only for the uniform sampler. Its CUDA destination still needs space.
+        """
+        args = self.args
+        args.replay_storage = "ram"
+        args.replay_compression = "none"
+        args.batch_size = 3
+        args.image_memory_limit_mib = 4
+        scheme, batch = self._batch("features")
+        for prioritized in (False, True):
+            replay = self._buffer(scheme, prioritized)
+            replay.insert_episode_batch(batch)
+            sample = replay.sample(3)[1] if prioritized else replay.sample(3)
+            self.assertEqual(sample["obs"].data_ptr() == replay["obs"].data_ptr(), not prioritized)
+
+        scheme["obs"]["vshape"] = 16384
+        scheme["state"]["vshape"] = 32768
+        args.device = args.device_cnn_modules = "cuda"
+        args.prioritized_buffer = False
+        args.buffer_size = 4
+        with mock.patch.object(torch.cuda, "mem_get_info", return_value=(2 * 1024**2, 2**30)):
+            with self.assertRaisesRegex(ValueError, "  - buffer_size=3") as caught:
+                replay_scheme(args, scheme, False, False)
+            self.assertNotIn("  - batch_size=2", str(caught.exception))
+            args.buffer_size = args.batch_size
+            host = SimpleNamespace(available=3 * 512 * 1024)
+            with mock.patch("psutil.virtual_memory", return_value=host):
+                replay_scheme(args, scheme, False, False)
+            args.prioritized_buffer = True
+            with self.assertRaisesRegex(ValueError, r"5\.00 MiB required"):
+                replay_scheme(args, scheme, False, False)
+
+    def test_compressed_replay_reserves_the_larger_of_decode_and_transfer(self) -> None:
+        """Reproduce the cropped QMIX transfer peak without allocating large tensors.
+
+        Returns:
+            None. The configured limit protects both copies, including during
+            batch-size search. Only the CPU sample and codec affect free host RAM.
+        """
+        args = self.args
+        args.device = args.device_cnn_modules = "cuda"
+        args.replay_storage = "ram"
+        args.replay_compression = "auto"
+        args.image_memory_limit_mib = 120
+        args.episode_limit = 125
+        args.buffer_size = 10
+        args.batch_size = 8
+        info = {
+            "image_layout": "pixels",
+            "image_content_shape": (224, 59),
+            "obs_shape": (3, 224, 224),
+            "state_shape": (2, 3, 224, 224),
+            "n_actions": 3,
+        }
+        scheme, _, _ = build_episode_scheme(args, info)
+        episode = 126 * 2 * 3 * 224 * 59
+        with mock.patch.object(torch.cuda, "mem_get_info", return_value=(2**30, 2**30)):
+            with self.assertRaisesRegex(ValueError, r"161\.98 MiB required") as caught:
+                replay_scheme(args, scheme, False, False)
+            message = str(caught.exception)
+            self.assertIn("  - batch_size=5", message)
+            self.assertIn("image_memory_limit_mib=162 (minimum for live buffers)", message)
+            self.assertIn("extra room for compressed replay records", message)
+            args.batch_size = 6
+            with self.assertRaises(ValueError):
+                replay_scheme(args, scheme, False, False)
+            for batch in (5, 2):
+                args.batch_size = batch
+                options = replay_scheme(args, scheme, False, False)["obs"]["replay_store"]
+                peak = (1 + batch + max(3, batch)) * episode
+                self.assertEqual(options.limit, 120 * 1024**2 - peak)
+                self.assertEqual(options.reserve, (batch + 3) * episode)
+            # Disk prefetch adds a fourth decoding slot. The cache stays live.
+            args.replay_storage = "disk"
+            args.image_memory_limit_mib = 67
+            with self.assertRaisesRegex(ValueError, "  - replay_cache_size_mib=0") as caught:
+                replay_scheme(args, scheme, False, False)
+            self.assertNotIn("compressed replay records", str(caught.exception))
+            args.replay_cache_size_mib = 0
+            replay_scheme(args, scheme, False, False)
+
+    def test_cuda_transfer_and_ppo_preparation_do_not_overlap(self) -> None:
+        """Compare the transfer peak with the subsequent PPO image workspace.
+
+        Returns:
+            None. The dense shuffle dominates with two partitions. An indexed
+            CNN gather makes transfer the largest stage for the same rollout.
+        """
+        args = self.args
+        scheme = self._transformer_scheme("mat_learner")
+        args.device = args.device_cnn_modules = "cuda"
+        args.replay_compression = "zlib"
+        args.ppo_num_minibatches = 2
+        args.buffer_size = args.batch_size = 4
+        args.image_memory_limit_mib = 5
+        episode = 384 * 1024
+        with mock.patch.object(torch.cuda, "mem_get_info", return_value=(2**30, 2**30)):
+            for cap, temporary in ((0, 36 * 48 * 1024), (2, 4 * episode)):
+                args.cnn_microbatch_size = cap
+                options = replay_scheme(args, scheme, True, False)["obs"]["replay_store"]
+                # Two rollout episodes and four samples stay live throughout.
+                self.assertEqual(options.limit, 5 * 1024**2 - 6 * episode - temporary)
+                self.assertEqual(options.reserve, 7 * episode)
 
     def test_disk_changes_and_compression_estimate(self) -> None:
         """Check the selected volume before overwriting, including a changing space budget."""
