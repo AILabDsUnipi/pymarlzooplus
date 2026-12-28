@@ -91,6 +91,30 @@ class TestSelection(unittest.TestCase):
                 torch.distributions.Categorical(available.float()).sample()
                 self.assertTrue(torch.equal(after, torch.get_rng_state()))
 
+    def test_maser_uses_its_availability_threshold_before_selection(self) -> None:
+        """Check MASER's strict acceptance rule without recursive joint resampling.
+
+        Returns:
+            None. Greedy and exploratory choices must both use the same legal
+            support. A row without an executable action fails before any draw.
+        """
+        scores = torch.tensor([[[9.0, 10.0, 3.0], [1.0, 2.0, 9.0]]])
+        available = torch.tensor([[[0.0, 0.99, 1.0], [1.0, 0.0, 0.0]]])
+        initial = available.clone()
+        empty = available.clone()
+        empty[:, 1] = 0
+        args = small_args("maser", epsilon_start=1.0, evaluation_epsilon=0.0)
+        selector = selectors.EpsilonGreedyActionSelector(args)
+        for test_mode in (True, False):
+            with self.subTest(test_mode=test_mode):
+                before = torch.get_rng_state()
+                with self.assertRaisesRegex(ValueError, "MASER.*legal action"):
+                    selector.select_action(scores, empty, 0, test_mode=test_mode)
+                self.assertTrue(torch.equal(before, torch.get_rng_state()))
+                picked = selector.select_action(scores, available, 0, test_mode=test_mode)
+                torch.testing.assert_close(picked, torch.tensor([[2, 0]]))
+                torch.testing.assert_close(available, initial)
+
     def test_soft_policies_use_the_masked_distribution_in_both_modes(self) -> None:
         """Compare every selection mode with the same independent categorical policy.
 

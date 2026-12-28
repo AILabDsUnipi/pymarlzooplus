@@ -128,7 +128,8 @@ class EpsilonGreedyActionSelector:
 
         Args:
             agent_inputs (Tensor): Extrinsic action scores shaped [batch, agents, actions].
-            avail_actions (Tensor): Same-shaped indicator of legal actions.
+            avail_actions (Tensor): Same-shaped indicator of legal actions. MASER
+                accepts entries strictly above 0.99 for both exploration and exploitation.
             t_env (int): Cumulative environment steps used by the epsilon schedule.
             test_mode (bool): Select the configured evaluation exploration rate. Defaults to
                 ``False``.
@@ -141,7 +142,8 @@ class EpsilonGreedyActionSelector:
             Tensor: Integer action indices of shape (batch, agents) on the scores' device.
 
         Raises:
-            ValueError: ICES was called without intrinsic policy inputs.
+            ValueError: ICES lacks intrinsic policy inputs or a MASER action row
+                has no legal choice.
         """
         self.epsilon = self.schedule.eval(t_env)
 
@@ -150,7 +152,15 @@ class EpsilonGreedyActionSelector:
             if self.algo_name == "ices":
                 int_ratio = 0.0
 
-        # mask actions that are excluded from selection
+        if self.algo_name == "maser":
+            # Apply MASER's original acceptance threshold before either draw.
+            # Retrying an entire joint action cannot fix an empty row or change
+            # a rejected greedy choice. It also resamples unrelated agents.
+            # This check is only for collection. Replay padding may be empty.
+            avail_actions = avail_actions > 0.99
+            if not avail_actions.any(dim=-1).all():
+                raise ValueError("MASER requires a legal action for every agent in the batch.")
+
         masked_q_values = masked_action_scores(agent_inputs, avail_actions)
 
         int_actions = None
@@ -173,20 +183,6 @@ class EpsilonGreedyActionSelector:
             picked_actions = th.where(pick_int, int_actions, picked_actions)
         if self.epsilon > 0:
             picked_actions = th.where(pick_random, random_actions, picked_actions)
-
-        # MASER retains its extra availability check before accepting a joint action.
-        if self.algo_name == "maser":
-            if not (
-                th.gather(avail_actions, dim=2, index=picked_actions.unsqueeze(2)) > 0.99
-            ).all():
-                return self.select_action(
-                    agent_inputs,
-                    avail_actions,
-                    t_env,
-                    test_mode,
-                    int_agent_inputs=int_agent_inputs,
-                    int_ratio=int_ratio,
-                )
 
         return picked_actions
 
