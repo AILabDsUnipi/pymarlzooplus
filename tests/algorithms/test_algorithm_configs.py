@@ -399,6 +399,41 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, key):
                             make_learner(bad, scheme, groups)
 
+    def test_collection_counts_and_training_schedule(self) -> None:
+        """Reject invalid loop bounds and time thresholds before collection starts.
+
+        Returns:
+            None. A zero training budget remains valid, and evaluation-only
+            modes bypass training schedules that they never execute.
+        """
+        args = configured_args("qmix", batch_size_run=1)
+        invalid = (True, False, None, "1", -1, float("inf"), float("nan"))
+        for field in (
+            "batch_size_run",
+            "batch_size",
+            "buffer_size",
+            "replay_burn_in_episodes",
+            "training_updates_per_collection",
+        ):
+            for value in invalid + (0.5, 1.0):
+                with self.subTest(field=field, value=value), mock.patch.object(args, field, value):
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+
+        for field in ("t_max", "test_interval"):
+            for value in invalid:
+                with self.subTest(field=field, value=value), mock.patch.object(args, field, value):
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+        with mock.patch.multiple(args, t_max=0, test_interval=1e5):
+            validate_algorithm_config(args)
+        args.test_interval = 0
+        with self.assertRaisesRegex(AssertionError, "test_interval"):
+            validate_algorithm_config(args)
+        for mode in ("evaluate", "save_replay", "save_video"):
+            with self.subTest(mode=mode), mock.patch.object(args, mode, True):
+                validate_algorithm_config(args)
+
     def test_fixed_clock_target_intervals(self) -> None:
         """Check target settings for learners that do not expose a choice of clock.
 
@@ -1008,6 +1043,14 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args = configured_args("qplex", batch_size_run=1, advantage_hypernet_hidden_dim=0)
         with self.assertRaisesRegex(AssertionError, "advantage_hypernet_hidden_dim"):
             namespace["run_sequential"](args, Logger())
+        for key, value in (
+            ("t_max", -1),
+            ("test_interval", 0),
+            ("training_updates_per_collection", 1.5),
+        ):
+            args = configured_args("qmix", batch_size_run=1, **{key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(AssertionError, key):
+                namespace["run_sequential"](args, Logger())
         runner.assert_not_called()
 
     def test_required_settings_have_no_silent_fallback(self) -> None:

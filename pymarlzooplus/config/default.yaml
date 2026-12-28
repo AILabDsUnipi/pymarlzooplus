@@ -24,10 +24,11 @@ test_nepisode: 20
 # Intervals use training environment steps. The first collection triggers evaluation.
 # The last collection reports any remaining training episodes, evaluates the updated
 # policy and prints a summary. Each runs once even when its interval is also due.
-test_interval: 2000 # Steps between policy evaluations.
+test_interval: 2000 # Finite positive interval in environment steps between policy evaluations.
 log_interval: 2000 # Steps between episode counts and console summaries.
 runner_log_interval: 2000 # Steps between reports of completed training episodes.
 learner_log_interval: 2000 # Learner metrics keep their own schedule through the final update.
+# Use a finite nonnegative step budget. Zero starts no episodes on a fresh run.
 # Total training steps include those already collected. To resume, set t_max above
 # the actual step selected by load_step. Evaluation and recording ignore this limit.
 t_max: 10000 # Finish the collection that reaches this budget and report its actual step.
@@ -131,9 +132,9 @@ cnn_microbatch_size: 0
 
 # --- RL hyperparameters ---
 gamma: 0.99
-batch_size: 32 # Number of episodes to train on
-buffer_size: 32 # Size of the replay buffer
-replay_burn_in_episodes: 0 # Minimum stored episodes before sampling; 0 adds no warm-up beyond batch_size
+batch_size: 32 # Positive integer number of episodes per learner update.
+buffer_size: 32 # Integer replay capacity in episodes, at least batch_size.
+replay_burn_in_episodes: 0 # Integer from 0 to buffer_size. Sampling still requires batch_size.
 # Shared optimizer registry. An algorithm preset can override any of these settings.
 # Changing the optimizer alone preserves the configured rate, epsilon and weight decay.
 # Resume training with the saved optimizer family, even before its first update.
@@ -158,7 +159,7 @@ use_grad_norm_clip: True
 grad_norm_clip: 10 # Finite positive L2 limit per group, ignored when clipping is disabled
 # On-policy learners wait for a fresh batch after each update. Keep this at 1 for them.
 # PPO-based learners use ppo_epochs for repeated optimization within a single update.
-training_updates_per_collection: 1 # Learner calls to attempt after each collection
+training_updates_per_collection: 1 # Positive integer number of update attempts per collection.
 prioritized_buffer: False  # Use prioritized replay; true requires a learner with PER support. Options: true, false
 
 # --- Agent parameters ---

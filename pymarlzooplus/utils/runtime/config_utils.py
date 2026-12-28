@@ -1081,6 +1081,55 @@ def validate_wandb_resume(args: SimpleNamespace) -> None:
         )
 
 
+def _validate_collection_schedule(args: SimpleNamespace) -> None:
+    """Check storage dimensions, loop counts and the training step budget.
+
+    Args:
+        args: Merged settings for a single run or a grid combination.
+
+    Returns:
+        None. A zero budget still permits setup without collecting a rollout.
+        Standalone evaluation and recording ignore training step thresholds.
+
+    Raises:
+        AssertionError: A count, storage bound or active step threshold is invalid.
+    """
+    # These settings index tensors, count episodes or feed range(). A positive
+    # float can pass a bounds check and then fail after an expensive rollout.
+    for field, count in (
+        ("batch_size_run", args.batch_size_run),
+        ("batch_size", args.batch_size),
+        ("buffer_size", args.buffer_size),
+        ("training_updates_per_collection", args.training_updates_per_collection),
+    ):
+        _require(type(count) is int and count > 0, f"{field} must be a positive integer")
+    if args.runner == "episode":
+        _require(args.batch_size_run == 1, "The episode runner requires batch_size_run=1")
+    _require(args.batch_size <= args.buffer_size, "Require 0 < batch_size <= buffer_size")
+    burn_in = args.replay_burn_in_episodes
+    _require(
+        type(burn_in) is int and 0 <= burn_in <= args.buffer_size,
+        "replay_burn_in_episodes must be an integer between 0 and buffer_size",
+    )
+    # Grid validation runs before the evaluation resolver. Let that resolver
+    # keep its existing minimum of one complete batch for small requests.
+    _require(type(args.test_nepisode) is int, "test_nepisode must be an integer")
+    if args.evaluate or args.save_replay or args.save_video:
+        return
+
+    # Thresholds are compared with the step counter, so scientific notation
+    # such as 1e6 remains valid. NaN silently skips the loop and infinity can
+    # prevent it from finishing. A zero test interval fails after the first update.
+    _require(
+        type(args.t_max) in (int, float) and 0 <= args.t_max < math.inf,
+        "t_max must be a finite nonnegative number of environment steps",
+    )
+    _require(
+        type(args.test_interval) in (int, float) and 0 < args.test_interval < math.inf,
+        "test_interval must be a finite positive number of environment steps",
+    )
+
+
 def validate_algorithm_config(args: SimpleNamespace) -> None:
     """Check component contracts before constructing environments or networks.
 
@@ -1097,7 +1146,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         None: The configuration is left unchanged.
 
     Raises:
-        AssertionError: A setting violates a supported component contract.
+        AssertionError: A component setting or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
             update schedule or W&B resume is invalid.
@@ -1116,18 +1165,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         optimizer_spec(args.aux_optimizer, "aux_optimizer")
 
     _require(args.runner in ("episode", "parallel"), "runner must be episode or parallel")
-    _require(args.batch_size_run > 0, "batch_size_run must be positive")
-    if args.runner == "episode":
-        _require(args.batch_size_run == 1, "The episode runner requires batch_size_run=1")
-    _require(0 < args.batch_size <= args.buffer_size, "Require 0 < batch_size <= buffer_size")
-    _require(
-        0 <= args.replay_burn_in_episodes <= args.buffer_size,
-        "replay_burn_in_episodes must be between 0 and buffer_size",
-    )
-    _require(
-        args.training_updates_per_collection > 0,
-        "training_updates_per_collection must be positive",
-    )
+    _validate_collection_schedule(args)
 
     if args.learner in ("q_learner", "actor_critic_learner", "coma_learner"):
         validate_target_update(args)

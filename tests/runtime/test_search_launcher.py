@@ -207,6 +207,13 @@ class TestSearchPreflight(unittest.TestCase):
         """
         per = {"--config": "qmix", "prioritized_buffer": True}
         cases = (
+            ({"--config": "qmix"}, "t_max", [100, -1]),
+            ({"--config": "qmix"}, "test_interval", [10, 0]),
+            ({"--config": "qmix"}, "test_nepisode", [10, 1.5]),
+            ({"--config": "qmix"}, "batch_size", [2, True]),
+            ({"--config": "qmix"}, "buffer_size", [64, 64.5]),
+            ({"--config": "qmix"}, "replay_burn_in_episodes", [0, 0.5]),
+            ({"--config": "emc"}, "training_updates_per_collection", [2, 1.5]),
             ({"--config": "qmix"}, "optim_eps", [1e-8, 0.0]),
             ({"--config": "qplex"}, "optim_eps", [1e-5, 1e-50]),
             ({"--config": "ices"}, "optim_eps", [1e-5, False]),
