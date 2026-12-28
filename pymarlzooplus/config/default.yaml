@@ -83,10 +83,13 @@ local_results_path: "results" # Root for Sacred runs, checkpoints and TensorBoar
 # With buffer_cpu_only=True and use_cuda=True, image_memory_limit_mib covers RAM
 # and VRAM together. Replay decoding, transfer and learning run in sequence. The
 # largest stage determines the space needed alongside the rollout, replay and cache.
-# A transfer holds both the CPU sample and the CUDA copy. A uniform sample of a
-# whole uncompressed RAM ring shares its CPU storage. Prioritized or compressed
-# replay and disk reads allocate a separate CPU sample. Reduce batch_size to
-# shrink the transfer. cnn_microbatch_size only limits subsequent CNN work.
+# Insertion copies compact pixels directly from the rollout into uncompressed
+# RAM replay, including when a write wraps around the end of the buffer.
+# Transferring a sample to the learner holds both the CPU and CUDA copies.
+# Uniform sampling of the whole uncompressed RAM ring shares its CPU storage.
+# Prioritized or compressed replay and disk reads allocate a separate CPU sample.
+# Reduce batch_size to shrink the transfer. cnn_microbatch_size only limits
+# subsequent CNN work.
 # For compressed RAM replay, leave room above the startup estimate for the actual
 # records. The replay buffer checks their sizes as each episode is stored.
 # The image budget includes rollout, replay, sampling, cache and image preparation

@@ -272,24 +272,28 @@ class EpisodeBatch:
 
         ``bs`` selects episodes and ``ts`` selects time positions. Episode-constant
         fields use only the episode selector. With ``mark_filled=True``, writing a
-        transition field marks the selected time positions as present; copying
-        existing replay data disables this to preserve the original padding mask.
-        Values must be safely viewable as their destination tensors.
+        transition field marks the selected time positions as present. Replay
+        insertion copies the original padding mask instead. Raw pixels retain
+        their compact uint8 layout [episode, time, agent, channel, height, width].
+        A slice can receive these pixels directly from another device.
 
         Args:
             data (Dict[str, Any]): Existing transition/episode storage, or field values to copy
                 into the selected batch positions.
-            bs (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous slice, or
-                explicit index collection selecting batch/time entries. Defaults to
-                ``slice(None)``.
-            ts (Union[int, slice, Sequence[int], ndarray, Tensor]): Index, contiguous slice, or
-                explicit index collection selecting batch/time entries. Defaults to
-                ``slice(None)``.
+            bs: Episode index, slice or one-dimensional selection of worker rows.
+                Defaults to all episodes.
+            ts: Time index or contiguous slice. Defaults to all time positions.
             mark_filled (bool): Whether writing these fields marks the selected time positions
                 as populated. Defaults to ``True``.
 
         Returns:
-            None: No value is returned.
+            None. Updates the selected storage and any derived fields in place.
+
+        Raises:
+            IndexError: A selector is invalid or skips time positions.
+            KeyError: A field is absent from the batch.
+            ValueError: A field cannot be reshaped safely or the pixel dimensions
+                match neither the compact nor the padded observation shape.
         """
         slices = self._parse_slices((bs, ts))
         for k, v in data.items():
@@ -328,7 +332,15 @@ class EpisodeBatch:
                     y = (v.shape[-2] - height) // 2
                     x = (v.shape[-1] - width) // 2
                     v = v[..., y : y + height, x : x + width].contiguous()
-                v = to_cuda(v, self.device)
+                # Time is always a slice. With a row slice too, assignment below
+                # copies straight into the destination, even from CUDA to CPU.
+                # Moving v first would allocate another full rollout (or ring
+                # segment on wraparound). Parallel workers can instead select
+                # individual rows. That indexed assignment needs local values
+                # and must target the original tensor, since reading those rows
+                # produces a copy.
+                if not isinstance(slices[0], slice):
+                    v = to_cuda(v, self.device)
             self._check_safe_view(v, target[k][_slices], k)
             target[k][_slices] = v.view_as(target[k][_slices])
 

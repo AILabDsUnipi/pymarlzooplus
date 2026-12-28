@@ -159,6 +159,9 @@ MAT-Dec and CommFormer. They cover dense rows, indexed pixels, frozen features,
 restored image borders, CPU and simulated CUDA placement, compressed replay and
 suggested batch sizes. HAPPO cases compare full actor passes with padded recurrent
 minibatches. CommFormer cases include separate graph episodes and TD targets.
+For uncompressed CPU replay, both samplers must write compact pixels directly
+into the ring across wraparound and preserve masks and terminal observations.
+The tests also check frame order when only some parallel workers are active.
 CPU replay tests simulate CUDA memory limits and check the peak across decoding,
 transfer and learning. They distinguish uniform views of the whole ring from
 prioritized gathers, check the compressed payload allowance and disk prefetch

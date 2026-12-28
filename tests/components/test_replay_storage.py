@@ -23,6 +23,7 @@ from pymarlzooplus.components.buffers.replay_storage import replay_scheme
 from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
 from pymarlzooplus.utils.media.recording import save_trajectories
+from pymarlzooplus.utils.torch_utils import to_cuda
 
 
 class TestReplayStorage(unittest.TestCase):
@@ -137,6 +138,57 @@ class TestReplayStorage(unittest.TestCase):
             self.assertTrue(torch.equal(data["state"], data["obs"].flatten(2)))
         _, ordinary = self._batch("vector")
         self.assertNotEqual(ordinary["obs"].data_ptr(), ordinary["state"].data_ptr())
+
+    def test_dense_replay_writes_pixels_without_staging_rollouts(self) -> None:
+        """Insert compact pixels into CPU replay, including both sides of a ring wrap.
+
+        Returns:
+            None. Check the transfer path even on CPU, where moving to the same
+            device would otherwise hide the extra allocation made for CUDA input.
+        """
+        self.args.replay_storage = "ram"
+        self.args.replay_compression = "none"
+        scheme, batch = self._batch()
+        if torch.cuda.is_available():
+            batch.to("cuda")
+
+        for prioritized in (False, True):
+            with self.subTest(prioritized=prioritized):
+                replay = self._buffer(scheme, prioritized)
+                # Start the full rollout at slot one. Rows zero and one fit at
+                # the end of the ring and row two overwrites the first slot.
+                with mock.patch(
+                    "pymarlzooplus.components.buffers.regular_buffer.to_cuda",
+                    wraps=to_cuda,
+                ) as transfer:
+                    replay.insert_episode_batch(batch[:1])
+                    replay.insert_episode_batch(batch)
+
+                staged = [call.args[0].ndim for call in transfer.call_args_list]
+                self.assertNotIn(batch["obs"].ndim, staged)
+                self.assertEqual(replay.buffer_index, 1)
+                self.assertIs(replay["obs"], replay["state"])
+                for field in ("obs", "filled", "terminated"):
+                    torch.testing.assert_close(replay[field], batch[field][[2, 0, 1]].cpu())
+                if prioritized:
+                    self.assertEqual(replay.proportional.tree.cursor, replay.buffer_index)
+
+    def test_indexed_pixel_updates_preserve_worker_order(self) -> None:
+        """Crop padded frames on the host before updating selected parallel workers.
+
+        Returns:
+            None. Only the two active workers receive new pixels at this timestep.
+        """
+        _, batch = self._batch()
+        frames = batch["obs"][:2, 0].clone()
+        padded = torch.nn.functional.pad(frames, (2, 3, 1, 2))
+        expected = batch["obs"].clone()
+        expected[[2, 0], 1] = frames
+        if torch.cuda.is_available():
+            batch.to("cuda")
+        batch.update({"obs": list(padded.numpy())}, bs=[2, 0], ts=1)
+        torch.testing.assert_close(batch["obs"].cpu(), expected)
+        self.assertIs(batch["obs"], batch["state"])
 
     def test_disk_order_cache_invalidation_and_cleanup(self) -> None:
         """Check duplicate draws, partial time slices and overwrites in the physical ring."""
