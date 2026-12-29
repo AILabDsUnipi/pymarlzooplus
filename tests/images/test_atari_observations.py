@@ -317,19 +317,14 @@ def trace_frames(env: _PettingZooWrapper) -> Iterator[FrameTrace]:
                 yield trace
 
 
-def firing_trial(env: _PettingZooWrapper, player: int, command: int) -> List[ndarray]:
-    """Replay one Space Invaders command from a fixed, playable position.
+def prepare_firing_trial(env: _PettingZooWrapper) -> Dict[int, int]:
+    """Set up the same playable position for wrapper and native firing trials.
 
     Args:
         env: Real production wrapper with the minimal or full action set.
-        player: Index of the only controller active during the measurement.
-        command: ALE command to translate through the selected PettingZoo action map.
 
     Returns:
-        List[ndarray]: Six raw RGB frames spanning the command and two idle steps.
-
-    Raises:
-        AssertionError: The game ends before the comparison is complete.
+        Dict[int, int]: ALE commands mapped to the selected PettingZoo action indices.
     """
     env.reset(seed=2024)
     mapping = {
@@ -342,9 +337,25 @@ def firing_trial(env: _PettingZooWrapper, player: int, command: int) -> List[nda
     for _ in range(78):
         env.step(idle)
     env.step([mapping[3], mapping[4]])
+    return mapping
 
-    joint = idle.copy()
-    joint[player] = mapping[command]
+
+def firing_trial(env: _PettingZooWrapper, commands: Tuple[int, int]) -> List[ndarray]:
+    """Replay a joint Space Invaders action from a fixed, playable position.
+
+    Args:
+        env: Real production wrapper with the minimal or full action set.
+        commands: ALE commands for the first and second controllers, respectively.
+
+    Returns:
+        List[ndarray]: Six raw RGB frames spanning the joint action and two idle steps.
+
+    Raises:
+        AssertionError: The game ends before the comparison is complete.
+    """
+    mapping = prepare_firing_trial(env)
+    idle = [mapping[0]] * 2
+    joint = [mapping[code] for code in commands]
     with trace_frames(env) as trace:
         for actions in (joint, idle, idle):
             _, done, _ = env.step(actions)
@@ -366,7 +377,8 @@ class TestAtariObservations(unittest.TestCase):
 
         Returns:
             None: For each controller and direction, adding FIRE must preserve
-            displacement and launch a projectile from the moved cannon.
+            displacement and launch a projectile from the moved cannon. Joint
+            fire requests must match the frames from native simultaneous inputs.
         """
         game = "space_invaders_v2"
         for full in (False, True):
@@ -381,12 +393,13 @@ class TestAtariObservations(unittest.TestCase):
                 kwargs={"full_action_space": full},
             )
             self.addCleanup(env.close)
-            idle = firing_trial(env, 0, 0)
+            idle = firing_trial(env, (0, 0))
             for player, color in enumerate(PALETTES[game]):
                 for move, combined, delta in ((3, 11, 1), (4, 12, -1)):
                     with self.subTest(full=full, player=player, command=combined):
-                        motion = firing_trial(env, player, move)
-                        firing = firing_trial(env, player, combined)
+                        motion = firing_trial(env, (move, 0) if player == 0 else (0, move))
+                        pair = (combined, 0) if player == 0 else (0, combined)
+                        firing = firing_trial(env, pair)
                         centers = [
                             centroid(frames[-2:], color, game)
                             for frames in (idle, motion, firing)
@@ -409,6 +422,19 @@ class TestAtariObservations(unittest.TestCase):
                             self.assertTrue(np.all(columns == x + 1))
                             rows.append(y.min())
                         self.assertTrue(rows[0] > rows[1] > rows[2], rows)
+
+            with self.subTest(full=full, players="both"):
+                # The ROM can draw only one shot even with both buttons down.
+                # Replay the same move, simultaneous FIRE and four idle frames
+                # directly in PettingZoo so the ROM determines the outcome.
+                joint = firing_trial(env, (11, 12))
+                mapping = prepare_firing_trial(env)
+                commands = [(3, 4), (1, 1)] + [(0, 0)] * 4
+                self.assertEqual(len(joint), len(commands))
+                for actual, pair in zip(joint, commands):
+                    actions = {agent: mapping[code] for agent, code in zip(AGENTS, pair)}
+                    expected, _, _, _, _ = env.original_env.step(actions)
+                    np.testing.assert_array_equal(actual, expected[AGENTS[0]])
 
     def test_controlled_players_and_actual_observations(self) -> None:
         """Check ownership, hidden teammates, temporal positions, and intact HUD pixels.

@@ -148,7 +148,9 @@ class TimeLimitPZ(object):
             observations_combined = True
 
         elif self._key == "space_invaders_v2":
-            # Both players share the same two frames but can move and fire independently.
+            # Send both FIRE requests on the same frame. Even in the default
+            # non-alternating game the ROM can launch just one projectile.
+            # Choosing a winner here or delaying a request would change play.
             move_actions, fire_actions = {}, {}
             for agent, action in actions.items():
                 move_actions[agent], fire_actions[agent] = self._commands[int(action)]

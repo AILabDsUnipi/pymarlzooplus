@@ -75,6 +75,8 @@ t_max: 5050000
 # After reset, each action uses two native frames. LEFTFIRE and RIGHTFIRE move
 # first and fire second in both action sets. An episode ending on the movement
 # frame cancels the shot. Each frame counts toward the native time limit.
+# Both players can request FIRE together. The ROM can produce just one shot
+# in that case, even with alternating_control=False.
 # args: alternating_control=False, moving_shields=True, zigzaging_bombs=False, fast_bomb=False, invisible_invaders=False
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=pettingzoo with env_args.key="space_invaders_v2"
 
