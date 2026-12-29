@@ -28,6 +28,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     ON_POLICY_LEARNERS,
     resolve_image_encoding,
     validate_algorithm_config,
+    validate_device_flags,
     validate_replay_config,
     validate_run_settings,
 )
@@ -677,8 +678,9 @@ def resolve_devices(config: Dict[str, Any], logger: logging.Logger) -> None:
         the training boundary leaves already resolved settings unchanged.
 
     Raises:
-        ValueError: A PettingZoo image mode switch is not a boolean.
+        ValueError: A device flag, image mode or frozen encoder batch limit is invalid.
     """
+    validate_device_flags(config)
     env_args = config["env_args"]
     # Decide whether a frozen encoder is actually shared before applying the
     # Windows restriction on passing CUDA tensors to spawned workers.
@@ -723,7 +725,7 @@ def args_sanity_check(config: Dict[str, Any], _log: logging.Logger) -> Dict[str,
             supported keys depend on that component.
 
     Raises:
-        ValueError: The episode count, collection size or image mode is invalid.
+        ValueError: The episode count, collection size, device or image settings are invalid.
     """
     from pymarlzooplus.utils.runtime.evaluation import resolve_evaluation_episodes
 

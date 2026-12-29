@@ -31,6 +31,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     ON_POLICY_LEARNERS,
     resolve_image_encoding,
     validate_algorithm_config,
+    validate_device_flags,
     validate_run_settings,
 )
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
@@ -109,6 +110,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             "replay_beta": per_buffers.replay_beta,
             "validate_replay_config": per_buffers.validate_replay_config,
             "validate_algorithm_config": validate_algorithm_config,
+            "validate_device_flags": validate_device_flags,
             "resolve_image_encoding": resolve_image_encoding,
             "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
             "build_episode_scheme": build_episode_scheme,
@@ -323,6 +325,30 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 else:
                     self.assertTrue(runner.env.closed)
                 # -------------- End Evaluation execution and checks -------------- #
+
+    def test_device_flags_are_validated_before_hardware_fallback(self) -> None:
+        """Check malformed flags without probing or initializing CUDA.
+
+        Returns:
+            None. Neither device fallback nor image sharing changes the request.
+        """
+        settings = {
+            "use_cuda": False,
+            "use_cuda_cnn_modules": True,
+            "buffer_cpu_only": True,
+            "batch_size_run": 1,
+            "env_args": {"centralized_image_encoding": True, "trainable_cnn": False},
+        }
+        with mock.patch.object(torch.cuda, "is_available") as probe:
+            for key in ("use_cuda", "use_cuda_cnn_modules", "buffer_cpu_only"):
+                for value in (0, 1, None, "False", "True"):
+                    bad = {**settings, key: value}
+                    with self.subTest(field=key, value=value):
+                        with self.assertRaisesRegex(ValueError, key):
+                            self.namespace["resolve_devices"](bad, mock.Mock())
+                        self.assertIs(bad[key], value)
+                        self.assertTrue(bad["env_args"]["centralized_image_encoding"])
+            probe.assert_not_called()
 
     def test_device_resolution_matches_learner_and_encoder_placement(self) -> None:
         """Exercise device resolution without allocating any CUDA tensors.

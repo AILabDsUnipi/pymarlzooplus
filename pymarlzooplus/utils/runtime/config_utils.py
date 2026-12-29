@@ -67,6 +67,25 @@ def _require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def validate_device_flags(settings: Dict[str, Any]) -> None:
+    """Check device switches before hardware-dependent fallback can change them.
+
+    Args:
+        settings: Experiment configuration or the device subset used at startup.
+
+    Returns:
+        None. Validation leaves the requested devices unchanged.
+
+    Raises:
+        ValueError: A supplied switch is a string, integer or other nonboolean.
+    """
+    # A quoted "False" is truthy. It can enable CUDA on one machine while
+    # another silently converts the same setting to False during CPU fallback.
+    for key in ("use_cuda", "use_cuda_cnn_modules", "buffer_cpu_only"):
+        if key in settings and type(settings[key]) is not bool:
+            raise ValueError(f"{key} must be a boolean")
+
+
 def validate_image_encoder_options(env_args: Dict[str, Any]) -> None:
     """Check encoder placement and the active frozen inference batch limit.
 
@@ -1317,10 +1336,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            update schedule, run mode, recording, checkpoint request or W&B resume is invalid.
+            device flag, update schedule, run mode, recording, checkpoint request or W&B
+            resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
     validate_run_settings(args)
+    validate_device_flags(vars(args))
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)
     _require_optimizer_rate("weight_decay", args.weight_decay)
