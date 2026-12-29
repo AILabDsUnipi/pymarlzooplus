@@ -957,9 +957,12 @@ class _PettingZooWrapper(MultiAgentEnv):
         else:
             # Define the observation space
             if self._common_observation_space is False:
-                self.original_observation_space = (
-                    self.original_env.observation_spaces
-                )  # dictionary
+                # Retain every possible agent's declared width even when a
+                # later observation dictionary no longer contains that agent.
+                self.original_observation_space = {
+                    name: self.__env.observation_space(name)
+                    for name in self.original_env.possible_agents
+                }
             self._env = self.__env  # Just for consistency
             self.observation_space = self.original_observation_space
             # Define the step function
@@ -1267,149 +1270,72 @@ class _PettingZooWrapper(MultiAgentEnv):
             return self._obs[0][self._agent_prefix[agent_id]]
         return self._obs[agent_id]
 
-    def get_obs_size(self) -> Union[int, Tuple[int, ...]]:
-        """Return the observation feature dimension or image shape advertised to the runner.
+    def get_obs_size(self) -> Union[int, Tuple[int, ...], Dict[str, Space]]:
+        """Describe observation dimensions independently of the current roster.
 
         Returns:
-            Union[int, Tuple[int, ...]]: Flat observation width or image dimensions, excluding
-                the agent axis.
+            Encoded feature width, raw image shape or common vector shape.
+            Heterogeneous vector environments expose their per-agent spaces.
         """
+        if self._is_image:
+            return self.observation_space if self.trainable_cnn else self.observation_space[0]
+        if self._common_observation_space:
+            return self.observation_space.shape
+        return self.observation_space
 
-        # Image observations
-        if self._is_image is True:
-            assert (len(self.observation_space) == 1 and self.trainable_cnn is False) or (
-                len(self.observation_space) == 3 and self.trainable_cnn is True
-            ), (
-                f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
-            )
-            return (
-                self.observation_space[0]
-                if self.trainable_cnn is False
-                else self.observation_space
-            )
-
-        # Vector observations
-        else:
-            if self._common_observation_space is False:
-                return self.observation_space
-            else:
-                if (isinstance(self._obs, tuple) and len(self._obs) == 2) or (
-                    isinstance(self._obs, dict) and len(self._obs) == self.n_agents
-                ):
-                    if isinstance(self._obs, tuple):
-                        assert all(
-                            [
-                                self._obs[1][_agent_prefix] == {}
-                                for _agent_prefix in self._agent_prefix
-                            ]
-                        ), f"self._obs: {self._obs}"
-                    return self.observation_space.shape
-                else:
-                    raise NotImplementedError
-
-    def get_state(self) -> ndarray:
-        """Build centralized state from the cached vector, encoded-image, or raw-image
-        observations.
-
-        Centralized image encoding returns None here because ParallelRunner's parent process
-        encodes and assembles state after receiving worker observations.
+    def get_state(self) -> Optional[ndarray]:
+        """Build a fixed-size central state in possible-agent order.
 
         Returns:
-            ndarray: Centralized state features or image channels used by critics and mixers.
+            Float32 state. Equal-sized vectors and raw images have a leading
+            agent axis. Unequal vectors and encoded features are concatenated.
+            Missing observations contribute zeros without changing get_obs().
+            A worker using the parent encoder returns None for deferred assembly.
+
+        Raises:
+            RuntimeError: No observation is available before the first reset.
         """
+        if self._is_image and self.centralized_image_encoding:
+            return None
+        if self._obs is None:
+            raise RuntimeError("Reset PettingZoo before reading its state")
 
-        # Image observations
-        if self._is_image is True:
-            # The case of encoded images (both for env API and training framework)
-            if self.trainable_cnn is False and self.centralized_image_encoding is False:
-                if isinstance(self._obs, dict):  # The case of non-fully cooperative tasks
-                    return np.concatenate([_obs for _obs in self._obs.values()], axis=0).astype(
-                        np.float32
-                    )
-                else:  # The case of fully cooperative tasks
-                    assert isinstance(self._obs, tuple)
-                    return np.concatenate(self._obs, axis=0).astype(np.float32)
-            # The case of raw images (both for env API and training framework)
-            elif self.trainable_cnn is True and self.centralized_image_encoding is False:
-                if isinstance(self._obs, dict):  # The case of non-fully cooperative tasks
-                    return np.stack([_obs for _obs in self._obs.values()], axis=0).astype(
-                        np.float32
-                    )
-                else:  # The case of fully cooperative tasks
-                    assert isinstance(self._obs, tuple)
-                    return np.stack(self._obs, axis=0).astype(np.float32)
-            # The case of encoded images with centralized encoding (only for the training framework)
-            elif self.trainable_cnn is False and self.centralized_image_encoding is True:
-                # In this case, the centralized encoder will encode observations and combine them to create the state
-                # Central encoding is deferred to the parent runner process, which owns
-                # the shared encoder and constructs the concatenated state.
-                return None
-            else:
-                raise NotImplementedError()
-
-        # Vector observations (only for non-fully cooperative tasks)
-        else:
-            if self._common_observation_space is False:
-                assert isinstance(self._obs, dict)
-                _obs = [self._obs[_agent_prefix] for _agent_prefix in self._agent_prefix]
-                _obs = np.concatenate(_obs, axis=0).astype(np.float32)
-                return _obs
-            else:
-                if (isinstance(self._obs, tuple) and len(self._obs) == 2) or (
-                    isinstance(self._obs, dict) and len(self._obs) == self.n_agents
-                ):
-                    if isinstance(self._obs, tuple):
-                        assert all(
-                            [
-                                self._obs[1][_agent_prefix] == {}
-                                for _agent_prefix in self._agent_prefix
-                            ]
-                        ), f"self._obs: {self._obs}"
-                        self._obs = self._obs[0]
-                    _obs = [self._obs[_agent_prefix] for _agent_prefix in self._agent_prefix]
-                    return np.stack(_obs, axis=0).astype(np.float32)
+        if isinstance(self._obs, dict):
+            # A backend may still provide an agent's final observation after
+            # removing it from the live roster. Preserve that observation. Fill
+            # only missing keys, using the original agent's width for each gap.
+            rows = []
+            for name in self._agent_prefix:
+                if name in self._obs:
+                    rows.append(self._obs[name])
+                elif self._is_image:
+                    rows.append(np.zeros(self.observation_space, dtype=np.float32))
+                elif self._common_observation_space:
+                    rows.append(np.zeros(self.observation_space.shape, dtype=np.float32))
                 else:
-                    raise NotImplementedError
+                    rows.append(np.zeros(self.observation_space[name].shape, dtype=np.float32))
+        else:
+            # Cooperative images already have fixed slots after _align_images.
+            rows = self._obs
+
+        stack = self.trainable_cnn if self._is_image else self._common_observation_space
+        state = np.stack(rows, axis=0) if stack else np.concatenate(rows, axis=0)
+        return state.astype(np.float32, copy=False)
 
     def get_state_size(self) -> Union[int, Tuple[int, ...]]:
-        """Return the centralized state dimensions used when allocating episode batches.
+        """Describe the central state before reset and after any agent departs.
 
         Returns:
-            Union[int, Tuple[int, ...]]: Centralized state width or image dimensions, excluding
-                the batch axis.
+            Shape including every possible agent for stacked observations,
+            or the total width for concatenated observations.
         """
-
-        # Image observations
-        if self._is_image is True:
-            assert (len(self.observation_space) == 1 and self.trainable_cnn is False) or (
-                len(self.observation_space) == 3 and self.trainable_cnn is True
-            ), (
-                f"'self.observation_space': {self.observation_space}, 'self.trainable_cnn': {self.trainable_cnn}"
-            )
-            return (
-                self.n_agents * self.observation_space[0]
-                if self.trainable_cnn is False
-                else (self.n_agents, *self.observation_space)
-            )
-
-        # Vector observations
-        else:
-            if self._common_observation_space is False:
-                raise NotImplementedError
-            else:
-                if (isinstance(self._obs, tuple) and len(self._obs) == 2) or (
-                    isinstance(self._obs, dict) and len(self._obs) == self.n_agents
-                ):
-                    if isinstance(self._obs, tuple):
-                        assert all(
-                            [
-                                self._obs[1][_agent_prefix] == {}
-                                for _agent_prefix in self._agent_prefix
-                            ]
-                        ), f"self._obs: {self._obs}"
-                    return tuple((self.n_agents, *self.observation_space.shape))
-                else:
-                    raise NotImplementedError
+        if self._is_image:
+            if self.trainable_cnn:
+                return (self.n_agents, *self.observation_space)
+            return self.n_agents * self.observation_space[0]
+        if self._common_observation_space:
+            return (self.n_agents, *self.observation_space.shape)
+        return sum(self.observation_space[name].shape[0] for name in self._agent_prefix)
 
     def get_avail_actions(self) -> Sequence[Sequence[int]]:
         """Return action-availability masks for all agents in their established order.

@@ -92,6 +92,13 @@ def make_pettingzoo_accessor_fixture(mode: str, cooperative: bool) -> _PettingZo
     wrapper.sum_rewards = cooperative
     wrapper.trainable_cnn = mode == "raw"
     wrapper.centralized_image_encoding = mode == "deferred"
+    if mode == "vector":
+        wrapper.observation_space = {
+            name: spaces.Box(-np.inf, np.inf, shape=(3 + index,), dtype=np.float32)
+            for index, name in enumerate(backend.possible_agents)
+        }
+    else:
+        wrapper.observation_space = (3, 224, 224) if mode == "raw" else (24,)
 
     if mode != "vector":
         if mode == "encoded":
@@ -205,6 +212,47 @@ class TestObservationAccessors(unittest.TestCase):
         finally:
             environment.close()
 
+    def test_pettingzoo_state_retains_missing_agent_slots(self) -> None:
+        """Check the central state after departures without adding public observations.
+
+        Returns:
+            None. Equal and unequal vectors, encoded features and raw images
+            retain their declared positions through the last observation.
+        """
+        for mode in ("common", "unequal", "encoded", "raw"):
+            with self.subTest(mode=mode):
+                image = mode in ("encoded", "raw")
+                env = make_pettingzoo_accessor_fixture("encoded" if image else "vector", False)
+                self.addCleanup(env.close)
+                env._common_observation_space = mode != "unequal"
+                if mode == "common":
+                    env.observation_space = spaces.Box(-1, 1, shape=(3,), dtype=np.float32)
+                if mode == "raw":
+                    env.observation_space = (3, 4, 5)
+                    env.trainable_cnn = True
+                first_shape = env.observation_space if image else (3,)
+                second_shape = (4,) if mode == "unequal" else first_shape
+                first = np.full(first_shape, 3, dtype=np.float32)
+                second = np.full(second_shape, 7, dtype=np.float32)
+                combine = np.stack if mode in ("raw", "common") else np.concatenate
+                expected = combine([first, second])
+                shape = expected.shape if expected.ndim > 1 else expected.size
+                self.assertEqual(env.get_state_size(), shape)
+                width = env.get_obs_size()
+                env._obs = {"second_0": second, "first_0": first}
+                np.testing.assert_array_equal(env.get_state(), expected)
+                del env._obs["first_0"]
+                np.testing.assert_array_equal(env.get_state(), combine([first * 0, second]))
+                self.assertIs(env.get_obs_agent(1), second)
+                with self.assertRaises(KeyError):
+                    env.get_obs_agent(0)
+                env._obs.clear()
+                np.testing.assert_array_equal(env.get_state(), expected * 0)
+                self.assertEqual(env.get_state().dtype, np.float32)
+                self.assertEqual(env.get_obs(), {})
+                self.assertEqual(env.get_state_size(), shape)
+                self.assertEqual(env.get_obs_size(), width)
+
     def test_pettingzoo_options_reach_the_backend(self) -> None:
         """Check construction with API, Sacred and command-line option forms.
 
@@ -234,6 +282,8 @@ class TestObservationAccessors(unittest.TestCase):
             with mock.patch(factory, return_value=backend) as create:
                 env = _PettingZooWrapper("fixture", time_limit=5, kwargs=options, seed=41)
                 self.addCleanup(env.close)
+                self.assertEqual(env.get_obs_size(), (3,))
+                self.assertEqual(env.get_state_size(), (2, 3))
                 create.assert_called_once_with(
                     "fixture",
                     {"n_pistons": 6, "max_cycles": 5, "render_mode": "rgb_array"},
@@ -341,6 +391,10 @@ class TestObservationAccessors(unittest.TestCase):
             self.assertEqual(list(environment.get_obs()), [survivor])
             expected = 0 if survivor == "first_0" else 1000
             self.assertEqual(environment.get_obs()[survivor][0], expected)
+            padded = environment.get_state().reshape(2, 24)
+            slot = int(survivor == "second_0")
+            np.testing.assert_array_equal(padded[slot], environment.get_obs()[survivor])
+            np.testing.assert_array_equal(padded[1 - slot], np.zeros(24))
             previous = environment.get_info()
             environment.reset(seed=7)
             self.assertIsNot(environment.get_info(), previous)
