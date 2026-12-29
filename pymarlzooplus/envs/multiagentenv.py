@@ -1,6 +1,8 @@
 from __future__ import absolute_import, annotations, division, print_function
 
-from typing import TYPE_CHECKING, Any, Dict, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
+
+import numpy as np
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -14,14 +16,54 @@ class MultiAgentEnv(object):
     EpisodeBatch tensors.
     """
 
-    def __init__(self) -> None:
-        """Initialize the abstract interface; concrete environments own their runtime state.
+    def __init__(self, *, seed: Optional[int] = None) -> None:
+        """Initialize the shared interface and an independent action sampler.
+
+        Args:
+            seed: Experiment or worker seed for the discrete sampling helper.
+                The simulator keeps its own stream for layouts and dynamics.
 
         Returns:
             None: Initializes the instance in place.
         """
         self.episode_limit = None
         self.n_agents = None
+        self._action_rng: np.random.Generator
+        self._seed_actions(seed)
+
+    def _seed_actions(self, seed: Optional[int]) -> None:
+        """Initialize the helper on construction or an explicitly seeded reset.
+
+        Args:
+            seed: Environment seed, or None for entropy at construction.
+
+        Returns:
+            None. A distinct child stream avoids copying the simulator's first
+            draws when its own generator is initialized from the same seed.
+        """
+        child = np.random.SeedSequence(seed).spawn(1)[0]
+        self._action_rng = np.random.default_rng(child)
+
+    def sample_actions(self) -> Sequence[Union[int, ndarray]]:
+        """Sample one legal discrete action per agent in controller order.
+
+        Returns:
+            Joint action sampled uniformly within each agent's actual mask.
+            Adapters with continuous actions or changing rosters override this
+            method. Learned policies still use their configured action selector.
+
+        Raises:
+            ValueError: A live agent has no available action.
+        """
+        # A common controller width can include many padded slots. Sampling
+        # these and relying on step() to repair them biases action zero.
+        actions = []
+        for index, mask in enumerate(self.get_avail_actions()):
+            legal = np.flatnonzero(mask)
+            if legal.size == 0:
+                raise ValueError(f"No actions available to agent {index}")
+            actions.append(int(self._action_rng.choice(legal)))
+        return actions
 
     def step(
         self, actions: Union[int, Sequence[int], ndarray]

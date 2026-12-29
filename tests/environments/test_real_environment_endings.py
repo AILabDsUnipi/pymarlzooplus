@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 import sys
 import unittest
@@ -111,6 +112,48 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             baseline.reset()
             self.assertEqual(baseline.agent_idx, expected.choice([0, 1]))
         self.assertEqual(np.random.random(), np.random.RandomState(41).random())
+
+    def test_discrete_samples_respect_masks_and_isolate_random_streams(self) -> None:
+        """Check legal, repeatable samples from all five Gym-based wrappers.
+
+        Returns:
+            None. No agent samples a padded action. Sampling leaves both the
+            learner's global generators and the next simulator layout unchanged.
+            Reseeding and checkpoint restoration reproduce the expected draws.
+        """
+        self.addCleanup(random.setstate, random.getstate())
+        self.addCleanup(np.random.set_state, np.random.get_state())
+        for kind, key in (
+            ("gymma", "mpe:SimpleWorldComm-v0"),
+            ("gymma", "mpe:SimpleSpeakerListener-v0"),
+            ("boxpushing", "BoxPushing-6x6-2a-v0"),
+            ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
+            ("pressureplate", "pressureplate-linear-4p-v0"),
+            ("overcooked", "cramped_room"),
+        ):
+            with self.subTest(key=key):
+                env = REGISTRY[kind](key=key, time_limit=2, seed=37)
+                self.addCleanup(env.close)
+                env.reset()
+                masks = env.get_avail_actions()
+                random.seed(43)
+                np.random.seed(43)
+                initial = checkpoint_rng.capture_environment_rng(env, kind)
+                actions = [env.sample_actions() for _ in range(100)]
+                for joint in actions:
+                    self.assertEqual(len(joint), env.n_agents)
+                    for mask, action in zip(masks, joint):
+                        self.assertTrue(mask[action])
+                self.assertEqual(random.random(), random.Random(43).random())
+                self.assertEqual(np.random.random(), np.random.RandomState(43).random())
+                after = checkpoint_rng.capture_environment_rng(env, kind)
+                self.assertEqual(initial["generator"], after["generator"])
+                expected = [env.sample_actions() for _ in range(8)]
+                checkpoint_rng.restore_environment_rng(env, kind, json.loads(json.dumps(after)))
+                self.assertEqual([env.sample_actions() for _ in range(8)], expected)
+                env.reset(seed=37)
+                self.assertEqual([env.sample_actions() for _ in range(100)], actions)
+                env.step(actions[0])
 
     def test_collection_limits_and_native_terminal_precedence(self) -> None:
         """Exercise real budgets, task completion, and the task-defined Overcooked horizon.

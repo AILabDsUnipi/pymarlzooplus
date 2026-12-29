@@ -192,6 +192,10 @@ def capture_environment_rng(env: MultiAgentEnv, kind: str) -> Dict[str, Any]:
     """
     owner = _environment_owner(env, kind)
     state = {}
+    if owner is not env:
+        # Gym wrappers expose a separately seeded action sampler for API
+        # rollouts. It must not move either layout or replay sampling streams.
+        state["actions"] = env._action_rng.bit_generator.state
     # External environments may have no local generator. Only Gymma's particle
     # environments also draw from an independent legacy RandomState on the world.
     generator = getattr(owner, "np_random", None)
@@ -236,8 +240,10 @@ def restore_environment_rng(env: MultiAgentEnv, kind: str, state: Dict[str, Any]
         owner.world.np_random.set_state(_decode_numpy(state["world"]))
     if "legacy" in state:
         owner.np_random.set_state(_decode_numpy(state["legacy"]))
-    if "generator" in state:
-        try:
+    try:
+        if "actions" in state:
+            env._action_rng.bit_generator.state = state["actions"]
+        if "generator" in state:
             owner.np_random.bit_generator.state = state["generator"]
-        except (ValueError, KeyError, TypeError, OverflowError) as error:
-            raise ValueError("Invalid environment random state") from error
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        raise ValueError("Invalid environment random state") from error

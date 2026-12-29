@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import random
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import gymnasium as gym
@@ -201,7 +200,7 @@ class _GymmaWrapper(MultiAgentEnv):
             None: Initializes the instance in place.
         """
 
-        super().__init__()
+        super().__init__(seed=seed)
 
         # Check time_limit consistency
         if "lbforaging" in key:
@@ -451,14 +450,6 @@ class _GymmaWrapper(MultiAgentEnv):
         """
         return flatdim(self.longest_action_space)
 
-    def sample_actions(self) -> Sequence[int]:
-        """Sample an action for each agent using this adapter's action representation.
-
-        Returns:
-            Sequence[int]: One sampled discrete action index per agent.
-        """
-        return random.choices(range(0, self.get_total_actions()), k=self.n_agents)
-
     def reset(
         self, seed: Optional[int] = None
     ) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
@@ -477,6 +468,7 @@ class _GymmaWrapper(MultiAgentEnv):
         """
 
         if seed is not None:
+            self._seed_actions(seed)
             self._seed = seed
             self._env.unwrapped.seed(self._seed)
 
