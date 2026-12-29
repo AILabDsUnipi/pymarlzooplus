@@ -51,6 +51,10 @@ def nstep_returns(
         raise ValueError("nsteps must be nonnegative")
 
     valid = mask.bool()
+    if gamma == 0.0 and nsteps > 0:
+        # A zero-step lookup still returns V(t). For any positive horizon
+        # only the current reward contributes, even if a future value is NaN.
+        return th.where(valid, rewards, th.zeros_like(values[:, :-1]))
     continuing = valid & ~terminated.bool()
     next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
     cutoff_values = values[:, 1:] if add_value_last_step else th.zeros_like(values[:, 1:])
@@ -115,35 +119,16 @@ def td_lambda_returns(
         terminal successor values contribute neither targets nor gradients. Additional
         padding does not change valid outputs, including with nonfinite padding.
     """
-    valid = mask.bool()
-    continuing = valid & ~terminated.bool()
-    next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
+    # A TD(lambda) target and V + GAE use the same return recurrence.
+    # Translate the caller's terminal and cutoff rules into continuation
+    # weights before the shared calculation. Suppress both terms at a cutoff
+    # when the caller has explicitly disabled last-step bootstrapping.
+    continuation = ~terminated.bool()
     if not add_value_last_step:
-        # End each trace at its own last reward, including rows shorter than the
-        # batch maximum. This cuts the direct and recursive terms together.
-        continuing = continuing & next_valid
-    # Select before arithmetic: zero times a NaN terminal/padded value is still NaN.
-    bootstrap = th.where(continuing, values[:, 1:], 0.0)
-    returns = th.zeros_like(values[:, :-1])
-    following_return = th.zeros_like(values[:, 0])
-
-    for step in reversed(range(rewards.size(1))):
-        if gamma == 0.0:
-            continuation = th.zeros_like(following_return)
-        elif td_lambda == 0.0:
-            continuation = bootstrap[:, step]
-        else:
-            # At each row's cutoff, both mixture terms must use its actual final
-            # value. The next storage slot may belong solely to batch padding.
-            successor = th.where(next_valid[:, step], following_return, bootstrap[:, step])
-            if td_lambda == 1.0:
-                continuation = successor
-            else:
-                continuation = (1 - td_lambda) * bootstrap[:, step] + td_lambda * successor
-            continuation = th.where(continuing[:, step], continuation, 0.0)
-        following_return = th.where(valid[:, step], rewards[:, step], 0.0) + gamma * continuation
-        returns[:, step] = following_return
-    return returns
+        valid = mask.bool()
+        next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
+        continuation = continuation & next_valid
+    return gae_returns(rewards, values, continuation, mask, gamma, td_lambda)
 
 
 def gae_returns(
@@ -156,6 +141,12 @@ def gae_returns(
 ) -> th.Tensor:
     """Compute generalized-advantage returns with explicit terminal and padding masks.
 
+    Substituting A(t+1) = R(t+1) - V(t+1) into the GAE formula gives
+    R(t) = r(t) + gamma * c(t) * ((1-lambda) * V(t+1) + lambda * R(t+1)).
+    At a cutoff, R(t+1) is the last observed value. Computing R directly avoids
+    subtracting and then adding back V(t), which can erase a small terminal
+    reward in FP32. Actors can still obtain advantages as R(t) - V(t).
+
     Args:
         rewards (Tensor): Rewards with leading ``[batch, transitions]`` axes;
             trailing singleton axes may broadcast across agents/value dimensions.
@@ -163,7 +154,7 @@ def gae_returns(
             inputs must share a device and have compatible trailing dimensions.
         continuation (Tensor): Bootstrap/trace weights, usually one minus true
             termination. Time-limit truncations may retain a weight of one.
-        mask (Tensor): Valid-transition weights; zero resets the backward trace
+        mask (Tensor): Binary transition validity. Zero resets the backward trace
             and zeros the returned value at a padded timestep.
         gamma (float): Reward discount factor.
         gae_lambda (float): Discount factor for the advantage trace.
@@ -172,19 +163,31 @@ def gae_returns(
         Tensor: Returns with the shape, dtype, and device of ``values[:, :-1]``.
         This function does not detach values; callers own the gradient boundary.
     """
-    returns = th.zeros_like(values[:, :-1])
-    gae = values.new_zeros(values.shape[:1] + values.shape[2:])
-    for step in reversed(range(rewards.shape[1])):
-        valid = mask[:, step].bool()
-        weight = th.where(valid, continuation[:, step], 0.0)
-        # Exclude unused values before arithmetic. Multiplying NaN by a zero
-        # mask would corrupt earlier valid steps, even across a true terminal.
-        successor = th.where(weight.bool(), values[:, step + 1], 0.0)
-        trace = th.where(weight.bool(), gae, 0.0)
-        current = th.where(valid, values[:, step], 0.0)
-        delta = th.where(valid, rewards[:, step], 0.0) + gamma * weight * successor - current
-        gae = (delta + gamma * gae_lambda * weight * trace) * mask[:, step]
-        returns[:, step] = (gae + current) * mask[:, step]
+    valid = mask.bool()
+    if gamma == 0.0:
+        return th.where(valid, rewards, th.zeros_like(values[:, :-1]))
+
+    weights = th.where(valid, continuation.to(dtype=values.dtype), 0.0)
+    active = weights.bool()
+    # Select before multiplying. Zero times a terminal NaN would still be NaN.
+    immediate = th.where(valid, rewards, 0.0)
+    bootstrap = th.where(active, values[:, 1:], 0.0)
+    if gae_lambda == 0.0:
+        return immediate + gamma * weights * bootstrap
+
+    returns = th.empty_like(values[:, :-1])
+    next_valid = th.cat((valid[:, 1:], th.zeros_like(valid[:, :1])), dim=1)
+    following = th.zeros_like(values[:, 0])
+    for step in reversed(range(rewards.size(1))):
+        # Each episode has its own cutoff, including short rows in a padded
+        # batch. At lambda one, skip the intermediate critic value entirely.
+        estimate = bootstrap[:, step]
+        successor = th.where(next_valid[:, step], following, estimate)
+        if gae_lambda != 1.0:
+            successor = (1 - gae_lambda) * estimate + gae_lambda * successor
+        successor = th.where(active[:, step], successor, 0.0)
+        following = immediate[:, step] + gamma * weights[:, step] * successor
+        returns[:, step] = following
     return returns
 
 

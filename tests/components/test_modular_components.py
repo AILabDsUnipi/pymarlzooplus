@@ -47,6 +47,63 @@ class TestSharedReturns(unittest.TestCase):
         )
         torch.testing.assert_close(actual.flatten(), torch.tensor([2.0, 2.0, 0.0]))
 
+    def test_gae_preserves_small_rewards_with_large_critic_values(self) -> None:
+        """Check a full trace against the rewards alone, including terminal payoff.
+
+        Returns:
+            None. A large but finite current baseline cannot erase a reward through
+            cancellation. At lambda one, no intermediate critic estimate is needed.
+        """
+        rewards = torch.tensor([[[0.01], [1.0]]])
+        values = torch.full((1, 3, 1), 1e8)
+        continuation = torch.tensor([[[1.0], [0.0]]])
+        valid = torch.ones_like(rewards)
+        for decay in (0.0, 0.95, 1.0):
+            with self.subTest(decay=decay):
+                result = gae_returns(rewards, values, continuation, valid, 0.9, decay)
+                self.assertEqual(result[0, 1, 0].item(), 1.0)
+                if decay == 1.0:
+                    torch.testing.assert_close(result.flatten(), torch.tensor([0.91, 1.0]))
+
+    def test_gae_weighted_continuation_and_gradients(self) -> None:
+        """Verify mixed returns and gradients for a fractional continuation and cutoff.
+
+        Returns:
+            None. The second return is 2 + 0.5 * 4 = 4. A half-weight continuation
+            from the first transition gives 1 + 0.25 * (0.5 * 2 + 0.5 * 4) = 1.75.
+        """
+        rewards = torch.tensor([1.0, 2.0, float("nan")], requires_grad=True)
+        values = torch.tensor([1e8, 2.0, 4.0, float("nan")], requires_grad=True)
+        result = gae_returns(
+            rewards.view(1, 3, 1),
+            values.view(1, 4, 1),
+            torch.tensor([0.5, 1.0, 1.0]).view(1, 3, 1),
+            torch.tensor([1, 1, 0]).view(1, 3, 1),
+            0.5,
+            0.5,
+        )
+        torch.testing.assert_close(result.flatten(), torch.tensor([1.75, 4.0, 0.0]))
+        result[0, 0].backward()
+        torch.testing.assert_close(rewards.grad, torch.tensor([1.0, 0.125, 0.0]))
+        torch.testing.assert_close(values.grad, torch.tensor([0.0, 0.125, 0.0625, 0.0]))
+
+    def test_zero_discount_ignores_all_bootstrap_values(self) -> None:
+        """Check that unused nonfinite estimates cannot leak through a zero multiplier.
+
+        Returns:
+            None. Both estimators return the broadcast immediate reward when
+            gamma is zero. A zero-step value lookup remains a separate operation.
+        """
+        rewards = torch.tensor([[[1.0], [2.0], [float("nan")]]])
+        values = torch.full((1, 4, 2), float("nan"))
+        valid = torch.tensor([[[1.0], [1.0], [0.0]]])
+        expected = torch.tensor([[[1.0], [2.0], [0.0]]]).expand(-1, -1, 2)
+        for result in (
+            gae_returns(rewards, values, valid, valid, 0.0, 0.95),
+            nstep_returns(rewards, valid, values, 1, 0.0, True, terminated=1 - valid),
+        ):
+            torch.testing.assert_close(result, expected)
+
     def test_padding_cannot_contaminate_earlier_gae_returns(self) -> None:
         """Ignore nonfinite padding while retaining valid time-limit bootstraps."""
         rewards = torch.tensor([[[1.0], [2.0], [float("nan")]]])
