@@ -20,6 +20,7 @@ from tests.helpers.component_helpers import (
     make_case,
     seed_everything,
 )
+from tests.helpers.warning_checks import expect_warning
 from tests.images.test_image_observations import image_rollout
 
 
@@ -834,7 +835,9 @@ class TestCommFormerGraphs(unittest.TestCase):
         ):
             with self.subTest(options=options):
                 warning = (
-                    self.assertWarns(UserWarning) if "ppo_epochs" in options else nullcontext()
+                    expect_warning(UserWarning, "5 ppo_epochs")
+                    if "ppo_epochs" in options
+                    else nullcontext()
                 )
                 with warning:
                     case = make_case("commformer", bilevel_rollout_mode="separate", **options)

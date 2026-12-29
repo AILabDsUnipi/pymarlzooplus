@@ -22,6 +22,7 @@ from tests.helpers.component_helpers import (
     seed_everything,
     train_case,
 )
+from tests.helpers.warning_checks import expect_warning
 
 
 def fixed_scores(forward: Callable[..., Tensor], scores: List[float]) -> Callable[..., Tensor]:
@@ -728,7 +729,7 @@ class TestLearningBoundaries(unittest.TestCase):
         Returns:
             None. Two three-epoch rollouts each stay below the fifth epoch.
         """
-        with self.assertWarnsRegex(UserWarning, "5 ppo_epochs"):
+        with expect_warning(UserWarning, "5 ppo_epochs"):
             case = make_case("commformer", ppo_epochs=3)
         initial = case.learner.critic.edges.detach().clone()
         for step in (10, 20):

@@ -21,6 +21,7 @@ import pandas as pd
 import yaml
 
 from tests.helpers.paths import REPO_ROOT
+from tests.helpers.warning_checks import expect_warning
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -848,7 +849,11 @@ class TestPlotRendering(unittest.TestCase):
             np.testing.assert_array_equal(data.loc["test_overall_mean_max_reward"], 12.0)
 
     def test_only_completed_matching_settings_contribute_to_aggregates(self) -> None:
-        """Filter before reading metrics and isolate unrelated groups and searches."""
+        """Filter before reading metrics and isolate unrelated groups and searches.
+
+        Returns:
+            None. Every skipped run has a warning identifying the exclusion reason.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for run, group, search in [(1, "a", "new"), (2, "b", "new"), (3, "a", "old")]:
@@ -861,17 +866,17 @@ class TestPlotRendering(unittest.TestCase):
             (failed / "run.json").write_text('{"status":"FAILED"}', encoding="utf-8")
             write_results(root / "5", make_results())
             (root / "5" / "run.json").unlink()
-            with self.assertWarnsRegex(UserWarning, "FAILED"):
+            with expect_warning(UserWarning, "FAILED"):
                 groups = plot_utils._group_completed_runs(root, "A", "new", None)
             self.assertEqual(groups, {"A [a]": [root / "1"], "A [b]": [root / "2"]})
-            with self.assertWarnsRegex(UserWarning, "different hypergroup"):
+            with expect_warning(UserWarning, "different hypergroup"):
                 chosen = plot_utils._group_completed_runs(root, "A", "new", "a")
             self.assertEqual(chosen, {"A": [root / "1"]})
-            with self.assertWarnsRegex(UserWarning, "run.json"):
+            with expect_warning(UserWarning, r"run\.json"):
                 groups = plot_utils._group_completed_runs(root, "A", None, None)
             self.assertNotIn(root / "5", [run for runs in groups.values() for run in runs])
             (root / "1" / "config.json").unlink()
-            with self.assertWarnsRegex(UserWarning, "config.json"):
+            with expect_warning(UserWarning, r"config\.json"):
                 remaining = plot_utils._group_completed_runs(root, "A", "new", None)
             self.assertEqual(list(remaining.values()), [[root / "2"]])
 

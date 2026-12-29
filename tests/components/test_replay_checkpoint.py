@@ -19,6 +19,7 @@ from pymarlzooplus.components.buffers.replay_checkpoint import (
     save_replay_buffer,
 )
 from pymarlzooplus.utils.runtime import checkpoint_rng
+from tests.helpers.warning_checks import expect_warning
 
 
 class TestReplayCheckpoint(unittest.TestCase):
@@ -145,7 +146,7 @@ class TestReplayCheckpoint(unittest.TestCase):
                 self.assertEqual(state["cuda"], [])
                 checkpoint_rng.restore_process_rng(state)
                 capture.assert_not_called()
-                with self.assertWarnsRegex(RuntimeWarning, "CUDA device count"):
+                with expect_warning(RuntimeWarning, "CUDA device count"):
                     checkpoint_rng.restore_process_rng(dict(state, cuda=["AAAA"]))
         if torch.cuda.is_available():
             devices = [f"cuda:{index}" for index in range(torch.cuda.device_count())]
