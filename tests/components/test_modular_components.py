@@ -18,6 +18,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.rl_utils import (
     gae_returns,
     nstep_returns,
+    one_step_returns,
     standardize_advantages,
 )
 from tests.algorithms import test_training_regressions as training_regressions
@@ -26,6 +27,34 @@ from tests.helpers.component_helpers import ROOT, make_case, seed_everything
 
 class TestSharedReturns(unittest.TestCase):
     """Check return-estimator mathematics independently of learner implementations."""
+
+    def test_one_step_targets_select_only_valid_successors(self) -> None:
+        """Check truncation, termination and padding for two independent agents.
+
+        Returns:
+            None. Only a continuing transition with positive discount carries
+            a value gradient. The true terminal still supplies its reward.
+        """
+        nan = float("nan")
+        rewards = torch.tensor([[[2.0]], [[3.0]], [[nan]]])
+        mask = torch.tensor([[[1]], [[1]], [[0]]])
+        terminated = torch.tensor([[[0]], [[1]], [[0]]])
+        values = torch.tensor([[[6.0, 8.0]], [[nan, float("inf")]], [[nan, nan]]])
+        values.requires_grad_()
+        targets = one_step_returns(rewards, mask, values, 0.5, terminated=terminated)
+        expected = torch.tensor([[[5.0, 6.0]], [[3.0, 3.0]], [[0.0, 0.0]]])
+        torch.testing.assert_close(targets, expected)
+        targets.sum().backward()
+        gradient = torch.zeros_like(values)
+        gradient[0] = 0.5
+        torch.testing.assert_close(values.grad, gradient)
+
+        values = torch.full_like(values, nan)
+        immediate = one_step_returns(rewards, mask, values, 0.0, terminated=terminated)
+        expected[0] = 2.0
+        torch.testing.assert_close(immediate, expected)
+        active = one_step_returns(rewards, mask, values, 1.0, terminated=terminated)
+        self.assertTrue(active[0].isnan().all())
 
     def test_nstep_targets_preserve_optional_final_bootstrap(self) -> None:
         """Compare hand-calculated targets for both final-bootstrap conventions.

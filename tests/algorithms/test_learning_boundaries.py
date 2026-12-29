@@ -627,6 +627,31 @@ class TestLearningBoundaries(unittest.TestCase):
         for original, parameter in zip(before, case.mac.int_agent.parameters()):
             torch.testing.assert_close(original, parameter, rtol=0, atol=0)
 
+    def test_terminal_state_overflow_cannot_change_updates_or_priorities(self) -> None:
+        """Repeat a real learner update changing only the terminal mixer input.
+
+        Returns:
+            None. A finite state large enough to overflow hypernetwork products
+            leaves both the model parameters and replay priorities unchanged.
+        """
+        for name in ("qmix", "maven", "maser", "emc", "cds"):
+            with self.subTest(name=name):
+                settings = {"prioritized_buffer": True}
+                if name == "qmix":
+                    settings["standardise_returns"] = True
+                seed_everything(11)
+                reference = make_case(name, **settings)
+                expected = train_case(reference)
+                self.assertTrue(np.isfinite(expected).all())
+
+                seed_everything(11)
+                case = make_case(name, **settings)
+                case.batch["state"][:, -1].fill_(1e24)
+                actual = train_case(case)
+                np.testing.assert_array_equal(actual, expected)
+                for param, baseline in zip(policy_parameters(case), policy_parameters(reference)):
+                    torch.testing.assert_close(param, baseline, atol=0, rtol=0)
+
     def test_emc_unmixed_bootstrap_uses_online_argmax(self) -> None:
         """The target maximizer differs from the online maximizer by 99 reward units."""
         case = make_case(

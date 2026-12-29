@@ -29,6 +29,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_maser_double_q,
@@ -497,7 +498,13 @@ class maserLearner:
         # -------------- End Subgoals and auxiliary objectives -------------- #
 
         # Calculate 1-step Q-Learning targets
-        targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
+        targets = one_step_returns(
+            rewards,
+            mask,
+            target_max_qvals,
+            self.args.gamma,
+            terminated=terminated,
+        )
 
         # Td-error
         # Bootstrap targets supervise the live network without receiving gradients
@@ -514,12 +521,12 @@ class maserLearner:
             next_utilities,
             valid_steps,
         )
-        individual_targets = (
-            weights * rewards
-            + self.lam * intrinsic_rewards_ind
-            + self.args.gamma
-            * (1 - terminated.repeat(1, 1, next_utilities.shape[-1]))
-            * next_utilities
+        individual_targets = one_step_returns(
+            weights * rewards + self.lam * intrinsic_rewards_ind,
+            mask,
+            next_utilities,
+            self.args.gamma,
+            terminated=terminated,
         )
         td_individual_error = ind_qvals - individual_targets.detach()
         # Broadcast (B, T, 1) over agents. Count each valid transition once,

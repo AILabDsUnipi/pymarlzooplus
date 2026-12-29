@@ -28,6 +28,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_maddpg_logit_penalty,
     validate_maddpg_teammate_actions,
@@ -217,7 +218,6 @@ class maddpgLearner:
         replay_actions = batch["actions_onehot"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         rewards = rewards.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
-        terminated = terminated.unsqueeze(2).expand(-1, -1, self.n_agents, -1)
         # Terminal transitions still supervise the critic; only bootstrapping stops there.
         # Both replay modes exclude padding and the final bootstrap-only observation.
         valid = transition_mask(batch)
@@ -265,11 +265,12 @@ class maddpgLearner:
         if self.args.standardise_returns:
             target_vals = target_vals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
 
-        targets = (
-            rewards.squeeze(-1)
-            + self.args.gamma
-            * (1 - terminated.squeeze(-1))
-            * target_vals.detach()
+        targets = one_step_returns(
+            rewards.squeeze(-1),
+            valid,
+            target_vals,
+            self.args.gamma,
+            terminated=terminated,
         )
 
         if self.args.standardise_returns:

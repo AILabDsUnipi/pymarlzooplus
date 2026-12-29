@@ -3,6 +3,40 @@ from __future__ import annotations
 import torch as th
 
 
+def one_step_returns(
+    rewards: th.Tensor,
+    mask: th.Tensor,
+    next_values: th.Tensor,
+    gamma: float,
+    *,
+    terminated: th.Tensor,
+) -> th.Tensor:
+    """Build one-step targets from already aligned successor estimates.
+
+    A target mixer can overflow even with finite inputs. If that happens at a
+    terminal observation, multiplying its prediction by zero would still send
+    NaN into the loss, replay priorities and running return statistics. Select
+    the relevant values first. Keep errors on actual bootstrap values visible.
+
+    Args:
+        rewards: Immediate rewards including any intrinsic components.
+        mask: Binary validity of reward-bearing transitions, including terminals.
+        next_values: Target network predictions at t+1 aligned with the rewards
+            at t. Team rewards and flags may broadcast over per-agent estimates.
+        gamma: Discount applied to continuing transitions.
+        terminated: True terminal flags. Time-limit cutoffs may bootstrap.
+
+    Returns:
+        Targets with the broadcast shape of rewards and estimates, zero on
+        padding. Callers control detachment of the active inputs.
+    """
+    valid = mask.bool()
+    if gamma == 0.0:
+        return th.where(valid, rewards, th.zeros_like(next_values))
+    successor = th.where(valid & ~terminated.bool(), next_values, 0.0)
+    return th.where(valid, rewards, 0.0) + gamma * successor
+
+
 def nstep_returns(
     rewards: th.Tensor,
     mask: th.Tensor,

@@ -25,6 +25,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
@@ -311,12 +312,22 @@ class emcLearner:
         with th.no_grad():
             future = th.as_tensor(values, device=rewards.device, dtype=rewards.dtype)
             hit_mask = th.as_tensor(hits, device=rewards.device)
-            episodic_targets = rewards + self.args.gamma * (1 - terminated) * future
+            episodic_targets = one_step_returns(
+                rewards,
+                mask,
+                future,
+                self.args.gamma,
+                terminated=terminated,
+            )
             qec_input_new = th.where(hit_mask, episodic_targets, chosen_action_qvals)
         episodic_q_hit_pro = ec_buffer.hit_probability()
         # Calculate 1-step Q-learning targets.
-        targets = (
-            intrinsic_rewards + rewards + self.args.gamma * (1 - terminated) * target_max_qvals
+        targets = one_step_returns(
+            intrinsic_rewards + rewards,
+            mask,
+            target_max_qvals,
+            self.args.gamma,
+            terminated=terminated,
         )
 
         # Td-error

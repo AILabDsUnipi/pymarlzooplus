@@ -24,6 +24,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_eoi_config
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -258,7 +259,13 @@ class qLearner:
             target_max_qvals = target_max_qvals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
 
         # Calculate 1-step Q-Learning targets
-        targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals.detach()
+        targets = one_step_returns(
+            rewards,
+            mask,
+            target_max_qvals,
+            self.args.gamma,
+            terminated=terminated,
+        )
 
         if self.args.standardise_returns:
             targets = self.ret_ms.update_and_normalize(targets, mask)

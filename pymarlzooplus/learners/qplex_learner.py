@@ -29,6 +29,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
@@ -407,13 +408,14 @@ class qplexLearner:
 
         # Calculate 1-step Q-Learning targets
         if self.algo_name == "cds":
-            targets = (
-                rewards
-                + self.args.cds_intrinsic_reward_coef * intrinsic_rewards.mean(dim=1)
-                + self.args.gamma * (1 - terminated) * target_max_qvals
-            )
-        else:
-            targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
+            rewards = rewards + self.args.cds_intrinsic_reward_coef * intrinsic_rewards.mean(dim=1)
+        targets = one_step_returns(
+            rewards,
+            mask,
+            target_max_qvals,
+            self.args.gamma,
+            terminated=terminated,
+        )
 
         # Td-error
         # Bootstrap targets supervise the live network without receiving gradients

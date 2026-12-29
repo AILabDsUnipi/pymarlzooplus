@@ -27,6 +27,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -277,7 +278,13 @@ class vdnLearner:
                 target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
 
         # Calculate 1-step Q-Learning targets
-        targets = rewards + self.args.gamma * (1 - terminated) * target_max_qvals
+        targets = one_step_returns(
+            rewards,
+            mask,
+            target_max_qvals,
+            self.args.gamma,
+            terminated=terminated,
+        )
 
         # Td-error
         # Bootstrap targets supervise the live network without receiving gradients

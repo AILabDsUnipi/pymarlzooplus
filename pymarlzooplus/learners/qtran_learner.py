@@ -22,6 +22,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_delayed_state,
     save_states,
 )
+from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
@@ -234,9 +235,12 @@ class qtranLearner:
                 )
 
             # Td loss targets
-            td_targets = (
-                rewards.reshape(-1, 1)
-                + self.args.gamma * (1 - terminated.reshape(-1, 1)) * target_joint_qs
+            td_targets = one_step_returns(
+                rewards.reshape(-1, 1),
+                mask.reshape(-1, 1),
+                target_joint_qs,
+                self.args.gamma,
+                terminated=terminated.reshape(-1, 1),
             )
             # Bootstrap targets supervise the live network without receiving gradients
             # from this regression loss. Target synchronization happens separately.
