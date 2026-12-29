@@ -279,19 +279,23 @@ t_max: 5050000
 # Simple Spread
 # https://pettingzoo.farama.org/environments/mpe/simple_spread/
 # key: "simple_spread_v3"
-# args: N=3, local_ratio=0.5
+# args: N=3, local_ratio=0.5. N accepts integers of at least 2.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.
 
 # Simple Tag
 # https://pettingzoo.farama.org/environments/mpe/simple_tag/
 # key: "simple_tag_v3"
 # args: num_good=1, num_adversaries=3, num_obstacles=2
+# Counts must be nonnegative integers. At least one agent must remain.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.
 
 # Simple World Comm
 # https://pettingzoo.farama.org/environments/mpe/simple_world_comm/
 # key: "simple_world_comm_v3"
 # args: num_good=2, num_adversaries=4, num_obstacles=1, num_food=2, num_forests=2
+# Omitted counts use the PettingZoo defaults above. Reducing the number of food
+# locations or forests changes the observation layout. Good agents and food locations
+# each require at least one entry for the nearest-target rewards. Other counts can be zero.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.
 
 

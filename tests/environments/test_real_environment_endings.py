@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Dict, List
 from unittest import mock
@@ -417,6 +418,77 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             output = Path(artifact_root) / "episode-endings"
             output.mkdir(parents=True, exist_ok=True)
             (output / "simulators.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    def test_particle_defaults_and_overrides_match_native_pettingzoo(self) -> None:
+        """Compare observations and rewards with the installed MPE simulators.
+
+        Returns:
+            None. Identically seeded native and adapted rollouts agree through
+            truncation for discrete indices and continuous tensor actions.
+        """
+        import torch
+        from pettingzoo.mpe import simple_spread_v3, simple_tag_v3, simple_world_comm_v3
+
+        for module, options in (
+            (simple_spread_v3, {"N": 2}),
+            (simple_tag_v3, {"num_adversaries": 0}),
+            (simple_world_comm_v3, {}),
+            (simple_world_comm_v3, {"num_food": 1, "num_forests": 1}),
+            (simple_world_comm_v3, {"num_forests": 0}),
+        ):
+            key = module.__name__.split(".")[-1]
+            for continuous in (False, True):
+                settings = dict(options, continuous_actions=continuous)
+                with self.subTest(key=key, settings=settings), ExitStack() as stack:
+                    adapted = REGISTRY["pettingzoo"](
+                        key=key,
+                        time_limit=3,
+                        seed=19,
+                        render_mode=None,
+                        kwargs=settings,
+                    )
+                    stack.callback(adapted.close)
+                    native = module.parallel_env(**settings, max_cycles=3, render_mode=None)
+                    stack.callback(native.close)
+                    expected, _ = native.reset(seed=19)
+                    actual, _ = adapted.reset(seed=19)
+                    for turn in range(4):
+                        self.assertEqual(list(actual), list(expected))
+                        for name, row in expected.items():
+                            np.testing.assert_array_equal(actual[name], row)
+                        if turn == 3:
+                            break
+                        # The World Comm leader has its own action width.
+                        # Sample on the adapter and replay by agent name.
+                        actions = adapted.sample_actions()
+                        joint = dict(zip(native.agents, actions))
+                        expected, rewards, ends, limits, _ = native.step(joint)
+                        tensors = [torch.as_tensor(action) for action in actions]
+                        received, done, info = adapted.step(tensors)
+                        self.assertEqual(received, rewards)
+                        self.assertEqual(done, ends)
+                        self.assertEqual(info["truncations"], limits)
+                        self.assertEqual(info["TimeLimit.truncated"], turn == 2)
+                        actual = adapted.get_obs()
+
+    def test_invalid_particle_populations_fail_before_simulation(self) -> None:
+        """Reject undefined MPE tasks before reset or a reward calculation.
+
+        Returns:
+            None. Invalid counts identify the relevant option in the factory.
+        """
+        for key, options, field in (
+            ("simple_spread_v3", {"N": 1}, "N"),
+            ("simple_spread_v3", {"N": 2.5}, "N"),
+            ("simple_tag_v3", {"num_good": 0, "num_adversaries": 0}, "num_good"),
+            ("simple_tag_v3", {"num_obstacles": False}, "num_obstacles"),
+            ("simple_world_comm_v3", {"num_good": 0}, "num_good"),
+            ("simple_world_comm_v3", {"num_food": 0}, "num_food"),
+            ("simple_world_comm_v3", {"num_forests": -1}, "num_forests"),
+        ):
+            with self.subTest(key=key, options=options), self.assertRaisesRegex(ValueError, field):
+                environment = REGISTRY["pettingzoo"](key=key, kwargs=options)
+                environment.close()
 
     def test_real_atari_truncations_retain_final_raw_image_inputs(self) -> None:
         """Exercise the actual ROM and image encoder path at the last collection step.

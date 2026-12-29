@@ -934,6 +934,10 @@ and multidimensional Box shapes, integer team actions and invalid inputs.
 PettingZoo state checks cover missing and reordered agents. Each absent vector,
 image or embedding contributes a zero-filled slot in the central state, while
 the public observation dictionary retains only the IDs the backend returned.
+`test_real_environment_endings` also compares seeded Simple Spread, Simple Tag
+and Simple World Comm rollouts with their native PettingZoo counterparts. It
+checks discrete and continuous actions through truncation, including the default
+food and forest counts, explicit overrides and invalid populations.
 
 `test_runner_endings` uses real episode/parallel runners, spawned OS workers, replay
 insertion/sampling, and a real QMIX update. A controlled target value distinguishes

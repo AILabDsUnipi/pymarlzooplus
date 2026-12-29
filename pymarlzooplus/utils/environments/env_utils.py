@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+from numbers import Integral
 from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
 from pymarlzooplus.envs import REGISTRY_availability as env_REGISTRY_availability
@@ -117,6 +118,49 @@ def import_error_pt_sisl() -> NoReturn:
     )
 
 
+def _validate_particle_counts(env_name: str, options: Dict[str, Any]) -> None:
+    """Validate explicit MPE populations while retaining simulator defaults.
+
+    Args:
+        env_name: PettingZoo versioned scenario name.
+        options: Requested scenario settings including any population overrides.
+
+    Returns:
+        None. Leaves omitted counts to the pinned backend. In particular,
+        World Comm supplies two food locations and two forests. Each missing
+        location changes the native observation and may also change rewards.
+
+    Raises:
+        ValueError: A supplied count is invalid or an empty population would
+            leave no acting agent or an undefined nearest-target reward.
+    """
+    if env_name in ("simple_adversary_v3", "simple_spread_v3"):
+        minima = {"N": 2}
+    elif env_name == "simple_tag_v3":
+        minima = {"num_good": 0, "num_adversaries": 0, "num_obstacles": 0}
+    elif env_name == "simple_world_comm_v3":
+        # Adversaries minimize distance to good agents and good agents to food.
+        # Empty sets would first fail in the backend's reward calculation.
+        minima = {
+            "num_good": 1,
+            "num_adversaries": 0,
+            "num_obstacles": 0,
+            "num_food": 1,
+            "num_forests": 0,
+        }
+    else:
+        return
+
+    for field, minimum in minima.items():
+        if field in options:
+            count = options[field]
+            if isinstance(count, bool) or not isinstance(count, Integral) or count < minimum:
+                raise ValueError(f"{env_name} requires integer {field} >= {minimum}")
+    if env_name == "simple_tag_v3":
+        if options.get("num_good") == 0 and options.get("num_adversaries") == 0:
+            raise ValueError("simple_tag_v3 requires num_good or num_adversaries to be positive")
+
+
 def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelEnv]:
     """Import and construct the selected supported PettingZoo environment.
 
@@ -131,9 +175,14 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
             component; supported keys depend on that component.
 
     Returns:
-        Optional[ParallelEnv]: Constructed parallel PettingZoo environment; unsupported
-            names have no construction branch.
+        Constructed simultaneous-action or classic turn-based environment.
+
+    Raises:
+        ValueError: The requested scenario or its particle populations are invalid.
+        ImportError: The simulator's optional dependencies are unavailable.
     """
+
+    _validate_particle_counts(env_name, kwargs)
 
     #### Butterfly environments ####
 
@@ -678,10 +727,6 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
             import_error_pt_mpe()
 
     elif env_name == "simple_adversary_v3":
-        if "N" not in kwargs.keys():
-            kwargs["N"] = 2
-        assert kwargs["N"] >= 2, "'N' should be 2 or greater!"
-
         try:
             from pettingzoo.mpe import simple_adversary_v3
 
@@ -727,10 +772,6 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
             import_error_pt_mpe()
 
     elif env_name == "simple_spread_v3":
-        if "N" not in kwargs.keys():
-            kwargs["N"] = 3
-        assert kwargs["N"] >= 3, "'N' should be 2 or greater!"
-
         try:
             from pettingzoo.mpe import simple_spread_v3
 
@@ -740,16 +781,6 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
             import_error_pt_mpe()
 
     elif env_name == "simple_tag_v3":
-        if "num_good" not in kwargs.keys():
-            kwargs["num_good"] = 1
-        assert kwargs["num_good"] >= 0, "'num_good' should be 0 or greater!"
-        if "num_adversaries" not in kwargs.keys():
-            kwargs["num_adversaries"] = 3
-        assert kwargs["num_adversaries"] >= 0, "'num_adversaries' should be 0 or greater!"
-        if "num_obstacles" not in kwargs.keys():
-            kwargs["num_obstacles"] = 2
-        assert kwargs["num_obstacles"] >= 0, "'num_obstacles' should be 0 or greater!"
-
         try:
             from pettingzoo.mpe import simple_tag_v3
 
@@ -759,22 +790,6 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
             import_error_pt_mpe()
 
     elif env_name == "simple_world_comm_v3":
-        if "num_good" not in kwargs.keys():
-            kwargs["num_good"] = 2
-        assert kwargs["num_good"] >= 0, "'num_good' should be 0 or greater!"
-        if "num_adversaries" not in kwargs.keys():
-            kwargs["num_adversaries"] = 4
-        assert kwargs["num_adversaries"] >= 0, "'num_adversaries' should be 0 or greater!"
-        if "num_obstacles" not in kwargs.keys():
-            kwargs["num_obstacles"] = 1
-        assert kwargs["num_obstacles"] >= 0, "'num_obstacles' should be 0 or greater!"
-        if "num_food" not in kwargs.keys():
-            kwargs["num_food"] = 1
-        assert kwargs["num_food"] >= 0, "'num_food' should be 0 or greater!"
-        if "num_forests" not in kwargs.keys():
-            kwargs["num_forests"] = 1
-        assert kwargs["num_forests"] >= 0, "'num_forests' should be 0 or greater!"
-
         try:
             from pettingzoo.mpe import simple_world_comm_v3
 
@@ -798,7 +813,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
 
             return multiwalker_v9.parallel_env(**kwargs)
 
-        except ImportError as e:
+        except ImportError:
             import_error_pt_sisl()
 
     elif env_name == "pursuit_v4":
