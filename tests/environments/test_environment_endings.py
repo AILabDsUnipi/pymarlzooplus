@@ -165,6 +165,39 @@ class TestEnvironmentEndings(unittest.TestCase):
                 wrapper.close()
                 close.assert_called_once_with()
 
+    def test_task_modes_are_checked_before_backend_startup(self) -> None:
+        """Check layout, reward, action and observation options independently of asserts.
+
+        Returns:
+            None. Each unsupported setting raises a named configuration error
+            even when Python runs with optimization enabled.
+        """
+        for kind, options, field in (
+            ("overcooked", {"key": "missing"}, "key"),
+            ("overcooked", {"key": "cramped_room", "reward_type": None}, "reward_type"),
+            ("overcooked", {"key": "cramped_room", "reward_type": "shpaed"}, "reward_type"),
+            ("pressureplate", {"key": "unknown"}, "key"),
+            ("pettingzoo", {"key": "pistonball_v6", "partial_observation": True}, "partial"),
+            ("pettingzoo", {"key": "space_invaders_v2", "partial_observation": 1}, "partial"),
+        ):
+            with self.subTest(kind=kind, options=options):
+                with self.assertRaisesRegex(ValueError, field):
+                    environment = REGISTRY[kind](**options)
+                    environment.close()
+
+        for key, field, invalid in (
+            ("pistonball_v6", "n_pistons", 3),
+            ("pistonball_v6", "n_pistons", 4.5),
+            ("pistonball_v6", "continuous", True),
+            ("space_invaders_v2", "alternating_control", True),
+            ("space_invaders_v2", "obs_type", "ram"),
+            ("entombed_cooperative_v3", "obs_type", "grayscale_image"),
+            ("entombed_cooperative_v3", "full_action_space", "False"),
+        ):
+            with self.subTest(key=key, field=field), self.assertRaisesRegex(ValueError, field):
+                environment = _PettingZooWrapper(key=key, kwargs={field: invalid})
+                environment.close()
+
     def test_invalid_time_limits_fail_before_backend_startup(self) -> None:
         """Check malformed episode budgets on all six environment families.
 

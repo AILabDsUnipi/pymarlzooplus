@@ -238,20 +238,23 @@ class _OvercookedWrapper(MultiAgentEnv):
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: The episode budget is not a positive integer.
+            ValueError: An unknown layout, invalid horizon or unsupported reward
+                mode would make the experiment configuration ambiguous.
         """
 
         super().__init__(seed=seed)
 
-        # Check key validity
-        assert key in OVERCOOKED_KEY_CHOICES, (
-            f"Invalid 'key': {key}! \nChoose one of the following: \n{OVERCOOKED_KEY_CHOICES}"
-        )
+        if key not in OVERCOOKED_KEY_CHOICES:
+            raise ValueError(
+                f"Unknown Overcooked key {key!r}. Choose from {OVERCOOKED_KEY_CHOICES}"
+            )
         time_limit = checked_time_limit(time_limit)
-        # Check reward_type validity
-        assert reward_type in OVERCOOKED_REWARD_TYPE_CHOICES, (
-            f"Invalid 'reward_type': {reward_type}! \nChoose one of the following: \n{OVERCOOKED_REWARD_TYPE_CHOICES}"
-        )
+        # step() uses the native sparse reward unless shaping was requested.
+        # A misspelling or an unset preset must never fall through to sparse.
+        if reward_type not in OVERCOOKED_REWARD_TYPE_CHOICES:
+            raise ValueError(
+                f"Invalid reward_type {reward_type!r}. Choose from {OVERCOOKED_REWARD_TYPE_CHOICES}"
+            )
 
         self.key = key
         self._seed = seed

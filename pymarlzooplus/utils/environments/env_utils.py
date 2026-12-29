@@ -5,6 +5,7 @@ from numbers import Integral
 from typing import TYPE_CHECKING, Any, Dict, NoReturn, Union
 
 from pymarlzooplus.envs import REGISTRY_availability as env_REGISTRY_availability
+from pymarlzooplus.utils.environments.task_settings import cooperative_options
 
 if TYPE_CHECKING:
     from pettingzoo import AECEnv, ParallelEnv
@@ -168,25 +169,17 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
         Constructed simultaneous-action or classic turn-based environment.
 
     Raises:
-        ValueError: The requested scenario or its particle populations are invalid.
+        ValueError: Invalid scenario, action settings, observation mode or particle counts.
         ImportError: The simulator's optional dependencies are unavailable.
         OSError: Atari could not load a ROM or another required resource.
     """
 
     _validate_particle_counts(env_name, kwargs)
+    kwargs = cooperative_options(env_name, kwargs)
 
     #### Butterfly environments ####
 
     if env_name == "pistonball_v6":
-        if "continuous" not in kwargs.keys():
-            kwargs["continuous"] = False
-        assert kwargs["continuous"] is False, "'continuous' argument should be False!"
-        if "n_pistons" in kwargs.keys():
-            assert kwargs["n_pistons"] >= 4, (
-                "'n_pistons' argument must be greater than or equal to 4!"
-            )
-            # Otherwise, the game stops almost immediately.
-
         try:
             from pettingzoo.butterfly import pistonball_v6
 
@@ -238,10 +231,6 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "space_invaders_v2":
-        if "alternating_control" not in kwargs.keys():
-            kwargs["alternating_control"] = False
-        assert kwargs["alternating_control"] is False, "'alternating_control' should be False!"
-
         try:
             from pettingzoo.atari import space_invaders_v2
 

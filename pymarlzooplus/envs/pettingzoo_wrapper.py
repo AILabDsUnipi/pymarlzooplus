@@ -748,12 +748,10 @@ class _PettingZooWrapper(MultiAgentEnv):
             ValueError: The simulator settings or observation layout are invalid.
         """
 
-        assert (partial_observation is False) or (
-            key in ["entombed_cooperative_v3", "space_invaders_v2"]
-        ), (
-            "'partial_observation' should be False when the selected game is other than "
-            "'entombed_cooperative_v3' or 'space_invaders_v2'!"
-        )
+        if type(partial_observation) is not bool:
+            raise ValueError("partial_observation must be a boolean")
+        if partial_observation and key not in ("entombed_cooperative_v3", "space_invaders_v2"):
+            raise ValueError(f"{key} does not support partial_observation=True")
 
         super().__init__(seed=seed)
 

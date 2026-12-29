@@ -115,15 +115,15 @@ class _PressurePlateWrapper(MultiAgentEnv):
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: The episode budget is not a positive integer.
+            ValueError: The layout key or episode budget is invalid.
         """
 
         super().__init__(seed=seed)
 
-        # Check key validity
-        assert key in PRESSUREPLATE_KEY_CHOICES, (
-            f"Invalid 'key': {key}! \nChoose one of the following: \n{PRESSUREPLATE_KEY_CHOICES}"
-        )
+        if key not in PRESSUREPLATE_KEY_CHOICES:
+            raise ValueError(
+                f"Unknown Pressure Plate key {key!r}. Choose from {PRESSUREPLATE_KEY_CHOICES}"
+            )
         time_limit = checked_time_limit(time_limit)
 
         self.key = key

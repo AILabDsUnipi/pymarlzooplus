@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from ast import literal_eval
+from numbers import Integral
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 BackendOptions = Union[str, Dict[str, Any], List[Any], Tuple[Any, ...]]
@@ -71,6 +72,45 @@ def pettingzoo_options(
     return normalized
 
 
+def cooperative_options(key: Optional[str], options: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve the action and image settings required by cooperative PettingZoo tasks.
+
+    Args:
+        key: Registered task key, if supplied.
+        options: Parsed keyword arguments for the backend factory.
+
+    Returns:
+        A fresh mapping with the same effective choices for backend construction
+        and checkpoint validation, including implicitly selected action modes.
+
+    Raises:
+        ValueError: An option conflicts with the policy head, the minimum
+            playable piston count or the synchronized Atari observation pipeline.
+    """
+    resolved = options.copy()
+    if key == "pistonball_v6":
+        # PettingZoo defaults to continuous controls. Our team policy selects
+        # one discrete index for each piston. Fewer than four pistons can end
+        # the episode almost immediately.
+        if resolved.setdefault("continuous", False) is not False:
+            raise ValueError("pistonball_v6 requires continuous=False")
+        if "n_pistons" in resolved:
+            count = resolved["n_pistons"]
+            if not isinstance(count, Integral) or count < 4:
+                raise ValueError("pistonball_v6 requires integer n_pistons >= 4")
+    elif key in ("entombed_cooperative_v3", "space_invaders_v2"):
+        # Both games combine successive RGB frames, even in full observation
+        # mode. RAM vectors and grayscale arrays cannot represent player colors.
+        if resolved.setdefault("obs_type", "rgb_image") != "rgb_image":
+            raise ValueError(f"{key} requires obs_type='rgb_image' for frame synchronization")
+        if type(resolved.setdefault("full_action_space", False)) is not bool:
+            raise ValueError(f"{key} requires a boolean full_action_space")
+        if key == "space_invaders_v2":
+            if resolved.setdefault("alternating_control", False) is not False:
+                raise ValueError("space_invaders_v2 requires alternating_control=False")
+    return resolved
+
+
 def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     """Collect simulator settings for both model and replay identity.
 
@@ -95,7 +135,7 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         # them. Explicit wrapper horizons replace max_cycles even inside kwargs.
         options = pettingzoo_options(settings.get("kwargs", ""), settings.get("time_limit"), None)
         options.pop("render_mode", None)
-        settings["kwargs"] = options
+        settings["kwargs"] = cooperative_options(settings.get("key"), options)
 
     # Tuples in the Python API and lists read back from disk have the same meaning.
     return json.loads(json.dumps(settings, allow_nan=False))

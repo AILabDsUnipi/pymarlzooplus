@@ -290,7 +290,12 @@ class TestCheckpointRegressions(unittest.TestCase):
         _, _, source, _ = rollout("qmix", env="pettingzoo", env_args=options)
         other = dict(
             options,
-            kwargs={"n_pistons": 6, "max_cycles": 300, "render_mode": "human"},
+            kwargs={
+                "n_pistons": 6,
+                "continuous": False,
+                "max_cycles": 300,
+                "render_mode": "human",
+            },
             seed=123,
             render=True,
             render_mode="rgb_array",
