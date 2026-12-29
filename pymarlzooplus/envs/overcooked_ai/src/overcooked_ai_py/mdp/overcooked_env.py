@@ -1019,23 +1019,17 @@ class Overcooked(gym.Env):
                 rewards, and episode control.
             featurize_fn (Callable[..., Any]): Callback implementing the named state-generation,
                 search, metadata, or feature operation.
-            baselines_reproducible (bool): Whether to use the compatibility behavior required by
-                the baseline rollout interface. Defaults to ``False``.
+            baselines_reproducible: Use the baseline's seed-zero player order
+                independently of other environments and the learner.
 
         Returns:
             None: Initializes the instance in place.
         """
-        if baselines_reproducible:
-            # NOTE:
-            # This will cause all agent indices to be chosen in sync across simulation
-            # envs (for each update, all envs will have index 0 or index 1).
-            # This is to prevent the randomness of choosing agent indexes
-            # from leaking when using subprocess-vec-env in baselines (which
-            # seeding does not reach), i.e., having different results for different
-            # runs with the same seed.
-            # The effect of this should be negligible, as all other randomness is
-            # controlled by the actual run seeds
-            np.random.seed(0)
+        # Preserve the baseline's MT19937 sequence without reseeding replay.
+        # The regular Gym adapter uses the environment's own Gymnasium generator.
+        self._baseline_rng: Optional[np.random.RandomState] = (
+            np.random.RandomState(0) if baselines_reproducible else None
+        )
         self.base_env = base_env
         self.featurize_fn = featurize_fn
         self.observation_space = self._setup_observation_space()
@@ -1122,36 +1116,31 @@ class Overcooked(gym.Env):
         return obs, reward, done, truncated, env_info
 
     def reset(
-        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+        self,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        """When training on individual maps, we want to randomize which agent is assigned to which
-        starting location, in order to make sure that the agents are trained to be able to
-        complete the task starting at either of the hardcoded positions.
-
-        NOTE: a nicer way to do this would be to just randomize starting positions, and not
-        have to deal with randomizing indices.
+        """Start the fixed layout and assign its two players to policy slots.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
-                Accepted for interface compatibility; this implementation does not read it
-                directly.
-            options (Optional[Dict[str, Any]]): Named configuration values passed to the
-                selected component; supported keys depend on that component. Defaults to
-                ``None``.
+            seed: Restart player assignment on this seed. An unseeded reset
+                continues the current stream, including after a checkpoint.
+            options: Reserved Gymnasium reset options. Only None is supported.
 
         Returns:
-            Tuple[Dict[str, Any], Dict[str, Any]]: Tuple containing ``computed value``, ``{}``
-                in that order.
+            The two policy-ordered observations, simulator state and secondary
+            player's physical index in a dictionary, plus empty reset info.
         """
-
-        # Options are used just for compatibility with gymnasium
         assert options is None, "Options must be None"
-
-        # Randomness does not affect Overcooked, so we don't pass it to the environment
+        super().reset(seed=seed)
         self.base_env.reset()
         self.mdp = self.base_env.mdp
-        self.agent_idx = np.random.choice([0, 1])
+        if self._baseline_rng is not None:
+            if seed is not None:
+                self._baseline_rng.seed(seed)
+            self.agent_idx = int(self._baseline_rng.choice([0, 1]))
+        else:
+            self.agent_idx = int(self.np_random.integers(2))
         ob_p0, ob_p1 = self.featurize_fn(self.base_env.state)
 
         if self.agent_idx == 0:

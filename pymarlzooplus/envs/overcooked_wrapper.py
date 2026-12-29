@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 import gymnasium as gym
 import numpy as np
 from gymnasium import ObservationWrapper
+from gymnasium.utils import seeding
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
@@ -248,9 +249,7 @@ class _OvercookedWrapper(MultiAgentEnv):
         )
 
         self.key = key
-        self._seed = (
-            seed  # Just for compatibility since the agents start always from the same position
-        )
+        self._seed = seed
         self.reward_type = reward_type
         self.render_bool = render
 
@@ -282,8 +281,14 @@ class _OvercookedWrapper(MultiAgentEnv):
         mdp = OvercookedGridworld.from_layout_name(self.key)
         base_env = OvercookedEnv.from_mdp(mdp, horizon=time_limit)
         self.original_env = gym.make(
-            "Overcooked-v0", base_env=base_env, featurize_fn=base_env.featurize_state_mdp
+            "Overcooked-v0",
+            base_env=base_env,
+            featurize_fn=base_env.featurize_state_mdp,
         )
+        # The native constructor performs a private reset. Start the experiment
+        # stream here so the first public reset matches reset(seed=seed). A
+        # resumed runner can replace this state before collection starts.
+        self.original_env.unwrapped.np_random, _ = seeding.np_random(seed)
 
         # Use the wrappers for handling the time limit and the environment observations properly.
         self.episode_limit = time_limit
@@ -462,28 +467,27 @@ class _OvercookedWrapper(MultiAgentEnv):
         return random.choices(range(0, self.get_total_actions()), k=self.n_agents)
 
     def reset(
-        self, seed: Optional[int] = None
+        self,
+        seed: Optional[int] = None,
     ) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
         """Reset the underlying environment and refresh cached observations.
 
-        Return (observations, centralized_state), applying the adapter's existing seed handling
-        when seed is supplied.
+        The layout is fixed but the native player's index is randomized. Both
+        observations and actions are mapped back to stable controller order.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed: Restart player assignment or continue the current stream when omitted.
 
         Returns:
             Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
                 and centralized state, in that order.
         """
 
-        # Randomness does not affect Overcooked, so we don't pass it to the environment
         if seed is not None:
             self._seed = seed
 
         self._info = {"TimeLimit.truncated": False}
-        self._obs, _ = self._env.reset()
+        self._obs, _ = self._env.reset(seed=seed)
 
         return self.get_obs(), self.get_state()
 

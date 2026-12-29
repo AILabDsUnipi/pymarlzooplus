@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 
 from pymarlzooplus.envs import REGISTRY
+from pymarlzooplus.utils.runtime import checkpoint_rng
 
 
 class TestRealEnvironmentEndings(unittest.TestCase):
@@ -45,6 +46,71 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             timeout=90,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_overcooked_player_assignment_uses_its_own_stream(self) -> None:
+        """Check construction, continuation, reseeding and full checkpoint replay.
+
+        Returns:
+            None. Interleaved environments agree on the player permutation for
+            every reset, without advancing NumPy's uniform replay sampler.
+        """
+        self.addCleanup(np.random.set_state, np.random.get_state())
+        np.random.seed(123)
+        first = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=2)
+        self.addCleanup(first.close)
+        second = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=2)
+        self.addCleanup(second.close)
+        choices = []
+        for _ in range(12):
+            left, _ = first.reset()
+            right, _ = second.reset()
+            np.testing.assert_array_equal(left, right)
+            choices.append(first.original_env.unwrapped.agent_idx)
+            self.assertEqual(choices[-1], second.original_env.unwrapped.agent_idx)
+        self.assertEqual(set(choices), {0, 1})
+        first.reset(seed=17)
+        self.assertEqual(first.original_env.unwrapped.agent_idx, choices[0])
+        first.reset(seed=81)
+        expected = first.original_env.unwrapped.agent_idx
+        for _ in range(6):
+            first.reset(seed=81)
+            self.assertEqual(first.original_env.unwrapped.agent_idx, expected)
+
+        snapshot = json.dumps(checkpoint_rng.capture_environment_rng(first, "overcooked"))
+        checkpoint_rng.restore_environment_rng(second, "overcooked", json.loads(snapshot))
+        for _ in range(12):
+            first.reset()
+            second.reset()
+            self.assertEqual(
+                first.original_env.unwrapped.agent_idx,
+                second.original_env.unwrapped.agent_idx,
+            )
+        self.assertEqual(np.random.random(), np.random.RandomState(123).random())
+
+    def test_overcooked_baseline_order_does_not_reseed_replay(self) -> None:
+        """Check the standalone adapter's synchronized player assignments.
+
+        Returns:
+            None. A private baseline generator reproduces the original seed-zero
+            draws, including the constructor reset, without reseeding the process.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            Overcooked,
+        )
+
+        self.addCleanup(np.random.set_state, np.random.get_state())
+        np.random.seed(41)
+        wrapper = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=2)
+        self.addCleanup(wrapper.close)
+        native = wrapper.original_env.unwrapped
+        baseline = Overcooked(native.base_env, native.featurize_fn, baselines_reproducible=True)
+        self.addCleanup(baseline.close)
+        expected = np.random.RandomState(0)
+        expected.choice([0, 1])
+        for _ in range(10):
+            baseline.reset()
+            self.assertEqual(baseline.agent_idx, expected.choice([0, 1]))
+        self.assertEqual(np.random.random(), np.random.RandomState(41).random())
 
     def test_collection_limits_and_native_terminal_precedence(self) -> None:
         """Exercise real budgets, task completion, and the task-defined Overcooked horizon.

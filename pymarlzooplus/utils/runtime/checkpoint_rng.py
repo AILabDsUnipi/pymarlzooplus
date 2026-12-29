@@ -173,7 +173,7 @@ def _environment_owner(env: MultiAgentEnv, kind: str) -> Any:
         The native Gym environment or the wrapper itself. PettingZoo draws
         a new backend seed from its wrapper generator on every reset.
     """
-    if kind in {"gymma", "capturetarget", "boxpushing", "pressureplate"}:
+    if kind in {"gymma", "capturetarget", "boxpushing", "pressureplate", "overcooked"}:
         return env._env.unwrapped
     return env
 
@@ -187,8 +187,8 @@ def capture_environment_rng(env: MultiAgentEnv, kind: str) -> Dict[str, Any]:
 
     Returns:
         A JSON mapping of private generators and, for PressurePlate, the
-        permutation that the next in-place shuffle starts from. Overcooked
-        uses process randomness. Deterministic fixtures need no private state.
+        permutation that the next in-place shuffle starts from. This also covers
+        Overcooked's native player assignment. Deterministic fixtures have no state.
     """
     owner = _environment_owner(env, kind)
     state = {}
