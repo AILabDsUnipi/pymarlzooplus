@@ -6,7 +6,7 @@ mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/ag
 env: "gymma" # Use --env-config to select a different environment preset.
 env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Cooperative LBF with three agents.
-  time_limit: 50 # Maximum environment steps per episode.
+  time_limit: 50 # Positive integer episode limit. LBF allows at most 50 steps.
   render: False # Render the environment during interaction.
 batch_size_run: 1 # Number of environments to run in parallel
 torch_num_threads: 1 # Positive PyTorch CPU thread count in the main training process.

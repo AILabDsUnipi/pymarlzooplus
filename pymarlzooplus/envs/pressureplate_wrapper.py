@@ -7,7 +7,11 @@ import numpy as np
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.environments.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.environments.episode_utils import (
+    apply_time_limit,
+    checked_time_limit,
+    episode_end_info,
+)
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
@@ -109,6 +113,9 @@ class _PressurePlateWrapper(MultiAgentEnv):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The episode budget is not a positive integer.
         """
 
         super().__init__(seed=seed)
@@ -117,10 +124,7 @@ class _PressurePlateWrapper(MultiAgentEnv):
         assert key in PRESSUREPLATE_KEY_CHOICES, (
             f"Invalid 'key': {key}! \nChoose one of the following: \n{PRESSUREPLATE_KEY_CHOICES}"
         )
-        # Check time_limit validity
-        assert isinstance(time_limit, int), (
-            f"Invalid time_limit type: {type(time_limit)}, 'time_limit': {time_limit}, is not 'int'!"
-        )
+        time_limit = checked_time_limit(time_limit)
 
         self.key = key
         self._seed = seed

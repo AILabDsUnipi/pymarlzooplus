@@ -8,7 +8,11 @@ from gymnasium import register
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.environments.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.environments.episode_utils import (
+    apply_time_limit,
+    checked_time_limit,
+    episode_end_info,
+)
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
@@ -110,14 +114,14 @@ class _CaptureTargetWrapper(MultiAgentEnv):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The episode budget is not a positive integer.
         """
 
         super().__init__(seed=seed)
 
-        # Check time_limit validity
-        assert isinstance(time_limit, int), (
-            f"Invalid time_limit type: {type(time_limit)}, 'time_limit': {time_limit}, is not 'int'!"
-        )
+        time_limit = checked_time_limit(time_limit)
 
         # Fix kwargs, since the environment defines this arg as 'terminate_step'
         kwargs["terminate_step"] = time_limit

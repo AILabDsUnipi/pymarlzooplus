@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Sequence, Tuple, Union
+from numbers import Integral
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -10,6 +11,31 @@ StepResult = Union[
     Tuple[Any, Any, EndFlags, Mapping[str, Any]],
     Tuple[Any, Any, EndFlags, EndFlags, Mapping[str, Any]],
 ]
+
+
+def checked_time_limit(value: int, *, minimum: int = 1, maximum: Optional[int] = None) -> int:
+    """Validate a resolved episode budget before allocating a simulator or rollout.
+
+    Args:
+        value: Requested limit after resolving an optional simulator default.
+        minimum: Inclusive minimum, including any mandatory native reset frames.
+        maximum: Inclusive cap when the simulator has a fixed upper bound.
+
+    Returns:
+        A Python integer for both the simulator and the runner's storage layout.
+
+    Raises:
+        ValueError: The budget is a boolean, a non-integer or outside the range.
+    """
+    # Python treats True as one. Accepting it silently turns a configuration
+    # mistake into a one-step experiment, even on Gym versions that check types.
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError(f"time_limit must be an integer, received {value!r}")
+    if value < minimum:
+        raise ValueError(f"time_limit must be at least {minimum}, received {value}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"time_limit must be at most {maximum}, received {value}")
+    return int(value)
 
 
 def apply_time_limit(

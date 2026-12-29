@@ -11,7 +11,7 @@ from gymnasium.utils import seeding
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
-from pymarlzooplus.utils.environments.episode_utils import episode_end_info
+from pymarlzooplus.utils.environments.episode_utils import checked_time_limit, episode_end_info
 from pymarlzooplus.utils.environments.task_settings import BackendOptions, pettingzoo_options
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer, display_available
@@ -50,15 +50,14 @@ class TimeLimitPZ(object):
 
         Returns:
             None: Initializes the instance in place.
-        """
 
-        assert isinstance(max_episode_steps, int) and max_episode_steps > 0, (
-            f"Expect the `max_episode_steps` to be positive, actually: {max_episode_steps}"
-        )
+        Raises:
+            ValueError: The native transition budget is not a positive integer.
+        """
 
         self.env = env
         self._key = key
-        self._max_episode_steps = max_episode_steps
+        self._max_episode_steps = checked_time_limit(max_episode_steps)
 
         # Placeholders
         self._elapsed_steps = None
@@ -844,7 +843,7 @@ class _PettingZooWrapper(MultiAgentEnv):
     def set_environment(
         self,
         key: str,
-        max_cycles: int,
+        max_cycles: Optional[int],
         render_mode: Optional[str],
         partial_observation: bool,
         trainable_cnn: bool,
@@ -853,7 +852,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         image_encoder_use_cuda: bool,
         centralized_image_encoding: bool,
         kwargs: BackendOptions,
-        given_observation_space: Space,
+        given_observation_space: Optional[Space],
     ) -> None:
         """Construct the selected PettingZoo task and attach its time-limit and observation
         adapters.
@@ -863,8 +862,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         Args:
             key (str): Registered environment identifier or HUD field name selected by this
                 operation.
-            max_cycles (int): Maximum number of complete multi-agent action cycles before
-                truncation.
+            max_cycles: Explicit wrapper limit, or None for a backend option or default.
             render_mode (Optional[str]): Gymnasium rendering mode; None disables rendering
                 unless requested separately.
             partial_observation (bool): Whether to expose an agent-specific view instead of the
@@ -879,16 +877,29 @@ class _PettingZooWrapper(MultiAgentEnv):
             centralized_image_encoding (bool): Whether to use the configured trainable,
                 centralized, or CUDA image-encoding path.
             kwargs: Options in the form supplied by Sacred or the direct API.
-            given_observation_space (Space): Gymnasium space defining the accepted observation
-                or action representation.
+            given_observation_space: Optional feature space supplied by the parent encoder.
 
         Returns:
-            None: No value is returned.
+            None. Records the resolved horizon and spaces for the active backend.
+
+        Raises:
+            ValueError: Invalid backend options or insufficient native frames.
+            OSError: A required backend resource could not be loaded.
         """
 
         # Normalize both Sacred's parsed lists and the direct API's arguments.
         self.kwargs = kwargs
         self.get_kwargs(max_cycles, render_mode)
+        # Both synchronized Atari games consume one native frame on reset.
+        # Validate the winning override before opening the backend. Most
+        # turn-based games have no horizon and discard max_cycles entirely.
+        synchronized = key in ("entombed_cooperative_v3", "space_invaders_v2")
+        minimum = 2 if synchronized else 1
+        if "max_cycles" in self.kwargs and (key not in self.classic_task_keys or key == "rps_v2"):
+            self.kwargs["max_cycles"] = checked_time_limit(
+                self.kwargs["max_cycles"],
+                minimum=minimum,
+            )
 
         # Assign value to 'self.sum_rewards' based on the env key
         self.sum_rewards = True
@@ -905,12 +916,10 @@ class _PettingZooWrapper(MultiAgentEnv):
 
         # PettingZoo environments expose the horizon at different wrapper depths.
         if hasattr(self.original_env.unwrapped, "max_cycles"):
-            self.episode_limit = self.original_env.unwrapped.max_cycles
+            native_limit = self.original_env.unwrapped.max_cycles
         else:
-            self.episode_limit = self.original_env.unwrapped.env.max_cycles
-            assert self.episode_limit > 1, (
-                "self.episode_limit should be > 1: {self.episode_limit}"
-            )
+            native_limit = self.original_env.unwrapped.env.max_cycles
+        self.episode_limit = checked_time_limit(native_limit, minimum=minimum)
 
         # Define the number of agents
         self.n_agents = self.original_env.max_num_agents
@@ -927,10 +936,8 @@ class _PettingZooWrapper(MultiAgentEnv):
         # fix the "self.episode_limit" after passing it to the "TimeLimitPZ"
         # Reset consumes one native frame for flicker correction. A final partial
         # action still needs a transition slot when the remaining budget is uneven.
-        if key in ("entombed_cooperative_v3", "space_invaders_v2"):
+        if synchronized:
             stride = 4 if key == "entombed_cooperative_v3" else 2
-            if self.episode_limit < 2:
-                raise ValueError("Atari requires a reset frame and at least one action frame")
             self.episode_limit = (self.episode_limit - 1 + stride - 1) // stride
 
         # Define Observation wrapper

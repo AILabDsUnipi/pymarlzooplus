@@ -10,7 +10,11 @@ from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.gym_registration import ensure_gym_registration
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.environments.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.environments.episode_utils import (
+    apply_time_limit,
+    checked_time_limit,
+    episode_end_info,
+)
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
@@ -198,22 +202,20 @@ class _GymmaWrapper(MultiAgentEnv):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The key is unsupported or the episode budget is outside its valid range.
         """
 
         super().__init__(seed=seed)
 
-        # Check time_limit consistency
+        # Resolve defaults before registration and before opening a simulator.
         if "lbforaging" in key:
-            if time_limit is None:
-                time_limit = 50
-            assert time_limit <= 50, "LBF environments should have <=50 time_limit!"
+            time_limit = checked_time_limit(50 if time_limit is None else time_limit, maximum=50)
         elif "rware" in key:
-            if time_limit is None:
-                time_limit = 500
-            assert time_limit <= 500, "RWARE environments should have <=500 time_limit!"
+            time_limit = checked_time_limit(500 if time_limit is None else time_limit, maximum=500)
         elif "mpe" in key:
-            if time_limit is None:
-                time_limit = 25
+            time_limit = checked_time_limit(25 if time_limit is None else time_limit)
         else:
             raise ValueError(f"key: {key}")
 

@@ -2,7 +2,10 @@ env: "pettingzoo"  # Environment wrapper selected by this configuration; select 
 
 env_args:
   key: null  # Environment ID; replace the null placeholder before running; these are the fully cooperative training tasks, while additional environment-API tasks are listed below. Options: pistonball_v6, cooperative_pong_v5, entombed_cooperative_v3, space_invaders_v2
-  time_limit: null  # Episode horizon. Not used in "classic" environments except from: Rock Paper Scissors.
+  # A positive integer overrides max_cycles. Null leaves the backend setting in place.
+  # Entombed Cooperative and Space Invaders need at least two native frames because
+  # reset uses one. Among classic games only Rock Paper Scissors uses this setting.
+  time_limit: null
   render_mode: "rgb_array" # Environment rendering mode; human requires a display. Options: human, rgb_array
   partial_observation: False # Use agent-specific views; true is supported only for entombed_cooperative_v3 and space_invaders_v2. Options: true, false
   # True keeps RGB bytes in replay. Trainable CNNs divide by 255 before convolution.

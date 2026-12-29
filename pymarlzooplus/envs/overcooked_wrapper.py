@@ -9,7 +9,11 @@ from gymnasium.utils import seeding
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
-from pymarlzooplus.utils.environments.episode_utils import apply_time_limit, episode_end_info
+from pymarlzooplus.utils.environments.episode_utils import (
+    apply_time_limit,
+    checked_time_limit,
+    episode_end_info,
+)
 from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer, display_available
 
 if TYPE_CHECKING:
@@ -232,6 +236,9 @@ class _OvercookedWrapper(MultiAgentEnv):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The episode budget is not a positive integer.
         """
 
         super().__init__(seed=seed)
@@ -240,10 +247,7 @@ class _OvercookedWrapper(MultiAgentEnv):
         assert key in OVERCOOKED_KEY_CHOICES, (
             f"Invalid 'key': {key}! \nChoose one of the following: \n{OVERCOOKED_KEY_CHOICES}"
         )
-        # Check time_limit validity
-        assert isinstance(time_limit, int), (
-            f"Invalid time_limit type: {type(time_limit)}, 'time_limit': {time_limit}, is not 'int'!"
-        )
+        time_limit = checked_time_limit(time_limit)
         # Check reward_type validity
         assert reward_type in OVERCOOKED_REWARD_TYPE_CHOICES, (
             f"Invalid 'reward_type': {reward_type}! \nChoose one of the following: \n{OVERCOOKED_REWARD_TYPE_CHOICES}"

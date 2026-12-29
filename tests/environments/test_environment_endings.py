@@ -10,6 +10,7 @@ from unittest import mock
 import numpy as np
 from gymnasium import spaces
 
+from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
 from pymarlzooplus.utils.media.rendering_utils import display_available
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
@@ -163,6 +164,66 @@ class TestEnvironmentEndings(unittest.TestCase):
                 wrapper.close()
                 wrapper.close()
                 close.assert_called_once_with()
+
+    def test_invalid_time_limits_fail_before_backend_startup(self) -> None:
+        """Check malformed episode budgets on all six environment families.
+
+        Returns:
+            None. Every failure names the time limit. No backend has opened
+            and the simulator-specific maximum budgets remain enforced.
+        """
+        factory = "pymarlzooplus.envs.pettingzoo_wrapper.pettingzoo_make"
+        with mock.patch("gymnasium.make") as gym_make, mock.patch(factory) as make:
+            for kind, key in (
+                ("gymma", "mpe:SimpleWorldComm-v0"),
+                ("boxpushing", "BoxPushing-6x6-2a-v0"),
+                ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
+                ("pressureplate", "pressureplate-linear-4p-v0"),
+                ("overcooked", "cramped_room"),
+                ("pettingzoo", "simple_spread_v3"),
+            ):
+                for value in (True, False, 0, -1, 1.5, "2"):
+                    with self.subTest(kind=kind, value=value):
+                        with self.assertRaisesRegex(ValueError, "time_limit"):
+                            REGISTRY[kind](key=key, time_limit=value)
+            for key, limit in (
+                ("lbforaging:Foraging-2s-12x12-2p-2f-coop-v2", 51),
+                ("rware:rware-tiny-2ag-hard-v1", 501),
+            ):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "time_limit"):
+                    REGISTRY["gymma"](key=key, time_limit=limit)
+            for key, limit in (("space_invaders_v2", 1), ("simple_tag_v3", False)):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "time_limit"):
+                    _PettingZooWrapper(key=key, kwargs={"max_cycles": limit})
+            gym_make.assert_not_called()
+            make.assert_not_called()
+
+    def test_pettingzoo_one_step_limit_at_both_wrapper_depths(self) -> None:
+        """Check short non-Atari tasks under both native horizon layouts.
+
+        Returns:
+            None. A one-step task ends on its first action regardless of where
+            the backend exposes max_cycles. An explicit limit overrides kwargs.
+        """
+        for nested in (False, True):
+            backend = ParallelEndingBackend()
+            backend.max_num_agents = 2
+            backend.observation_space = mock.Mock(return_value=spaces.Box(0, 1, shape=(3,)))
+            horizon = SimpleNamespace(max_cycles=1)
+            backend.unwrapped = SimpleNamespace(env=horizon) if nested else horizon
+            factory = "pymarlzooplus.envs.pettingzoo_wrapper.pettingzoo_make"
+            with self.subTest(nested=nested), mock.patch(factory, return_value=backend) as make:
+                wrapped = _PettingZooWrapper(
+                    key="fixture",
+                    time_limit=1,
+                    kwargs={"max_cycles": 0},
+                )
+                self.addCleanup(wrapped.close)
+                self.assertEqual(make.call_args.args[1]["max_cycles"], 1)
+                self.assertEqual(wrapped.episode_limit, 1)
+                wrapped.reset()
+                _, _, info = wrapped.step([0, 0])
+                self.assertTrue(info["TimeLimit.truncated"])
 
     def test_atari_factory_preserves_the_original_rom_failure(self) -> None:
         """Check startup with and without AutoROM, plus an unrelated filesystem error.
