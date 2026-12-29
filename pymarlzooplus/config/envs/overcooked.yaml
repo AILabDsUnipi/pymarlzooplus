@@ -61,14 +61,18 @@ t_max: 40050000
 #   "bottleneck"
 #   "cramped_corridor"
 #   "counter_circuit_o_1order"
-#   "corridor"                                                    NOTE: the first time wait ~10 minutes
-#   "centre_objects"                                              NOTE: the first time wait 3-4 minutes
-#   "centre_pots"                                                 NOTE: the first time wait 20-30 seconds
+#   "corridor"
+#   "centre_objects"
+#   "centre_pots"
 
-# The reward provided is the sum of the mdp_infos["sparse_reward_by_agent"].
+# Policy observations use single-player shortest paths. Each worker builds
+# its distance table in memory and reuses it across resets of the same grid.
+# The joint planner is only needed by agents that explicitly request it.
 
-# The sparse reward is calculated ONLY based on "deliver_soup" (if the order is ready and based on the order bonus)
-# and is the same for both agents.
+# Both reward types produce a shared team scalar by summing the selected
+# component over players. "sparse" pays for delivering eligible soups and
+# includes order bonuses. "shaped" pays only the intermediate rewards below.
+# A delivery by itself contributes zero in "shaped" mode.
 
 # The shaped reward is calculated based on the following setting:
 #  BASE_REW_SHAPING_PARAMS = {

@@ -113,6 +113,9 @@ overcooked_env_keys = [
     "bottleneck",
     "cramped_corridor",
     "counter_circuit_o_1order",
+    "corridor",
+    "centre_objects",
+    "centre_pots",
 ]
 
 pressureplate_env_keys = [
