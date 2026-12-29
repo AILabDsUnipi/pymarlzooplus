@@ -272,28 +272,27 @@ class Recipe:
         """
         return hash(self.ingredients)
 
-    def __eq__(self, other: Recipe) -> bool:
+    def __eq__(self, other: object) -> bool:
         """Compare recipes by their sorted ingredient tuples.
 
         Args:
-            other (Recipe): Other instance whose stored state is compared with this instance.
+            other: Candidate recipe or unrelated object.
 
         Returns:
-            bool: Compare recipes by their sorted ingredient tuples.
+            True for recipes with identical ingredient names and counts.
         """
-        # The 'ingredients' property already returns sorted items, so equivalence check is sufficient
-        return self.ingredients == other.ingredients
+        return isinstance(other, Recipe) and self.ingredients == other.ingredients
 
-    def __ne__(self, other: Recipe) -> bool:
+    def __ne__(self, other: object) -> bool:
         """Return the negation of recipe equality.
 
         Args:
-            other (Recipe): Other instance whose stored state is compared with this instance.
+            other: Candidate recipe or unrelated object.
 
         Returns:
-            bool: the negation of recipe equality.
+            True when the candidate is unrelated or uses different ingredients.
         """
-        return not self == other
+        return not self.__eq__(other)
 
     def __lt__(self, other: Recipe) -> bool:
         """Compare recipes by their integer ordering code.
@@ -1704,48 +1703,49 @@ class OvercookedState(object):
             book=self._book,
         )
 
-    def time_independent_equal(self, other: OvercookedState) -> bool:
+    def time_independent_equal(self, other: object) -> bool:
         """Compare players, objects, and orders while ignoring the timestep.
 
         Args:
-            other (OvercookedState): Other instance whose stored state is compared with this
-                instance.
+            other: Candidate planner state or unrelated object.
 
         Returns:
-            bool: Compare players, objects, and orders while ignoring the timestep.
+            True for matching grid contents and players in the same player order.
         """
-        order_lists_equal = (
-            self.all_orders == other.all_orders and self.bonus_orders == other.bonus_orders
-        )
-
         return (
             isinstance(other, OvercookedState)
             and self.players == other.players
-            and set(self.objects.items()) == set(other.objects.items())
-            and order_lists_equal
+            and self.objects == other.objects
+            and self.all_orders == other.all_orders
+            and self.bonus_orders == other.bonus_orders
         )
 
-    def __eq__(self, other: OvercookedState) -> bool:
+    def __eq__(self, other: object) -> bool:
         """Compare complete state contents, including the timestep.
 
         Args:
-            other (OvercookedState): Other instance whose stored state is compared with this
-                instance.
+            other: Candidate planner state or unrelated object.
 
         Returns:
-            bool: Compare complete state contents, including the timestep.
+            True for the same configuration at the same point in an episode.
         """
-        return self.time_independent_equal(other) and self.timestep == other.timestep
+        return (
+            isinstance(other, OvercookedState)
+            and self.timestep == other.timestep
+            and self.time_independent_equal(other)
+        )
 
     def __hash__(self) -> int:
         """Hash players, objects, and orders without including the timestep.
 
         Returns:
-            int: Hash players, objects, and orders without including the timestep.
+            A planner key independent of the order in which objects were placed.
         """
-        # NOTE: hash doesn't take into account timestep
-        order_list_hash = hash(tuple(self.bonus_orders)) + hash(tuple(self.all_orders))
-        return hash((self.players, tuple(self.objects.values()), order_list_hash))
+        # Two action sequences can leave the same items on the same counters.
+        # Match dictionary equality even when those items were added in reverse
+        # order. Keep player order significant and retain time-independent hashing.
+        objects = frozenset(self.objects.items())
+        return hash((self.players, objects, tuple(self.bonus_orders), tuple(self.all_orders)))
 
     def __str__(self) -> str:
         """Format players, objects, order lists, and timestep for inspection.
@@ -2119,19 +2119,18 @@ class OvercookedGridworld(object):
     # BASIC CLASS UTILS #
     #####################
 
-    def __eq__(self, other: OvercookedGridworld) -> bool:
+    def __eq__(self, other: object) -> bool:
         """Compare terrain, starting players/orders, shaping parameters, and layout identity.
 
         Args:
-            other (OvercookedGridworld): Other instance whose stored state is compared with this
-                instance.
+            other: Candidate grid or unrelated object.
 
         Returns:
-            bool: Compare terrain, starting players/orders, shaping parameters, and layout
-                identity.
+            True for matching layouts and starting conditions.
         """
         return (
-            np.array_equal(self.terrain_mtx, other.terrain_mtx)
+            isinstance(other, OvercookedGridworld)
+            and np.array_equal(self.terrain_mtx, other.terrain_mtx)
             and self.start_player_positions == other.start_player_positions
             and self.start_bonus_orders == other.start_bonus_orders
             and self.start_all_orders == other.start_all_orders

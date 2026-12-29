@@ -307,3 +307,25 @@ class TestRecipeIsolation(unittest.TestCase):
         self.assertEqual(len(lookup), 2)
         for i, state in enumerate(states):
             self.assertEqual(lookup[state.deepcopy()], i)
+
+    def test_planner_lookup_ignores_object_insertion_order(self) -> None:
+        """Check grid objects are identified by their positions and contents.
+
+        Returns:
+            None. Equivalent states share a key even if assembled in reverse
+            order. Elapsed time still distinguishes full state comparisons.
+        """
+        grid = OvercookedGridworld.from_grid(["XSPXX", "O1 2O", "X   X", "XDXXX"])
+        state = grid.get_standard_start_state()
+        state.objects[(0, 0)] = ObjectState("onion", (0, 0))
+        state.objects[(3, 0)] = ObjectState("dish", (3, 0))
+        other = state.deepcopy()
+        other.objects = dict(reversed(list(other.objects.items())))
+        self.assertEqual(state, other)
+        self.assertEqual({state: 7}[other], 7)
+        other.timestep += 1
+        self.assertTrue(state.time_independent_equal(other))
+        self.assertNotEqual(state, other)
+        for value in (state, state.all_orders[0], grid):
+            self.assertNotEqual(value, None)
+            self.assertNotEqual(value, object())
