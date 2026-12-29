@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 import gymnasium as gym
 import numpy as np
@@ -13,186 +13,171 @@ if TYPE_CHECKING:
     from gymnasium.spaces import Space
     from numpy import ndarray
 
-    from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import Agent
     from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
         OvercookedEnv,
+    )
+    from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
+        OvercookedState,
     )
 
 
 class OvercookedEnvPettingZoo(ParallelEnv):
-    """PettingZoo adapter mapping named agents to Overcooked actions and featurized observations.
+    """Expose the two physical players as named agents with stable spaces.
 
     Args:
-        base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
-            rewards, and episode control.
-        agents (Sequence[Agent]): Policy objects in player order, combined or sampled by the
-            group.
+        base_env: The simulator advanced by joint actions from the caller.
+        agents: Policies for players zero and one. A custom policy can supply
+            its own featurizer. Standard agents use the simulator's features.
     """
 
-    def __init__(self, base_env: OvercookedEnv, agents: Sequence[Agent]) -> None:
-        """base_env: OvercookedEnv
-        agents: AgentPair
-
-        Example creating a PettingZoo env from a base_env:
-
-        mdp = OvercookedGridworld.from_layout_name("asymmetric_advantages")
-        base_env = OvercookedEnv.from_mdp(mdp, horizon=500)
-        agent_pair = load_agent_pair("path/to/checkpoint", "ppo", "ppo")
-        env = OvercookedEnvPettingZoo(base_env, agent_pair)
+    def __init__(self, base_env: OvercookedEnv, agents: AgentPair) -> None:
+        """Bind player names to policies and infer each feature layout once.
 
         Args:
-            base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
-                rewards, and episode control.
-            agents (Sequence[Agent]): Policy objects in player order, combined or sampled by the
-                group.
+            base_env: Simulator with a fixed two-player layout.
+            agents: Pair in physical player order.
 
         Returns:
-            None: Initializes the instance in place.
-        """
-        # Each member of the pair determines its own observation space.
-        assert isinstance(agents, AgentPair), "agents must be an AgentPair object"
+            None. Action and observation spaces remain stable across resets.
 
-        self.agents = ["agent_0", "agent_1"]
+        Raises:
+            TypeError: The supplied policies are not an AgentPair.
+        """
+        if not isinstance(agents, AgentPair):
+            raise TypeError("agents must be an AgentPair object")
+        self.base_env = base_env
         self.possible_agents = ["agent_0", "agent_1"]
         self.agent_map = {"agent_0": agents.a0, "agent_1": agents.a1}
-        self.base_env = base_env
-        self.observation_spaces = {agent: self.observation_space(agent) for agent in self.agents}
         self.action_spaces = {
-            agent: gym.spaces.Discrete(len(Action.ALL_ACTIONS)) for agent in self.agents
+            name: gym.spaces.Discrete(len(Action.ALL_ACTIONS)) for name in self.possible_agents
         }
-        # this is the AgentPair object
-        self.reset()
+        observations, _ = self.reset()
+        # Relative positions can be negative. Use the same dtype as the
+        # features returned to policies, for both standard and custom rows.
+        self.observation_spaces = {
+            name: gym.spaces.Box(-np.inf, np.inf, shape=row.shape, dtype=row.dtype)
+            for name, row in observations.items()
+        }
 
-    import functools
-
-    # we want to return the same space object every time
-    @functools.lru_cache(maxsize=2)
-    def observation_space(self, agent: Agent) -> Space:
-        """Construct the selected agent's feature space from a standard starting state.
-
-        Args:
-            agent (Agent): Policy object that maps a cooking state to an action and optional
-                policy metadata.
-
-        Returns:
-            Space: Gymnasium space defining the corresponding observation or action
-                representation. Per-agent accessor methods select the requested agent space.
-        """
-        # the observation can be different for each agent
-        agent = self.agent_map[agent]
-        dummy_mdp = self.base_env.mdp
-        dummy_state = dummy_mdp.get_standard_start_state()
-        obs_shape = agent.featurize(dummy_state)[0].shape
-        high = np.ones(obs_shape) * float("inf")
-        low = np.zeros(obs_shape)
-        return gym.spaces.Box(low, high, dtype=np.float32)
-
-    # we want to return the same space object every time
-    @functools.lru_cache(maxsize=1)
-    def action_space(self, agent: Agent) -> Space:
-        """Return the common discrete action space for an Overcooked player.
+    def _observations(self, state: OvercookedState) -> Dict[str, ndarray]:
+        """Select one feature row per player from the actual simulator state.
 
         Args:
-            agent (Agent): Policy object that maps a cooking state to an action and optional
-                policy metadata. Accepted for interface compatibility; this implementation does
-                not read it directly.
+            state: Initial state or successor after a joint action.
 
         Returns:
-            Space: Gymnasium space defining the corresponding observation or action
-                representation. Per-agent accessor methods select the requested agent space.
+            A float32 array per player. Custom extractors may return either
+            a single private row or a pair indexed by physical player.
         """
-        # the action space is the same for each agent
-        return gym.spaces.Discrete(len(Action.ALL_ACTIONS))
+        observations = {}
+        shared = None
+        for index, name in enumerate(self.possible_agents):
+            # The stock Agent interface only selects actions. Some external
+            # policies also expose their own sequence of observation rows.
+            featurize = getattr(self.agent_map[name], "featurize", None)
+            if featurize is None:
+                if shared is None:
+                    shared = self.base_env.featurize_state_mdp(state)
+                row = shared[index]
+            else:
+                rows = featurize(state)
+                row = rows[0] if len(rows) == 1 else rows[index]
+            observations[name] = np.asarray(row, dtype=np.float32)
+        return observations
+
+    def observation_space(self, agent: str) -> Space:
+        """Look up one player's fixed feature space.
+
+        Args:
+            agent: Player name from possible_agents.
+
+        Returns:
+            The same Box instance throughout the environment lifetime.
+        """
+        return self.observation_spaces[agent]
+
+    def action_space(self, agent: str) -> Space:
+        """Look up the discrete actions available to a named player.
+
+        Args:
+            agent: Player name from possible_agents.
+
+        Returns:
+            The player's own persistent Discrete space and sampling stream.
+        """
+        return self.action_spaces[agent]
 
     def step(
         self,
         joint_action: Dict[str, int],
-    ) -> Tuple[Dict[str, Any], Dict[str, float], Dict[str, bool], Dict[str, bool], Dict[str, Any]]:
-        """Translate named-agent action indices, step the base environment, and return per-agent
-        result dictionaries.
-
-        There is no early task termination; the base horizon supplies truncation. Clear the
-        active-agent list when the episode is done.
+    ) -> Tuple[
+        Dict[str, ndarray],
+        Dict[str, float],
+        Dict[str, bool],
+        Dict[str, bool],
+        Dict[str, Dict[str, Any]],
+    ]:
+        """Apply one joint action in player order regardless of dictionary order.
 
         Args:
             joint_action: One discrete action index for each active player.
 
         Returns:
-            Per-player observations, rewards, termination and truncation flags,
-            and diagnostics for the players active at the start of this step.
+            Observations, rewards, termination and truncation flags, and info
+            for both players, including their last transition. The parallel
+            adapter reports its collection horizon as a truncation.
+
+        Raises:
+            ValueError: The active players or their action indices do not match.
         """
-        actions = tuple(Action.ALL_ACTIONS[joint_action[agent]] for agent in self.agents)
-        obs, reward, done, truncated, info = self.base_env.step(actions)
-        # The parallel API treats the base horizon as its collection limit.
-        # Preserve any true task termination and report a scalar flag per
-        # player before dropping the active agent list on the final step.
-        terminated = bool(done and self.base_env.mdp.is_terminal(obs))
-        truncated = bool((truncated or done) and not terminated)
-
-        def create_dict(value: Any) -> Dict[str, Any]:
-            """Each agent should have the same reward, terminated, truncated, info
-
-            Args:
-                value (Any): Value copied to each player dictionary entry, or scalar fill value for
-                    the encoded feature layer.
-
-            Returns:
-                Dict[str, Any]: Each agent should have the same reward, terminated, truncated, info
-            """
-            return {agent: value for agent in self.agents}
-
-        def create_obs_dict(_obs: Sequence[ndarray]) -> Dict[str, Any]:
-            """Observation is potentially different for each agent
-
-            Args:
-                _obs (Sequence[ndarray]): One observation array per player, converted to a
-                    player-keyed dictionary.
-
-            Returns:
-                Dict[str, Any]: Observation is potentially different for each agent
-            """
-            return {agent: self.agent_map[agent].featurize(_obs) for agent in self.agents}
-
-        obs = create_obs_dict(obs)
-        reward = create_dict(reward)
-        terminated = create_dict(terminated)
-        truncated = create_dict(truncated)
-        info = create_dict(info)
-        if done or any(truncated.values()):
+        if not self.agents and not joint_action:
+            return {}, {}, {}, {}, {}
+        if set(joint_action) != set(self.agents) or any(
+            not self.action_spaces[name].contains(joint_action[name]) for name in self.agents
+        ):
+            raise ValueError(f"Invalid Overcooked joint action {joint_action!r}")
+        actions = tuple(Action.ALL_ACTIONS[joint_action[name]] for name in self.agents)
+        state, reward, done, truncated, info = self.base_env.step(actions)
+        terminal = bool(done and self.base_env.mdp.is_terminal(state))
+        timeout = bool((truncated or done) and not terminal)
+        # Keep the names for the final reply even as the live roster empties.
+        players = self.agents
+        if terminal or timeout:
             self.agents = []
-        return obs, reward, terminated, truncated, info
+        return (
+            self._observations(state),
+            {name: reward for name in players},
+            {name: terminal for name in players},
+            {name: timeout for name in players},
+            {name: dict(info) for name in players},
+        )
 
     def reset(
-        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
-    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        """Reset the embedded OvercookedEnv environment to the starting state
+        self,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Dict[str, ndarray], Dict[str, Dict[str, Any]]]:
+        """Restore both players and observe the actual starting state.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
-                Accepted for interface compatibility; this implementation does not read it
-                directly.
-            options (Optional[Dict[str, Any]]): Named configuration values passed to the
-                selected component; supported keys depend on that component. Defaults to
-                ``None``.
+            seed: Optional seed for independent per-player action samples.
+            options: Reserved for the parallel API. No custom options are supported.
 
         Returns:
-            Tuple[Dict[str, Any], Dict[str, Any]]: Tuple containing ``obs_dict``, ``{}`` in that
-                order.
+            Initial feature rows and empty per-player diagnostics.
+
+        Raises:
+            ValueError: Nonempty options were supplied.
         """
-
-        # Options are used just for compatibility with gymnasium
-        assert options is None, "Options must be None"
-
-        # Randomness does not affect Overcooked, so we don't pass it to the environment
+        if options:
+            raise ValueError("Overcooked reset accepts no options")
+        if seed is not None:
+            streams = np.random.SeedSequence(seed).spawn(len(self.possible_agents))
+            for name, stream in zip(self.possible_agents, streams):
+                self.action_spaces[name].seed(int(stream.generate_state(1)[0]))
         self.base_env.reset()
-        dummy_mdp = self.base_env.mdp
-        dummy_state = dummy_mdp.get_standard_start_state()
-        # PettingZoo removes all agents at episode end. Restore them on reset.
         self.agents = self.possible_agents[:]
-        # return the observations as dict
-        obs_dict = {agent: self.agent_map[agent].featurize(dummy_state)[0] for agent in self.agents}
-        return obs_dict, {}
+        return self._observations(self.base_env.state), {name: {} for name in self.agents}
 
     def render(self, mode: str = "human", close: bool = False) -> None:
         """Provide the PettingZoo rendering hook; this adapter currently performs no rendering.

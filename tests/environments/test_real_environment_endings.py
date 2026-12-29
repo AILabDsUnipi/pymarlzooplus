@@ -102,6 +102,69 @@ class TestRealEnvironmentEndings(unittest.TestCase):
         self.assertIn("episode", trajectory[2, 4])
         self.assertIsNone(trajectory[3, 4])
 
+    def test_overcooked_parallel_adapter_preserves_player_features(self) -> None:
+        """Check built-in agents and custom feature extractors through the public import.
+
+        Returns:
+            None. Observations follow player identity at reset and every step.
+            Dictionary order does not change actions or final per-player flags.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import (
+            AgentPair,
+            StayAgent,
+        )
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnvPettingZoo,
+        )
+
+        wrapper = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=2)
+        self.addCleanup(wrapper.close)
+        base = wrapper.original_env.unwrapped.base_env
+        pair = AgentPair(StayAgent(), StayAgent())
+        adapter = OvercookedEnvPettingZoo(base, pair)
+        self.addCleanup(adapter.close)
+        first, second = adapter.possible_agents
+        observations, _ = adapter.reset(seed=19)
+        samples = [adapter.action_space(first).sample() for _ in range(10)]
+        adapter.reset(seed=19)
+        self.assertEqual([adapter.action_space(first).sample() for _ in range(10)], samples)
+        for invalid in ({first: 4}, {first: -1, second: 5}):
+            with self.assertRaisesRegex(ValueError, "joint action"):
+                adapter.step(invalid)
+        for index, name in enumerate(adapter.possible_agents):
+            expected = base.featurize_state_mdp(base.state)[index]
+            np.testing.assert_array_equal(observations[name], expected)
+            self.assertTrue(adapter.observation_space(name).contains(observations[name]))
+            self.assertIs(adapter.action_space(name), adapter.action_spaces[name])
+        for last in (False, True):
+            with mock.patch.object(base, "step", wraps=base.step) as step:
+                observations, rewards, terminated, truncated, info = adapter.step(
+                    {second: 5, first: 4},
+                )
+            self.assertEqual(step.call_args.args[0], ((0, 0), "interact"))
+            for index, name in enumerate(adapter.possible_agents):
+                expected = base.featurize_state_mdp(base.state)[index]
+                np.testing.assert_array_equal(observations[name], expected)
+                self.assertTrue(adapter.observation_space(name).contains(observations[name]))
+                self.assertIs(terminated[name], False)
+                self.assertIs(truncated[name], last)
+                self.assertIn(name, rewards)
+                self.assertIn(name, info)
+            self.assertEqual(adapter.agents, [] if last else [first, second])
+        self.assertEqual(adapter.step({}), ({}, {}, {}, {}, {}))
+        adapter.reset()
+        self.assertEqual(adapter.agents, [first, second])
+
+        # A policy may expose a single private feature row instead of a pair.
+        pair.a1.featurize = mock.Mock(return_value=[np.array([-2.0, 4.0])])
+        custom = OvercookedEnvPettingZoo(base, pair)
+        self.addCleanup(custom.close)
+        initial, _ = custom.reset()
+        following = custom.step({first: 4, second: 4})[0]
+        for sample in (initial[second], following[second]):
+            self.assertTrue(custom.observation_space(second).contains(sample))
+            np.testing.assert_array_equal(sample, [-2.0, 4.0])
+
     def test_overcooked_player_assignment_uses_its_own_stream(self) -> None:
         """Check construction, continuation, reseeding and full checkpoint replay.
 
