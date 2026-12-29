@@ -67,6 +67,29 @@ def _require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def validate_image_encoder_options(env_args: Dict[str, Any]) -> None:
+    """Check encoder placement and the active frozen inference batch limit.
+
+    Args:
+        env_args: Image options supplied to the environment or the direct encoder.
+            Some direct environment callers leave batching and device selection
+            to the wrapper's defaults.
+
+    Returns:
+        None. Raw images for a trainable CNN use a separate microbatch setting.
+
+    Raises:
+        ValueError: A switch is ambiguous or the frozen batch limit is invalid.
+    """
+    for key in ("centralized_image_encoding", "trainable_cnn", "image_encoder_use_cuda"):
+        if key in env_args and type(env_args[key]) is not bool:
+            raise ValueError(f"env_args.{key} must be a boolean")
+    if not env_args["trainable_cnn"] and "image_encoder_batch_size" in env_args:
+        limit = env_args["image_encoder_batch_size"]
+        if type(limit) is not int or limit < 1:
+            raise ValueError("env_args.image_encoder_batch_size must be a positive integer")
+
+
 def resolve_image_encoding(
     env_args: Dict[str, Any],
     batch_size_run: int,
@@ -84,13 +107,11 @@ def resolve_image_encoding(
         at the training and runner boundaries leave the effective value unchanged.
 
     Raises:
-        ValueError: Either image mode switch is not a boolean.
+        ValueError: An image mode switch or the frozen batch limit is invalid.
     """
     if "centralized_image_encoding" not in env_args:
         return
-    for key in ("centralized_image_encoding", "trainable_cnn"):
-        if type(env_args[key]) is not bool:
-            raise ValueError(f"env_args.{key} must be a boolean")
+    validate_image_encoder_options(env_args)
     if not env_args["centralized_image_encoding"]:
         return
 

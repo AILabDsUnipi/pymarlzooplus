@@ -155,6 +155,34 @@ class TestSamEmbeddingLayouts(unittest.TestCase):
                             output.view(count, -1)
                     np.testing.assert_array_equal(output.numpy().reshape(count, -1), expected)
 
+    def test_invalid_frozen_batch_limits_fail_before_backend_loading(self) -> None:
+        """Check standalone encoder construction for both model owners.
+
+        Returns:
+            None. No pretrained assets or optional backend imports are needed.
+        """
+        for owner in ("env", "parallel_runner"):
+            options = {
+                "called_from": owner,
+                "centralized_image_encoding": owner == "parallel_runner",
+                "trainable_cnn": False,
+                "image_encoder": "unused",
+                "image_encoder_batch_size": 1,
+                "image_encoder_use_cuda": False,
+            }
+            for key, invalid in (
+                ("image_encoder_batch_size", (False, True, 0, -1, 1.5, "2", None)),
+                ("image_encoder_use_cuda", ("False", 1)),
+                ("trainable_cnn", ("True", 0)),
+                ("centralized_image_encoding", ("False", 1)),
+            ):
+                for value in invalid:
+                    with self.subTest(owner=owner, field=key, value=value):
+                        with self.assertRaisesRegex(ValueError, key):
+                            ImageEncoder(**{**options, key: value})
+        with self.assertRaisesRegex(ValueError, "centralized_image_encoding"):
+            ImageEncoder(**{**options, "trainable_cnn": True})
+
     def test_agent_order_across_minibatches_and_encoding_locations(self) -> None:
         """Keep agent rows stable for local/central encoding and final singleton batches.
 

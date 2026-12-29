@@ -487,6 +487,22 @@ class TestSearchPreflight(unittest.TestCase):
                 "env_args.centralized_image_encoding",
             ),
             ({"--config": "iql", "wandb.typo": 1}, "wandb.typo"),
+            (
+                {
+                    "--config": "qmix",
+                    "--env-config": "pettingzoo",
+                    "env_args.image_encoder_batch_size": [1, 0],
+                },
+                "env_args.image_encoder_batch_size",
+            ),
+            (
+                {
+                    "--config": "qmix",
+                    "--env-config": "pettingzoo",
+                    "env_args.image_encoder_use_cuda": 1,
+                },
+                "env_args.image_encoder_use_cuda",
+            ),
             ({"--config": "unknown_algorithm"}, "unknown_algorithm"),
             ({"lr": 0.0001}, "--config"),
             (

@@ -12,7 +12,9 @@ env_args:
   # False uses the frozen image_encoder and its own preprocessing.
   trainable_cnn: False # Options: true, false
   image_encoder: "ResNet18" # Frozen pretrained image encoder used when trainable_cnn=false. Options: ResNet18, SlimSAM, CLIP
-  image_encoder_batch_size: 1  # How many images to encode in a single pass.
+  # Positive integer maximum per frozen encoder pass, shared or per worker.
+  # Trainable CNNs use cnn_microbatch_size from default.yaml instead.
+  image_encoder_batch_size: 1
   image_encoder_use_cuda: True  # Whether to load image-encoder(s) in GPU or not. Options: true, false
   # With multiple workers, True shares one frozen encoder and False loads one per worker.
   # A trainable CNN needs raw RGB, and a single environment has no peers to share with.

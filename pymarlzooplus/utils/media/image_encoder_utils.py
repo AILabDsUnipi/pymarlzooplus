@@ -3,12 +3,13 @@ from __future__ import annotations
 import inspect
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Iterator, NamedTuple, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Iterator, Mapping, NamedTuple, Sequence, Tuple, Union
 
 import numpy as np
 import torch
 from torch import nn
 
+from pymarlzooplus.utils.runtime.config_utils import validate_image_encoder_options
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -66,18 +67,30 @@ class ImageEncoder(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The mode, device flag or frozen encoder batch limit is invalid.
         """
 
         super(ImageEncoder, self).__init__()
+
+        # Direct environment callers may bypass the launcher. Validate before
+        # importing a backend, downloading weights or allocating device memory.
+        validate_image_encoder_options(
+            {
+                "centralized_image_encoding": centralized_image_encoding,
+                "trainable_cnn": trainable_cnn,
+                "image_encoder_batch_size": image_encoder_batch_size,
+                "image_encoder_use_cuda": image_encoder_use_cuda,
+            },
+        )
+        if centralized_image_encoding and trainable_cnn:
+            raise ValueError("centralized_image_encoding requires trainable_cnn=False")
 
         self.called_from = called_from
         self.centralized_image_encoding = centralized_image_encoding
         self.trainable_cnn = trainable_cnn
         self.print_info = None
-
-        assert not (self.centralized_image_encoding is True and self.trainable_cnn is True), (
-            "'centralized_image_encoding' and 'trainable_cnn' cannot be both True!"
-        )
 
         ## Define image encoder. In this case, a pretrained model is used frozen, i.e., without further training.
         self.image_encoder = None
@@ -345,22 +358,22 @@ class ImageEncoder(nn.Module):
         return observation
 
     def observation(
-        self, observations: Union[ndarray, Sequence[ndarray]]
-    ) -> Tuple[Union[ndarray, Sequence[ndarray]], ...]:
+        self,
+        observations: Union[Mapping[str, ndarray], Tuple[Mapping[str, ndarray], object]],
+    ) -> Tuple[Union[ndarray, Mapping[str, ndarray]], ...]:
         """Convert agent-keyed image observations to the configured representation.
 
-        Frozen encoders process images in batches; trainable CNN mode returns preprocessed
-        images. With centralized encoding in a worker, return raw observations for the parent
-        runner. Output uses tuple ordering matching the input agent dictionary.
+        Frozen encoders process images in bounded batches. Trainable CNN mode
+        returns preprocessed images. Workers that defer encoding return raw
+        observations for the shared encoder.
 
         Args:
-            observations (Union[ndarray, Sequence[ndarray]]): Input image or image batch;
-                preprocessing converts the environment channel ordering into the encoder input
-                ordering.
+            observations: Agent images in environment order, optionally paired
+                with the reset information dictionary.
 
         Returns:
-            Tuple[Union[ndarray, Sequence[ndarray]], ...]: Convert agent-keyed image
-                observations to the configured representation.
+            Features or images in input order. For deferred encoding the only
+            element is the original mapping, preserving missing agent identities.
         """
 
         if isinstance(observations, tuple):
@@ -373,25 +386,15 @@ class ImageEncoder(nn.Module):
             self.centralized_image_encoding is False
             or (self.centralized_image_encoding is True and self.called_from == "parallel_runner")
         ):
-            # Get image representations
-            observations_tmp = []
-            observations_tmp_counter = 0
-            observations_tmp_counter_total = 0
-            for observation_ in observations.values():
-                observations_tmp.append(observation_[None])
-                observations_tmp_counter += 1
-                observations_tmp_counter_total += 1
-                if (
-                    observations_tmp_counter == self.image_encoder_batch_size
-                    or observations_tmp_counter_total == len(observations.values())
-                ):
-                    # Predict in batches. When GPU is used, this is faster than inference over single images.
-                    observations_tmp = np.concatenate(observations_tmp, axis=0)
-                    observations_tmp = self.image_encoder_predict(observations_tmp)
-                    observations_.extend([obs for obs in observations_tmp])
-                    # Reset tmp
-                    observations_tmp = []
-                    observations_tmp_counter = 0
+            # Keep references in agent order. Stack only the current slice so
+            # CPU preprocessing and GPU inference share the same upper bound,
+            # including the final partial batch. An equality-based flush can
+            # silently accumulate every image with an invalid limit.
+            images = tuple(observations.values())
+            limit = self.image_encoder_batch_size
+            for start in range(0, len(images), limit):
+                group = images[start : start + limit]
+                observations_.extend(self.image_encoder_predict(np.stack(group)))
 
         elif self.trainable_cnn is True and self.centralized_image_encoding is False:
             # Preprocess images for a CNN network.

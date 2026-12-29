@@ -387,6 +387,8 @@ class TestCheckpointEvaluation(unittest.TestCase):
                                 "image_encoder_use_cuda": True,
                                 "centralized_image_encoding": requested,
                                 "trainable_cnn": trainable,
+                                # Raw replay uses cnn_microbatch_size instead.
+                                "image_encoder_batch_size": None if trainable else 2,
                             },
                         }
                         logger = mock.Mock()
