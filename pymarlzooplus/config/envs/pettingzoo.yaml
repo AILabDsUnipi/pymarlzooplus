@@ -52,7 +52,10 @@ t_max: 5050000
 # Knights Archers Zombies
 # https://pettingzoo.farama.org/environments/butterfly/knights_archers_zombies/
 # key: "knights_archers_zombies_v10"
-# args: spawn_rate=20, num_archers=2, num_knights=2, max_zombies=10, max_arrows=10, killable_knights=True, killable_archers=True, pad_observation=True, line_death=False, max_cycles=900, vector_state=True (It should be False), use_typemasks=False, sequence_space=False
+# The wrapper sets vector_state=False, use_typemasks=False and sequence_space=False
+# for RGB observations. Other defaults include spawn_rate=20, num_archers=2,
+# num_knights=2, max_zombies=10, max_arrows=10, killable_knights=True,
+# killable_archers=True, pad_observation=True, line_death=False and max_cycles=900.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.
 
 
@@ -134,7 +137,8 @@ t_max: 5050000
 # Maze Craze
 # https://pettingzoo.farama.org/environments/atari/maze_craze/
 # key: "maze_craze_v3"
-# args: game_version="robbers"/“race”/“capture”, visibilty_level=0/1/2/3
+# game_version can be "robbers", "race" or "capture". Use visibilty_level=0, 1, 2 or 3.
+# The spelling of visibilty_level matches the PettingZoo 1.24.3 constructor.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.
 
 # Othello
@@ -325,5 +329,11 @@ t_max: 5050000
 # Waterworld
 # https://pettingzoo.farama.org/environments/sisl/waterworld/
 # key: "waterworld_v4"
-# args: n_pursuers=5, n_evaders=5, n_poisons=10, n_coop=2, n_sensors=20, sensor_range=0.2,radius=0.015, obstacle_radius=0.2, n_obstacles=1, obstacle_coord=[(0.5, 0.5)], pursuer_max_accel=0.01, evader_speed=0.01, poison_speed=0.01, poison_reward=-1.0, food_reward=10.0, encounter_reward=0.01, thrust_penalty=-0.5, local_ratio=1.0, speed_features=True
+# The wrapper sets n_pursuers=5, n_evaders=5, n_poisons=10, n_coop=2 and n_sensors=20.
+# The PettingZoo 1.24.3 simulator supplies the remaining defaults, including
+# sensor_range=0.2, radius=0.015, obstacle_radius=0.1, n_obstacles=1,
+# pursuer_max_accel=0.5, pursuer_speed=0.2, evader_speed=0.1 and poison_speed=0.1.
+# Rewards use poison_reward=-1.0, food_reward=10.0, encounter_reward=0.01,
+# thrust_penalty=-0.5 and local_ratio=1.0. Speed features are enabled by default.
+# The wrapper does not accept a custom obstacle_coord.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.

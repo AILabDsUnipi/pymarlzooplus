@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, Dict, NoReturn, Union
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Tuple, Union
 
 from pymarlzooplus.envs import REGISTRY_availability as env_REGISTRY_availability
 from pymarlzooplus.utils.environments.task_settings import cooperative_options
@@ -152,6 +152,38 @@ def _validate_particle_counts(env_name: str, options: Dict[str, Any]) -> None:
             raise ValueError("simple_tag_v3 requires num_good or num_adversaries to be positive")
 
 
+def _integer_option(
+    options: Dict[str, Any],
+    field: str,
+    default: int,
+    minimum: int = 1,
+    choices: Tuple[int, ...] = (),
+) -> int:
+    """Resolve one integer simulator option before importing its backend.
+
+    Args:
+        options: Private copy of the arguments sent to the environment.
+        field: Backend keyword to validate.
+        default: Value to use when the caller omitted the option.
+        minimum: Inclusive lower bound.
+        choices: Allowed values when the backend supports a fixed set.
+
+    Returns:
+        The validated integer, also recorded in the simulator arguments.
+
+    Raises:
+        ValueError: The supplied value is a boolean, a noninteger or outside
+            the supported range. These checks also apply under Python -O.
+    """
+    value = options.get(field, default)
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
+        raise ValueError(f"{field} must be an integer >= {minimum}, received {value!r}")
+    if choices and value not in choices:
+        raise ValueError(f"{field} must be one of {choices}, received {value!r}")
+    options[field] = int(value)
+    return options[field]
+
+
 def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, ParallelEnv]:
     """Import and construct the selected supported PettingZoo environment.
 
@@ -198,15 +230,9 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_butterfly()
 
     elif env_name == "knights_archers_zombies_v10":
-        if "vector_state" not in kwargs.keys():
-            kwargs["vector_state"] = False
-        assert kwargs["vector_state"] is False, "'vector_state' argument should be False!"
-        if "use_typemasks" not in kwargs.keys():
-            kwargs["use_typemasks"] = False
-        assert kwargs["use_typemasks"] is False, "'use_typemasks' argument should be False!"
-        if "sequence_space" not in kwargs.keys():
-            kwargs["sequence_space"] = False
-        assert kwargs["sequence_space"] is False, "'sequence_space' argument should be False!"
+        for field in ("vector_state", "use_typemasks", "sequence_space"):
+            if kwargs.setdefault(field, False) is not False:
+                raise ValueError(f"{env_name} requires {field}=False for RGB observations")
 
         try:
             from pettingzoo.butterfly import knights_archers_zombies_v10
@@ -243,9 +269,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "basketball_pong_v3":
-        if "num_players" not in kwargs.keys():
-            kwargs["num_players"] = 2
-        assert kwargs["num_players"] in [2, 4], "'num_players' should be 2 or 4!"
+        _integer_option(kwargs, "num_players", 2, choices=(2, 4))
 
         try:
             from pettingzoo.atari import basketball_pong_v3
@@ -271,10 +295,8 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "combat_plane_v2":
-        if "game_version" in kwargs.keys():
-            assert kwargs["game_version"] in ["jet", "bi-plane"], (
-                "'game_version' should be one of following: ['jet', 'bi-plane']!"
-            )
+        if kwargs.get("game_version", "bi-plane") not in ("jet", "bi-plane"):
+            raise ValueError("combat_plane_v2 game_version must be 'jet' or 'bi-plane'")
 
         try:
             # There is an inconsistency in PettingZoo Documentation,
@@ -348,9 +370,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "foozpong_v3":
-        if "num_players" not in kwargs.keys():
-            kwargs["num_players"] = 2
-        assert kwargs["num_players"] in [2, 4], "'num_players' should be 2 or 4!"
+        _integer_option(kwargs, "num_players", 2, choices=(2, 4))
 
         try:
             from pettingzoo.atari import foozpong_v3
@@ -400,14 +420,11 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "maze_craze_v3":
-        if "game_version" in kwargs.keys():
-            assert kwargs["game_version"] in ["robbers", "race", "capture"], (
-                "'game_version' should be one of following: ['robbers', 'race', 'capture']!"
-            )
-        if "visibilty_level" in kwargs.keys():
-            assert kwargs["visibilty_level"] in [0, 1, 2, 3], (
-                "'visibilty_level' should be one of following: [0, 1, 2, 3]!"
-            )
+        if kwargs.get("game_version", "robbers") not in ("robbers", "race", "capture"):
+            raise ValueError("maze_craze_v3 game_version must be 'robbers', 'race' or 'capture'")
+        # PettingZoo 1.24.3 spells its public keyword "visibilty_level".
+        if "visibilty_level" in kwargs:
+            _integer_option(kwargs, "visibilty_level", 0, minimum=0, choices=(0, 1, 2, 3))
 
         try:
             from pettingzoo.atari import maze_craze_v3
@@ -433,9 +450,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "pong_v3":
-        if "num_players" not in kwargs.keys():
-            kwargs["num_players"] = 2
-        assert kwargs["num_players"] in [2, 4], "'num_players' should be 2 or 4!"
+        _integer_option(kwargs, "num_players", 2, choices=(2, 4))
 
         try:
             from pettingzoo.atari import pong_v3
@@ -509,9 +524,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "volleyball_pong_v3":
-        if "num_players" not in kwargs.keys():
-            kwargs["num_players"] = 4
-        assert kwargs["num_players"] in [2, 4], "'num_players' should be 2 or 4!"
+        _integer_option(kwargs, "num_players", 4, choices=(2, 4))
 
         try:
             # There is an inconsistency in PettingZoo Documentation,
@@ -605,20 +618,10 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_classic()
 
     elif env_name == "hanabi_v5":
-        if "max_cycles" in kwargs.keys():
-            del kwargs["max_cycles"]
-        if "players" not in kwargs.keys():
-            kwargs["players"] = 2
-        if "hand_size" not in kwargs.keys():
-            if kwargs["players"] >= 4:
-                kwargs["hand_size"] = 4
-            else:
-                kwargs["hand_size"] = 5
-        else:
-            if kwargs["players"] >= 4:
-                assert kwargs["hand_size"] == 4, "When 'players'>=4, 'hand_size' should be 4!"
-            else:
-                assert kwargs["hand_size"] == 5, "When 'players'<4, 'hand_size' should be 5!"
+        kwargs.pop("max_cycles", None)
+        players = _integer_option(kwargs, "players", 2, choices=(2, 3, 4, 5))
+        hand_size = 4 if players >= 4 else 5
+        _integer_option(kwargs, "hand_size", hand_size, choices=(hand_size,))
 
         try:
             from pettingzoo.classic import hanabi_v5
@@ -641,9 +644,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_classic()
 
     elif env_name == "rps_v2":
-        if "num_actions" not in kwargs.keys():
-            kwargs["num_actions"] = 3
-        assert kwargs["num_actions"] in [3, 5], "'num_actions' should be either 3 or 5!"
+        _integer_option(kwargs, "num_actions", 3, choices=(3, 5))
 
         try:
             from pettingzoo.classic import rps_v2
@@ -654,11 +655,8 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_classic()
 
     elif env_name == "texas_holdem_no_limit_v6":
-        if "max_cycles" in kwargs.keys():
-            del kwargs["max_cycles"]
-        if "num_players" not in kwargs.keys():
-            kwargs["num_players"] = 2
-        assert kwargs["num_players"] >= 2, "'num_players' should be 2 or greater!"
+        kwargs.pop("max_cycles", None)
+        _integer_option(kwargs, "num_players", 2, minimum=2)
 
         try:
             from pettingzoo.classic import texas_holdem_no_limit_v6
@@ -669,11 +667,8 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_classic()
 
     elif env_name == "texas_holdem_v4":
-        if "max_cycles" in kwargs.keys():
-            del kwargs["max_cycles"]
-        if "num_players" not in kwargs.keys():
-            kwargs["num_players"] = 2
-        assert kwargs["num_players"] >= 2, "'num_players' should be 2 or greater!"
+        kwargs.pop("max_cycles", None)
+        _integer_option(kwargs, "num_players", 2, minimum=2)
 
         try:
             from pettingzoo.classic import texas_holdem_v4
@@ -781,12 +776,8 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
     #### SISL environments ####
 
     elif env_name == "multiwalker_v9":
-        if "n_walkers" not in kwargs.keys():
-            kwargs["n_walkers"] = 3
-        assert kwargs["n_walkers"] >= 2, "'n_walkers' should be 2 or greater!"
-        if "terrain_length" not in kwargs.keys():
-            kwargs["terrain_length"] = 200
-        assert kwargs["terrain_length"] >= 50, "'terrain_length' should be 50 or greater!"
+        _integer_option(kwargs, "n_walkers", 3, minimum=2)
+        _integer_option(kwargs, "terrain_length", 200, minimum=50)
 
         try:
             from pettingzoo.sisl import multiwalker_v9
@@ -797,24 +788,12 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_sisl()
 
     elif env_name == "pursuit_v4":
-        if "x_size" not in kwargs.keys():
-            kwargs["x_size"] = 16
-        assert kwargs["x_size"] >= 2, "'x_size' should be 2 or greater!"
-        if "y_size" not in kwargs.keys():
-            kwargs["y_size"] = 16
-        assert kwargs["y_size"] >= 2, "'y_size' should be 2 or greater!"
-        if "n_evaders" not in kwargs.keys():
-            kwargs["n_evaders"] = 30
-        assert kwargs["n_evaders"] >= 1, "'n_evaders' should be 1 or greater!"
-        if "n_pursuers" not in kwargs.keys():
-            kwargs["n_pursuers"] = 8
-        assert kwargs["n_pursuers"] >= 1, "'n_pursuers' should be 1 or greater!"
-        if "obs_range" not in kwargs.keys():
-            kwargs["obs_range"] = 7
-        assert kwargs["obs_range"] >= 1, "'obs_range' should be 1 or greater!"
-        if "n_catch" not in kwargs.keys():
-            kwargs["n_catch"] = 2
-        assert kwargs["n_catch"] >= 1, "'n_catch' should be 1 or greater!"
+        _integer_option(kwargs, "x_size", 16, minimum=2)
+        _integer_option(kwargs, "y_size", 16, minimum=2)
+        _integer_option(kwargs, "n_evaders", 30)
+        _integer_option(kwargs, "n_pursuers", 8)
+        _integer_option(kwargs, "obs_range", 7)
+        _integer_option(kwargs, "n_catch", 2)
 
         try:
             from pettingzoo.sisl import pursuit_v4
@@ -825,24 +804,13 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_sisl()
 
     elif env_name == "waterworld_v4":
-        if "n_evaders" not in kwargs.keys():
-            kwargs["n_evaders"] = 5
-        assert kwargs["n_evaders"] >= 1, "'n_evaders' should be 1 or greater!"
-        if "n_pursuers" not in kwargs.keys():
-            kwargs["n_pursuers"] = 5
-        assert kwargs["n_pursuers"] >= 1, "'n_pursuers' should be 1 or greater!"
-        if "n_poisons" not in kwargs.keys():
-            kwargs["n_poisons"] = 10
-        assert kwargs["n_poisons"] >= 0, "'n_poisons' should be 0 or greater!"
-        if "n_coop" not in kwargs.keys():
-            kwargs["n_coop"] = 2
-        assert kwargs["n_coop"] >= 0, "'n_coop' should be 0 or greater!"
-        if "n_sensors" not in kwargs.keys():
-            kwargs["n_sensors"] = 20
-        assert kwargs["n_sensors"] >= 1, "'n_sensors' should be 1 or greater!"
-        assert "obstacle_coord" not in kwargs.keys(), (
-            "'obstacle_coord' specification is not supported yet!"
-        )
+        _integer_option(kwargs, "n_evaders", 5)
+        _integer_option(kwargs, "n_pursuers", 5)
+        _integer_option(kwargs, "n_poisons", 10, minimum=0)
+        _integer_option(kwargs, "n_coop", 2, minimum=0)
+        _integer_option(kwargs, "n_sensors", 20)
+        if "obstacle_coord" in kwargs:
+            raise ValueError("waterworld_v4 does not support custom obstacle_coord")
 
         try:
             from pettingzoo.sisl import waterworld_v4

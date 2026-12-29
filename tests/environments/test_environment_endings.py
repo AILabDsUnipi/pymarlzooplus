@@ -12,6 +12,7 @@ from gymnasium import spaces
 
 from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
+from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
 from pymarlzooplus.utils.media.rendering_utils import display_available
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 
@@ -197,6 +198,57 @@ class TestEnvironmentEndings(unittest.TestCase):
             with self.subTest(key=key, field=field), self.assertRaisesRegex(ValueError, field):
                 environment = _PettingZooWrapper(key=key, kwargs={field: invalid})
                 environment.close()
+
+    def test_api_options_checked_before_optional_imports(self) -> None:
+        """Check public API constraints with and without Python assertions.
+
+        Returns:
+            None. Malformed options identify the field before any optional
+            simulator is opened. Explicit supported values reach the factory.
+        """
+        for family, key, field, invalid, valid in (
+            ("butterfly", "knights_archers_zombies_v10", "vector_state", True, False),
+            ("butterfly", "knights_archers_zombies_v10", "use_typemasks", True, False),
+            ("butterfly", "knights_archers_zombies_v10", "sequence_space", 0, False),
+            ("atari", "basketball_pong_v3", "num_players", 3, 4),
+            ("atari", "foozpong_v3", "num_players", 2.0, 2),
+            ("atari", "pong_v3", "num_players", 1, 4),
+            ("atari", "volleyball_pong_v3", "num_players", True, 2),
+            ("atari", "combat_plane_v2", "game_version", "plane", "jet"),
+            ("atari", "maze_craze_v3", "game_version", "maze", "race"),
+            ("atari", "maze_craze_v3", "visibilty_level", 4, 3),
+            ("classic", "hanabi_v5", "players", 1, 4),
+            ("classic", "hanabi_v5", "hand_size", 4, 5),
+            ("classic", "rps_v2", "num_actions", 4, 5),
+            ("classic", "texas_holdem_no_limit_v6", "num_players", 1, 2),
+            ("classic", "texas_holdem_v4", "num_players", 2.5, 3),
+            ("sisl", "multiwalker_v9", "n_walkers", 1, 3),
+            ("sisl", "multiwalker_v9", "terrain_length", 49, 50),
+            ("sisl", "pursuit_v4", "x_size", 1, 16),
+            ("sisl", "pursuit_v4", "obs_range", True, 7),
+            ("sisl", "waterworld_v4", "n_sensors", 0, 8),
+            ("sisl", "waterworld_v4", "n_poisons", -1, 0),
+        ):
+            module = ModuleType("pettingzoo." + family)
+            create = mock.Mock()
+            setattr(module, key, SimpleNamespace(env=create, parallel_env=create))
+            with self.subTest(key=key, field=field), mock.patch.dict(
+                sys.modules,
+                {module.__name__: module},
+            ):
+                with self.assertRaisesRegex(ValueError, field):
+                    pettingzoo_make(key, {field: invalid})
+                create.assert_not_called()
+                supplied = {field: valid}
+                self.assertIs(pettingzoo_make(key, supplied), create.return_value)
+                self.assertEqual(supplied, {field: valid})
+                self.assertEqual(create.call_args.kwargs[field], valid)
+                if key == "hanabi_v5":
+                    expected = 4 if field == "players" else 5
+                    self.assertEqual(create.call_args.kwargs["hand_size"], expected)
+
+        with self.assertRaisesRegex(ValueError, "obstacle_coord"):
+            pettingzoo_make("waterworld_v4", {"obstacle_coord": [(0.5, 0.5)]})
 
     def test_invalid_time_limits_fail_before_backend_startup(self) -> None:
         """Check malformed episode budgets on all six environment families.
