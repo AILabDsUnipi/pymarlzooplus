@@ -317,6 +317,42 @@ def trace_frames(env: _PettingZooWrapper) -> Iterator[FrameTrace]:
                 yield trace
 
 
+def firing_trial(env: _PettingZooWrapper, player: int, command: int) -> List[ndarray]:
+    """Replay one Space Invaders command from a fixed, playable position.
+
+    Args:
+        env: Real production wrapper with the minimal or full action set.
+        player: Index of the only controller active during the measurement.
+        command: ALE command to translate through the selected PettingZoo action map.
+
+    Returns:
+        List[ndarray]: Six raw RGB frames spanning the command and two idle steps.
+
+    Raises:
+        AssertionError: The game ends before the comparison is complete.
+    """
+    env.reset(seed=2024)
+    mapping = {
+        int(value): index for index, value in enumerate(env.original_env.unwrapped.action_mapping)
+    }
+    idle = [mapping[0]] * 2
+    # Start the game, wait out the opening pause, then move both cannons one
+    # pixel inward so either direction is possible and the shots clear the shields.
+    env.step([mapping[1]] * 2)
+    for _ in range(78):
+        env.step(idle)
+    env.step([mapping[3], mapping[4]])
+
+    joint = idle.copy()
+    joint[player] = mapping[command]
+    with trace_frames(env) as trace:
+        for actions in (joint, idle, idle):
+            _, done, _ = env.step(actions)
+            if done:
+                raise AssertionError("Space Invaders ended during the firing trial")
+    return trace.sources
+
+
 class TestAtariObservations(unittest.TestCase):
     """Validate observation meaning against actual controlled Atari trajectories.
 
@@ -324,6 +360,55 @@ class TestAtariObservations(unittest.TestCase):
     Lossless artifacts distinguish raw screens, combined images, masked agent views,
     and the final resized observations delivered to the training framework.
     """
+
+    def test_space_invaders_combined_actions_fire_while_moving(self) -> None:
+        """Compare real movement and projectile trajectories with matched controls.
+
+        Returns:
+            None: For each controller and direction, adding FIRE must preserve
+            displacement and launch a projectile from the moved cannon.
+        """
+        game = "space_invaders_v2"
+        for full in (False, True):
+            env = _PettingZooWrapper(
+                key=game,
+                seed=2024,
+                time_limit=256,
+                render_mode="rgb_array",
+                trainable_cnn=True,
+                centralized_image_encoding=False,
+                image_encoder_use_cuda=False,
+                kwargs={"full_action_space": full},
+            )
+            self.addCleanup(env.close)
+            idle = firing_trial(env, 0, 0)
+            for player, color in enumerate(PALETTES[game]):
+                for move, combined, delta in ((3, 11, 1), (4, 12, -1)):
+                    with self.subTest(full=full, player=player, command=combined):
+                        motion = firing_trial(env, player, move)
+                        firing = firing_trial(env, player, combined)
+                        centers = [
+                            centroid(frames[-2:], color, game)
+                            for frames in (idle, motion, firing)
+                        ]
+                        for center in centers:
+                            self.assertIsNotNone(center, "Missing cannon in firing trial")
+                        x = centers[0][1] + delta
+                        self.assertEqual(centers[1][1], x)
+                        self.assertEqual(centers[2][1], x)
+
+                        # The ROM draws the shot on alternate frames. Subtract the
+                        # movement-only run to isolate it from other gray sprites.
+                        rows = []
+                        for index in (1, 3, 5):
+                            frame = firing[index][160:180]
+                            changed = np.any(frame != motion[index][160:180], axis=-1)
+                            shot = np.all(frame == (142, 142, 142), axis=-1)
+                            y, columns = np.nonzero(changed & shot)
+                            self.assertGreater(y.size, 0, "No projectile after combined action")
+                            self.assertTrue(np.all(columns == x + 1))
+                            rows.append(y.min())
+                        self.assertTrue(rows[0] > rows[1] > rows[2], rows)
 
     def test_controlled_players_and_actual_observations(self) -> None:
         """Check ownership, hidden teammates, temporal positions, and intact HUD pixels.

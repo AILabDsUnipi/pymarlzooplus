@@ -412,6 +412,41 @@ class TestEnvironmentEndings(unittest.TestCase):
 
 
 
+    def test_space_invaders_splits_combined_actions(self) -> None:
+        """Check each controller's two native inputs for all minimal and full actions.
+
+        Returns:
+            None: Movement and fire occupy their respective frames, including
+            simultaneous commands and full-space diagonals.
+        """
+        # Expected pairs are PettingZoo action indices in each action space.
+        minimal = (0, 1, 3, 4, 11, 12)
+        minimal_pairs = ((0, 0), (0, 1), (2, 0), (3, 0), (2, 1), (3, 1))
+        full_pairs = [(0, 0), (0, 1)]
+        full_pairs.extend((direction, 0) for direction in range(2, 10))
+        full_pairs.extend((direction, 1) for direction in range(2, 10))
+        for mapping, pairs in ((minimal, minimal_pairs), (range(18), full_pairs)):
+            backend = ParallelEndingBackend(image=True)
+            backend.action_mapping = np.asarray(mapping)
+            wrapper = TimeLimitPZ(backend, "space_invaders_v2", 2)
+            self.addCleanup(wrapper.close)
+            images = ObservationPZ.__new__(ObservationPZ)
+            images.partial_observation = False
+            wrapper._obs_wrapper = images
+            for first, expected in enumerate(pairs):
+                second = len(pairs) - first - 1
+                with self.subTest(size=len(mapping), first=first, second=second):
+                    wrapper.reset()
+                    with mock.patch.object(backend, "step", wraps=backend.step) as step:
+                        wrapper.timelimit_step({"first_0": first, "second_0": second})
+                    self.assertEqual(
+                        step.call_args_list,
+                        [
+                            mock.call({"first_0": a, "second_0": b})
+                            for a, b in zip(expected, pairs[second])
+                        ],
+                    )
+
     def test_every_atari_substep_keeps_a_processed_final_observation(self) -> None:
         """Stop Atari inside action synchronization without extra steps or unmasked final views.
 
@@ -429,13 +464,18 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 truncated_at=ending_at if mode == "truncated" else None,
                                 image=True,
                             )
+                            actions = {"first_0": 0, "second_0": 0}
+                            if key == "space_invaders_v2":
+                                backend.action_mapping = np.asarray([0, 1, 3, 4, 11, 12])
+                                # An ending on the movement frame must cancel the pending shot.
+                                actions = {"first_0": 4, "second_0": 5}
                             wrapper = TimeLimitPZ(backend, key, ending_at if mode == "cap" else 100)
                             images = ObservationPZ.__new__(ObservationPZ)
                             images.partial_observation = partial
                             wrapper._obs_wrapper = images
                             wrapper.reset()
                             obs, rewards, terminal, truncated, _ = wrapper.timelimit_step(
-                                {"first_0": 0, "second_0": 0}
+                                actions,
                             )
                             self.assertEqual(backend.t, ending_at)
                             self.assertEqual(wrapper._elapsed_steps, ending_at)

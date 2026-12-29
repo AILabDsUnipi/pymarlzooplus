@@ -23,6 +23,40 @@ if TYPE_CHECKING:
     from pettingzoo import ParallelEnv
 
 
+def _space_invaders_commands(action_mapping: Sequence[int]) -> Tuple[Tuple[int, int], ...]:
+    """Translate each Space Invaders action into two PettingZoo action indices.
+
+    After the reset NOOP, the ROM reads movement on the first frame of each
+    pair and fire on the second. In controlled ROM trials, RIGHTFIRE followed
+    by NOOP moved the cannon without launching a projectile. Sending RIGHT
+    then FIRE launched a shot from the cannon's new position.
+
+    Args:
+        action_mapping: ALE commands in PettingZoo's minimal or full action order.
+
+    Returns:
+        Pairs of movement and firing indices, indexed by the original policy action.
+
+    Raises:
+        KeyError: The backend omits a required standalone command.
+    """
+    indices = {int(code): index for index, code in enumerate(action_mapping)}
+    idle, fire = indices[0], indices[1]
+    commands = []
+    for index, value in enumerate(action_mapping):
+        code = int(value)
+        if code == 1:
+            commands.append((idle, fire))
+        elif 10 <= code <= 17:
+            # ALE encodes directions 2..9 with FIRE as 10..17. Decode in
+            # ALE space first. Index 4 means RIGHTFIRE in the minimal set
+            # and LEFT in the full set.
+            commands.append((indices[code - 8], fire))
+        else:
+            commands.append((index, idle))
+    return tuple(commands)
+
+
 class TimeLimitPZ(object):
     """PettingZoo step adapter handling time limits and synchronized Atari frames.
 
@@ -53,11 +87,15 @@ class TimeLimitPZ(object):
 
         Raises:
             ValueError: The native transition budget is not a positive integer.
+            KeyError: The Space Invaders action map lacks a required command.
         """
 
         self.env = env
         self._key = key
         self._max_episode_steps = checked_time_limit(max_episode_steps)
+        self._commands: Tuple[Tuple[int, int], ...] = ()
+        if key == "space_invaders_v2":
+            self._commands = _space_invaders_commands(env.unwrapped.action_mapping)
 
         # Placeholders
         self._elapsed_steps = None
@@ -110,36 +148,24 @@ class TimeLimitPZ(object):
             observations_combined = True
 
         elif self._key == "space_invaders_v2":
-            # After extensive investigation, we found out that the "move" actions should be applied at the first step
-            # and the "fire" actions at the second step, in order to apply the actions consistently.
-            move_actions = {
-                "first_0": actions["first_0"] if actions["first_0"] != 1 else 0,
-                "second_0": actions["second_0"] if actions["second_0"] != 1 else 0,
-            }
-            fire_actions = {
-                "first_0": actions["first_0"] if actions["first_0"] == 1 else 0,
-                "second_0": actions["second_0"] if actions["second_0"] == 1 else 0,
-            }
-            # Perform the decided actions in order to get the state which is not full due to flickering
+            # Both players share the same two frames but can move and fire independently.
+            move_actions, fire_actions = {}, {}
+            for agent, action in actions.items():
+                move_actions[agent], fire_actions[agent] = self._commands[int(action)]
+
             (
                 previous_observations,
                 previous_rewards,
                 previous_terminations,
                 previous_truncations,
-                _,
+                infos,
             ) = self._step_with_limit(move_actions)
             previous_obs = previous_observations["first_0"].copy()
-            previous_terminations_all = any(
-                [termination for termination in previous_terminations.values()]
-            )
-            previous_truncations_all = any(
-                [truncation for truncation in previous_truncations.values()]
-            )
 
-            if previous_terminations_all is False and previous_truncations_all is False:
-                # Perform no action and get the next state which is not full due to flickering
+            # A terminal or truncated movement frame leaves no frame for the shot.
+            if not any(previous_terminations.values()) and not any(previous_truncations.values()):
                 observations, rewards, terminations, truncations, infos = self._step_with_limit(
-                    fire_actions
+                    fire_actions,
                 )
                 current_obs = observations["second_0"]
 

@@ -835,6 +835,14 @@ as a visible character. The measured assignments are:
 | Space Invaders | Orange moving shields | `(181, 83, 40)` |
 | Space Invaders | Magenta flying saucer | `(151, 25, 122)` |
 
+The Space Invaders firing test replays the same start with both the six-action and
+18-action sets. For each player and direction, it compares idle, movement alone
+and movement with FIRE. The cannon must move the same distance in both moving
+trials. The combined command must also launch a projectile from the moved cannon,
+visible at successively higher positions in three raw frames. The backend fixture
+checks the exact two commands for every action and covers an episode ending after
+the movement frame.
+
 Paired full/partial wrappers then receive identical actions. Assertions check that
 partial views retain the acting player's pixels, remove the teammate's palette,
 and preserve all other pixels. Full views must use the latest visible player mask
