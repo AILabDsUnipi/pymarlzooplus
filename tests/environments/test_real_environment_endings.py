@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import Dict, List
@@ -14,6 +16,35 @@ from pymarlzooplus.envs import REGISTRY
 
 class TestRealEnvironmentEndings(unittest.TestCase):
     """Check real bundled simulators and Atari ROMs with complete installed dependencies."""
+
+    def test_overcooked_headless_uses_only_the_gym_adapter(self) -> None:
+        """Collect a real episode without importing optional display or agent adapters.
+
+        Returns:
+            None. A clean process can build and step the Gym task with the
+            rendering and PettingZoo packages unavailable.
+        """
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys\n"
+                "for name in ('cv2', 'pygame', 'IPython', 'ipywidgets', 'pettingzoo'):\n"
+                "    sys.modules[name] = None\n"
+                "from pymarlzooplus.envs import REGISTRY\n"
+                "env = REGISTRY['overcooked'](key='cramped_room', time_limit=2, render=False)\n"
+                "try:\n"
+                "    env.reset()\n"
+                "    assert not env.step([4, 4])[1]\n"
+                "    assert env.step([4, 4])[1]\n"
+                "finally:\n"
+                "    env.close()\n",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_collection_limits_and_native_terminal_precedence(self) -> None:
         """Exercise real budgets, task completion, and the task-defined Overcooked horizon.
