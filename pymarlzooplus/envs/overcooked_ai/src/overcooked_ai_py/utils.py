@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import cProfile
 import io
 import json
@@ -70,22 +71,76 @@ def load_pickle(filename: str) -> Any:
         return pickle.load(f)
 
 
+class _LayoutInfinity(ast.NodeTransformer):
+    """Translate the two infinity spellings used by Overcooked into numeric literals.
+
+    The tutorial defines an infinite order bonus as float('inf'). Saving that
+    dictionary writes the bare name inf. Visit syntax nodes so quoted text and
+    multiline grids remain unchanged. No object names are resolved at runtime.
+    """
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Recognize the spelling written by Python's dictionary representation.
+
+        Args:
+            node: A bare identifier in a literal value.
+
+        Returns:
+            An infinity constant, or the unchanged node for literal_eval to reject.
+        """
+        return ast.Constant(value=float("inf")) if node.id == "inf" else node
+
+    def visit_Call(self, node: ast.Call) -> ast.Constant:
+        """Recognize the exact constant expression in tutorial_3.layout.
+
+        Args:
+            node: A syntactic call parsed from the file.
+
+        Returns:
+            Positive infinity, without invoking the function named in the file.
+
+        Raises:
+            ValueError: Any other function, argument or keyword is present.
+        """
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "float"
+            and not node.keywords
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "inf"
+        ):
+            return ast.Constant(value=float("inf"))
+        raise ValueError("Unexpected call in layout data")
+
+
 def load_dict_from_file(filepath: str) -> Dict[str, Any]:
-    """Evaluate the Python expression stored in a trusted dictionary or layout file.
+    """Read an Overcooked dictionary or layout without executing file contents.
 
     Args:
-        filepath (str): Directory or file path used to load or save the requested data.
+        filepath: Path to a UTF-8 dictionary literal, including multiline grids.
 
     Returns:
-        Dict[str, Any]: Deserialized dictionary containing the saved data or layout
-            parameters.
+        The saved parameters with nested containers and infinite bonuses preserved.
+
+    Raises:
+        OSError: The file could not be read.
+        ValueError: The file contains invalid syntax or anything other than a
+            dictionary of literals and the supported infinity constants.
     """
-    with open(filepath, "r") as f:
-        return eval(f.read())
+    try:
+        text = Path(filepath).read_text(encoding="utf-8").strip()
+        expression = ast.parse(text, filename=filepath, mode="eval")
+        data = ast.literal_eval(_LayoutInfinity().visit(expression))
+    except (SyntaxError, TypeError, ValueError) as error:
+        raise ValueError(f"Invalid dictionary in {filepath}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a dictionary in {filepath}")
+    return data
 
 
 def save_dict_to_file(dic: Dict[str, Any], filename: str) -> None:
-    """Write a shallow dictionary conversion as a Python literal in a .txt file.
+    """Write a UTF-8 dictionary literal in a .txt file.
 
     Args:
         dic (Dict[str, Any]): Dictionary serialized to or reconstructed from the requested
@@ -94,15 +149,16 @@ def save_dict_to_file(dic: Dict[str, Any], filename: str) -> None:
             model, image, or result data.
 
     Returns:
-        None: Updates checkpoint files or the existing instance's restored state.
+        None. Writes the literal using Python's representation of nested containers.
+
+    Raises:
+        OSError: The destination file could not be written.
     """
-    dic = dict(dic)
-    with open(fix_filetype(filename, ".txt"), "w") as f:
-        f.write(str(dic))
+    Path(fix_filetype(filename, ".txt")).write_text(repr(dict(dic)), encoding="utf-8")
 
 
 def load_dict_from_txt(filename: str) -> Dict[str, Any]:
-    """Read a trusted dictionary literal, appending .txt when absent.
+    """Read a dictionary literal, appending .txt when absent.
 
     Args:
         filename (str): Filesystem path used to load or save the requested configuration,
@@ -111,6 +167,10 @@ def load_dict_from_txt(filename: str) -> Dict[str, Any]:
     Returns:
         Dict[str, Any]: Deserialized dictionary containing the saved data or layout
             parameters.
+
+    Raises:
+        OSError: The file could not be read.
+        ValueError: The file does not contain a valid literal dictionary.
     """
     return load_dict_from_file(fix_filetype(filename, ".txt"))
 
@@ -495,7 +555,7 @@ def profile(fnc: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def read_layout_dict(layout_name: str) -> Dict[str, Any]:
-    """Evaluate the named bundled .layout file into its layout-parameter dictionary.
+    """Read the named bundled .layout file into its layout-parameter dictionary.
 
     Args:
         layout_name (str): Named layout, object, ingredient state, or sprite variant
@@ -504,6 +564,10 @@ def read_layout_dict(layout_name: str) -> Dict[str, Any]:
     Returns:
         Dict[str, Any]: Deserialized dictionary containing the saved data or layout
             parameters.
+
+    Raises:
+        OSError: The layout could not be read.
+        ValueError: The file does not contain a valid literal dictionary.
     """
     return load_dict_from_file(os.path.join(LAYOUTS_DIR, layout_name + ".layout"))
 

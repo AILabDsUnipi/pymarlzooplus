@@ -1243,6 +1243,8 @@ gradient-free collection. `tests.environments.test_simulator_dynamics` checks re
 layouts, movement and speech, observation values and interleaved Overcooked grids.
 It compares Overcooked policy inputs with the joint planner and checks fractional
 rewards, invalid actions, trajectory replay, file round trips and episode selection.
+All bundled layout files round-trip as literal dictionaries, including the infinite
+bonus in `tutorial_3`. The loader rejects expressions and non-dictionary files.
 The trajectory checks cover both conventions for storing the final observation.
 
 `tests.algorithms.test_eoi` checks the EOI modes in `pymarlzooplus/config/algs/eoi.yaml`. With

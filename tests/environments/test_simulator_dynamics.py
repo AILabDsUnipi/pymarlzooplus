@@ -15,6 +15,7 @@ import numpy as np
 
 from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper
 from pymarlzooplus.envs.gym_wrapper import _GymmaWrapper
+from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py import utils as overcooked_utils
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     Action,
     Direction,
@@ -231,6 +232,50 @@ class TestGridDynamics(unittest.TestCase):
 
 class TestOvercookedSteps(unittest.TestCase):
     """Exercise native transition validation and per-player accounting."""
+
+    def test_all_bundled_layouts_round_trip_as_data(self) -> None:
+        """Check grid strings, nested order settings and the infinite tutorial bonus.
+
+        Returns:
+            None. Every bundled layout survives the public dictionary helpers,
+            including both spellings of infinity used by the layout and the writer.
+        """
+        layouts = sorted(Path(overcooked_utils.LAYOUTS_DIR).glob("*.layout"))
+        self.assertIn("tutorial_3", [layout.stem for layout in layouts])
+        with tempfile.TemporaryDirectory() as root:
+            filename = str(Path(root) / "copy")
+            for layout in layouts:
+                with self.subTest(layout=layout.stem):
+                    options = overcooked_utils.read_layout_dict(layout.stem)
+                    self.assertIsInstance(options["grid"], str)
+                    if layout.stem == "tutorial_3":
+                        self.assertEqual(options["order_bonus"], float("inf"))
+                    overcooked_utils.save_dict_to_file(options, filename)
+                    self.assertEqual(overcooked_utils.load_dict_from_txt(filename), options)
+
+    def test_layout_loader_rejects_expressions_and_non_dictionaries(self) -> None:
+        """Reject executable expressions while preserving the original string contents.
+
+        Returns:
+            None. Only literal mappings and the exact supported infinity spellings load.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "layout.txt"
+            for text in (
+                "[1, 2]",
+                "{'grid': sum([1, 2])}",
+                "{'order_bonus': float('3')}",
+                "{'order_bonus': float('inf', 1)}",
+                "{'order_bonus': missing}",
+                "{",
+            ):
+                with self.subTest(text=text):
+                    path.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "layout.txt"):
+                        overcooked_utils.load_dict_from_file(str(path))
+            values = {"text": "inf and float('inf')", "values": (float("inf"), -float("inf"))}
+            overcooked_utils.save_dict_to_file(values, str(path))
+            self.assertEqual(overcooked_utils.load_dict_from_file(str(path)), values)
 
     def test_bad_joint_inputs_do_not_advance_the_game(self) -> None:
         """Validate all player inputs before committing any transition.
