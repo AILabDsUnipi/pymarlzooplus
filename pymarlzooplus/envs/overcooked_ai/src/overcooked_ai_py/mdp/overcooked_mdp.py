@@ -412,11 +412,12 @@ class Recipe:
             float: Recipe delivery value or potential score after the configured bonuses and
                 discounts.
         """
-        if self._book._delivery_reward:
+        # A zero reward is a configured payoff. Only None means unspecified.
+        if self._book._delivery_reward is not None:
             return self._book._delivery_reward
         if self._book._value_mapping and self.ingredients in self._book._value_mapping:
             return self._book._value_mapping[self.ingredients]
-        if self._book._onion_value and self._book._tomato_value:
+        if self._book._onion_value is not None and self._book._tomato_value is not None:
             num_onions = len(
                 [ingredient for ingredient in self.ingredients if ingredient == self.ONION]
             )
@@ -434,11 +435,12 @@ class Recipe:
         Returns:
             int: Cooking duration or remaining cooking ticks for the current recipe.
         """
-        if self._book._cook_time:
+        # Zero cooking ticks makes a soup ready as soon as cooking starts.
+        if self._book._cook_time is not None:
             return self._book._cook_time
         if self._book._time_mapping and self.ingredients in self._book._time_mapping:
             return self._book._time_mapping[self.ingredients]
-        if self._book._onion_time and self._book._tomato_time:
+        if self._book._onion_time is not None and self._book._tomato_time is not None:
             num_onions = len(
                 [ingredient for ingredient in self.ingredients if ingredient == self.ONION]
             )
@@ -1891,8 +1893,7 @@ class OvercookedGridworld(object):
             recipe. Defaults to ``3``.
         order_bonus (float): Reward multiplier applied when a delivered recipe is a bonus
             order. Defaults to ``2``.
-        start_state (Optional[OvercookedState]): Initial cooking state from which the
-            rollout or plan is executed. Defaults to ``None``.
+        start_state: Optional state or serialized state to copy on each reset.
         old_dynamics (bool): Whether to use the compatibility transition rules for the older
             cooking dynamics. Defaults to ``False``.
         kwargs (Any): Additional named options forwarded to the wrapped implementation or
@@ -1913,7 +1914,7 @@ class OvercookedGridworld(object):
         start_all_orders: Sequence[Dict[str, Any]] = (),
         num_items_for_soup: int = 3,
         order_bonus: float = 2,
-        start_state: Optional[OvercookedState] = None,
+        start_state: Optional[Union[OvercookedState, Dict[str, Any]]] = None,
         old_dynamics: bool = False,
         **kwargs: Any,
     ) -> None:
@@ -1944,8 +1945,8 @@ class OvercookedGridworld(object):
                 recipe. Defaults to ``3``.
             order_bonus (float): Reward multiplier applied when a delivered recipe is a bonus
                 order. Defaults to ``2``.
-            start_state (Optional[OvercookedState]): Initial cooking state from which the
-                rollout or plan is executed. Defaults to ``None``.
+            start_state: Optional state or serialized state. Its orders and
+                soups are resolved using the final recipe settings of this grid.
             old_dynamics (bool): Whether to use the compatibility transition rules for the older
                 cooking dynamics. Defaults to ``False``.
             kwargs (Any): Additional named options forwarded to the wrapped implementation or
@@ -1979,7 +1980,16 @@ class OvercookedGridworld(object):
         )
         self.layout_name = layout_name
         self.order_bonus = order_bonus
-        self.start_state = start_state
+        # A layout file may contain an initial soup or a held object. Decoding
+        # it before applying overrides can borrow another layout's ingredient
+        # limit and timers. Keep a private template for subsequent resets.
+        if isinstance(start_state, OvercookedState):
+            start_state = start_state.to_dict()
+        self.start_state: Optional[OvercookedState] = (
+            OvercookedState.from_dict(start_state, book=self.recipe_book)
+            if start_state is not None
+            else None
+        )
         self._opt_recipe_discount_cache = {}
         self._opt_recipe_cache = {}
         self._prev_potential_params = {}
@@ -2008,10 +2018,6 @@ class OvercookedGridworld(object):
         grid = base_layout_params["grid"]
         del base_layout_params["grid"]
         base_layout_params["layout_name"] = layout_name
-        if "start_state" in base_layout_params:
-            base_layout_params["start_state"] = OvercookedState.from_dict(
-                base_layout_params["start_state"]
-            )
 
         # Clean grid
         grid = [layout_row.strip() for layout_row in grid.split("\n")]
@@ -2120,13 +2126,13 @@ class OvercookedGridworld(object):
     #####################
 
     def __eq__(self, other: object) -> bool:
-        """Compare terrain, starting players/orders, shaping parameters, and layout identity.
+        """Check layout, initial conditions, transition rules and reward settings.
 
         Args:
             other: Candidate grid or unrelated object.
 
         Returns:
-            True for matching layouts and starting conditions.
+            True when both grids can use the same cached planner.
         """
         return (
             isinstance(other, OvercookedGridworld)
@@ -2136,46 +2142,52 @@ class OvercookedGridworld(object):
             and self.start_all_orders == other.start_all_orders
             and self.reward_shaping_params == other.reward_shaping_params
             and self.layout_name == other.layout_name
+            and self.old_dynamics == other.old_dynamics
+            and self.order_bonus == other.order_bonus
+            and self.start_state == other.start_state
+            and self._recipe_options == other._recipe_options
         )
 
-    def copy(self) -> OvercookedGridworld:
-        """Construct a gridworld with copied terrain and reward-shaping parameters.
+    @property
+    def _recipe_options(self) -> Dict[str, Any]:
+        """Separate recipe settings from the resolved order list.
 
         Returns:
-            OvercookedGridworld: Reconstructed, loaded, or copied OvercookedGridworld instance
-                with the fields described above.
+            Constructor options for capacity, rewards and timing. An implicit
+            set of all orders and its explicit copy share start_all_orders.
         """
-        return OvercookedGridworld(
-            terrain=self.terrain_mtx.copy(),
-            start_player_positions=self.start_player_positions,
-            start_bonus_orders=self.start_bonus_orders,
-            rew_shaping_params=copy.deepcopy(self.reward_shaping_params),
-            layout_name=self.layout_name,
-            start_all_orders=self.start_all_orders,
-            old_dynamics=self.old_dynamics,
-            order_bonus=self.order_bonus,
-            **{key: value for key, value in self.recipe_config.items() if key != "all_orders"},
-        )
+        return {key: value for key, value in self.recipe_config.items() if key != "all_orders"}
+
+    def copy(self) -> OvercookedGridworld:
+        """Rebuild this grid with independent mutable settings and initial state.
+
+        Returns:
+            A grid with the same initial conditions, dynamics and rewards.
+        """
+        return OvercookedGridworld(**self.mdp_params)
 
     @property
     def mdp_params(self) -> Dict[str, Any]:
         """Return the layout and starting-condition parameters used to describe this MDP.
 
         Returns:
-            Dict[str, Any]: Named configuration fields required to reconstruct the corresponding
-                recipe or gridworld.
+            Detached constructor arguments for copies and trajectories. Explicit
+            initial states use the same record format as layout files.
         """
-        return {
+        params = {
             "layout_name": self.layout_name,
             "terrain": self.terrain_mtx,
             "start_player_positions": self.start_player_positions,
             "start_bonus_orders": self.start_bonus_orders,
-            "rew_shaping_params": copy.deepcopy(self.reward_shaping_params),
+            "rew_shaping_params": self.reward_shaping_params,
             "start_all_orders": self.start_all_orders,
             "old_dynamics": self.old_dynamics,
             "order_bonus": self.order_bonus,
-            **{key: value for key, value in self.recipe_config.items() if key != "all_orders"},
+            **self._recipe_options,
         }
+        if self.start_state is not None:
+            params["start_state"] = self.start_state.to_dict()
+        return copy.deepcopy(params)
 
     ##############
     # GAME LOGIC #
@@ -2244,8 +2256,8 @@ class OvercookedGridworld(object):
             OvercookedState: Initial players, objects, orders, and timestep for the selected
                 layout.
         """
-        if self.start_state:
-            return self.start_state
+        if self.start_state is not None:
+            return self.start_state.deepcopy()
         start_state = OvercookedState.from_player_positions(
             self.start_player_positions,
             bonus_orders=self.start_bonus_orders,

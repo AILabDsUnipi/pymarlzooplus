@@ -227,6 +227,68 @@ class TestGridDynamics(unittest.TestCase):
 class TestRecipeIsolation(unittest.TestCase):
     """Interleave real grids, successor copies and dictionary-key lookups."""
 
+    def test_explicit_layout_starts_are_bound_to_the_new_grid(self) -> None:
+        """Check layout loading, copying and resetting with food already in the pot.
+
+        Returns:
+            None. A previous grid with a smaller capacity has no effect on a
+            three-ingredient order. Mutating a reset state leaves future starts
+            and the serialized grid parameters unchanged.
+        """
+        layout = ["XSPXX", "O1 2O", "X   X", "XDXXX"]
+        OvercookedGridworld.from_grid(layout, dict(num_items_for_soup=2, cook_time=9))
+        grid = OvercookedGridworld.from_layout_name("old_dynamics_cook_test", cook_time=5)
+        params = grid.mdp_params
+        initial = grid.get_standard_start_state()
+        for current in (grid, grid.copy(), OvercookedGridworld(**params)):
+            self.assertEqual(current, grid)
+            state = current.get_standard_start_state()
+            self.assertEqual(initial, state)
+            soup = state.objects[(2, 0)]
+            self.assertTrue(soup.is_idle)
+            soup.begin_cooking()
+            self.assertEqual(soup.cook_time, 5)
+            self.assertTrue(current.get_standard_start_state().objects[(2, 0)].is_idle)
+        self.assertEqual(params, grid.mdp_params)
+        self.assertNotEqual(
+            grid,
+            OvercookedGridworld.from_layout_name("old_dynamics_cook_test", cook_time=9),
+        )
+        self.assertNotEqual(grid, OvercookedGridworld(**dict(params, start_state=None)))
+        params["terrain"][0][0] = " "
+        self.assertEqual(grid.terrain_mtx[0][0], "X")
+
+    def test_configured_zero_reward_and_time(self) -> None:
+        """Check fixed and per-ingredient rules containing a numeric zero.
+
+        Returns:
+            None. A free delivery gives zero reward. Ingredients with no cost
+            contribute zero while the other ingredient keeps its own settings.
+        """
+        layout = ["XSPXX", "O1 2O", "X   X", "XDXXX"]
+        for config, value, duration in (
+            (dict(delivery_reward=0, cook_time=0), 0, 0),
+            (dict(onion_value=0, tomato_value=5, onion_time=0, tomato_time=4), 5, 4),
+            (dict(onion_value=8, tomato_value=0, onion_time=3, tomato_time=0), 8, 3),
+        ):
+            grid = OvercookedGridworld.from_grid(layout, config)
+            state = grid.get_standard_start_state()
+            player = state.players[0]
+            soup = SoupState.get_soup(
+                player.position,
+                num_onions=1,
+                num_tomatoes=1,
+                book=grid.recipe_book,
+            )
+            soup.begin_cooking()
+            self.assertEqual(soup.cook_time, duration)
+            self.assertEqual(soup.is_ready, duration == 0)
+            for _ in range(duration):
+                soup.cook()
+            player.set_object(soup)
+            _, info = grid.get_state_transition(state, (Action.INTERACT, Action.STAY))
+            self.assertEqual(info["sparse_reward_by_agent"], [value, 0])
+
     def test_state_space_json_preserves_soup_rules(self) -> None:
         """Decode a pot and a held soup after another layout becomes the default.
 
