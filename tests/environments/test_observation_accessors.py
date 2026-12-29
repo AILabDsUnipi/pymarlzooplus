@@ -205,6 +205,51 @@ class TestObservationAccessors(unittest.TestCase):
         finally:
             environment.close()
 
+    def test_pettingzoo_options_reach_the_backend(self) -> None:
+        """Check construction with API, Sacred and command-line option forms.
+
+        Returns:
+            None. The factory sees the same settings, constructor seeds give
+            the same first action sequence and malformed inputs fail before
+            a simulator is opened.
+        """
+        source = {"n_pistons": 6}
+        expected = None
+        factory = "pymarlzooplus.envs.pettingzoo_wrapper.pettingzoo_make"
+        for options in (
+            source,
+            ("n_pistons", 6),
+            [["n_pistons", 6]],
+            "('n_pistons',6),",
+            "[('n_pistons',6)]",
+            "{'n_pistons': 6}",
+        ):
+            backend = ParallelEndingBackend()
+            backend.max_cycles = 5
+            backend.max_num_agents = 2
+            backend.observation_space = mock.Mock(
+                return_value=spaces.Box(-1, 1, shape=(3,), dtype=np.float32),
+            )
+            backend.action_space = mock.Mock(return_value=spaces.Discrete(10))
+            with mock.patch(factory, return_value=backend) as create:
+                env = _PettingZooWrapper("fixture", time_limit=5, kwargs=options, seed=41)
+                self.addCleanup(env.close)
+                create.assert_called_once_with(
+                    "fixture",
+                    {"n_pistons": 6, "max_cycles": 5, "render_mode": "rgb_array"},
+                )
+                env.reset()
+                draws = [env.sample_actions() for _ in range(10)]
+                if expected is None:
+                    expected = draws
+                self.assertEqual(draws, expected)
+        self.assertEqual(source, {"n_pistons": 6})
+        with mock.patch(factory) as create:
+            for invalid in ("dict(n_pistons=6)", "n_pistons", ["bad"], [(1, 2)], [("x", 1, 2)]):
+                with self.assertRaisesRegex(ValueError, "kwargs"):
+                    _PettingZooWrapper("fixture", time_limit=5, kwargs=invalid)
+            create.assert_not_called()
+
     def test_pettingzoo_samples_replay_at_reset_and_checkpoint(self) -> None:
         """Check action sampling independently of backend and reset randomness.
 

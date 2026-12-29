@@ -15,7 +15,11 @@ env_args:
   # A trainable CNN needs raw RGB, and a single environment has no peers to share with.
   # In either case startup warns and records False in Sacred and W&B when True was requested.
   centralized_image_encoding: True  # Options: true, false
-  kwargs: "" # Use in terminal: env_args.kwargs="('arg1',arg1_value), ('arg2',arg2_value)"
+  # Extra PettingZoo options. Use literal values, for example
+  # env_args.kwargs="('n_pistons',4)," or a list of name/value pairs.
+  # The wrapper also accepts a dictionary. Explicit time_limit and render_mode
+  # settings take precedence over max_cycles and render_mode in these options.
+  kwargs: ""
 
 test_nepisode: 100
 test_interval: 50000

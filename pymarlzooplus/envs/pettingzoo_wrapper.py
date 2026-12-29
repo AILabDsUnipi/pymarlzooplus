@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ast import literal_eval
 from copy import copy
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -659,6 +660,9 @@ class ObservationPZ(object):
         return self.env.action_space
 
 
+_BackendOptions = Union[str, Dict[str, Any], List[Any], Tuple[Any, ...]]
+
+
 class _PettingZooWrapper(MultiAgentEnv):
     """Public adapter preserving agent order across PettingZoo action and observation dictionaries.
 
@@ -683,8 +687,8 @@ class _PettingZooWrapper(MultiAgentEnv):
             or CUDA image-encoding path. Defaults to ``False``.
         centralized_image_encoding (bool): Whether to use the configured trainable,
             centralized, or CUDA image-encoding path. Defaults to ``False``.
-        kwargs (Dict[str, Any]): Named configuration values passed to the selected
-            component; supported keys depend on that component. Defaults to ``''``.
+        kwargs: Backend options as a dictionary, name/value pair, sequence
+            of pairs or a Python literal representing one of those forms.
         given_observation_space (Optional[Space]): Gymnasium space defining the accepted
             observation or action representation. Defaults to ``None``.
         collect_entities: Record visible objects for cooperative UPDeT observations.
@@ -702,7 +706,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         image_encoder_batch_size: int = 1,
         image_encoder_use_cuda: bool = False,
         centralized_image_encoding: bool = False,
-        kwargs: Dict[str, Any] = "",
+        kwargs: _BackendOptions = "",
         given_observation_space: Optional[Space] = None,
         collect_entities: bool = False,
     ) -> None:
@@ -732,8 +736,8 @@ class _PettingZooWrapper(MultiAgentEnv):
                 or CUDA image-encoding path. Defaults to ``False``.
             centralized_image_encoding (bool): Whether to use the configured trainable,
                 centralized, or CUDA image-encoding path. Defaults to ``False``.
-            kwargs (Dict[str, Any]): Named configuration values passed to the selected
-                component; supported keys depend on that component. Defaults to ``''``.
+            kwargs: Backend options as a dictionary, pair, list of pairs
+                or corresponding literal string. An empty string uses defaults.
             given_observation_space (Optional[Space]): Gymnasium space defining the accepted
                 observation or action representation. Defaults to ``None``.
             collect_entities: Extract local visual records for cooperative UPDeT rollouts.
@@ -836,7 +840,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         image_encoder_batch_size: int,
         image_encoder_use_cuda: bool,
         centralized_image_encoding: bool,
-        kwargs: Dict[str, Any],
+        kwargs: _BackendOptions,
         given_observation_space: Space,
     ) -> None:
         """Construct the selected PettingZoo task and attach its time-limit and observation
@@ -862,8 +866,7 @@ class _PettingZooWrapper(MultiAgentEnv):
                 or CUDA image-encoding path.
             centralized_image_encoding (bool): Whether to use the configured trainable,
                 centralized, or CUDA image-encoding path.
-            kwargs (Dict[str, Any]): Named configuration values passed to the selected
-                component; supported keys depend on that component.
+            kwargs: Options in the form supplied by Sacred or the direct API.
             given_observation_space (Space): Gymnasium space defining the accepted observation
                 or action representation.
 
@@ -871,7 +874,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             None: No value is returned.
         """
 
-        # Convert list of kwargs to dictionary
+        # Normalize both Sacred's parsed lists and the direct API's arguments.
         self.kwargs = kwargs
         self.get_kwargs(max_cycles, render_mode)
 
@@ -991,47 +994,54 @@ class _PettingZooWrapper(MultiAgentEnv):
         # Create the seed object to control the randomness of the environment reset()
         self.np_random, self._seed = seeding.np_random(self._seed)
 
-    def get_kwargs(self, max_cycles: int, render_mode: Optional[str]) -> None:
-        """Normalize configured environment options and add supplied cycle-limit and render-mode
-        settings.
-
-        The existing string-expression format is evaluated here and therefore expects trusted
-        configuration input.
+    def get_kwargs(self, max_cycles: Optional[int], render_mode: Optional[str]) -> None:
+        """Normalize PettingZoo options once before constructing the backend.
 
         Args:
-            max_cycles (int): Maximum number of complete multi-agent action cycles before
-                truncation.
-            render_mode (Optional[str]): Gymnasium rendering mode; None disables rendering
-                unless requested separately.
+            max_cycles: Explicit wrapper horizon, when supplied.
+            render_mode: Effective wrapper rendering mode, when supplied.
 
         Returns:
-            None: No value is returned.
+            None. Stores a fresh options dictionary so backend defaults and
+            wrapper overrides do not change the caller's mapping.
+
+        Raises:
+            ValueError: The supplied value is not a literal dictionary, a
+                name/value pair or a sequence of pairs with string keys.
         """
-        if isinstance(self.kwargs, (list, tuple)) or (
-            isinstance(self.kwargs, str)
-            and len(self.kwargs) > 0
-            and isinstance(eval(self.kwargs), tuple)
-        ):
-            if not isinstance(self.kwargs, (list, tuple)) and isinstance(
-                eval(self.kwargs), (tuple, list)
-            ):
-                self.kwargs = eval(self.kwargs)
-            if isinstance(self.kwargs[0], (list, tuple)):
-                # Convert the list to dict
-                self.kwargs = {arg[0]: arg[1] for arg in self.kwargs}
-            else:
-                # Convert single arguments to dict
-                assert isinstance(self.kwargs[0], str)
-                tmp_kwargs = self.kwargs
-                self.kwargs = {tmp_kwargs[0]: tmp_kwargs[1]}
+        # Sacred may turn a dotted override into lists while leaving the very
+        # same value as text in a nested configuration. Both must reach the
+        # simulator unchanged. Treat text as data and never execute expressions.
+        options = self.kwargs
+        if isinstance(options, str):
+            text = options.strip()
+            try:
+                options = literal_eval(text) if text else {}
+            except (ValueError, SyntaxError) as error:
+                raise ValueError("Invalid literal in PettingZoo kwargs") from error
+
+        if isinstance(options, dict):
+            pairs = options.items()
+        elif isinstance(options, (list, tuple)):
+            pairs = [options] if options and isinstance(options[0], str) else options
         else:
-            assert isinstance(self.kwargs, str), f"Unsupported kwargs type: {self.kwargs}"
-            self.kwargs = {}
+            raise ValueError("PettingZoo kwargs must be a dictionary or name/value pairs")
+
+        normalized: Dict[str, Any] = {}
+        for pair in pairs:
+            if (
+                not isinstance(pair, (list, tuple))
+                or len(pair) != 2
+                or not isinstance(pair[0], str)
+            ):
+                raise ValueError("PettingZoo kwargs require (string name, value) pairs")
+            normalized[pair[0]] = pair[1]
 
         if max_cycles is not None:
-            self.kwargs["max_cycles"] = max_cycles
+            normalized["max_cycles"] = max_cycles
         if render_mode is not None:
-            self.kwargs["render_mode"] = render_mode
+            normalized["render_mode"] = render_mode
+        self.kwargs = normalized
 
     def common_observation_space(self) -> bool:
         """Return whether all agents share a common observation-space specification.

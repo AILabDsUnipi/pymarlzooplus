@@ -920,6 +920,10 @@ frozen features and deferred centralized-encoder RGB frames. The eight Python/Nu
 pixel jobs run these checks and save `observation-accessors.log`. The real simulator
 API suite also checks every agent accessor after reset and each step, including
 final observations, alongside its existing rendering and state checks.
+The same module checks PettingZoo option parsing at the backend factory and
+verifies that both discrete and continuous action samples repeat after a seeded
+reset and continue from the saved sampler state after checkpoint restoration.
+
 `test_runner_endings` uses real episode/parallel runners, spawned OS workers, replay
 insertion/sampling, and a real QMIX update. A controlled target value distinguishes
 reward-only terminal targets from bootstrapped truncation targets; final observations,
