@@ -4142,10 +4142,30 @@ class OvercookedGridworld(object):
         total_features = self.num_players * (num_pots * num_pot_features + base_features)
         return (total_features,)
 
+    @staticmethod
+    def _feature_planner(
+        source: Union[MediumLevelActionManager, MotionPlanner],
+    ) -> MotionPlanner:
+        """Resolve the distance table used by both observation interfaces.
+
+        Args:
+            source: A planning agent's action manager or the simulator's
+                single-player motion planner.
+
+        Returns:
+            The planner that measures distances from one player's pose.
+        """
+        # The planner module imports this grid class when defining the graph.
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners import (
+            MotionPlanner,
+        )
+
+        return source if isinstance(source, MotionPlanner) else source.motion_planner
+
     def featurize_state(
         self,
         overcooked_state: OvercookedState,
-        mlam: MediumLevelActionManager,
+        mlam: Union[MediumLevelActionManager, MotionPlanner],
         num_pots: int = 2,
         **kwargs: Any,
     ) -> Tuple[ndarray, ...]:
@@ -4153,8 +4173,7 @@ class OvercookedGridworld(object):
 
         Args:
             overcooked_state (OvercookedState): state we wish to featurize
-            mlam (MediumLevelActionManager): to be used for distance computations necessary for
-                our higher-level feature encodings
+            mlam: Single-player planner or an action manager providing one.
             num_pots (int): Encode the state (ingredients, whether cooking or not, etc) of the
                 'num_pots' closest pots to each player. If i < num_pots pots are reachable by
                 player i, then pots [i+1, num_pots] are encoded as all zeros. Changing this
@@ -4168,6 +4187,7 @@ class OvercookedGridworld(object):
                 channels or engineered features.
         """
 
+        planner = self._feature_planner(mlam)
         all_features = {}
 
         def concat_dicts(a: Dict[str, ndarray], b: Dict[str, ndarray]) -> Dict[str, Any]:
@@ -4369,7 +4389,7 @@ class OvercookedGridworld(object):
             # Closest pots info
             pot_locations = self.get_pot_locations().copy()
             for pot_idx in range(num_pots):
-                _, closest_pot_loc = mlam.motion_planner.min_cost_to_feature(
+                _, closest_pot_loc = planner.min_cost_to_feature(
                     player.pos_and_or, pot_locations, with_argmin=True
                 )
                 pot_features = make_pot_feature(i, player, pot_idx, closest_pot_loc, pot_states)
@@ -4437,7 +4457,7 @@ class OvercookedGridworld(object):
         self,
         player: PlayerState,
         locations: Sequence[Tuple[int, int]],
-        mlam: MediumLevelActionManager,
+        mlam: Union[MediumLevelActionManager, MotionPlanner],
     ) -> Tuple[Any, Union[Tuple[int, int], Tuple[Any, Any]]]:
         """Find the cheapest reachable feature using the motion planner and return its location and
         coordinate deltas.
@@ -4447,15 +4467,16 @@ class OvercookedGridworld(object):
                 any held object.
             locations (Sequence[Tuple[int, int]]): Grid locations included in the candidate
                 interaction or counter set.
-            mlam (MediumLevelActionManager): Precomputed manager mapping cooking tasks to
-                feasible motion goals.
+            mlam: Single-player planner or an action manager providing one.
 
         Returns:
             Tuple[Any, Union[Tuple[int, int], Tuple[Any, Any]]]: Tuple containing
                 ``closest_loc``, ``deltas`` in that order.
         """
-        _, closest_loc = mlam.motion_planner.min_cost_to_feature(
-            player.pos_and_or, locations, with_argmin=True
+        _, closest_loc = self._feature_planner(mlam).min_cost_to_feature(
+            player.pos_and_or,
+            locations,
+            with_argmin=True,
         )
         deltas = self.get_deltas_to_location(player, closest_loc)
         return closest_loc, deltas

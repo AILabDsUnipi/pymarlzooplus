@@ -135,8 +135,8 @@ class OvercookedEnv(object):
         self.variable_mdp = num_mdp > 1
         self.mdp_generator_fn = mdp_generator_fn
         self.horizon = horizon
-        self._mlam = None
-        self._mp = None
+        self._mlam: Optional[MediumLevelActionManager] = None
+        self._mp: Optional[MotionPlanner] = None
         self.mlam_params = mlam_params
         self.start_state_fn = start_state_fn
         self.info_level = info_level
@@ -163,22 +163,20 @@ class OvercookedEnv(object):
 
     @property
     def mp(self) -> MotionPlanner:
-        """Reuse the action manager's motion planner or lazily load/compute one independently.
+        """Resolve single-player distances for the active grid on first use.
 
         Returns:
-            MotionPlanner: Lazily loaded or constructed single-player motion planner.
+            The action manager's existing planner, or the same single-player
+            planner built in memory without a joint graph or package writes.
         """
         if self._mp is None:
             if self._mlam is not None:
-                self._mp = self.mlam.motion_planner
+                self._mp = self._mlam.motion_planner
             else:
-                if self.info_level > 0:
-                    print("Computing MotionPlanner")
-                self._mp = MotionPlanner.from_pickle_or_compute(
-                    self.mdp,
-                    self.mlam_params["counter_goals"],
-                    force_compute=False,
-                )
+                # This is the same constructor used inside JointMotionPlanner.
+                # Each worker owns a small distance table. No workers compete
+                # to write a shared pickle for a previously unseen layout.
+                self._mp = MotionPlanner(self.mdp, self.mlam_params["counter_goals"])
         return self._mp
 
     @staticmethod
@@ -390,7 +388,10 @@ class OvercookedEnv(object):
         if joint_agent_action_info is None:
             joint_agent_action_info = [{}, {}]
         next_state, mdp_infos = self.mdp.get_state_transition(
-            self.state, joint_action, display_phi, self.mp
+            self.state,
+            joint_action,
+            display_phi,
+            self.mp if display_phi else None,
         )
 
         # Update game_stats
@@ -428,7 +429,7 @@ class OvercookedEnv(object):
         return self.mdp.lossless_state_encoding(state, self.horizon)
 
     def featurize_state_mdp(self, state: OvercookedState, num_pots: int = 2) -> Tuple[ndarray, ...]:
-        """Wrapper of the mdp's featurize_state
+        """Encode policy inputs using only single-player shortest paths.
 
         Args:
             state (OvercookedState): Complete cooking state, including players, objects, orders,
@@ -440,7 +441,10 @@ class OvercookedEnv(object):
             Tuple[ndarray, ...]: One encoded observation array per player, in stable player
                 order.
         """
-        return self.mdp.featurize_state(state, self.mlam, num_pots=num_pots)
+        # Pot and object distances measure one player's path at a time. Joint
+        # planning would allocate a dense matrix over pairs of floor positions,
+        # growing as the fourth power of the number of walkable cells.
+        return self.mdp.featurize_state(state, self.mp, num_pots=num_pots)
 
     def reset(self, regen_mdp: bool = True, outside_info: Dict[str, Any] = {}) -> None:
         """Resets the environment. Does NOT reset the agent.
@@ -462,7 +466,11 @@ class OvercookedEnv(object):
         if regen_mdp:
             self.mdp = self.mdp_generator_fn(outside_info)
             self._mlam = None
-            self._mp = None
+            # Fixed-layout generators return the same grid on every reset.
+            # Distances depend on its terrain, never on a player's current
+            # position or a pot's contents. A new grid needs its own table.
+            if self._mp is not None and self._mp.mdp is not self.mdp:
+                self._mp = None
         if self.start_state_fn is None:
             self.state = self.mdp.get_standard_start_state()
         else:

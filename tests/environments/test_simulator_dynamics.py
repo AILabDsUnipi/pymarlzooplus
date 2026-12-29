@@ -5,6 +5,7 @@ import pickle
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock
 
 import gymnasium as gym
 import numpy as np
@@ -13,6 +14,7 @@ from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper
 from pymarlzooplus.envs.gym_wrapper import _GymmaWrapper
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     Action,
+    Direction,
     ObjectState,
     OvercookedGridworld,
     SoupState,
@@ -222,6 +224,47 @@ class TestGridDynamics(unittest.TestCase):
                     actions = slow.action_space.sample()
                     slow_obs = slow.step(actions)[0]
                     fast_obs = fast.step(actions)[0]
+
+
+class TestOvercookedFeatures(unittest.TestCase):
+    """Compare policy feature extraction with the full planning interface."""
+
+    def test_features_use_only_the_current_grids_motion_planner(self) -> None:
+        """Check planner lifetime and exact feature parity across resets.
+
+        Returns:
+            None. A raw step needs no plans. A fixed grid reuses its own
+            distances and a layout change invalidates them. Ordinary feature
+            extraction leaves joint planning to callers that request it.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners import (
+            NO_COUNTERS_PARAMS,
+            MediumLevelActionManager,
+        )
+
+        first = OvercookedGridworld.from_layout_name("cramped_room")
+        second = OvercookedGridworld.from_layout_name("coordination_ring")
+        grids = Mock(side_effect=(first, first, second))
+        env = OvercookedEnv(grids, horizon=20, num_mdp=2)
+        env.step((Action.STAY, Action.STAY))
+        self.assertIsNone(env._mp)
+        for grid in (first, second):
+            reference = MediumLevelActionManager(grid, NO_COUNTERS_PARAMS)
+            for action in (Direction.NORTH, Action.INTERACT, Direction.SOUTH, Direction.WEST):
+                obs = env.featurize_state_mdp(env.state)
+                self.assertIsNone(env._mlam)
+                np.testing.assert_array_equal(obs, grid.featurize_state(env.state, reference))
+                env.step((action, Action.STAY))
+            self.assertIs(env.mp.mdp, grid)
+            if grid is first:
+                cached = env.mp
+                env.reset()
+                self.assertIs(env.mp, cached)
+                env.reset()
+                self.assertIsNot(env.mp, cached)
 
 
 class TestRecipeIsolation(unittest.TestCase):
