@@ -300,8 +300,9 @@ class _OvercookedWrapper(MultiAgentEnv):
         # Define the observation space
         self.observation_space: tuple = self._env.observation_space  # type: ignore[override]
 
-        # Define the action space
-        self.action_space = self._env.action_space.n
+        # Gym exposes a pair of Discrete spaces. PyMARL's controller uses
+        # the common per-player width and supplies a separate agent axis.
+        self.action_space = int(self._env.action_space[0].n)
 
     def get_print_info(self) -> Optional[str]:
         """Return the environment description used in experiment logging.

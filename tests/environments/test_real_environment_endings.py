@@ -48,6 +48,60 @@ class TestRealEnvironmentEndings(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_native_overcooked_samples_valid_joint_actions(self) -> None:
+        """Check Gymnasium's joint action contract and the per-agent controller width.
+
+        Returns:
+            None. Every native sample can be stepped without padding or repair.
+            Malformed actions leave the simulator at the same timestep.
+        """
+        wrapper = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=4)
+        self.addCleanup(wrapper.close)
+        native = wrapper.original_env.unwrapped
+        self.assertEqual(wrapper.get_total_actions(), 6)
+        self.assertEqual(wrapper.get_avail_actions(), [[1] * 6] * 2)
+        native.reset(seed=19)
+        native.action_space.seed(37)
+        for invalid in (2, [1], [1, 2, 3], [0, -1], [6, 0]):
+            self.assertFalse(native.action_space.contains(invalid))
+            with self.assertRaisesRegex(ValueError, "joint action"):
+                native.step(invalid)
+        for index in range(4):
+            action = native.action_space.sample()
+            self.assertEqual(len(action), 2)
+            self.assertTrue(native.action_space.contains(action))
+            _, _, done, truncated, _ = native.step(action)
+            self.assertEqual(done, index == 3)
+            self.assertFalse(truncated)
+        wrapper.reset()
+        wrapper.step([5, 0])
+        self.assertEqual(len(wrapper.get_obs()), 2)
+
+    def test_overcooked_agent_pair_records_complete_trajectory(self) -> None:
+        """Check the standalone rollout helper against the five-value step API.
+
+        Returns:
+            None. Every transition keeps its own reward and episode information.
+            The optional final observation is separate from the step count.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import (
+            AgentPair,
+            StayAgent,
+        )
+
+        wrapper = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=3)
+        self.addCleanup(wrapper.close)
+        wrapper.reset()
+        base = wrapper.original_env.unwrapped.base_env
+        pair = AgentPair(StayAgent(), StayAgent())
+        trajectory, length, sparse, shaped = base.run_agents(pair, include_final_state=True)
+        self.assertEqual((length, sparse, shaped), (3, 0, 0))
+        self.assertEqual(trajectory.shape, (4, 5))
+        self.assertEqual([state.timestep for state in trajectory[:, 0]], [0, 1, 2, 3])
+        self.assertEqual(trajectory[:, 3].tolist(), [False, False, True, True])
+        self.assertIn("episode", trajectory[2, 4])
+        self.assertIsNone(trajectory[3, 4])
+
     def test_overcooked_player_assignment_uses_its_own_stream(self) -> None:
         """Check construction, continuation, reseeding and full checkpoint replay.
 

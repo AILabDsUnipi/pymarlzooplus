@@ -407,8 +407,10 @@ class OvercookedEnv(object):
         if done:
             self._add_episode_info(env_info)
 
-        # Just for support with gymnasium
-        truncated = [False, False]  # Always 2 agents
+        # This is one joint transition. A list containing two False values
+        # evaluates to True in a normal Gym rollout loop. The task horizon
+        # contributes to done above. External time limits belong to wrappers.
+        truncated = False
 
         # Sum rewards together
         timestep_sparse_reward = sum(mdp_infos["sparse_reward_by_agent"])
@@ -639,7 +641,7 @@ class OvercookedEnv(object):
         display_phi: bool = False,
         display_until: float = np.inf,
     ) -> Tuple[ndarray, Any, Any, Any]:
-        """Trajectory returned will a list of state-action pairs (s_t, joint_a_t, r_t, done_t, info_t).
+        """Roll out an agent pair while preserving the five-column trajectory format.
 
         Args:
             agent_pair (AgentPair): Two policies combined into a joint-action interface for the
@@ -679,7 +681,10 @@ class OvercookedEnv(object):
             assert all(a in Action.ALL_ACTIONS for a in a_t)
             assert all(type(a_info) is dict for a_info in a_info_t)
 
-            s_tp1, r_t, done, info = self.step(a_t, a_info_t, display_phi)
+            # The stored trajectory has one end marker. The Gym-compatible
+            # transition carries termination and truncation separately.
+            s_tp1, r_t, terminated, truncated, info = self.step(a_t, a_info_t, display_phi)
+            done = terminated or truncated
             trajectory.append((s_t, a_t, r_t, done, info))
 
             if display and self.state.timestep < display_until:
@@ -1033,7 +1038,11 @@ class Overcooked(gym.Env):
         self.base_env = base_env
         self.featurize_fn = featurize_fn
         self.observation_space = self._setup_observation_space()
-        self.action_space = gym.spaces.Discrete(len(Action.ALL_ACTIONS))
+        # A Gym step consumes both actions. Separate spaces also give each
+        # player its own stream when action_space.seed() is used.
+        self.action_space = gym.spaces.Tuple(
+            tuple(gym.spaces.Discrete(len(Action.ALL_ACTIONS)) for _ in range(2)),
+        )
         self.reset()
 
         # Placeholders
@@ -1067,27 +1076,24 @@ class Overcooked(gym.Env):
         return gym.spaces.Box(low, high, dtype=np.float32)
 
     def step(
-        self, action: Union[Tuple[int, int], str]
-    ) -> Tuple[Dict[str, Any], Any, Any, Any, Any]:
-        """action:
-            (agent with index self.agent_idx action, other agent action)
-            is a tuple with the joint action of the primary and secondary agents in index format
-
-        returns:
-            observation: formatted to be standard input for self.agent_idx's policy
+        self,
+        action: Union[Sequence[int], ndarray],
+    ) -> Tuple[Dict[str, Any], float, bool, bool, Dict[str, Any]]:
+        """Map both policy actions into physical player order and advance once.
 
         Args:
-            action (Union[Tuple[int, int], str]): Movement vector or the interaction action in
-                the Overcooked action vocabulary.
+            action: Two discrete indices, primary policy first. The native
+                action space samples a tuple. PyMARL supplies a list.
 
         Returns:
-            Tuple[Dict[str, Any], Any, Any, Any, Any]: Tuple containing ``obs``, ``reward``,
-                ``done``, ``truncated``, ``env_info`` in that order.
+            Policy-ordered observations, team reward, native termination,
+            truncation and information including the player assignment.
+
+        Raises:
+            ValueError: A joint action has the wrong length or an illegal index.
         """
-        assert all(self.action_space.contains(a) for a in action), "%r (%s) invalid" % (
-            action,
-            type(action),
-        )
+        if not self.action_space.contains(action):
+            raise ValueError(f"Invalid Overcooked joint action {action!r}")
         agent_action, other_agent_action = [Action.INDEX_TO_ACTION[a] for a in action]
 
         if self.agent_idx == 0:

@@ -105,8 +105,9 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         return gym.spaces.Discrete(len(Action.ALL_ACTIONS))
 
     def step(
-        self, joint_action: Tuple[Union[Tuple[int, int], str], ...]
-    ) -> Tuple[Any, Any, bool, Any, Any]:
+        self,
+        joint_action: Dict[str, int],
+    ) -> Tuple[Dict[str, Any], Dict[str, float], Dict[str, bool], Dict[str, bool], Dict[str, Any]]:
         """Translate named-agent action indices, step the base environment, and return per-agent
         result dictionaries.
 
@@ -114,20 +115,19 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         active-agent list when the episode is done.
 
         Args:
-            joint_action (Tuple[Union[Tuple[int, int], str], ...]): One movement vector or
-                interaction action per Overcooked player, in player-index order.
+            joint_action: One discrete action index for each active player.
 
         Returns:
-            Tuple[Any, Any, bool, Any, Any]: Tuple containing ``obs``, ``reward``,
-                ``terminated``, ``truncated``, ``info`` in that order.
+            Per-player observations, rewards, termination and truncation flags,
+            and diagnostics for the players active at the start of this step.
         """
-        joint_action = [Action.ALL_ACTIONS[joint_action[agent]] for agent in joint_action]
-        obs, reward, done, truncated, info = self.base_env.step(joint_action)
-        # https://gymnasium.farama.org/content/basic_usage/
-        # We have no early termination condition in this env,
-        # and the environment only terminates when the time horizon is reached.
-        # Therefore, the terminated is always False.
-        terminated = False
+        actions = tuple(Action.ALL_ACTIONS[joint_action[agent]] for agent in self.agents)
+        obs, reward, done, truncated, info = self.base_env.step(actions)
+        # The parallel API treats the base horizon as its collection limit.
+        # Preserve any true task termination and report a scalar flag per
+        # player before dropping the active agent list on the final step.
+        terminated = bool(done and self.base_env.mdp.is_terminal(obs))
+        truncated = bool((truncated or done) and not terminated)
 
         def create_dict(value: Any) -> Dict[str, Any]:
             """Each agent should have the same reward, terminated, truncated, info
@@ -158,7 +158,7 @@ class OvercookedEnvPettingZoo(ParallelEnv):
         terminated = create_dict(terminated)
         truncated = create_dict(truncated)
         info = create_dict(info)
-        if done:
+        if done or any(truncated.values()):
             self.agents = []
         return obs, reward, terminated, truncated, info
 
