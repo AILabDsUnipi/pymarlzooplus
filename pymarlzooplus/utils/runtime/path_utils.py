@@ -1,14 +1,36 @@
 from __future__ import annotations
 
 import os
+from typing import Union
 
 
-def select_checkpoint(root: str, load_step: int) -> str:
+def checked_load_step(load_step: Union[int, float]) -> int:
+    """Validate a checkpoint step before resolving its nearest saved directory.
+
+    Args:
+        load_step: Zero for the latest checkpoint or a positive training step.
+
+    Returns:
+        An integer step, including for whole numbers written as 1e6 in a preset.
+
+    Raises:
+        ValueError: The request is a boolean, negative, fractional or nonfinite.
+    """
+    # False compares equal to zero and NaN makes min() keep the first directory.
+    # Both can silently load unrelated weights and optimizer history.
+    if type(load_step) is float and load_step.is_integer():
+        load_step = int(load_step)
+    if type(load_step) is not int or load_step < 0:
+        raise ValueError("load_step must be a nonnegative integer (0 selects the latest step)")
+    return load_step
+
+
+def select_checkpoint(root: str, load_step: Union[int, float]) -> str:
     """Resolve the single model directory used for training state and W&B history.
 
     Args:
         root: Parent of numeric checkpoint directories.
-        load_step: Zero selects the latest step. Other values select the nearest
+        load_step: Zero selects the latest step. Positive steps select the nearest
             available step, preferring the earlier step on a tie.
 
     Returns:
@@ -16,8 +38,10 @@ def select_checkpoint(root: str, load_step: int) -> str:
         checkpoint staging directories have nonnumeric names and are ignored.
 
     Raises:
-        ValueError: The parent is missing or has no numeric subdirectories.
+        ValueError: The request is invalid, the parent has no saved steps or
+            multiple directories represent the selected step.
     """
+    load_step = checked_load_step(load_step)
     if not os.path.isdir(root):
         raise ValueError(f"Invalid checkpoint_path directory: {root}")
     steps = sorted(
@@ -27,8 +51,13 @@ def select_checkpoint(root: str, load_step: int) -> str:
     )
     if not steps:
         raise ValueError("checkpoint_path contains no numeric timestep directories")
-    selected = steps[-1] if load_step == 0 else min(steps, key=lambda x: abs(x[0] - load_step))
-    return os.path.join(root, selected[1])
+    selected, _ = steps[-1] if load_step == 0 else min(steps, key=lambda x: abs(x[0] - load_step))
+    # Sorting by name would otherwise select different directories for
+    # "latest" and an exact request for the same numeric step (100 vs 000100).
+    names = [name for step, name in steps if step == selected]
+    if len(names) != 1:
+        raise ValueError(f"Ambiguous checkpoint step {selected} in {root}: {names}")
+    return os.path.join(root, names[0])
 
 
 def safe_path_component(label: str) -> str:

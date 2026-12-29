@@ -65,6 +65,29 @@ class TestOutputPaths(unittest.TestCase):
     are replaced at their call boundaries, leaving path construction and file IO real.
     """
 
+    def test_select_checkpoint_rejects_invalid_or_ambiguous_steps(self) -> None:
+        """Check the selected directory before a learner or logger can open it.
+
+        Returns:
+            None. Zero selects the latest step, ties prefer the earlier step
+            and a unique padded name remains usable. Two names for the selected
+            step must fail consistently for both latest and nearest requests.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("00050", "100", ".saving-150"):
+                (Path(root) / name).mkdir()
+            for invalid in (-1, True, False, 0.5, float("nan"), float("inf"), "100", None):
+                with self.subTest(step=invalid), self.assertRaisesRegex(ValueError, "load_step"):
+                    select_checkpoint(root, invalid)
+            for step, expected in ((0, "100"), (1e2, "100"), (75, "00050"), (76, "100")):
+                self.assertEqual(select_checkpoint(root, step), str(Path(root) / expected))
+
+            (Path(root) / "000100").mkdir()
+            for step in (0, 100, 105):
+                with self.subTest(step=step), self.assertRaisesRegex(ValueError, "000100.*100"):
+                    select_checkpoint(root, step)
+            self.assertEqual(select_checkpoint(root, 50), str(Path(root) / "00050"))
+
     def setUp(self) -> None:
         """Create and verify an owned temporary tree for native filesystem checks.
 

@@ -208,6 +208,8 @@ class TestSearchPreflight(unittest.TestCase):
         per = {"--config": "qmix", "prioritized_buffer": True}
         cases = (
             ({"--config": "qmix"}, "t_max", [100, -1]),
+            ({"--config": "qmix"}, "load_step", [0, 50]),
+            ({"--config": "qmix", "checkpoint_path": "models"}, "load_step", [100, -1]),
             ({"--config": "qmix"}, "test_interval", [10, 0]),
             ({"--config": "qmix"}, "test_nepisode", [10, 1.5]),
             ({"--config": "qmix"}, "batch_size", [2, True]),

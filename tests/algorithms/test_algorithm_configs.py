@@ -434,6 +434,27 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.subTest(mode=mode), mock.patch.object(args, mode, True):
                 validate_algorithm_config(args)
 
+    def test_checkpoint_step_requires_an_unambiguous_request(self) -> None:
+        """Reject ignored step overrides and invalid indices before simulator startup.
+
+        Returns:
+            None. Whole numbers in scientific notation remain usable. A positive
+            step must point at a checkpoint root even on a training invocation.
+        """
+        args = configured_args("qmix", batch_size_run=1, load_step=50)
+        with self.assertRaisesRegex(ValueError, "load_step.*checkpoint_path"):
+            validate_algorithm_config(args)
+        args.checkpoint_path = "models"
+        for evaluate in (False, True):
+            args.evaluate = evaluate
+            for step in (-1, False, float("nan"), 0.5):
+                with self.subTest(evaluate=evaluate, step=step):
+                    args.load_step = step
+                    with self.assertRaisesRegex(ValueError, "load_step"):
+                        validate_algorithm_config(args)
+            args.load_step = 1e5
+            validate_algorithm_config(args)
+
     def test_fixed_clock_target_intervals(self) -> None:
         """Check target settings for learners that do not expose a choice of clock.
 

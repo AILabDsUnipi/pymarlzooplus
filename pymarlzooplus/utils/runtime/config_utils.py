@@ -13,6 +13,7 @@ from pymarlzooplus.components.optimizers import (
     validate_optimizer_epsilon,
     validate_rmsprop_alpha,
 )
+from pymarlzooplus.utils.runtime.path_utils import checked_load_step
 
 # These learners consume data from one behavior policy per update. MADDPG also
 # outputs policy logits, but its critic and actors explicitly train off-policy.
@@ -1218,9 +1219,11 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            update schedule or W&B resume is invalid.
+            update schedule, checkpoint request or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
+    if checked_load_step(args.load_step) and not args.checkpoint_path:
+        raise ValueError("A positive load_step requires checkpoint_path")
     validate_wandb_resume(args)
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)

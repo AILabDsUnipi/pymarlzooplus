@@ -69,7 +69,10 @@ save_replay_buffer: False # Save replay_buffer.npz with the model and restore it
 checkpoint_path: "" # Directory containing numeric timestep folders
 evaluate: False # Evaluate checkpoint_path for test_nepisode episodes and quit. Options: true, false
 render: False # Show interactive rendering during evaluation, independently of save_video
-load_step: 0 # Checkpoint training step to restore. Options: 0 (latest checkpoint), positive step (nearest available checkpoint)
+# With checkpoint_path set, 0 selects the latest checkpoint. A positive integer
+# selects the nearest saved step (earlier on a tie) and requires checkpoint_path.
+# Keep one directory per numeric step. Names such as 100 and 000100 conflict.
+load_step: 0
 # Either recording option evaluates checkpoint_path for test_nepisode episodes and exits.
 # One file per episode under the evaluation run, with matching numbers across both folders.
 # Image replays keep separate FP32 obs and state arrays. Pixels retain their original
