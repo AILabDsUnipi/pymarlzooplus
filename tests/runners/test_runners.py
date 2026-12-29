@@ -806,7 +806,9 @@ class TestRunners(unittest.TestCase):
                         self.assertEqual(runner.t_env, 2)
                         if name == "maven":
                             self.assertEqual(batch["noise"][0, 0].sum().item(), 1)
-                self.assertTrue(runner.env.closed)
+                    # Check cleanup after the context exits, within the subtest
+                    # that actually constructed this runner.
+                    self.assertTrue(runner.env.closed)
 
     def test_parallel_collection_only_requests_active_transitions(self) -> None:
         """Count requests in training and evaluation with unequal episode lengths.
