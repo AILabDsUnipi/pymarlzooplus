@@ -471,6 +471,66 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                         self.assertEqual(info["TimeLimit.truncated"], turn == 2)
                         actual = adapted.get_obs()
 
+    def test_waterworld_uses_native_defaults_and_overrides(self) -> None:
+        """Compare Waterworld sensing, capture rules and physics at equal seeds.
+
+        Returns:
+            None. Every unspecified argument comes from the installed simulator.
+            Changing the number of agents alone leaves sensing and capture intact.
+        """
+        from pettingzoo.sisl import waterworld_v4
+
+        from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
+
+        for options in ({}, {"n_pursuers": 3}, {"n_pursuers": 5, "n_coop": 2, "n_sensors": 20}):
+            with self.subTest(options=options), ExitStack() as stack:
+                native = waterworld_v4.parallel_env(**options)
+                stack.callback(native.close)
+                adapted = pettingzoo_make("waterworld_v4", options.copy())
+                stack.callback(adapted.close)
+                self.assertEqual(adapted.possible_agents, native.possible_agents)
+                self.assertEqual(adapted.unwrapped.env.n_coop, native.unwrapped.env.n_coop)
+                self.assertEqual(adapted.unwrapped.env.n_sensors, native.unwrapped.env.n_sensors)
+                expected, _ = native.reset(seed=19)
+                actual, _ = adapted.reset(seed=19)
+                actions = {agent: np.array([0.1, -0.2], dtype=np.float32) for agent in expected}
+                for agent in expected:
+                    np.testing.assert_array_equal(actual[agent], expected[agent])
+                for _ in range(3):
+                    expected, rewards, ends, limits, _ = native.step(actions)
+                    actual, received, done, truncated, _ = adapted.step(actions)
+                    self.assertEqual((received, done, truncated), (rewards, ends, limits))
+                    for agent in expected:
+                        np.testing.assert_array_equal(actual[agent], expected[agent])
+
+    def test_foozpong_uses_native_defaults_and_overrides(self) -> None:
+        """Compare real player slots, ROM modes and the first transition.
+
+        Returns:
+            None. Both the native default and explicit player counts produce
+            the same controller order, observations, rewards and ending flags.
+        """
+        from pettingzoo.atari import foozpong_v3
+
+        from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
+
+        for options in ({}, {"num_players": 2}, {"num_players": 4}):
+            with self.subTest(options=options), ExitStack() as stack:
+                native = foozpong_v3.parallel_env(**options)
+                stack.callback(native.close)
+                adapted = pettingzoo_make("foozpong_v3", options.copy())
+                stack.callback(adapted.close)
+                self.assertEqual(adapted.possible_agents, native.possible_agents)
+                self.assertEqual(adapted.unwrapped.mode, native.unwrapped.mode)
+                native.reset(seed=19)
+                adapted.reset(seed=19)
+                actions = dict.fromkeys(native.agents, 0)
+                expected, rewards, ends, limits, _ = native.step(actions)
+                actual, received, done, truncated, _ = adapted.step(actions)
+                self.assertEqual((received, done, truncated), (rewards, ends, limits))
+                for agent in expected:
+                    np.testing.assert_array_equal(actual[agent], expected[agent])
+
     def test_invalid_particle_populations_fail_before_simulation(self) -> None:
         """Reject undefined MPE tasks before reset or a reward calculation.
 

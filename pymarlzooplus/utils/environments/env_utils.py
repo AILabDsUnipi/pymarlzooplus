@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, Dict, NoReturn, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional, Tuple, Union
 
 from pymarlzooplus.envs import REGISTRY_availability as env_REGISTRY_availability
 from pymarlzooplus.utils.environments.task_settings import cooperative_options
@@ -155,33 +155,35 @@ def _validate_particle_counts(env_name: str, options: Dict[str, Any]) -> None:
 def _integer_option(
     options: Dict[str, Any],
     field: str,
-    default: int,
+    default: Optional[int] = None,
     minimum: int = 1,
     choices: Tuple[int, ...] = (),
-) -> int:
+) -> None:
     """Resolve one integer simulator option before importing its backend.
 
     Args:
         options: Private copy of the arguments sent to the environment.
         field: Backend keyword to validate.
-        default: Value to use when the caller omitted the option.
+        default: Wrapper default when the caller omitted the option. None leaves
+            the keyword absent so the installed simulator chooses its own default.
         minimum: Inclusive lower bound.
         choices: Allowed values when the backend supports a fixed set.
 
     Returns:
-        The validated integer, also recorded in the simulator arguments.
+        None. Normalizes supplied integers in the private simulator arguments.
 
     Raises:
         ValueError: The supplied value is a boolean, a noninteger or outside
             the supported range. These checks also apply under Python -O.
     """
+    if field not in options and default is None:
+        return
     value = options.get(field, default)
     if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
         raise ValueError(f"{field} must be an integer >= {minimum}, received {value!r}")
     if choices and value not in choices:
         raise ValueError(f"{field} must be one of {choices}, received {value!r}")
     options[field] = int(value)
-    return options[field]
 
 
 def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, ParallelEnv]:
@@ -370,7 +372,10 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             atari_rom_error(e)
 
     elif env_name == "foozpong_v3":
-        _integer_option(kwargs, "num_players", 2, choices=(2, 4))
+        # PettingZoo selects the four-player team game (ROM mode 21) by
+        # default. Mode 19 is the explicit two-player variant. Do not copy
+        # the two-player default from the other Pong environments here.
+        _integer_option(kwargs, "num_players", choices=(2, 4))
 
         try:
             from pettingzoo.atari import foozpong_v3
@@ -619,8 +624,8 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
 
     elif env_name == "hanabi_v5":
         kwargs.pop("max_cycles", None)
-        players = _integer_option(kwargs, "players", 2, choices=(2, 3, 4, 5))
-        hand_size = 4 if players >= 4 else 5
+        _integer_option(kwargs, "players", 2, choices=(2, 3, 4, 5))
+        hand_size = 4 if kwargs["players"] >= 4 else 5
         _integer_option(kwargs, "hand_size", hand_size, choices=(hand_size,))
 
         try:
@@ -804,11 +809,16 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
             import_error_pt_sisl()
 
     elif env_name == "waterworld_v4":
-        _integer_option(kwargs, "n_evaders", 5)
-        _integer_option(kwargs, "n_pursuers", 5)
-        _integer_option(kwargs, "n_poisons", 10, minimum=0)
-        _integer_option(kwargs, "n_coop", 2, minimum=0)
-        _integer_option(kwargs, "n_sensors", 20)
+        # PettingZoo 1.24.3 forwards omitted settings to WaterworldBase. Its
+        # constructor uses 2 pursuers, a capture threshold of 1 and 30 sensors.
+        # The example in the upstream module uses 5, 2 and 20, which changes
+        # team size, capture rewards and the observation width (242 to 162).
+        # Even a partial override must leave every other choice to the backend.
+        _integer_option(kwargs, "n_evaders")
+        _integer_option(kwargs, "n_pursuers")
+        _integer_option(kwargs, "n_poisons", minimum=0)
+        _integer_option(kwargs, "n_coop", minimum=0)
+        _integer_option(kwargs, "n_sensors")
         if "obstacle_coord" in kwargs:
             raise ValueError("waterworld_v4 does not support custom obstacle_coord")
 

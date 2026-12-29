@@ -212,6 +212,7 @@ class TestEnvironmentEndings(unittest.TestCase):
             ("butterfly", "knights_archers_zombies_v10", "sequence_space", 0, False),
             ("atari", "basketball_pong_v3", "num_players", 3, 4),
             ("atari", "foozpong_v3", "num_players", 2.0, 2),
+            ("atari", "foozpong_v3", "num_players", None, 4),
             ("atari", "pong_v3", "num_players", 1, 4),
             ("atari", "volleyball_pong_v3", "num_players", True, 2),
             ("atari", "combat_plane_v2", "game_version", "plane", "jet"),
@@ -227,6 +228,7 @@ class TestEnvironmentEndings(unittest.TestCase):
             ("sisl", "pursuit_v4", "x_size", 1, 16),
             ("sisl", "pursuit_v4", "obs_range", True, 7),
             ("sisl", "waterworld_v4", "n_sensors", 0, 8),
+            ("sisl", "waterworld_v4", "n_coop", None, 2),
             ("sisl", "waterworld_v4", "n_poisons", -1, 0),
         ):
             module = ModuleType("pettingzoo." + family)
@@ -243,6 +245,12 @@ class TestEnvironmentEndings(unittest.TestCase):
                 self.assertIs(pettingzoo_make(key, supplied), create.return_value)
                 self.assertEqual(supplied, {field: valid})
                 self.assertEqual(create.call_args.kwargs[field], valid)
+                if key in ("foozpong_v3", "waterworld_v4"):
+                    # Preserve the distinction between omission and an explicit
+                    # override, including a partial Waterworld configuration.
+                    self.assertEqual(create.call_args.kwargs, supplied)
+                    pettingzoo_make(key, {})
+                    create.assert_called_with()
                 if key == "hanabi_v5":
                     expected = 4 if field == "players" else 5
                     self.assertEqual(create.call_args.kwargs["hand_size"], expected)
