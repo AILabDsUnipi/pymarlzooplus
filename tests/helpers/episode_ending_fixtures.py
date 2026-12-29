@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import importlib
 from types import SimpleNamespace
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import gymnasium as gym
 import numpy as np
@@ -275,11 +275,23 @@ class ParallelEndingBackend:
         self.ended = False
         return self.observations(), {}
 
-    def step(self, actions: Dict[str, int]) -> Tuple[Dict[str, Any], ...]:
+    def action_space(self, agent: str) -> gym.spaces.Discrete:
+        """Describe a discrete backend unless a test supplies a continuous space.
+
+        Args:
+            agent: One of the two stable PettingZoo player names.
+
+        Returns:
+            Three valid choices for the requested player.
+        """
+        assert agent in self.possible_agents
+        return gym.spaces.Discrete(3)
+
+    def step(self, actions: Dict[str, Union[int, np.ndarray]]) -> Tuple[Dict[str, Any], ...]:
         """Return a native PettingZoo transition and reject post-ending stepping.
 
         Args:
-            actions: Actions for the two players in this backend transition.
+            actions: Discrete indices or Box vectors for the two players in this transition.
 
         Returns:
             Tuple: Final observations, per-agent unit rewards, terminal/truncation

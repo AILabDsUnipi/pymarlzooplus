@@ -929,6 +929,8 @@ final observations, alongside its existing rendering and state checks.
 The same module checks PettingZoo option parsing at the backend factory and
 verifies that both discrete and continuous action samples repeat after a seeded
 reset and continue from the saved sampler state after checkpoint restoration.
+Step tests follow NumPy and PyTorch actions into the backend, including singleton
+and multidimensional Box shapes, integer team actions and invalid inputs.
 PettingZoo state checks cover missing and reordered agents. Each absent vector,
 image or embedding contributes a zero-filled slot in the central state, while
 the public observation dictionary retains only the IDs the backend returned.

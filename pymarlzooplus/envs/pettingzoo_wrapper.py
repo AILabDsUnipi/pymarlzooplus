@@ -1095,22 +1095,29 @@ class _PettingZooWrapper(MultiAgentEnv):
         return print_info
 
     def step(
-        self, actions: Union[int, Sequence[int], ndarray]
-    ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
-        """Convert ordered joint actions into the environment's agent-keyed action dictionary.
-
-        Cooperative mode sums rewards and ends on any termination or truncation. Non-cooperative
-        mode retains reward/termination dictionaries and returns truncations and task
-        information separately in info.
+        self,
+        actions: Union[
+            torch.Tensor,
+            ndarray,
+            Sequence[Union[int, float, torch.Tensor, ndarray, Sequence[float]]],
+        ],
+    ) -> Tuple[Union[float, Dict[str, float]], Union[bool, Dict[str, bool]], Dict[str, Any]]:
+        """Convert a joint action into the backend's native agent-keyed actions.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: Fixed team slots or one action per live individual agent.
+                Discrete actions may have a trailing singleton axis. Continuous
+                actions retain the agent's Box shape. Tensors are detached on
+                the simulator boundary, with one host copy for a joint tensor.
 
         Returns:
-            Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
-                reward and terminal flag in cooperative mode, or per-agent rewards/flags where
-                supported, followed by ``episode_limit`` metadata for truncation-only endings.
+            Team reward, any-agent ending and bootstrap flags in cooperative mode.
+            Individual mode returns reward and termination dictionaries, with
+            truncations and backend diagnostics in the last mapping.
+
+        Raises:
+            ValueError: The number of actions, a continuous action shape or a
+                discrete index representation is invalid. No backend step occurs.
         """
 
         # Team policies use fixed slots. The public parallel API and sample_actions
@@ -1119,30 +1126,35 @@ class _PettingZooWrapper(MultiAgentEnv):
         names = self._agent_prefix if self.sum_rewards else live
         if len(actions) != len(names):
             raise ValueError(f"Expected {len(names)} actions, received {len(actions)}")
-        fixed_actions = {}
+        if isinstance(actions, torch.Tensor):
+            actions = actions.detach().cpu().numpy()
+        fixed_actions: Dict[str, Union[int, ndarray]] = {}
         for agent, action in zip(names, actions):
             if agent not in live:
                 continue
-            if isinstance(action, (np.int64, np.int32, np.float64, np.float32)) or (
-                isinstance(action, np.ndarray)
-                and str(action.dtype) in ["int64", "int32", "float64", "float32"]
-            ):
-                if len(action.flatten()) == 1:
-                    tmp_action = action.item()
-                else:
-                    assert len(action.shape) == 1, f"len(action.shape): {len(action.shape)}"
-                    tmp_action = action
-            elif isinstance(action, (int, float)):
-                tmp_action = action
-            elif isinstance(action, list):
-                tmp_action = np.array(action)
-            elif isinstance(action, torch.Tensor):
-                tmp_action = action.detach().cpu().item()
-            else:
-                raise NotImplementedError(
-                    f"Not supported action type! type(action): {type(action)}"
-                )
-            fixed_actions[agent] = tmp_action
+            if isinstance(action, torch.Tensor):
+                action = action.detach().cpu().numpy()
+
+            # Team policies have a shared discrete head. Individual backends
+            # can have different spaces per agent. A singleton Box is still
+            # an array even though its element count matches a discrete index.
+            space = None if self.sum_rewards else self.original_env.action_space(agent)
+            if isinstance(space, Box):
+                value = np.array(action, dtype=space.dtype, copy=True)
+                if value.shape != space.shape:
+                    raise ValueError(
+                        f"Expected action shape {space.shape} for {agent}, received {value.shape}"
+                    )
+                fixed_actions[agent] = value
+                continue
+
+            index = np.asarray(action)
+            if index.size != 1 or index.dtype.kind not in "iuf":
+                raise ValueError(f"Expected a single discrete index for {agent}")
+            scalar = index.item()
+            if index.dtype.kind == "f" and not scalar.is_integer():
+                raise ValueError(f"Expected an integer action for {agent}, received {scalar}")
+            fixed_actions[agent] = int(scalar)
 
         # Apply action for each agent
         self._obs, rewards, terminations, truncations, self._info = self.step_function(

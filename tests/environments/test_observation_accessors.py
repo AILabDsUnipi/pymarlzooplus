@@ -6,6 +6,7 @@ from typing import Dict
 from unittest import mock
 
 import numpy as np
+import torch
 from gymnasium import spaces
 from numpy import ndarray
 from torch import nn
@@ -355,6 +356,62 @@ class TestObservationAccessors(unittest.TestCase):
                 del saved["actions"]
                 with self.assertRaisesRegex(ValueError, "Incompatible environment"):
                     checkpoint_rng.restore_environment_rng(environment, "pettingzoo", saved)
+
+    def test_continuous_actions_keep_their_space_through_step(self) -> None:
+        """Check sampler output and tensor actions at the actual backend boundary.
+
+        Returns:
+            None. Box actions preserve dimensions, dtype and agent ownership.
+            A bad shape fails before any agent can advance the simulator.
+        """
+        environment = make_pettingzoo_accessor_fixture("vector", False)
+        self.addCleanup(environment.close)
+        backend = environment.original_env
+        environment.reset(seed=19)
+        for shape in ((1,), (2,), (4,), (2, 2)):
+            with self.subTest(shape=shape):
+                space = spaces.Box(-1, 1, shape=shape, dtype=np.float32)
+                with mock.patch.object(
+                    backend,
+                    "action_space",
+                    return_value=space,
+                ), mock.patch.object(backend, "step", wraps=backend.step) as step:
+                    sampled = environment.sample_actions()
+                    joint = torch.tensor(np.stack(sampled), dtype=torch.float64, requires_grad=True)
+                    for actions in (sampled, joint, list(joint), joint.tolist()):
+                        environment.reset(seed=19)
+                        environment.step(actions)
+                        actual = step.call_args.args[0]
+                        self.assertEqual(list(actual), backend.agents)
+                        for agent, original in zip(backend.agents, sampled):
+                            self.assertIsInstance(actual[agent], np.ndarray)
+                            self.assertTrue(space.contains(actual[agent]))
+                            np.testing.assert_array_equal(actual[agent], original)
+                    with self.assertRaisesRegex(ValueError, "second_0"):
+                        environment.step([sampled[0], np.zeros(3)])
+                    self.assertEqual(step.call_count, 4)
+
+    def test_discrete_tensors_are_scalar_actions_in_every_live_slot(self) -> None:
+        """Check both team and individual discrete policies with singleton columns.
+
+        Returns:
+            None. Each backend receives a Python integer indexed by the right name.
+        """
+        for cooperative in (False, True):
+            with self.subTest(cooperative=cooperative):
+                environment = make_pettingzoo_accessor_fixture("vector", cooperative)
+                self.addCleanup(environment.close)
+                backend = environment.original_env
+                environment.reset(seed=19)
+                with mock.patch.object(backend, "step", wraps=backend.step) as step:
+                    for invalid in ([2, 0.5], [2, [0, 1]]):
+                        with self.assertRaisesRegex(ValueError, "second_0"):
+                            environment.step(invalid)
+                    step.assert_not_called()
+                    environment.step(torch.tensor([[2], [1]], dtype=torch.long))
+                    step.assert_called_once_with({"first_0": 2, "second_0": 1})
+                    for value in step.call_args.args[0].values():
+                        self.assertIs(type(value), int)
 
     def test_explicit_worker_seeds_and_departing_image_agents(self) -> None:
         """Forward seeds exactly and preserve the surviving agent's own features."""
