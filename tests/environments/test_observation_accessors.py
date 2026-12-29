@@ -404,7 +404,7 @@ class TestObservationAccessors(unittest.TestCase):
                 backend = environment.original_env
                 environment.reset(seed=19)
                 with mock.patch.object(backend, "step", wraps=backend.step) as step:
-                    for invalid in ([2, 0.5], [2, [0, 1]]):
+                    for invalid in ([2, 0.5], [2, [0, 1]], [2, -1], [2, 3]):
                         with self.assertRaisesRegex(ValueError, "second_0"):
                             environment.step(invalid)
                     step.assert_not_called()
@@ -412,6 +412,38 @@ class TestObservationAccessors(unittest.TestCase):
                     step.assert_called_once_with({"first_0": 2, "second_0": 1})
                     for value in step.call_args.args[0].values():
                         self.assertIs(type(value), int)
+
+    def test_discrete_actions_respect_each_agents_start_and_size(self) -> None:
+        """Check nonzero starts and heterogeneous discrete spaces at the backend.
+
+        Returns:
+            None. Both endpoints work for each agent. Invalid indices never
+            reach the simulator, even when legal for the other agent.
+        """
+        environment = make_pettingzoo_accessor_fixture("vector", False)
+        self.addCleanup(environment.close)
+        backend = environment.original_env
+        environment.reset(seed=19)
+        action_spaces = {
+            "first_0": spaces.Discrete(3),
+            "second_0": spaces.Discrete(2, start=4),
+        }
+        with mock.patch.object(
+            backend,
+            "action_space",
+            side_effect=action_spaces.__getitem__,
+        ), mock.patch.object(backend, "step", wraps=backend.step) as step:
+            for joint, agent in (
+                ([4, 5], "first_0"),
+                ([0, 2], "second_0"),
+                ([2, 6], "second_0"),
+            ):
+                with self.assertRaisesRegex(ValueError, agent):
+                    environment.step(joint)
+            step.assert_not_called()
+            for joint in ([0, 4], [2, 5]):
+                environment.step(joint)
+                step.assert_called_with(dict(zip(backend.possible_agents, joint)))
 
     def test_explicit_worker_seeds_and_departing_image_agents(self) -> None:
         """Forward seeds exactly and preserve the surviving agent's own features."""

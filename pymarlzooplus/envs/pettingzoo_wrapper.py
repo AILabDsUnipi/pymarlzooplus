@@ -1136,8 +1136,9 @@ class _PettingZooWrapper(MultiAgentEnv):
             truncations and backend diagnostics in the last mapping.
 
         Raises:
-            ValueError: The number of actions, a continuous action shape or a
-                discrete index representation is invalid. No backend step occurs.
+            ValueError: The number of actions or a continuous action shape is
+                invalid, or a discrete index is malformed or outside the agent's
+                space. No backend step occurs.
         """
 
         # Team policies use fixed slots. The public parallel API and sample_actions
@@ -1158,7 +1159,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             # Team policies have a shared discrete head. Individual backends
             # can have different spaces per agent. A singleton Box is still
             # an array even though its element count matches a discrete index.
-            space = None if self.sum_rewards else self.original_env.action_space(agent)
+            space = self.original_env.action_space(agent)
             if isinstance(space, Box):
                 value = np.array(action, dtype=space.dtype, copy=True)
                 if value.shape != space.shape:
@@ -1174,7 +1175,16 @@ class _PettingZooWrapper(MultiAgentEnv):
             scalar = index.item()
             if index.dtype.kind == "f" and not scalar.is_integer():
                 raise ValueError(f"Expected an integer action for {agent}, received {scalar}")
-            fixed_actions[agent] = int(scalar)
+            # Validate the API index before the Atari backend uses it to
+            # index its action mapping. In NumPy, -1 selects the last command.
+            # Other backends can have different ranges for each live agent.
+            command = int(scalar)
+            if isinstance(space, Discrete):
+                start = int(space.start)
+                stop = start + int(space.n)
+                if not start <= command < stop:
+                    raise ValueError(f"Action {command} for {agent} is outside [{start}, {stop})")
+            fixed_actions[agent] = command
 
         # Apply action for each agent
         self._obs, rewards, terminations, truncations, self._info = self.step_function(
