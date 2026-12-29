@@ -1093,7 +1093,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
         """Exercise the entry point with real QMIX checkpoint validation and an in-memory SDK.
 
         Returns:
-            None. Failed restoration leaves the saved run untouched. After restoration,
+            None. A task or model mismatch leaves the saved run untouched. After restoration,
             the first rollout belongs to that run. Only success prints a final summary
             and reports the cumulative training episode count.
         """
@@ -1102,6 +1102,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             step = models / "12"
             step.mkdir(parents=True)
             with runner_case("qmix", obs_agent_id=True) as (source, _):
+                source.args.env_args["key"] = "fixture"
                 train_case(source)
                 source.learner.save_models(str(step))
             (step / "episodes.txt").write_text("6", encoding="ascii")
@@ -1137,6 +1138,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             }
             outcomes = {
                 "model": self.assertRaisesRegex(ValueError, "obs_agent_id"),
+                "task": self.assertRaisesRegex(ValueError, "env_args.key"),
                 "replay": self.assertRaisesRegex(FileNotFoundError, "replay_buffer.npz"),
                 "rollout": self.assertRaisesRegex(RuntimeError, "rollout failed"),
                 "success": nullcontext(),
@@ -1149,7 +1151,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     args = case.args
                     args.checkpoint_path = str(models)
                     args.save_replay_buffer = phase == "replay"
-                    args.env_args["key"] = "fixture"
+                    args.env_args["key"] = "different" if phase == "task" else "fixture"
                     args.seed = 7
                     args.t_max = 14
                     args.wandb.update(enable=True, resume=True)
@@ -1172,7 +1174,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     self.assertTrue(runner._closed)
                     summaries = output.getvalue().count("Recent Stats")
                     self.assertEqual(summaries, 1 if phase == "success" else 0)
-                    if phase in ("model", "replay"):
+                    if phase in ("model", "task", "replay"):
                         collect.assert_not_called()
                         sdk.Api.assert_not_called()
                         sdk.init.assert_not_called()

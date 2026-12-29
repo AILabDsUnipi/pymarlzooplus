@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import tempfile
 import unittest
 from pathlib import Path
@@ -204,6 +205,113 @@ class TestCheckpointRegressions(unittest.TestCase):
             restored.load_models(directory)
         self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
 
+    def test_training_requires_the_same_task_even_without_replay(self) -> None:
+        """Check each task setting independently on equal-width QMIX checkpoints.
+
+        Returns:
+            None. Every conflict stops the load before the first tensor read.
+        """
+        options = dict(key="cramped_room", reward_type="sparse", time_limit=4)
+        _, _, source, _ = rollout("qmix", env="overcooked", env_args=options)
+        args, _, restored, _ = rollout("qmix", env="overcooked", env_args=options.copy())
+        self.assertFalse(args.save_replay_buffer)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            for key, value in (
+                ("key", "coordination_ring"),
+                ("reward_type", "shaped"),
+                ("time_limit", 5),
+                ("random_init", True),
+            ):
+                with self.subTest(key=key), mock.patch.dict(args.env_args, {key: value}):
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, "env_args." + key):
+                            restored.load_models(directory)
+                        read.assert_not_called()
+            for key, value in (("env", "gymma"), ("episode_limit", 6)):
+                with self.subTest(key=key), mock.patch.object(args, key, value):
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, key):
+                            restored.load_models(directory)
+                        read.assert_not_called()
+
+    def test_cross_task_evaluation_warns_and_loads_only_compatible_models(self) -> None:
+        """Allow transfer for each standalone mode with a single task warning.
+
+        Returns:
+            None. The original weights load, while invalid metadata, altered
+            observation features and changed UPDeT token layouts still fail.
+        """
+        options = dict(key="cramped_room", reward_type="sparse", time_limit=4)
+        _, mac, source, _ = rollout("qmix", env="overcooked", env_args=options)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            original = json.loads(path.read_text(encoding="utf-8"))
+            for mode in ("evaluate", "save_video", "save_replay"):
+                with self.subTest(mode=mode):
+                    args, other, restored, _ = rollout(
+                        "qmix",
+                        env="overcooked",
+                        env_args=dict(key="coordination_ring", reward_type="shaped", time_limit=6),
+                        **{mode: True},
+                    )
+                    with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                        restored.load_models(directory)
+                    self.assertEqual(len(logs.output), 1)
+                    for field in ("env_args.key", "reward_type", "time_limit"):
+                        self.assertIn(field, logs.output[0])
+                    self.assertIn("cramped_room", logs.output[0])
+                    self.assertIn("coordination_ring", logs.output[0])
+                    self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
+                    with mock.patch.dict(args.env_args, partial_observation=True):
+                        with self.assertRaisesRegex(ValueError, "env_args.partial_observation"):
+                            restored.load_models(directory)
+                    for key, invalid in (("version", 2), ("env_args", []), ("episode_limit", True)):
+                        path.write_text(json.dumps({**original, key: invalid}), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, key):
+                            restored.load_models(directory)
+                    path.write_text(json.dumps(original), encoding="utf-8")
+
+            args, _, updet, _ = rollout("updet", evaluate=True)
+            updet.save_models(directory)
+            with mock.patch.dict(args.env_args, key="other"):
+                with self.assertRaisesRegex(ValueError, "env_args.key"):
+                    updet.load_models(directory)
+
+    def test_equivalent_simulator_options_restore_without_a_warning(self) -> None:
+        """Compare effective options across literal, pair and mapping representations.
+
+        Returns:
+            None. Changing only execution options or overridden backend settings
+            is harmless, while changing the effective task parameter is rejected.
+        """
+        options = dict(key="pistonball_v6", time_limit=4, kwargs="('n_pistons', 6),")
+        _, _, source, _ = rollout("qmix", env="pettingzoo", env_args=options)
+        other = dict(
+            options,
+            kwargs={"n_pistons": 6, "max_cycles": 300, "render_mode": "human"},
+            seed=123,
+            render=True,
+            render_mode="rgb_array",
+            given_observation_space=object(),
+            image_encoder_use_cuda=False,
+            image_encoder_batch_size=16,
+            centralized_image_encoding=False,
+        )
+        args, _, restored, _ = rollout("qmix", env="pettingzoo", env_args=other)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            logger = logging.getLogger("pymarlzooplus.utils.learning.checkpoint_metadata")
+            with mock.patch.object(logger, "warning") as warn:
+                restored.load_models(directory)
+                with mock.patch.object(args, "evaluate", True):
+                    restored.load_models(directory)
+                warn.assert_not_called()
+            with mock.patch.dict(args.env_args, kwargs=[["n_pistons", 5]]):
+                with self.assertRaisesRegex(ValueError, "env_args.kwargs"):
+                    restored.load_models(directory)
+
     def test_qatten_checkpoints_preserve_key_projection_layout(self) -> None:
         """Load both supported Qatten key layouts and reject a switch between them.
 
@@ -347,17 +455,18 @@ class TestCheckpointRegressions(unittest.TestCase):
             learner.save_models(directory)
             path = Path(directory) / "checkpoint_metadata.json"
             data = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], 2)
+            self.assertEqual(data["version"], 3)
             for content, problem in (
                 ("{", "Invalid checkpoint"),
                 ("[]", "JSON object"),
                 ("{}", "version"),
                 (json.dumps(dict(data, version=1)), "version"),
-                (json.dumps(dict(data, version=3)), "version"),
+                (json.dumps(dict(data, version=2)), "version"),
+                (json.dumps(dict(data, version=4)), "version"),
                 (json.dumps(dict(data, version=True)), "version"),
                 (json.dumps(dict(data, obs_agent_id=1)), "obs_agent_id"),
                 (json.dumps(dict(data, obs_individual_obs=False)), "obs_individual_obs"),
-                (json.dumps({"version": 2}), "obs_last_action"),
+                (json.dumps({"version": 3}), "obs_last_action"),
             ):
                 with self.subTest(problem=problem):
                     path.write_text(content, encoding="utf-8")

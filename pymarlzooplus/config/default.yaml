@@ -42,7 +42,7 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 use_tensorboard: False # Record local scalars at their environment steps, independently of W&B.
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
-# All loads require model metadata v2. Training also requires episodes.txt.
+# All loads require model metadata v3. Training also requires episodes.txt.
 # True restores replay v3, Python, NumPy, PyTorch CPU and initialized CUDA streams,
 # plus supported environment generators. Use the same runner and worker count.
 # Keep devices and software unchanged for reproducible draws across a restart.
@@ -52,6 +52,12 @@ save_replay_buffer: False # Save replay_buffer.npz with the model and restore it
 # Training, evaluation and recording require checkpoint_metadata.json in the selected step.
 # Checkpoints without this file are rejected even if the run has a Sacred config.json.
 # Keep the model, observation flags and normalization settings used during training.
+# Training requires the original environment, scenario, reward settings, requested and
+# effective horizon, and simulator options, even when save_replay_buffer is false.
+# Standalone evaluation, video and replay recording warn when the task differs.
+# Model and input mismatches always fail. UPDeT also needs its original environment
+# and task key because these determine how observations are split into tokens.
+# Seed, rendering and encoder execution settings do not identify the task.
 # Devices and logging/evaluation intervals can change. If W&B is enabled when
 # continuing training, set wandb.resume to true. See the W&B section below.
 # Resume keeps optimizer moments and step counts. The current preset and overrides set

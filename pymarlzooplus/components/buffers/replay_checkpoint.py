@@ -13,6 +13,7 @@ import torch as th
 from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer, SumTree
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
 from pymarlzooplus.components.buffers.replay_budget import observation_fields
+from pymarlzooplus.utils.environments.task_settings import task_options
 from pymarlzooplus.utils.runtime import checkpoint_rng
 from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS
 
@@ -74,26 +75,13 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
         The learner, EOI mode and environment settings identify the meaning of a
         transition even when two configurations have identical tensor shapes.
     """
-    # These settings control execution only. Keep simulator options such as reward
-    # type, observation mode and scenario-specific kwargs in the compatibility check.
-    execution = {
-        "seed",
-        "render",
-        "render_mode",
-        "image_encoder_batch_size",
-        "image_encoder_use_cuda",
-        "centralized_image_encoding",
-        "given_observation_space",
-    }
-    environment = {key: value for key, value in args.env_args.items() if key not in execution}
     schema = {
         "version": 3,
         "algorithm": args.name,
         "learner": args.learner,
         "eoi_mode": args.eoi_mode if args.name == "eoi" else None,
         "env": args.env,
-        # Round-trip tuple-valued options into the same representation as JSON on disk.
-        "environment": json.loads(json.dumps(environment, allow_nan=False)),
+        "environment": task_options(args.env, args.env_args),
         "image_layout": buffer.image_layout,
         "gamma": float(args.gamma),
         "capacity": buffer.buffer_size,

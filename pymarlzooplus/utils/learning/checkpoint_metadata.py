@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Dict, Sequence, Union
+from typing import Dict, Sequence, Union, cast
 
+from pymarlzooplus.utils.environments.task_settings import task_options
 from pymarlzooplus.utils.runtime.config_utils import FIXED_OBSERVATION_CRITICS
 
 _FILENAME = "checkpoint_metadata.json"
-_VERSION = 2
+_VERSION = 3
+
+# These switches can change the meaning of individual input columns without
+# changing their width. Even standalone evaluation must use the same features.
+_INPUT_OPTIONS = {"obs_one_hot", "partial_observation", "trainable_cnn", "image_encoder"}
 
 # Only settings that describe saved networks, their features or the units of
 # their predictions belong here. Presets declare different subsets. In particular,
@@ -59,20 +65,29 @@ def _shape(value: Union[int, Sequence[int]]) -> Union[int, Sequence[int]]:
 
 
 def _metadata(args: SimpleNamespace) -> Dict[str, object]:
-    """Describe the configured model independently of replay and execution settings.
+    """Describe the model and its training task independently of replay storage.
 
     Args:
         args: Merged algorithm preset with the environment dimensions resolved by
             the runner. The observation width or pixel shape is stored in unit_dim.
 
     Returns:
-        A flat JSON object. Dotted names refer to individual environment options.
+        A JSON object with simulator options grouped under env_args.
         No training schedule, device, random seed or storage path is included.
+
+    Raises:
+        TypeError: A task setting cannot be represented in checkpoint JSON.
+        ValueError: A simulator option is malformed or nonfinite.
     """
     # A previous action and an agent ID can have the same width. Recording their
     # flags separately protects the meaning of the first layer's learned columns.
     fields: Dict[str, object] = {
         "version": _VERSION,
+        "env": args.env,
+        "env_args": task_options(args.env, args.env_args),
+        # A wrapper can derive an effective horizon from backend defaults or
+        # frame skipping. Also keep the requested time_limit inside env_args.
+        "episode_limit": int(args.episode_limit),
         "algorithm": args.name,
         "learner": args.learner,
         "mac": args.mac,
@@ -148,17 +163,6 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
         # Older CNNs learned from unscaled pixels with identical input shapes.
         # Record the fixed preprocessing so validation catches that mismatch.
         fields["cnn_pixel_divisor"] = 255
-    options = args.env_args
-    for key in ("obs_one_hot", "partial_observation", "trainable_cnn"):
-        if key in options:
-            fields["env_args." + key] = options[key]
-    if "image_encoder" in options and not options.get("trainable_cnn"):
-        fields["env_args.image_encoder"] = options["image_encoder"]
-    if args.agent == "updet":
-        # Token boundaries depend on the task even for two equal-width vectors.
-        fields["env"] = args.env
-        if "key" in options:
-            fields["env_args.key"] = options["key"]
     return fields
 
 
@@ -175,9 +179,39 @@ def save(path: str, args: SimpleNamespace) -> None:
 
     Raises:
         OSError: The metadata cannot be written.
+        TypeError: A model or task setting cannot be represented in checkpoint JSON.
+        ValueError: An option is malformed or nonfinite.
     """
     data = json.dumps(_metadata(args), allow_nan=False, indent=2, sort_keys=True)
     (Path(path) / _FILENAME).write_text(data + "\n", encoding="utf-8")
+
+
+def _differences(saved: Dict[str, object], current: Dict[str, object]) -> Dict[str, str]:
+    """Describe every changed, added or missing setting in stable order.
+
+    Args:
+        saved: JSON fields from the checkpoint.
+        current: Corresponding fields for the receiving learner or simulator.
+
+    Returns:
+        Changed names mapped to their saved and current values. JSON comparison
+        distinguishes booleans from integers even in nested backend options,
+        while dictionary insertion order has no effect.
+
+    Raises:
+        ValueError: A setting contains a nonfinite number.
+    """
+    changes = {}
+    for key in sorted(saved.keys() | current.keys()):
+        if key in saved and key in current:
+            left = json.dumps(saved[key], sort_keys=True, allow_nan=False)
+            right = json.dumps(current[key], sort_keys=True, allow_nan=False)
+            if left == right:
+                continue
+        before = repr(saved[key]) if key in saved else "<missing>"
+        after = repr(current[key]) if key in current else "<missing>"
+        changes[key] = f"saved={before}, current={after}"
+    return changes
 
 
 def validate(path: str, args: SimpleNamespace) -> None:
@@ -188,9 +222,9 @@ def validate(path: str, args: SimpleNamespace) -> None:
         args: Resolved configuration used to construct the receiving learner.
 
     Returns:
-        None. Validation reads only the metadata saved in this step directory.
-        Training and evaluation require the same current schema. A model-only
-        load may omit the replay archive but cannot bypass the version check.
+        None. Training requires the original task even with empty replay.
+        Standalone evaluation and recording log one warning for a changed task
+        after checking every model and observation setting.
 
     Raises:
         FileNotFoundError: The checkpoint has no checkpoint_metadata.json.
@@ -209,16 +243,42 @@ def validate(path: str, args: SimpleNamespace) -> None:
     if type(version) is not int or version != _VERSION:
         raise ValueError(f"Unsupported checkpoint metadata version {version!r} in {source}")
 
-    # Compare every field in both directions. JSON values distinguish True from
-    # 1 even inside a shape. Report both sides of an equal-width input swap.
+    # Separate simulator fields from model fields so a new model setting can
+    # never silently become optional during a cross-task evaluation.
     current = _metadata(args)
-    differences = []
-    for key in sorted(saved.keys() | current.keys()):
-        if key in saved and key in current and json.dumps(saved[key]) == json.dumps(current[key]):
-            continue
-        before = repr(saved[key]) if key in saved else "<missing>"
-        after = repr(current[key]) if key in current else "<missing>"
-        differences.append(f"  {key}: saved={before}, current={after}")
-    if differences:
-        details = "\n".join(differences)
+    options = saved.pop("env_args", None)
+    expected = cast(Dict[str, object], current.pop("env_args"))
+    conflicts = _differences(saved, current)
+    task = {}
+    if not isinstance(options, dict):
+        conflicts["env_args"] = "missing or invalid simulator settings"
+    else:
+        for key, change in _differences(options, expected).items():
+            # UPDeT derives token boundaries from the task. Two identical
+            # observation widths do not guarantee the same entity layout.
+            if key in _INPUT_OPTIONS or (args.agent == "updet" and key == "key"):
+                conflicts["env_args." + key] = change
+            else:
+                task["env_args." + key] = change
+
+    # Only well-formed task differences can be relaxed. Missing identifiers
+    # and malformed horizons are errors in every mode, even for recording.
+    env = saved.get("env")
+    if "env" in conflicts and args.agent != "updet" and isinstance(env, str) and env.strip():
+        task["env"] = conflicts.pop("env")
+    limit = saved.get("episode_limit")
+    if "episode_limit" in conflicts and type(limit) is int and limit > 0:
+        task["episode_limit"] = conflicts.pop("episode_limit")
+
+    if not conflicts and not task:
+        return
+    details = "\n".join(f"  {key}: {value}" for key, value in {**conflicts, **task}.items())
+    # These are exactly the standalone paths in run_sequential. Periodic
+    # tests during training never authorize a change of training task.
+    if conflicts or not (args.evaluate or args.save_replay or args.save_video):
         raise ValueError(f"Incompatible checkpoint configuration in {directory}:\n{details}")
+    logging.getLogger(__name__).warning(
+        "Evaluating a checkpoint on a different task from training in %s:\n%s",
+        directory,
+        details,
+    )

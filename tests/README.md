@@ -349,7 +349,13 @@ field and reject obsolete fields or older metadata versions. The same applies
 to UPDeT and EOI with QMIX, which have no separate value critic. The grid
 launcher rejects ineffective overrides before starting any experiment.
 
-Model metadata v2 is mandatory for every load. Replay v3 checks the full
+Model metadata v3 is mandatory for every load. Training checks the scenario,
+reward settings, configured and effective horizon, and simulator options even
+when replay is disabled. Standalone evaluation and recording warn on compatible
+task changes. Tests check that input changes and UPDeT task changes still fail,
+and that equivalent PettingZoo options compare equal across API and CLI forms.
+
+Replay v3 checks the full
 training random state, including policy sampling for uniform and prioritized
 replay, cached Gaussian draws, and the per-worker generators used at reset.
 Model-only loads and standalone evaluation leave replay and its streams alone.

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from ast import literal_eval
 from copy import copy
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -12,6 +11,7 @@ from gymnasium.utils import seeding
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
 from pymarlzooplus.utils.environments.episode_utils import episode_end_info
+from pymarlzooplus.utils.environments.task_settings import BackendOptions, pettingzoo_options
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer, display_available
 from pymarlzooplus.utils.updet.updet_images_utils import VISUAL_ENTITIES, local_boxes
@@ -660,9 +660,6 @@ class ObservationPZ(object):
         return self.env.action_space
 
 
-_BackendOptions = Union[str, Dict[str, Any], List[Any], Tuple[Any, ...]]
-
-
 class _PettingZooWrapper(MultiAgentEnv):
     """Public adapter preserving agent order across PettingZoo action and observation dictionaries.
 
@@ -706,7 +703,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         image_encoder_batch_size: int = 1,
         image_encoder_use_cuda: bool = False,
         centralized_image_encoding: bool = False,
-        kwargs: _BackendOptions = "",
+        kwargs: BackendOptions = "",
         given_observation_space: Optional[Space] = None,
         collect_entities: bool = False,
     ) -> None:
@@ -840,7 +837,7 @@ class _PettingZooWrapper(MultiAgentEnv):
         image_encoder_batch_size: int,
         image_encoder_use_cuda: bool,
         centralized_image_encoding: bool,
-        kwargs: _BackendOptions,
+        kwargs: BackendOptions,
         given_observation_space: Space,
     ) -> None:
         """Construct the selected PettingZoo task and attach its time-limit and observation
@@ -1012,39 +1009,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             ValueError: The supplied value is not a literal dictionary, a
                 name/value pair or a sequence of pairs with string keys.
         """
-        # Sacred may turn a dotted override into lists while leaving the very
-        # same value as text in a nested configuration. Both must reach the
-        # simulator unchanged. Treat text as data and never execute expressions.
-        options = self.kwargs
-        if isinstance(options, str):
-            text = options.strip()
-            try:
-                options = literal_eval(text) if text else {}
-            except (ValueError, SyntaxError) as error:
-                raise ValueError("Invalid literal in PettingZoo kwargs") from error
-
-        if isinstance(options, dict):
-            pairs = options.items()
-        elif isinstance(options, (list, tuple)):
-            pairs = [options] if options and isinstance(options[0], str) else options
-        else:
-            raise ValueError("PettingZoo kwargs must be a dictionary or name/value pairs")
-
-        normalized: Dict[str, Any] = {}
-        for pair in pairs:
-            if (
-                not isinstance(pair, (list, tuple))
-                or len(pair) != 2
-                or not isinstance(pair[0], str)
-            ):
-                raise ValueError("PettingZoo kwargs require (string name, value) pairs")
-            normalized[pair[0]] = pair[1]
-
-        if max_cycles is not None:
-            normalized["max_cycles"] = max_cycles
-        if render_mode is not None:
-            normalized["render_mode"] = render_mode
-        self.kwargs = normalized
+        self.kwargs = pettingzoo_options(self.kwargs, max_cycles, render_mode)
 
     def common_observation_space(self) -> bool:
         """Return whether all agents share a common observation-space specification.
