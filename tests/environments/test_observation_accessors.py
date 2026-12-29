@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Dict
 from unittest import mock
@@ -13,6 +14,7 @@ from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.envs.pettingzoo_wrapper import ObservationPZ, TimeLimitPZ, _PettingZooWrapper
 from pymarlzooplus.runners.parallel_runner import _worker_observation
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.runtime import checkpoint_rng
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 from tests.images.test_image_encoder_layouts import StridedEmbeddingModel, process_images
 
@@ -202,6 +204,62 @@ class TestObservationAccessors(unittest.TestCase):
                 environment.get_obs_agent(0)
         finally:
             environment.close()
+
+    def test_pettingzoo_samples_replay_at_reset_and_checkpoint(self) -> None:
+        """Check action sampling independently of backend and reset randomness.
+
+        Returns:
+            None. Explicit resets reproduce actions, unseeded resets advance
+            the sequence and a JSON checkpoint restores the next draws for
+            both integer and continuous actions.
+        """
+        for space in (
+            spaces.Discrete(7, start=2, seed=41),
+            spaces.Box(-1, 1, shape=(2,), dtype=np.float32, seed=41),
+        ):
+            environment = make_pettingzoo_accessor_fixture("vector", False)
+            self.addCleanup(environment.close)
+            if isinstance(space, spaces.Box):
+                environment.key = "waterworld_v4"
+            with mock.patch.object(
+                environment.original_env,
+                "action_space",
+                create=True,
+                return_value=space,
+            ):
+                environment.reset(seed=19)
+                backend = json.dumps(space.np_random.bit_generator.state)
+                initial = json.dumps(environment.np_random.bit_generator.state)
+                actions = [environment.sample_actions() for _ in range(12)]
+                for joint in actions:
+                    self.assertTrue(all(space.contains(action) for action in joint))
+                environment.reset(seed=19)
+                np.testing.assert_array_equal(
+                    [environment.sample_actions() for _ in range(12)],
+                    actions,
+                )
+                self.assertEqual(json.dumps(space.np_random.bit_generator.state), backend)
+                self.assertEqual(json.dumps(environment.np_random.bit_generator.state), initial)
+                saved = checkpoint_rng.capture_environment_rng(environment, "pettingzoo")
+                environment.reset()
+                next_seed = environment.seed()
+                expected = [environment.sample_actions() for _ in range(12)]
+                self.assertFalse(np.array_equal(actions, expected))
+                environment.reset(seed=97)
+                checkpoint_rng.restore_environment_rng(
+                    environment,
+                    "pettingzoo",
+                    json.loads(json.dumps(saved)),
+                )
+                environment.reset()
+                self.assertEqual(environment.seed(), next_seed)
+                np.testing.assert_array_equal(
+                    [environment.sample_actions() for _ in range(12)],
+                    expected,
+                )
+                del saved["actions"]
+                with self.assertRaisesRegex(ValueError, "Incompatible environment"):
+                    checkpoint_rng.restore_environment_rng(environment, "pettingzoo", saved)
 
     def test_explicit_worker_seeds_and_departing_image_agents(self) -> None:
         """Forward seeds exactly and preserve the surviving agent's own features."""

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from copy import copy
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
+from gymnasium.spaces import Box, Discrete
 from gymnasium.utils import seeding
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
@@ -747,7 +749,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             "'entombed_cooperative_v3' or 'space_invaders_v2'!"
         )
 
-        super().__init__()
+        super().__init__(seed=seed)
 
         self.key = key
         self.max_cycles = time_limit
@@ -1444,25 +1446,36 @@ class _PettingZooWrapper(MultiAgentEnv):
             raise NotImplementedError
 
     def sample_actions(self) -> Sequence[Union[int, ndarray]]:
-        """Sample actions in the order expected by the next step.
+        """Sample from the live roster using the wrapper's private action stream.
 
         Returns:
-            Sequence[Union[int, ndarray]]: Live actions in individual mode, or fixed team
-                slots with a discarded placeholder for each departed agent.
+            Live actions in individual mode, or fixed team slots with a
+            discarded zero for each departed agent. Continuous actions retain
+            the backend space's shape, bounds and dtype.
+
+        Raises:
+            TypeError: A backend exposes an unsupported action space.
         """
-        sampled_actions = []
+        sampled_actions: List[Union[int, ndarray]] = []
         live = self.original_env.agents
         names = self._agent_prefix if self.sum_rewards else live
         for agent in names:
             if agent not in live:
                 sampled_actions.append(0)
                 continue
-            agent_sampled_action = self.original_env.action_space(agent).sample()
-            if isinstance(agent_sampled_action, np.ndarray):
-                assert self.key in ["waterworld_v4", "multiwalker_v9"], f"self.key: {self.key}"
-                sampled_actions.append(agent_sampled_action)
+            space = self.original_env.action_space(agent)
+            if isinstance(space, Discrete):
+                start = int(space.start)
+                sampled_actions.append(int(self._action_rng.integers(start, start + int(space.n))))
+            elif isinstance(space, Box):
+                # Gymnasium handles bounded and unbounded dimensions differently.
+                # Seed a private copy for this draw so shared backend spaces keep
+                # their own generators. Only the wrapper stream needs saving.
+                private = copy(space)
+                private.seed(int(self._action_rng.integers(2**63 - 1)))
+                sampled_actions.append(private.sample())
             else:
-                sampled_actions.append(int(agent_sampled_action))
+                raise TypeError(f"Unsupported action space for {agent}: {space!r}")
 
         return sampled_actions
 
@@ -1471,12 +1484,11 @@ class _PettingZooWrapper(MultiAgentEnv):
     ) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
         """Reset the underlying environment and refresh cached observations.
 
-        Return (observations, centralized_state), applying the adapter's existing seed handling
-        when seed is supplied.
+        A supplied seed restarts both the environment and the independent
+        action sampler. An unseeded reset continues the two streams.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
+            seed: Explicit reset seed, or None to draw the next backend seed.
 
         Returns:
             Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
@@ -1488,6 +1500,7 @@ class _PettingZooWrapper(MultiAgentEnv):
             self._seed = int(self.np_random.integers(np.iinfo(np.int32).max))
         else:
             self.np_random, self._seed = seeding.np_random(seed)
+            self._seed_actions(seed)
 
         if self.key in ["entombed_cooperative_v3", "space_invaders_v2"]:
             # Here we fix the flickering issue of Atari 'entombed_cooperative_v3' and 'space_invaders_v2'

@@ -192,9 +192,10 @@ def capture_environment_rng(env: MultiAgentEnv, kind: str) -> Dict[str, Any]:
     """
     owner = _environment_owner(env, kind)
     state = {}
-    if owner is not env:
-        # Gym wrappers expose a separately seeded action sampler for API
-        # rollouts. It must not move either layout or replay sampling streams.
+    if owner is not env or kind == "pettingzoo":
+        # PettingZoo owns both generators on the wrapper. Gym wrappers keep
+        # the reset stream on the underlying environment. For either API,
+        # sampled actions must resume independently of the next reset seed.
         state["actions"] = env._action_rng.bit_generator.state
     # External environments may have no local generator. Only Gymma's particle
     # environments also draw from an independent legacy RandomState on the world.
