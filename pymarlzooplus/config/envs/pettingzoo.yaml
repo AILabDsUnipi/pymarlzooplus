@@ -341,5 +341,8 @@ t_max: 5050000
 # pursuer_max_accel=0.5, pursuer_speed=0.2, evader_speed=0.1 and poison_speed=0.1.
 # Rewards use poison_reward=-1.0, food_reward=10.0, encounter_reward=0.01,
 # thrust_penalty=-0.5 and local_ratio=1.0. Speed features are enabled by default.
-# The wrapper does not accept a custom obstacle_coord.
+# PettingZoo places one obstacle at (0.5, 0.5) by default. In kwargs, pass
+# obstacle_coord=None for random placement or one (x, y) pair per obstacle,
+# e.g. {"n_obstacles": 2, "obstacle_coord": [(0.25, 0.25), (0.75, 0.75)]}.
+# Its sensors require at least one obstacle, one evader and one poison.
 # RUN: Not compatible with our training framework, but it can be used with the environment API.

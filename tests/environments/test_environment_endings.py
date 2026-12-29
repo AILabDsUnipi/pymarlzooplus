@@ -229,7 +229,9 @@ class TestEnvironmentEndings(unittest.TestCase):
             ("sisl", "pursuit_v4", "obs_range", True, 7),
             ("sisl", "waterworld_v4", "n_sensors", 0, 8),
             ("sisl", "waterworld_v4", "n_coop", None, 2),
-            ("sisl", "waterworld_v4", "n_poisons", -1, 0),
+            ("sisl", "waterworld_v4", "n_poisons", -1, 1),
+            ("sisl", "waterworld_v4", "n_poisons", 0, 3),
+            ("sisl", "waterworld_v4", "n_obstacles", 0, 1),
         ):
             module = ModuleType("pettingzoo." + family)
             create = mock.Mock()
@@ -255,8 +257,26 @@ class TestEnvironmentEndings(unittest.TestCase):
                     expected = 4 if field == "players" else 5
                     self.assertEqual(create.call_args.kwargs["hand_size"], expected)
 
-        with self.assertRaisesRegex(ValueError, "obstacle_coord"):
-            pettingzoo_make("waterworld_v4", {"obstacle_coord": [(0.5, 0.5)]})
+    def test_waterworld_preserves_obstacle_placement(self) -> None:
+        """Forward explicit fixed and random obstacle placements to PettingZoo.
+
+        Returns:
+            None: Passing None requests random placement, while omission uses
+            the simulator's fixed central obstacle. The distinction must survive.
+        """
+        module = ModuleType("pettingzoo.sisl")
+        create = mock.Mock()
+        module.waterworld_v4 = SimpleNamespace(parallel_env=create)
+        with mock.patch.dict(sys.modules, {module.__name__: module}):
+            for options in (
+                {},
+                {"obstacle_coord": None},
+                {"obstacle_coord": [(0.25, 0.75)]},
+                {"n_obstacles": 2, "obstacle_coord": [(0.25, 0.25), (0.75, 0.75)]},
+            ):
+                with self.subTest(options=options):
+                    pettingzoo_make("waterworld_v4", options.copy())
+                    create.assert_called_with(**options)
 
     def test_invalid_time_limits_fail_before_backend_startup(self) -> None:
         """Check malformed episode budgets on all six environment families.

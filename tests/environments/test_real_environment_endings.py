@@ -472,7 +472,7 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                         actual = adapted.get_obs()
 
     def test_waterworld_uses_native_defaults_and_overrides(self) -> None:
-        """Compare Waterworld sensing, capture rules and physics at equal seeds.
+        """Compare Waterworld sensing, capture rules, obstacles and physics at equal seeds.
 
         Returns:
             None. Every unspecified argument comes from the installed simulator.
@@ -482,7 +482,13 @@ class TestRealEnvironmentEndings(unittest.TestCase):
 
         from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
 
-        for options in ({}, {"n_pursuers": 3}, {"n_pursuers": 5, "n_coop": 2, "n_sensors": 20}):
+        for options in (
+            {},
+            {"n_pursuers": 3},
+            {"n_pursuers": 5, "n_coop": 2, "n_sensors": 20},
+            {"obstacle_coord": None},
+            {"n_obstacles": 2, "obstacle_coord": [(0.25, 0.25), (0.75, 0.75)]},
+        ):
             with self.subTest(options=options), ExitStack() as stack:
                 native = waterworld_v4.parallel_env(**options)
                 stack.callback(native.close)
@@ -493,6 +499,12 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 self.assertEqual(adapted.unwrapped.env.n_sensors, native.unwrapped.env.n_sensors)
                 expected, _ = native.reset(seed=19)
                 actual, _ = adapted.reset(seed=19)
+                # Obstacles outside the sensor range leave the same observation
+                # even if they were misplaced. Check the physics bodies directly.
+                np.testing.assert_array_equal(
+                    [obj.body.position for obj in adapted.unwrapped.env.obstacles],
+                    [obj.body.position for obj in native.unwrapped.env.obstacles],
+                )
                 actions = {agent: np.array([0.1, -0.2], dtype=np.float32) for agent in expected}
                 for agent in expected:
                     np.testing.assert_array_equal(actual[agent], expected[agent])

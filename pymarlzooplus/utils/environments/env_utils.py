@@ -814,13 +814,18 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, Para
         # The example in the upstream module uses 5, 2 and 20, which changes
         # team size, capture rewards and the observation width (242 to 162).
         # Even a partial override must leave every other choice to the backend.
-        _integer_option(kwargs, "n_evaders")
         _integer_option(kwargs, "n_pursuers")
-        _integer_option(kwargs, "n_poisons", minimum=0)
+        # WaterworldBase.get_sensor_readings concatenates one array per
+        # object in each of these groups, even on reset. An empty group
+        # fails inside NumPy before PettingZoo can return an observation.
+        _integer_option(kwargs, "n_evaders")
+        _integer_option(kwargs, "n_poisons")
+        _integer_option(kwargs, "n_obstacles")
         _integer_option(kwargs, "n_coop", minimum=0)
         _integer_option(kwargs, "n_sensors")
-        if "obstacle_coord" in kwargs:
-            raise ValueError("waterworld_v4 does not support custom obstacle_coord")
+        # Leave obstacle_coord untouched. PettingZoo distinguishes the default
+        # central obstacle, explicit coordinates and random placement (None).
+        # The simulator checks the coordinate count against n_obstacles.
 
         try:
             from pettingzoo.sisl import waterworld_v4
