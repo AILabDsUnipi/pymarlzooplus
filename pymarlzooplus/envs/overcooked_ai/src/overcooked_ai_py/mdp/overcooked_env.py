@@ -839,7 +839,10 @@ class OvercookedEnv(object):
             AgentEvaluator,
         )
 
-        AgentEvaluator.check_trajectories(trajectories, verbose=info)
+        # These transitions were just simulated. Check the packed structure
+        # here and reserve full dynamics replay for validation and file I/O.
+        AgentEvaluator._check_standard_traj_keys(set(trajectories))
+        AgentEvaluator._check_right_types(trajectories)
         return trajectories
 
     ####################
@@ -860,9 +863,21 @@ class OvercookedEnv(object):
             ndarray: Discounted episodic rewards over the requested horizon, retaining the
                 leading trajectory axes.
         """
-        rews = trajectories["ep_rewards"]
-        horizon = rews.shape[1]
-        return OvercookedEnv._get_discounted_rewards_with_horizon(rews, gamma, horizon)
+        # JSON loads lists and merged rollouts may have different horizons.
+        # ep_lengths excludes the optional terminal observation.
+        rows = trajectories["ep_rewards"]
+        if isinstance(rows, np.ndarray) and rows.ndim == 2:
+            # Rectangular rollouts have a zero reward for the optional final row.
+            return OvercookedEnv._get_discounted_rewards_with_horizon(
+                rows.astype(float, copy=False),
+                gamma,
+                rows.shape[1],
+            )
+        returns = []
+        for rewards, length in zip(rows, trajectories["ep_lengths"]):
+            steps = np.asarray(rewards[:length], dtype=float)
+            returns.append(np.dot(steps, np.power(gamma, np.arange(length))))
+        return np.asarray(returns, dtype=float)
 
     @staticmethod
     def _get_discounted_rewards_with_horizon(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from contextvars import copy_context
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -27,7 +28,6 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env im
     OvercookedEnv,
 )
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
-    Action,
     OvercookedGridworld,
     OvercookedState,
 )
@@ -38,7 +38,6 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners imp
     NO_COUNTERS_PARAMS,
 )
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
-    cumulative_rewards_from_rew_list,
     is_iterable,
     load_from_json,
     load_pickle,
@@ -529,27 +528,29 @@ class AgentEvaluator(object):
     def check_trajectories(
         trajectories: Dict[str, Any], from_json: bool = False, **kwargs: Any
     ) -> None:
-        """Checks that of trajectories are in standard format and are consistent with the dynamics of mdp.
-        If the trajectories were saved as JSON, do not check that they have standard traj keys.
+        """Check structure and replay the recorded fixed-grid episodes.
 
         Args:
             trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
                 action, reward, length, and metadata collections.
             from_json (bool): Whether trajectory objects must be reconstructed from their JSON
                 representation. Defaults to ``False``.
-            kwargs (Any): Additional named options forwarded to the wrapped implementation or
-                configuration builder. Accepted for interface compatibility; this implementation
-                does not read it directly.
+            kwargs: Set verbose=False to suppress messages for variable layouts.
 
         Returns:
-            None: No value is returned.
+            None. No training policy is invoked during replay.
+
+        Raises:
+            AssertionError: The trajectory field set is invalid.
+            ValueError: An episode or transition disagrees with the recorded grid.
         """
         if not from_json:
             AgentEvaluator._check_standard_traj_keys(set(trajectories.keys()))
         AgentEvaluator._check_right_types(trajectories)
-        # TODO: add this back in
-        # AgentEvaluator._check_trajectories_dynamics(trajectories, **kwargs)
-        # TODO: Check shapes?
+        AgentEvaluator._check_trajectories_dynamics(
+            trajectories,
+            verbose=kwargs.get("verbose", True),
+        )
 
     @staticmethod
     def _check_standard_traj_keys(traj_keys_set: Set[str]) -> None:
@@ -579,84 +580,112 @@ class AgentEvaluator(object):
                 action, reward, length, and metadata collections.
 
         Returns:
-            None: No value is returned.
+            None. JSON may omit the diagnostics and metadata fields.
+
+        Raises:
+            ValueError: Episode counts or stored object types are inconsistent.
         """
-        for idx in range(len(trajectories["ep_states"])):
-            states, actions, rewards = (
-                trajectories["ep_states"][idx],
-                trajectories["ep_actions"][idx],
-                trajectories["ep_rewards"][idx],
-            )
+        count = len(trajectories["ep_lengths"])
+        fields = DEFAULT_TRAJ_KEYS - {"ep_infos", "metadatas"}
+        if "ep_infos" in trajectories:
+            fields.add("ep_infos")
+        for key in fields:
+            if len(trajectories[key]) != count:
+                raise ValueError(f"Inconsistent number of episodes in {key}")
+        for key, values in trajectories.get("metadatas", {}).items():
+            if len(values) != count:
+                raise ValueError(f"Inconsistent number of episodes in metadata {key}")
+        for idx in range(count):
+            states = trajectories["ep_states"][idx]
+            actions = trajectories["ep_actions"][idx]
             mdp_params, env_params = (
                 trajectories["mdp_params"][idx],
                 trajectories["env_params"][idx],
             )
-            assert all(type(j_a) is tuple for j_a in actions)
-            assert all(type(s) is OvercookedState for s in states)
-            assert type(mdp_params) is dict
-            assert type(env_params) is dict
-            # TODO: check that are all lists
+            if not all(isinstance(action, tuple) for action in actions):
+                raise ValueError(f"Invalid joint actions for episode {idx}")
+            if not all(isinstance(state, OvercookedState) for state in states):
+                raise ValueError(f"Invalid states for episode {idx}")
+            if not isinstance(mdp_params, dict) or not isinstance(env_params, dict):
+                raise ValueError(f"Invalid environment parameters for episode {idx}")
 
     @staticmethod
     def _check_trajectories_dynamics(trajectories: Dict[str, Any], verbose: bool = True) -> None:
-        """Replay fixed-MDP trajectories and verify their transitions and rewards.
-
-        Variable-MDP trajectories are skipped because this consistency check does not support
-        them.
+        """Replay recorded transitions with each episode's own grid settings.
 
         Args:
-            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
-                action, reward, length, and metadata collections.
-            verbose (bool): Whether to print progress and detailed validation diagnostics.
-                Defaults to ``True``.
+            trajectories: State, action, reward and ending rows grouped by episode.
+            verbose: Report when variable-grid collection prevents a fixed-grid check.
 
         Returns:
-            None: No value is returned.
+            None. Recorded states and random start callbacks are left untouched.
+
+        Raises:
+            ValueError: A row is misaligned or disagrees with the simulator.
         """
-        if any(env_params["num_mdp"] > 1 for env_params in trajectories["env_params"]):
-            if verbose:
-                print(
-                    "Skipping trajectory consistency checking because MDP was recognized as variable. "
-                    "Trajectory consistency checking is not yet supported for variable MDPs."
-                )
-            return
+        for idx, params in enumerate(trajectories["env_params"]):
+            if params["num_mdp"] > 1:
+                if verbose:
+                    print(f"Skipping variable-grid trajectory {idx}")
+                continue
+            states = trajectories["ep_states"][idx]
+            actions = trajectories["ep_actions"][idx]
+            rewards = trajectories["ep_rewards"][idx]
+            dones = trajectories["ep_dones"][idx]
+            length = int(trajectories["ep_lengths"][idx])
+            if not (
+                length > 0
+                and len(states) in (length, length + 1)
+                and len(states) == len(actions) == len(rewards) == len(dones)
+            ):
+                raise ValueError(f"Misaligned rows in episode {idx}")
 
-        _, envs = AgentEvaluator.get_mdps_and_envs_from_trajectories(trajectories)
+            # An optional final observation has no action. Without it the last
+            # reward and ending still belong to a real step and must be checked.
+            grid = AgentEvaluator._trajectory_grid(trajectories["mdp_params"][idx])
+            env = OvercookedEnv.from_mdp(grid, horizon=params["horizon"], info_level=0)
+            env.state = states[0]
+            for step in range(length):
+                state, reward, terminated, truncated, _ = env.step(actions[step])
+                where = f"episode {idx}, step {step}"
+                if step + 1 < len(states) and state != states[step + 1]:
+                    raise ValueError(f"Unexpected successor state at {where}")
+                if reward != rewards[step]:
+                    raise ValueError(f"Unexpected reward at {where}")
+                done = terminated or truncated
+                if done != dones[step] or done != (step == length - 1):
+                    raise ValueError(f"Unexpected ending at {where}")
+            if len(states) > length and (
+                actions[length] != (None,) * grid.num_players
+                or rewards[length] != 0
+                or not dones[length]
+            ):
+                raise ValueError(f"Invalid terminal observation in episode {idx}")
+            if not np.isclose(sum(rewards[:length]), trajectories["ep_returns"][idx]):
+                raise ValueError(f"Inconsistent total reward in episode {idx}")
 
-        for idx in range(len(trajectories["ep_states"])):
-            states, actions, rewards = (
-                trajectories["ep_states"][idx],
-                trajectories["ep_actions"][idx],
-                trajectories["ep_rewards"][idx],
-            )
-            simulation_env = envs[idx]
+    @staticmethod
+    def _trajectory_grid(params: Dict[str, Any]) -> OvercookedGridworld:
+        """Reconstruct a recorded grid without changing the caller's recipe defaults.
 
-            assert len(states) == len(actions) == len(rewards), (
-                "# states {}\t# actions {}\t# rewards {}".format(
-                    len(states), len(actions), len(rewards)
-                )
-            )
+        Args:
+            params: Layout parameters captured during collection.
 
-            # Checking that actions would give rise to same behaviour in current MDP
-            for i in range(len(states) - 1):
-                curr_state = states[i]
-                simulation_env.state = curr_state
-
-                next_state, reward, done, info = simulation_env.step(actions[i])
-
-                assert states[i + 1] == next_state, (
-                    "States differed (expected vs actual): {}\n\nexpected dict: \t{}\nactual dict: \t{}".format(
-                        simulation_env.display_states(states[i + 1], next_state),
-                        states[i + 1].to_dict(),
-                        next_state.to_dict(),
-                    )
-                )
-                assert rewards[i] == reward, "{} \t {}".format(rewards[i], reward)
+        Returns:
+            A grid using the recorded terrain, players and recipes. A named
+            layout reference alone is resolved through the layout registry.
+        """
+        # A generated grid's name can contain a literal map and has no layout
+        # file. The recorded constructor arguments also preserve local overrides.
+        options = copy.deepcopy(params)
+        if "terrain" in options:
+            return copy_context().run(OvercookedGridworld, **options)
+        return copy_context().run(OvercookedGridworld.from_layout_name, **options)
 
     @staticmethod
     def get_mdps_and_envs_from_trajectories(
         trajectories: Dict[str, Any],
-    ) -> Tuple[List[Any], List[Any]]:
+    ) -> Tuple[List[OvercookedGridworld], List[OvercookedEnv]]:
         """Reconstruct an MDP and environment from the saved parameters for each episode.
 
         Args:
@@ -664,13 +693,14 @@ class AgentEvaluator(object):
                 action, reward, length, and metadata collections.
 
         Returns:
-            Tuple[List[Any], List[Any]]: Tuple containing ``mdps``, ``envs`` in that order.
+            The grids and corresponding fixed-layout environments in episode order.
         """
         mdps, envs = [], []
         for idx in range(len(trajectories["ep_lengths"])):
-            mdp_params = copy.deepcopy(trajectories["mdp_params"][idx])
+            mdp = AgentEvaluator._trajectory_grid(trajectories["mdp_params"][idx])
             env_params = copy.deepcopy(trajectories["env_params"][idx])
-            mdp = OvercookedGridworld.from_layout_name(**mdp_params)
+            # Each record describes the specific grid drawn for that episode.
+            env_params["num_mdp"] = 1
             env = OvercookedEnv.from_mdp(mdp, **env_params)
             mdps.append(mdp)
             envs.append(env)
@@ -689,10 +719,13 @@ class AgentEvaluator(object):
                 model, image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None. The validated trajectories are written to the specified file.
+
+        Raises:
+            ValueError: Stored transitions or episode counts are inconsistent.
         """
         AgentEvaluator.check_trajectories(trajectories)
-        if any(t["env_params"]["start_state_fn"] is not None for t in trajectories):
+        if any(params["start_state_fn"] is not None for params in trajectories["env_params"]):
             print(
                 "Saving trajectories with a custom start state. This can currently "
                 "cause things to break when loading in the trajectories."
@@ -717,7 +750,7 @@ class AgentEvaluator(object):
 
     @staticmethod
     def save_traj_as_json(trajectory: Dict[str, Any], filename: str) -> None:
-        """Saves the `idx`th trajectory as a list of state action pairs
+        """Validate a batch of episodes and export its compact JSON representation.
 
         Args:
             trajectory (Dict[str, Any]): Aligned trajectory fields containing recorded states,
@@ -726,44 +759,42 @@ class AgentEvaluator(object):
                 model, image, or result data.
 
         Returns:
-            None: Updates checkpoint files or the existing instance's restored state.
+            None. The JSON file retains per-step rewards and episode totals.
+
+        Raises:
+            ValueError: Stored transitions or episode counts are inconsistent.
         """
-        assert set(DEFAULT_TRAJ_KEYS) == set(trajectory.keys()), "{} vs\n{}".format(
-            DEFAULT_TRAJ_KEYS, trajectory.keys()
-        )
         AgentEvaluator.check_trajectories(trajectory)
         trajectory = AgentEvaluator.make_trajectories_json_serializable(trajectory)
         save_as_json(trajectory, filename)
 
     @staticmethod
     def make_trajectories_json_serializable(trajectories: Dict[str, Any]) -> Dict[str, Any]:
-        """Cannot convert np.Arrays or special types of ints to JSON.
-        This method converts all components of a trajectory to standard types.
+        """Convert rollout arrays to the simulator's JSON trajectory format.
 
         Args:
-            trajectories (Dict[str, Any]): Trajectory dictionary containing aligned state,
-                action, reward, length, and metadata collections.
+            trajectories: Complete rollout dictionary with one row per episode.
 
         Returns:
-            Dict[str, Any]: Cannot convert np.Arrays or special types of ints to JSON. This
-                method converts all components of a trajectory to standard types.
+            State records and native numeric lists. The compact JSON format
+            omits per-step diagnostics and arbitrary callback metadata.
         """
-        dict_traj = copy.deepcopy(trajectories)
-        dict_traj["ep_states"] = [
-            [ob.to_dict() for ob in one_ep_obs] for one_ep_obs in trajectories["ep_states"]
-        ]
-        for k in dict_traj.keys():
-            dict_traj[k] = list(dict_traj[k])
-        dict_traj["ep_actions"] = [list(lst) for lst in dict_traj["ep_actions"]]
-        dict_traj["ep_rewards"] = [list(lst) for lst in dict_traj["ep_rewards"]]
-        dict_traj["ep_dones"] = [list(lst) for lst in dict_traj["ep_dones"]]
-        dict_traj["ep_returns"] = [int(val) for val in dict_traj["ep_returns"]]
-        dict_traj["ep_lengths"] = [int(val) for val in dict_traj["ep_lengths"]]
-
-        # NOTE: Currently saving to JSON does not support ep_infos (due to nested np.arrays) or metadata
-        del dict_traj["ep_infos"]
-        del dict_traj["metadatas"]
-        return dict_traj
+        return {
+            "ep_states": [
+                [state.to_dict() for state in episode] for episode in trajectories["ep_states"]
+            ],
+            "ep_actions": [list(row) for row in trajectories["ep_actions"]],
+            "ep_rewards": [
+                np.asarray(row, dtype=float).tolist() for row in trajectories["ep_rewards"]
+            ],
+            "ep_dones": [
+                np.asarray(row, dtype=bool).tolist() for row in trajectories["ep_dones"]
+            ],
+            "ep_returns": [float(value) for value in trajectories["ep_returns"]],
+            "ep_lengths": [int(value) for value in trajectories["ep_lengths"]],
+            "mdp_params": copy.deepcopy(list(trajectories["mdp_params"])),
+            "env_params": copy.deepcopy(list(trajectories["env_params"])),
+        }
 
     @staticmethod
     def load_traj_from_json(filename: str) -> Dict[str, Any]:
@@ -778,14 +809,18 @@ class AgentEvaluator(object):
                 rewards, lengths, and metadata.
         """
         traj_dict = load_from_json(filename)
-        traj_dict["ep_states"] = [
-            [OvercookedState.from_dict(ob) for ob in curr_ep_obs]
-            for curr_ep_obs in traj_dict["ep_states"]
-        ]
+        # A saved state contains ingredients and timers, while its reward
+        # schedule and capacity belong to the episode's grid.
+        for idx, records in enumerate(traj_dict["ep_states"]):
+            grid = AgentEvaluator._trajectory_grid(traj_dict["mdp_params"][idx])
+            traj_dict["ep_states"][idx] = [
+                OvercookedState.from_dict(record, book=grid.recipe_book) for record in records
+            ]
         traj_dict["ep_actions"] = [
             [tuple(tuple(a) if type(a) is list else a for a in j_a) for j_a in ep_acts]
             for ep_acts in traj_dict["ep_actions"]
         ]
+        AgentEvaluator.check_trajectories(traj_dict, from_json=True)
         return traj_dict
 
     ############################

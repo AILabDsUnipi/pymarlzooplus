@@ -4,7 +4,10 @@ import json
 import pickle
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from typing import Any, Dict
 from unittest.mock import Mock
 
 import gymnasium as gym
@@ -295,6 +298,96 @@ class TestOvercookedSteps(unittest.TestCase):
         _, _, _, _, info = env.step((Action.STAY, Action.STAY))
         self.assertEqual(info["episode"]["ep_sparse_r"], 0)
         self.assertEqual(info["episode"]["ep_shaped_r"], 0)
+
+
+class TestOvercookedTrajectories(unittest.TestCase):
+    """Exercise complete episodes with an optional extra terminal observation."""
+
+    @staticmethod
+    def _deliveries(final: bool) -> Dict[str, Any]:
+        """Create two scripted deliveries on a custom grid with fractional payoff.
+
+        Args:
+            final: Include the separate observation after the last action.
+
+        Returns:
+            Two real three-step trajectories with a reward on the last action.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import (
+            AgentPair,
+            FixedPlanAgent,
+            StayAgent,
+        )
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
+
+        layout = ["XSPXX", "O1 2O", "X   X", "XDXXX"]
+        grid = OvercookedGridworld.from_grid(layout, dict(delivery_reward=2.5))
+        state = grid.get_standard_start_state()
+        player = state.players[0]
+        player.set_object(SoupState.get_soup(player.position, finished=True, book=grid.recipe_book))
+        custom = OvercookedGridworld(**dict(grid.mdp_params, start_state=state))
+        env = OvercookedEnv.from_mdp(custom, horizon=3)
+        first = FixedPlanAgent([Action.STAY, Action.STAY, Action.INTERACT])
+        return env.get_rollouts(AgentPair(first, StayAgent()), 2, final_state=final, info=False)
+
+    def test_delivery_survives_pickle_and_json(self) -> None:
+        """Restore trajectories after switching to a grid with different rewards.
+
+        Returns:
+            None. Both formats preserve the final transition and fractional
+            return. Replaying a custom layout requires no matching layout file.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.benchmarking import (
+            AgentEvaluator,
+        )
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            for final in (False, True):
+                original = self._deliveries(final)
+                filename = str(Path(directory) / "deliveries")
+                AgentEvaluator.save_trajectories(original, filename)
+                AgentEvaluator.save_traj_as_json(original, filename)
+                OvercookedGridworld.from_layout_name("cramped_room")
+                for restored in (
+                    AgentEvaluator.load_trajectories(filename),
+                    AgentEvaluator.load_traj_from_json(filename),
+                ):
+                    np.testing.assert_array_equal(restored["ep_returns"], [2.5, 2.5])
+                    self.assertEqual(len(restored["ep_actions"][0]), 3 + int(final))
+                    soup = restored["ep_states"][0][0].players[0].held_object
+                    self.assertEqual(soup.value, 2.5)
+                    AgentEvaluator._check_trajectories_dynamics(restored)
+                    np.testing.assert_array_equal(
+                        OvercookedEnv.get_discounted_rewards(restored, 0.5),
+                        [0.625, 0.625],
+                    )
+
+    def test_replay_checks_last_transition_with_and_without_extra_state(self) -> None:
+        """Corrupt the last real action's reward and termination independently.
+
+        Returns:
+            None. The extra terminal observation is never executed as an
+            action, and its absence never hides the final real transition.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.benchmarking import (
+            AgentEvaluator,
+        )
+
+        for final in (False, True):
+            trajectory = self._deliveries(final)
+            AgentEvaluator._check_trajectories_dynamics(trajectory)
+            trajectory["ep_rewards"][1][2] = 2
+            with self.assertRaisesRegex(ValueError, "reward"):
+                AgentEvaluator._check_trajectories_dynamics(trajectory)
+            trajectory["ep_rewards"][1][2] = 2.5
+            trajectory["ep_dones"][1][2] = False
+            with self.assertRaisesRegex(ValueError, "ending"):
+                AgentEvaluator._check_trajectories_dynamics(trajectory)
 
 
 class TestOvercookedFeatures(unittest.TestCase):
