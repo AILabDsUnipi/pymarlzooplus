@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from contextlib import nullcontext
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -161,6 +163,63 @@ class TestEnvironmentEndings(unittest.TestCase):
                 wrapper.close()
                 wrapper.close()
                 close.assert_called_once_with()
+
+    def test_atari_factory_preserves_the_original_rom_failure(self) -> None:
+        """Check startup with and without AutoROM, plus an unrelated filesystem error.
+
+        Returns:
+            None. The wrapper reports the actual ROM and retains the backend
+            error as the cause. Other I/O errors pass through unchanged.
+        """
+        atari = ModuleType("pettingzoo.atari")
+        factory = mock.Mock()
+        atari.space_invaders_v2 = SimpleNamespace(parallel_env=factory)
+        with mock.patch.dict(sys.modules, {"pettingzoo.atari": atari}):
+            probe = "pymarlzooplus.utils.environments.env_utils.is_package_installed"
+            for installed in (True, False):
+                with self.subTest(installed=installed), mock.patch(probe, return_value=installed):
+                    error = OSError(
+                        "rom invaders is not installed. Please install roms using AutoROM tool"
+                    )
+                    factory.side_effect = error
+                    with self.assertRaisesRegex(OSError, "invaders") as caught:
+                        _PettingZooWrapper(key="space_invaders_v2")
+                    self.assertIs(caught.exception.__cause__, error)
+                    self.assertEqual("pip install" in str(caught.exception), not installed)
+            denied = PermissionError("cannot read game file")
+            factory.side_effect = denied
+            with self.assertRaises(PermissionError) as caught:
+                _PettingZooWrapper(key="space_invaders_v2")
+            self.assertIs(caught.exception, denied)
+
+    def test_failed_setup_releases_the_partially_wrapped_backend(self) -> None:
+        """Exercise cleanup before and after the time-limit wrapper owns the backend.
+
+        Returns:
+            None. The backend closes once and a failed close cannot replace
+            the exception that stopped environment construction.
+        """
+        factory = "pymarlzooplus.envs.pettingzoo_wrapper.pettingzoo_make"
+        for stage in ("observations", "actions", "cleanup"):
+            backend = ParallelEndingBackend()
+            backend.max_cycles = 4
+            backend.max_num_agents = 2
+            backend.observation_space = mock.Mock(return_value=spaces.Box(0, 1, shape=(3,)))
+            failure = RuntimeError("scenario failed")
+            if stage == "observations":
+                backend.observation_space.side_effect = failure
+            else:
+                backend.action_space = mock.Mock(side_effect=failure)
+            with self.subTest(stage=stage), mock.patch(factory, return_value=backend):
+                with mock.patch.object(backend, "close", wraps=backend.close) as close:
+                    reports = nullcontext()
+                    if stage == "cleanup":
+                        close.side_effect = OSError("close failed")
+                        reports = self.assertLogs("pymarlzooplus", level="ERROR")
+                    with reports, self.assertRaises(RuntimeError) as caught:
+                        _PettingZooWrapper(key="fixture")
+                    self.assertIs(caught.exception, failure)
+                    close.assert_called_once_with()
 
     def test_entombed_preserves_opposite_phase_at_every_cap(self) -> None:
         """Combine alternating players across full, partial and single-frame intervals."""

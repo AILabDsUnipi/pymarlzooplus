@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from copy import copy
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -740,7 +741,12 @@ class _PettingZooWrapper(MultiAgentEnv):
             collect_entities: Extract local visual records for cooperative UPDeT rollouts.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Owns the backend on success and closes it if setup fails.
+
+        Raises:
+            ImportError: Required simulator dependencies are missing.
+            OSError: The backend could not load an asset such as an Atari ROM.
+            ValueError: The simulator settings or observation layout are invalid.
         """
 
         assert (partial_observation is False) or (
@@ -811,20 +817,29 @@ class _PettingZooWrapper(MultiAgentEnv):
             "tictactoe_v3",
         ]
 
-        # Environment
-        self.set_environment(
-            self.key,
-            self.max_cycles,
-            self.render_mode,
-            self.partial_observation,
-            self.trainable_cnn,
-            self._image_encoder,
-            self.image_encoder_batch_size,
-            self.image_encoder_use_cuda,
-            self.centralized_image_encoding,
-            self._kwargs,
-            self.given_observation_space,
-        )
+        # A runner only acquires this instance once construction returns.
+        # Until then we own any open emulator, display or simulator, including
+        # during failures in image encoder setup and action-space checks.
+        try:
+            self.set_environment(
+                self.key,
+                self.max_cycles,
+                self.render_mode,
+                self.partial_observation,
+                self.trainable_cnn,
+                self._image_encoder,
+                self.image_encoder_batch_size,
+                self.image_encoder_use_cuda,
+                self.centralized_image_encoding,
+                self._kwargs,
+                self.given_observation_space,
+            )
+        except BaseException:
+            try:
+                self.close()
+            except BaseException:
+                logging.getLogger(__name__).exception("PettingZoo cleanup failed during setup")
+            raise
 
     def set_environment(
         self,

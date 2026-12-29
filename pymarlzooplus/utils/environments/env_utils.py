@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import importlib.util
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, Dict, NoReturn, Union
 
 from pymarlzooplus.envs import REGISTRY_availability as env_REGISTRY_availability
 
 if TYPE_CHECKING:
-    from pettingzoo import ParallelEnv
+    from pettingzoo import AECEnv, ParallelEnv
 
     from pymarlzooplus.utils.logger_utils import Logger
 
@@ -52,33 +52,23 @@ def is_package_installed(package_name: str) -> bool:
     return package_spec is not None
 
 
-def atari_rom_error(e: Exception) -> None:
-    """Raise the environment error with guidance for missing Atari ROM assets.
+def atari_rom_error(e: OSError) -> NoReturn:
+    """Keep the original game and diagnostic when an Atari factory fails.
 
     Args:
-        e (Exception): Environment initialization error re-raised with missing-ROM
-            installation guidance.
+        e: Backend exception from the selected game's constructor.
 
     Returns:
-        None: No value is returned.
+        Never returns. The caller cannot initialize a wrapper without a backend.
+
+    Raises:
+        OSError: A missing ROM error with setup guidance and the original cause,
+            or the unchanged backend exception for other I/O failures.
     """
-    # Check if the error message is about the ROM not being installed
-    if "Please install roms using AutoROM tool" in str(e):
-        if is_package_installed("AutoROM") is False:
-            print(
-                "The required Atari ROM is not installed. Please install the ROMs using the AutoROM tool."
-                "\nYou can install AutoROM by running:"
-                "\npip install autorom"
-                "\nThen, to automatically download and install Atari ROMs, run:"
-                "\nAutoROM -y"
-            )
-        else:
-            raise OSError(
-                "The required Atari package 'autorom' is installed, but the Atari ROMs have not been downloaded!."
-                "\nRun the following command in your terminal: \nAutoROM -y"
-            )
-    else:
+    if "Please install roms using AutoROM tool" not in str(e):
         raise e
+    setup = "" if is_package_installed("AutoROM") else "Run 'pip install autorom' first. "
+    raise OSError(f"{e}\n{setup}Run AutoROM to review the license and install the ROMs.") from e
 
 
 def import_error_pt_classic() -> NoReturn:
@@ -161,7 +151,7 @@ def _validate_particle_counts(env_name: str, options: Dict[str, Any]) -> None:
             raise ValueError("simple_tag_v3 requires num_good or num_adversaries to be positive")
 
 
-def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelEnv]:
+def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Union[AECEnv, ParallelEnv]:
     """Import and construct the selected supported PettingZoo environment.
 
     Use the parallel API for simultaneous-action tasks and the environment API for classic
@@ -180,6 +170,7 @@ def pettingzoo_make(env_name: str, kwargs: Dict[str, Any]) -> Optional[ParallelE
     Raises:
         ValueError: The requested scenario or its particle populations are invalid.
         ImportError: The simulator's optional dependencies are unavailable.
+        OSError: Atari could not load a ROM or another required resource.
     """
 
     _validate_particle_counts(env_name, kwargs)
