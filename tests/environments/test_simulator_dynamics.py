@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import pickle
+import subprocess
+import sys
 import unittest
 
 import gymnasium as gym
@@ -21,6 +23,58 @@ from pymarlzooplus.utils.runtime import checkpoint_rng
 
 class TestParticleActions(unittest.TestCase):
     """Compare native actions, world state and rewards with the Gymma interface."""
+
+    def test_particle_registration_does_not_draw_from_training_rng(self) -> None:
+        """Check first import in a fresh interpreter, before any scenario is cached.
+
+        Returns:
+            None. Registering Gym IDs creates no DoubleSpread worlds and leaves
+            NumPy's legacy stream at the exact position used by uniform replay.
+        """
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, numpy as np\n"
+                "np.random.seed(444)\n"
+                "import pymarlzooplus.envs.multiagent_particle_envs.mpe as mpe\n"
+                "assert np.random.random() == np.random.RandomState(444).random()\n"
+                "assert mpe.__name__ + '.scenarios.simple_doublespread' not in sys.modules\n",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_double_spread_owns_world_and_keeps_replay_randomness(self) -> None:
+        """Create every registered team size without coupling display to sampling.
+
+        Returns:
+            None. Each pair gets independent worlds with identical seeded
+            observations and stable colors. Construction and steps consume no
+            process-wide NumPy draws.
+        """
+        self.addCleanup(np.random.set_state, np.random.get_state())
+        np.random.seed(93)
+        for count in range(2, 11, 2):
+            key = f"mpe:DoubleSpread-{count}ag-v0"
+            first = _GymmaWrapper(key=key, seed=37)
+            self.addCleanup(first.close)
+            second = _GymmaWrapper(key=key, seed=37)
+            self.addCleanup(second.close)
+            left = first.original_env.unwrapped.world
+            right = second.original_env.unwrapped.world
+            self.assertIsNot(left, right)
+            self.assertEqual(len(left.agents), count)
+            self.assertEqual(len(left.landmarks), 2)
+            np.testing.assert_array_equal(first.reset()[0], second.reset()[0])
+            for a, b in zip(left.agents, right.agents):
+                np.testing.assert_array_equal(a.color, b.color)
+            first.step([0] * count)
+            second.step([0] * count)
+            np.testing.assert_array_equal(first.get_obs(), second.get_obs())
+        self.assertEqual(np.random.random(), np.random.RandomState(93).random())
 
     def test_cartesian_movement_and_messages(self) -> None:
         """Every joint index has a distinct effect with exactly one message."""

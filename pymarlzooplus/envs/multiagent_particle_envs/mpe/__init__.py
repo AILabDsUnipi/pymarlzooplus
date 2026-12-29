@@ -1,7 +1,5 @@
 from gymnasium import register
 
-import pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios as scenarios
-
 # Multi-agent envs
 # ----------------------------------------
 
@@ -19,7 +17,7 @@ _particles = {
 }
 
 # Register factories, not live worlds. Importing one scenario must not initialize
-# every other scenario or require their optional dependencies (such as Seaborn).
+# every other scenario or advance the process-wide replay generator.
 for scenario_name, gymkey in _particles.items():
     register(
         gymkey,
@@ -27,20 +25,11 @@ for scenario_name, gymkey in _particles.items():
         kwargs={"scenario_name": scenario_name},
     )
 
-# Registers the custom double spread environment:
+# Keep only the team size in each registration. Storing bound callbacks and
+# live worlds here used to create 30 agents even when importing another task.
 for N in range(2, 11, 2):
-    scenario_name = "simple_doublespread"
-    gymkey = f"DoubleSpread-{N}ag-v0"
-    scenario = scenarios.load(scenario_name + ".py").Scenario()
-    world = scenario.make_world(N)
-
     register(
-        gymkey,
-        entry_point="pymarlzooplus.envs.multiagent_particle_envs.mpe.environment:MultiAgentEnv",
-        kwargs={
-            "world": world,
-            "reset_callback": scenario.reset_world,
-            "reward_callback": scenario.reward,
-            "observation_callback": scenario.observation,
-        },
+        f"DoubleSpread-{N}ag-v0",
+        entry_point="pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env",
+        kwargs={"scenario_name": "simple_doublespread", "world_options": {"N": N}},
     )

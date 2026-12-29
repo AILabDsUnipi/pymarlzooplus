@@ -6,6 +6,7 @@ import numpy as np
 
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios import display_colors
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -31,7 +32,7 @@ class Scenario(BaseScenario):
         settings, then reset it.
 
         Args:
-            N (int): Number of agent/landmark groups generated for this spread scenario.
+            N: Number of agents sharing the two landmarks.
 
         Returns:
             World: Initialized world with scenario-specific agents and landmarks.
@@ -43,8 +44,9 @@ class Scenario(BaseScenario):
         num_landmarks = 2
         world.collaborative = True
 
-        # generate colors:
-        self.colors = [np.random.random(3) for _ in range(num_agents)]
+        # Rendering must not consume NumPy replay draws or move the world's
+        # seeded position stream. Colors do not enter observations or rewards.
+        self.colors = list(display_colors(num_agents))
 
         # add agents
         world.agents = [Agent() for i in range(num_agents)]

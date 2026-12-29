@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import (
@@ -9,13 +9,19 @@ if TYPE_CHECKING:
 
 
 def make_env(
-    scenario_name: str, benchmark: bool = False, **environment_options: Any
+    scenario_name: str,
+    benchmark: bool = False,
+    *,
+    world_options: Optional[Dict[str, int]] = None,
+    **environment_options: Any,
 ) -> ParticleEnv:
     """Construct a standalone environment from a bundled particle scenario.
 
     Args:
         scenario_name: Scenario module name without the .py suffix.
         benchmark: Include per-agent scenario metrics in step information.
+        world_options: Scenario constructor arguments supplied by the registered
+            task, such as the number of agents for each DoubleSpread variant.
         **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
             including viewer settings or explicit callback overrides.
 
@@ -30,7 +36,7 @@ def make_env(
     # Preserve native constructor overrides accepted by the registered Gym IDs.
     post_step = scenario.post_step if scenario_name == "multi_speaker_listener" else None
     defaults = {
-        "world": scenario.make_world(),
+        "world": scenario.make_world(**(world_options or {})),
         "reset_callback": scenario.reset_world,
         "reward_callback": scenario.reward,
         "observation_callback": scenario.observation,

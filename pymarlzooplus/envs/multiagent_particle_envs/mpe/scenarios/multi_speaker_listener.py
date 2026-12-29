@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, List
 
 import numpy as np
-import seaborn as sns
 
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios import display_colors
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -36,7 +36,7 @@ class Scenario(BaseScenario):
         num_listeners = 4
         num_speakers = 4
         num_landmarks = 6
-        world.landmark_colors = np.array(sns.color_palette(n_colors=num_landmarks))
+        world.landmark_colors = display_colors(num_landmarks)
         world.listeners = []
         for li in range(num_listeners):
             agent = Agent()
