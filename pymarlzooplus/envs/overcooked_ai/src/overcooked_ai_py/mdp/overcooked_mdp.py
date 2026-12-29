@@ -2242,11 +2242,19 @@ class OvercookedGridworld(object):
                 interaction action per Overcooked player, in player-index order.
 
         Returns:
-            None: No value is returned.
+            None. The input state remains unchanged.
+
+        Raises:
+            ValueError: A player is missing, an extra action was supplied or
+                an action is illegal for the corresponding player.
         """
+        # zip alone silently drops extra actions and may leave an incomplete
+        # joint move to be discovered partway through collision handling.
+        if len(joint_action) != self.num_players or len(state.players) != self.num_players:
+            raise ValueError(f"Expected {self.num_players} players and one action per player")
         for p_action, p_legal_actions in zip(joint_action, self.get_actions(state)):
             if p_action not in p_legal_actions:
-                raise ValueError("Invalid action")
+                raise ValueError(f"Illegal action {p_action!r}")
 
     def get_standard_start_state(self) -> OvercookedState:
         """Return the configured explicit start state or construct one from starting positions and
@@ -2397,15 +2405,16 @@ class OvercookedGridworld(object):
         Returns:
             Tuple[OvercookedState, Dict[str, Any]]: Successor cooking state and transition
                 event/reward diagnostics. The input state is copied before mutation.
+
+        Raises:
+            ValueError: The joint action does not give each player one legal action.
         """
         events_infos = {event: [False] * self.num_players for event in EVENT_TYPES}
         assert not self.is_terminal(state), (
             "Trying to find successor of a terminal state: {}".format(state)
         )
 
-        for action, action_set in zip(joint_action, self.get_actions(state)):
-            if action not in action_set:
-                raise ValueError("Illegal action %s in state %s" % (action, state))
+        self._check_action(state, joint_action)
 
         new_state = state.deepcopy()
         # Resolve interacts first
@@ -2441,7 +2450,7 @@ class OvercookedGridworld(object):
         new_state: OvercookedState,
         joint_action: Tuple[Union[Tuple[int, int], str], ...],
         events_infos: Dict[str, Any],
-    ) -> Tuple[List[int], List[int]]:
+    ) -> Tuple[List[float], List[float]]:
         """Resolve any INTERACT actions, if present.
 
         Currently, if two players both interact with a terrain, we resolve player 1's interacts
@@ -2456,8 +2465,7 @@ class OvercookedGridworld(object):
                 consumed by this operation.
 
         Returns:
-            Tuple[List[int], List[int]]: Tuple containing ``sparse_reward``, ``shaped_reward``
-                in that order.
+            Sparse and shaped rewards in player order. Both can be fractional.
         """
         pot_states = self.get_pot_states(new_state)
 

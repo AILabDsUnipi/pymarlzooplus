@@ -226,6 +226,77 @@ class TestGridDynamics(unittest.TestCase):
                     fast_obs = fast.step(actions)[0]
 
 
+class TestOvercookedSteps(unittest.TestCase):
+    """Exercise native transition validation and per-player accounting."""
+
+    def test_bad_joint_inputs_do_not_advance_the_game(self) -> None:
+        """Validate all player inputs before committing any transition.
+
+        Returns:
+            None. Malformed input leaves state, counters and the horizon
+            intact. A subsequent valid step still succeeds.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
+
+        grid = OvercookedGridworld.from_layout_name("cramped_room")
+        env = OvercookedEnv.from_mdp(grid, horizon=1)
+        stay = (Action.STAY, Action.STAY)
+        for actions, infos in (
+            (stay + (Action.STAY,), None),
+            (stay[:1], None),
+            ((Action.STAY, "invalid"), None),
+            (stay, [{}]),
+            (stay, [{}, {}, {}]),
+            (stay, [{}, None]),
+            (stay, {1: {}, 2: {}}),
+        ):
+            with self.assertRaises(ValueError):
+                env.step(actions, infos)
+            self.assertEqual(env.state, grid.get_standard_start_state())
+            self.assertFalse(env.is_done())
+        _, _, done, _, info = env.step(stay, {1: {"id": 1}, 0: {"id": 0}})
+        self.assertTrue(done)
+        self.assertEqual(info["agent_infos"], [{"id": 0}, {"id": 1}])
+        grid = OvercookedGridworld.from_grid(["XSPXX", "O1 2O", "X 3 X", "XDXXX"])
+        env = OvercookedEnv.from_mdp(grid, horizon=1)
+        _, _, _, _, info = env.step((Action.STAY,) * 3)
+        self.assertEqual(info["agent_infos"], [{}, {}, {}])
+        self.assertIsNot(info["agent_infos"][0], info["agent_infos"][1])
+
+    def test_fractional_rewards_survive_episode_accounting(self) -> None:
+        """Serve a soup and fill a pot at the same time.
+
+        Returns:
+            None. Sparse and shaped values retain fractional parts in the
+            per-player and team totals. Reset starts fresh counters.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
+
+        grid = OvercookedGridworld.from_grid(
+            ["XSPXX", "O12 O", "X   X", "XDXXX"],
+            dict(delivery_reward=2.5, rew_shaping_params={"PLACEMENT_IN_POT_REW": 0.125}),
+        )
+        env = OvercookedEnv.from_mdp(grid, horizon=1)
+        first, second = env.state.players
+        first.set_object(SoupState.get_soup(first.position, finished=True, book=grid.recipe_book))
+        second.set_object(ObjectState("onion", second.position))
+        _, reward, _, _, info = env.step((Action.INTERACT, Action.INTERACT))
+        self.assertEqual(reward, 2.5)
+        episode = info["episode"]
+        self.assertEqual(episode["ep_sparse_r"], 2.5)
+        self.assertEqual(episode["ep_shaped_r"], 0.125)
+        np.testing.assert_array_equal(episode["ep_sparse_r_by_agent"], [2.5, 0])
+        np.testing.assert_array_equal(episode["ep_shaped_r_by_agent"], [0, 0.125])
+        env.reset()
+        _, _, _, _, info = env.step((Action.STAY, Action.STAY))
+        self.assertEqual(info["episode"]["ep_sparse_r"], 0)
+        self.assertEqual(info["episode"]["ep_shaped_r"], 0)
+
+
 class TestOvercookedFeatures(unittest.TestCase):
     """Compare policy feature extraction with the full planning interface."""
 

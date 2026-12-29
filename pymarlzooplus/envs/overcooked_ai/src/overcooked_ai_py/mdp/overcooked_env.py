@@ -361,7 +361,9 @@ class OvercookedEnv(object):
     def step(
         self,
         joint_action: Tuple[Union[Tuple[int, int], str], ...],
-        joint_agent_action_info: Optional[Dict[str, Any]] = None,
+        joint_agent_action_info: Optional[
+            Union[Sequence[Dict[str, Any]], Dict[int, Dict[str, Any]]]
+        ] = None,
         display_phi: bool = False,
     ) -> Tuple[OvercookedState, float, bool, bool, Dict[str, Any]]:
         """Performs a joint action, updating the environment state
@@ -375,18 +377,32 @@ class OvercookedEnv(object):
         Args:
             joint_action (Tuple[Union[Tuple[int, int], str], ...]): One movement vector or
                 interaction action per Overcooked player, in player-index order.
-            joint_agent_action_info (Optional[Dict[str, Any]]): Named environment diagnostics or
-                action metadata carried alongside the transition. Defaults to ``None``.
-            display_phi (bool): Whether to enable the named diagnostic, rendering,
-                recomputation, or plotting behavior. Defaults to ``False``.
+            joint_agent_action_info: One metadata dictionary per player, in
+                player order or keyed by player index. Omit for empty records.
+            display_phi: Compute the potential before and after the action.
 
         Returns:
             Tuple[OvercookedState, float, bool, bool, Dict[str, Any]]: Successor state, sparse
                 team reward, terminal flag, truncation flag, and reward/event diagnostics.
+
+        Raises:
+            ValueError: A player action or metadata entry is invalid or missing.
         """
         assert not self.is_done()
+        # Resolve all player metadata before advancing the state or counters.
+        # An invalid record must leave the caller free to retry this step.
+        count = self.mdp.num_players
         if joint_agent_action_info is None:
-            joint_agent_action_info = [{}, {}]
+            agent_infos = [{} for _ in range(count)]
+        else:
+            if len(joint_agent_action_info) != count:
+                raise ValueError(f"Expected action metadata for {count} players")
+            try:
+                agent_infos = [joint_agent_action_info[i] for i in range(count)]
+            except KeyError as error:
+                raise ValueError("Missing action metadata for a player index") from error
+            if not all(isinstance(info, dict) for info in agent_infos):
+                raise ValueError("Each player's action metadata must be a dictionary")
         next_state, mdp_infos = self.mdp.get_state_transition(
             self.state,
             joint_action,
@@ -400,7 +416,7 @@ class OvercookedEnv(object):
         # Update state and done
         self.state = next_state
         done = self.is_done()
-        env_info = self._prepare_info_dict(joint_agent_action_info, mdp_infos)
+        env_info = self._prepare_info_dict(agent_infos, mdp_infos)
 
         if done:
             self._add_episode_info(env_info)
@@ -478,8 +494,10 @@ class OvercookedEnv(object):
 
         events_dict = {k: [[] for _ in range(self.mdp.num_players)] for k in EVENT_TYPES}
         rewards_dict = {
-            "cumulative_sparse_rewards_by_agent": np.array([0] * self.mdp.num_players),
-            "cumulative_shaped_rewards_by_agent": np.array([0] * self.mdp.num_players),
+            # Recipe values, bonus multipliers and shaping rewards can be
+            # fractional. In-place accumulation into integer arrays would fail.
+            "cumulative_sparse_rewards_by_agent": np.zeros(self.mdp.num_players, dtype=np.float64),
+            "cumulative_shaped_rewards_by_agent": np.zeros(self.mdp.num_players, dtype=np.float64),
         }
         self.game_stats = {**events_dict, **rewards_dict}
 
@@ -521,34 +539,26 @@ class OvercookedEnv(object):
         return self.mdp.potential_function(state, mp=self.mp, gamma=gamma)
 
     def _prepare_info_dict(
-        self, joint_agent_action_info: Dict[str, Any], mdp_infos: Dict[str, Any]
+        self,
+        joint_agent_action_info: List[Dict[str, Any]],
+        mdp_infos: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """The normal timestep info dict will contain infos specifc to each agent's action taken,
-        and reward shaping information.
+        """Associate validated player records with this transition's rewards.
 
         Args:
-            joint_agent_action_info (Dict[str, Any]): Named environment diagnostics or action
-                metadata carried alongside the transition.
-            mdp_infos (Dict[str, Any]): Named environment diagnostics or action metadata carried
-                alongside the transition.
+            joint_agent_action_info: Action metadata in physical player order.
+            mdp_infos: Per-player rewards, event flags and optional potentials.
 
         Returns:
-            Dict[str, Any]: Named environment diagnostics or action metadata carried alongside
-                the transition.
+            Player metadata, rewards and potentials for the current timestep.
         """
-        # Get the agent action info, that could contain info about action probs, or other
-        # custom user defined information
-        env_info = {
-            "agent_infos": [
-                joint_agent_action_info[agent_idx] for agent_idx in range(self.mdp.num_players)
-            ]
+        return {
+            "agent_infos": joint_agent_action_info,
+            "sparse_r_by_agent": mdp_infos["sparse_reward_by_agent"],
+            "shaped_r_by_agent": mdp_infos["shaped_reward_by_agent"],
+            "phi_s": mdp_infos.get("phi_s"),
+            "phi_s_prime": mdp_infos.get("phi_s_prime"),
         }
-        # TODO: This can be further simplified by having all the mdp_infos copied over to the env_infos automatically
-        env_info["sparse_r_by_agent"] = mdp_infos["sparse_reward_by_agent"]
-        env_info["shaped_r_by_agent"] = mdp_infos["shaped_reward_by_agent"]
-        env_info["phi_s"] = mdp_infos["phi_s"] if "phi_s" in mdp_infos else None
-        env_info["phi_s_prime"] = mdp_infos["phi_s_prime"] if "phi_s_prime" in mdp_infos else None
-        return env_info
 
     def _add_episode_info(self, env_info: Dict[str, Any]) -> Dict[str, Any]:
         """Attach cumulative sparse/shaped rewards, per-agent totals, and episode length to
