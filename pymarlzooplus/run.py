@@ -29,7 +29,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     resolve_image_encoding,
     validate_algorithm_config,
     validate_replay_config,
-    validate_wandb_resume,
+    validate_run_settings,
 )
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
 from pymarlzooplus.utils.runtime.sacred_utils import prepare_sacred_import
@@ -63,7 +63,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
         None: No value is returned.
 
     Raises:
-        ValueError: The requested checkpoint or W&B continuation is invalid,
+        ValueError: A run flag, recording, checkpoint or W&B continuation is invalid,
             or the selected training checkpoint has already reached the step budget.
     """
 
@@ -91,6 +91,7 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
 
     # Get arguments from config
     args = SN(**_config)
+    validate_run_settings(args)
     args.device = "cuda" if args.use_cuda else "cpu"
     args.device_cnn_modules = "cuda" if args.use_cuda_cnn_modules else "cpu"
     args.results_path = results_dir
@@ -99,7 +100,6 @@ def run(_run: Run, _config: Dict[str, Any], _log: logging.Logger) -> None:
     # newer checkpoint between selecting the model and opening its W&B history.
     model_path = None
     if args.checkpoint_path:
-        validate_wandb_resume(args)
         model_path = select_checkpoint(args.checkpoint_path, args.load_step)
 
     # Print out config
@@ -287,16 +287,9 @@ def run_sequential(
     validate_algorithm_config(args)
     validate_replay_config(args, le_REGISTRY[args.learner])
     evaluating = args.evaluate or args.save_replay or args.save_video
-    if evaluating and not args.checkpoint_path:
-        raise ValueError("Evaluation and recording require a nonempty checkpoint_path")
-    if args.save_video:
-        if type(args.video_fps) is not int or args.video_fps < 1:
-            raise ValueError("video_fps must be a positive integer")
-        if args.env == "pettingzoo":
-            # The RGB viewer can still display frames when interactive render is enabled.
-            args.env_args["render_mode"] = "rgb_array"
-    if args.save_replay_buffer and not (args.save_model or args.checkpoint_path):
-        raise ValueError("save_replay_buffer requires save_model or a checkpoint_path to resume")
+    if args.save_video and args.env == "pettingzoo":
+        # The RGB viewer can still display frames when interactive render is enabled.
+        args.env_args["render_mode"] = "rgb_array"
 
     # ---------------- Checkpoint selection ---------------- #
     episode = 0

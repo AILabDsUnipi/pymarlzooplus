@@ -31,7 +31,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     ON_POLICY_LEARNERS,
     resolve_image_encoding,
     validate_algorithm_config,
-    validate_wandb_resume,
+    validate_run_settings,
 )
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
 from pymarlzooplus.utils.runtime.time_utils import time_left, time_str
@@ -103,7 +103,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             "plot_single_experiment_results": mock.Mock(),
             "safe_path_component": safe_path_component,
             "select_checkpoint": select_checkpoint,
-            "validate_wandb_resume": validate_wandb_resume,
+            "validate_run_settings": validate_run_settings,
             "EpisodeBatch": buffers.EpisodeBatch,
             "buffer_REGISTRY": dict.fromkeys(buffer_REGISTRY, self.buffer_factory),
             "replay_beta": per_buffers.replay_beta,

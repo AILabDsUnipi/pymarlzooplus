@@ -521,9 +521,51 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args.test_interval = 0
         with self.assertRaisesRegex(AssertionError, "test_interval"):
             validate_algorithm_config(args)
+        args.checkpoint_path = "models"
         for mode in ("evaluate", "save_replay", "save_video"):
             with self.subTest(mode=mode), mock.patch.object(args, mode, True):
                 validate_algorithm_config(args)
+
+    def test_run_modes_require_explicit_flags_and_inputs(self) -> None:
+        """Check the same execution and output contracts during grid validation.
+
+        Returns:
+            None. Malformed switches cannot silently enable an output or select
+            standalone evaluation. Only a recording needs a video frame rate.
+        """
+        args = configured_args("qmix", batch_size_run=1)
+        for field in (
+            "evaluate",
+            "save_replay",
+            "save_video",
+            "render",
+            "save_model",
+            "save_replay_buffer",
+            "use_tensorboard",
+        ):
+            for value in ("False", "True", 0, 1, None):
+                with self.subTest(field=field, value=value), mock.patch.object(args, field, value):
+                    with self.assertRaisesRegex(ValueError, field):
+                        validate_algorithm_config(args)
+        for field in ("evaluate", "save_replay", "save_video"):
+            with mock.patch.object(args, field, True):
+                with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+                    validate_algorithm_config(args)
+        for path in (None, False, 0):
+            with mock.patch.object(args, "checkpoint_path", path):
+                with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+                    validate_algorithm_config(args)
+        with mock.patch.object(args, "save_replay_buffer", True):
+            with self.assertRaisesRegex(ValueError, "save_replay_buffer"):
+                validate_algorithm_config(args)
+            with mock.patch.object(args, "save_model", True):
+                validate_algorithm_config(args)
+        args.checkpoint_path = "models"
+        args.video_fps = 0
+        validate_algorithm_config(args)
+        args.save_video = True
+        with self.assertRaisesRegex(ValueError, "video_fps"):
+            validate_algorithm_config(args)
 
     def test_checkpoint_step_requires_an_unambiguous_request(self) -> None:
         """Reject ignored step overrides and invalid indices before simulator startup.

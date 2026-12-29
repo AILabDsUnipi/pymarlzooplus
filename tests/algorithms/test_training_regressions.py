@@ -114,14 +114,19 @@ class TestTrainingTime(unittest.TestCase):
         self.evaluate = mock.Mock()
         from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
         from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
-        from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS
+        from pymarlzooplus.utils.runtime.config_utils import (
+            ON_POLICY_LEARNERS,
+            validate_run_settings,
+        )
         from pymarlzooplus.utils.torch_utils import to_cuda
 
         namespace = {
             "to_cuda": to_cuda,
             "build_episode_scheme": build_episode_scheme,
             "make_explorer_hooks": make_explorer_hooks,
-            "validate_algorithm_config": mock.Mock(),
+            # Synthetic components mix presets. Exercise the same run-mode
+            # checks as the launcher without requiring a real learner pairing.
+            "validate_algorithm_config": validate_run_settings,
             "ON_POLICY_LEARNERS": ON_POLICY_LEARNERS,
             "validate_replay_config": mock.Mock(),
             "r_REGISTRY": {self.args.runner: mock.Mock(side_effect=self.create_runner)},

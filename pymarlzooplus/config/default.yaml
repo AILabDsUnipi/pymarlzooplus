@@ -40,6 +40,8 @@ buffer_cpu_only: True # If true, we won't keep all of the replay buffer in vram.
 extra_in_buffer: []  # Additional rollout fields; nonempty fields require the parallel runner and a controller that supplies them. Options: [] or a list containing log_probs, values, hidden_states, hidden_states_critic
 
 # --- Logging options ---
+# Use booleans for run modes, recording and logging. Quoted strings such as
+# "False" are invalid because Python would otherwise treat them as enabled.
 # Each experiment writes its own TensorBoard events under local_results_path/tb_logs.
 use_tensorboard: False # Record local scalars at their environment steps, independently of W&B.
 save_model: False # Save the models to disk. Options: true, false

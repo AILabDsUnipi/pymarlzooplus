@@ -16,7 +16,7 @@ from typing import IO, Any, Dict
 from unittest import mock
 from urllib.parse import unquote
 
-from pymarlzooplus.utils.runtime.config_utils import validate_wandb_resume
+from pymarlzooplus.utils.runtime.config_utils import validate_run_settings
 from pymarlzooplus.utils.runtime.path_utils import safe_path_component, select_checkpoint
 from tests.helpers.import_helpers import load_functions
 
@@ -210,6 +210,7 @@ class TestOutputPaths(unittest.TestCase):
                         "prepare_sacred_import": mock.Mock(),
                         "Logger": mock.Mock(return_value=logger),
                         "args_sanity_check": mock.Mock(),
+                        "validate_run_settings": validate_run_settings,
                         "SN": SimpleNamespace,
                         "pprint": pprint,
                         "os": os,
@@ -230,6 +231,14 @@ class TestOutputPaths(unittest.TestCase):
                         seed=7,
                         env_args={field: environment},
                         checkpoint_path="",
+                        load_step=0,
+                        evaluate=False,
+                        save_replay=False,
+                        save_video=False,
+                        save_model=False,
+                        save_replay_buffer=False,
+                        render=False,
+                        wandb={"enable": False, "resume": False},
                         use_cuda=False,
                         use_cuda_cnn_modules=False,
                         use_tensorboard=enabled,
@@ -309,6 +318,9 @@ class TestOutputPaths(unittest.TestCase):
             use_cuda_cnn_modules=False,
             use_tensorboard=False,
             checkpoint_path=str(models),
+            render=False,
+            save_model=False,
+            save_replay_buffer=False,
             load_step=0,
             evaluate=False,
             save_replay=False,
@@ -324,7 +336,7 @@ class TestOutputPaths(unittest.TestCase):
             "pprint": pprint,
             "datetime": datetime,
             "safe_path_component": safe_path_component,
-            "validate_wandb_resume": validate_wandb_resume,
+            "validate_run_settings": validate_run_settings,
             "select_checkpoint": mock.Mock(wraps=select_checkpoint),
             "run_sequential": mock.Mock(),
             "time": mock.Mock(),
@@ -333,6 +345,18 @@ class TestOutputPaths(unittest.TestCase):
         load_functions(ROOT / "pymarlzooplus/run.py", ("run",), namespace)
         run = SimpleNamespace(observers=[observer])
         with mock.patch.dict(sys.modules, modules):
+            for field in ("enable", "resume"):
+                with mock.patch.dict(config["wandb"], {field: "False"}):
+                    with self.assertRaisesRegex(ValueError, "wandb." + field):
+                        namespace["run"](run, config, mock.Mock())
+            with mock.patch.dict(config, checkpoint_path="", evaluate="False"):
+                with self.assertRaisesRegex(ValueError, "evaluate"):
+                    namespace["run"](run, config, mock.Mock())
+            with mock.patch.dict(config, checkpoint_path="", save_video=True):
+                with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+                    namespace["run"](run, config, mock.Mock())
+            namespace["select_checkpoint"].assert_not_called()
+            logger.setup_tb.assert_not_called()
             with self.assertRaisesRegex(ValueError, "wandb.resume=True"):
                 namespace["run"](run, config, mock.Mock())
             logger.setup_wandb.assert_not_called()

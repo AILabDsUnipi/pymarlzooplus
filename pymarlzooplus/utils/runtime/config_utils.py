@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from numbers import Real
 from types import SimpleNamespace
 from typing import Any, Dict, Optional, Type, Union
@@ -1166,8 +1167,13 @@ def validate_qplex_config(args: SimpleNamespace, *, qatten: bool) -> None:
     validate_qplex_advantage(args, attention=args.use_advantage_attention if qatten else True)
 
 
-def validate_wandb_resume(args: SimpleNamespace) -> None:
-    """Require explicit W&B continuation for a training checkpoint.
+def validate_run_settings(args: SimpleNamespace) -> None:
+    """Resolve the constraints on execution mode before opening any output writer.
+
+    A nonempty string such as "False" is truthy in Python. Letting it select
+    evaluation can skip training and its W&B resume check. Letting it enable a
+    writer can create an unwanted run before the first environment is built.
+    Apply these checks to each grid combination and again at the run boundary.
 
     Args:
         args: Merged settings before SDK initialization or worker startup.
@@ -1176,9 +1182,36 @@ def validate_wandb_resume(args: SimpleNamespace) -> None:
         None. Evaluation and recording use separate runs, even with a model checkpoint.
 
     Raises:
-        ValueError: Training would silently split the W&B history across runs.
+        ValueError: A switch, checkpoint request, recording or resume is invalid.
     """
-    if not args.checkpoint_path or args.evaluate or args.save_replay or args.save_video:
+    for field in (
+        "evaluate",
+        "save_replay",
+        "save_video",
+        "render",
+        "save_model",
+        "save_replay_buffer",
+        "use_tensorboard",
+    ):
+        if type(getattr(args, field)) is not bool:
+            raise ValueError(f"{field} must be a boolean")
+    if not isinstance(args.wandb, dict) or type(args.wandb.get("enable")) is not bool:
+        raise ValueError("wandb.enable must be a boolean")
+    if args.wandb["enable"] and type(args.wandb.get("resume")) is not bool:
+        raise ValueError("wandb.resume must be a boolean")
+
+    if not isinstance(args.checkpoint_path, (str, os.PathLike)):
+        raise ValueError("checkpoint_path must be a directory path or an empty string")
+    if checked_load_step(args.load_step) and not args.checkpoint_path:
+        raise ValueError("A positive load_step requires checkpoint_path")
+    evaluating = args.evaluate or args.save_replay or args.save_video
+    if evaluating and not args.checkpoint_path:
+        raise ValueError("Evaluation and recording require a nonempty checkpoint_path")
+    if args.save_video and (type(args.video_fps) is not int or args.video_fps < 1):
+        raise ValueError("video_fps must be a positive integer")
+    if args.save_replay_buffer and not (args.save_model or args.checkpoint_path):
+        raise ValueError("save_replay_buffer requires save_model or a checkpoint_path to resume")
+    if not args.checkpoint_path or evaluating:
         return
     if args.wandb["enable"] and args.wandb["resume"] is not True:
         raise ValueError(
@@ -1263,12 +1296,10 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            update schedule, checkpoint request or W&B resume is invalid.
+            update schedule, run mode, recording, checkpoint request or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
-    if checked_load_step(args.load_step) and not args.checkpoint_path:
-        raise ValueError("A positive load_step requires checkpoint_path")
-    validate_wandb_resume(args)
+    validate_run_settings(args)
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)
     _require_optimizer_rate("weight_decay", args.weight_decay)
