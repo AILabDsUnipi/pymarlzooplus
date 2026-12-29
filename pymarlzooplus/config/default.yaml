@@ -17,7 +17,8 @@ worker_shutdown_timeout: 5 # Shared shutdown grace period (seconds), before forc
 # Periodic tests use separate environments and random streams derived from the run seed.
 # After the first test, parallel runs keep a second group of batch_size_run workers alive.
 # Changing the test frequency or episode count leaves training randomness unchanged.
-# Episodes requested per evaluation pass. Use a multiple of batch_size_run for an exact count.
+# Request a positive integer per evaluation pass. Use a multiple of batch_size_run
+# for an exact count. Smaller positive requests still run one complete batch.
 # Sacred and W&B record the original request as requested_test_nepisode and the effective
 # count as test_nepisode (rounded down to whole batches, with at least one batch).
 test_nepisode: 20
@@ -25,6 +26,7 @@ test_nepisode: 20
 # The last collection reports any remaining training episodes, evaluates the updated
 # policy and prints a summary. Each runs once even when its interval is also due.
 test_interval: 2000 # Finite positive interval in environment steps between policy evaluations.
+# Logging intervals must be finite and nonnegative. Zero logs every eligible update.
 log_interval: 2000 # Steps between episode counts and console summaries.
 runner_log_interval: 2000 # Steps between reports of completed training episodes.
 learner_log_interval: 2000 # Learner metrics keep their own schedule through the final update.
@@ -41,7 +43,7 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 # Each experiment writes its own TensorBoard events under local_results_path/tb_logs.
 use_tensorboard: False # Record local scalars at their environment steps, independently of W&B.
 save_model: False # Save the models to disk. Options: true, false
-save_model_interval: 50000 # Save models after this many timesteps
+save_model_interval: 50000 # Finite, nonnegative steps. Zero saves every collection.
 # All loads require model metadata v3. Training also requires episodes.txt.
 # True restores replay v3, Python, NumPy, PyTorch CPU and initialized CUDA streams,
 # plus supported environment generators. Use the same runner and worker count.

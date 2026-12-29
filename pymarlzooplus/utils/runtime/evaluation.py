@@ -27,13 +27,14 @@ def evaluation_batch_count(requested: int, batch_size: int) -> int:
         one batch. All workers finish their episodes together as a collection.
 
     Raises:
-        ValueError: The episode count is not an integer or the batch size is
-            not a positive integer.
+        ValueError: Either count is not a positive integer.
     """
     if type(batch_size) is not int or batch_size <= 0:
         raise ValueError("batch_size_run must be a positive integer")
-    if type(requested) is not int:
-        raise ValueError("test_nepisode must be an integer")
+    # Apply the minimum only to a real request smaller than the worker pool.
+    # Otherwise zero or a negative count silently starts a full evaluation.
+    if type(requested) is not int or requested <= 0:
+        raise ValueError("test_nepisode must be a positive integer")
     return max(1, requested // batch_size)
 
 

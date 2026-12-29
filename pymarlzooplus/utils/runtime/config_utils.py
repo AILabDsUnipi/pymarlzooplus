@@ -1171,6 +1171,7 @@ def _validate_collection_schedule(args: SimpleNamespace) -> None:
         ("batch_size", args.batch_size),
         ("buffer_size", args.buffer_size),
         ("training_updates_per_collection", args.training_updates_per_collection),
+        ("test_nepisode", args.test_nepisode),
     ):
         _require(type(count) is int and count > 0, f"{field} must be a positive integer")
     if args.runner == "episode":
@@ -1181,19 +1182,26 @@ def _validate_collection_schedule(args: SimpleNamespace) -> None:
         type(burn_in) is int and 0 <= burn_in <= args.buffer_size,
         "replay_burn_in_episodes must be an integer between 0 and buffer_size",
     )
-    # Grid validation runs before the evaluation resolver. Let that resolver
-    # keep its existing minimum of one complete batch for small requests.
-    _require(type(args.test_nepisode) is int, "test_nepisode must be an integer")
     if args.evaluate or args.save_replay or args.save_video:
         return
 
-    # Thresholds are compared with the step counter, so scientific notation
-    # such as 1e6 remains valid. NaN silently skips the loop and infinity can
-    # prevent it from finishing. A zero test interval fails after the first update.
-    _require(
-        type(args.t_max) in (int, float) and 0 <= args.t_max < math.inf,
-        "t_max must be a finite nonnegative number of environment steps",
-    )
+    # These use comparisons with the step counter. Zero triggers every
+    # opportunity, while NaN can silently suppress all intermediate events.
+    # A disabled checkpoint writer never reads its interval.
+    thresholds = {
+        "t_max": args.t_max,
+        "log_interval": args.log_interval,
+        "runner_log_interval": args.runner_log_interval,
+        "learner_log_interval": args.learner_log_interval,
+    }
+    if args.save_model:
+        thresholds["save_model_interval"] = args.save_model_interval
+    for field, value in thresholds.items():
+        _require(
+            type(value) in (int, float) and 0 <= value < math.inf,
+            f"{field} must be a finite nonnegative number of environment steps",
+        )
+    # Periodic evaluation divides by this interval, so zero is invalid here.
     _require(
         type(args.test_interval) in (int, float) and 0 < args.test_interval < math.inf,
         "test_interval must be a finite positive number of environment steps",

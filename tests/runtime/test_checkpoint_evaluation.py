@@ -1368,6 +1368,20 @@ class TestCheckpointEvaluation(unittest.TestCase):
         """
         self.check_checkpoint_evaluation(False, 1, requested=3, expected=3)
 
+    def test_invalid_evaluation_counts_fail_before_rounding(self) -> None:
+        """Check that the minimum batch rule only applies to positive requests.
+
+        Returns:
+            None. Neither the requested nor the effective metadata is rewritten
+            for an invalid count, even when the runner has many workers.
+        """
+        for requested in (-1, 0, False, 1.5):
+            settings = {"test_nepisode": requested, "batch_size_run": 16}
+            with self.subTest(requested=requested):
+                with self.assertRaisesRegex(ValueError, "test_nepisode"):
+                    self.namespace["args_sanity_check"](settings, mock.Mock())
+                self.assertEqual(settings, {"test_nepisode": requested, "batch_size_run": 16})
+
     def test_parallel_runner_counts_episodes_and_preserves_normalization(self) -> None:
         """Count complete batches after the existing minimum and floor normalization.
 

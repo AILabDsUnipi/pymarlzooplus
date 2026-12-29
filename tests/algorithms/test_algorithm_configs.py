@@ -414,19 +414,41 @@ class TestAlgorithmConfigs(unittest.TestCase):
             "buffer_size",
             "replay_burn_in_episodes",
             "training_updates_per_collection",
+            "test_nepisode",
         ):
             for value in invalid + (0.5, 1.0):
                 with self.subTest(field=field, value=value), mock.patch.object(args, field, value):
                     with self.assertRaisesRegex(AssertionError, field):
                         validate_algorithm_config(args)
 
-        for field in ("t_max", "test_interval"):
+        args.save_model = True
+        for field in (
+            "t_max",
+            "test_interval",
+            "log_interval",
+            "runner_log_interval",
+            "learner_log_interval",
+            "save_model_interval",
+        ):
             for value in invalid:
                 with self.subTest(field=field, value=value), mock.patch.object(args, field, value):
                     with self.assertRaisesRegex(AssertionError, field):
                         validate_algorithm_config(args)
-        with mock.patch.multiple(args, t_max=0, test_interval=1e5):
+        with mock.patch.multiple(
+            args,
+            t_max=0,
+            test_interval=1e5,
+            runner_log_interval=0,
+            learner_log_interval=0,
+            log_interval=0,
+            save_model_interval=0,
+        ):
             validate_algorithm_config(args)
+        with mock.patch.multiple(args, save_model=False, save_model_interval=None):
+            validate_algorithm_config(args)
+        with mock.patch.object(args, "test_nepisode", 0):
+            with self.assertRaisesRegex(AssertionError, "test_nepisode"):
+                validate_algorithm_config(args)
         args.test_interval = 0
         with self.assertRaisesRegex(AssertionError, "test_interval"):
             validate_algorithm_config(args)
