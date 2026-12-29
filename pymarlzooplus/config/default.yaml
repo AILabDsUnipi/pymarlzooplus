@@ -55,6 +55,7 @@ save_replay_buffer: False # Save replay_buffer.npz with the model and restore it
 # Training requires the original environment, scenario, reward settings, requested and
 # effective horizon, and simulator options, even when save_replay_buffer is false.
 # Standalone evaluation, video and replay recording warn when the task differs.
+# Transfers require a nonempty task key on both sides, even for equal input shapes.
 # Model and input mismatches always fail. UPDeT also needs its original environment
 # and task key because these determine how observations are split into tokens.
 # Seed, rendering and encoder execution settings do not identify the task.

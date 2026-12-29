@@ -254,9 +254,16 @@ def validate(path: str, args: SimpleNamespace) -> None:
         conflicts["env_args"] = "missing or invalid simulator settings"
     else:
         for key, change in _differences(options, expected).items():
-            # UPDeT derives token boundaries from the task. Two identical
-            # observation widths do not guarantee the same entity layout.
-            if key in _INPUT_OPTIONS or (args.agent == "updet" and key == "key"):
+            # A transfer requires two named scenarios. Missing or corrupt IDs
+            # cannot establish where the weights came from. UPDeT also derives
+            # token boundaries from the task, even at equal observation widths.
+            if key == "key":
+                names = (options.get("key"), expected.get("key"))
+                named = all(isinstance(name, str) and name.strip() for name in names)
+                if args.agent == "updet" or not named:
+                    conflicts["env_args.key"] = change
+                    continue
+            if key in _INPUT_OPTIONS:
                 conflicts["env_args." + key] = change
             else:
                 task["env_args." + key] = change

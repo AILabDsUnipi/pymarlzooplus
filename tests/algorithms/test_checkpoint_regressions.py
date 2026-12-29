@@ -271,6 +271,19 @@ class TestCheckpointRegressions(unittest.TestCase):
                         path.write_text(json.dumps({**original, key: invalid}), encoding="utf-8")
                         with self.assertRaisesRegex(ValueError, key):
                             restored.load_models(directory)
+                    missing = original["env_args"].copy()
+                    del missing["key"]
+                    malformed = [dict(missing, key=x) for x in (None, "", "  ", 42, False, [])]
+                    for broken in [missing, *malformed]:
+                        with self.subTest(options=broken):
+                            path.write_text(
+                                json.dumps(dict(original, env_args=broken)),
+                                encoding="utf-8",
+                            )
+                            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                                with self.assertRaisesRegex(ValueError, "env_args.key"):
+                                    restored.load_models(directory)
+                                read.assert_not_called()
                     path.write_text(json.dumps(original), encoding="utf-8")
 
             args, _, updet, _ = rollout("updet", evaluate=True)
