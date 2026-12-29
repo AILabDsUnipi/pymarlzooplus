@@ -399,6 +399,75 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, key):
                             make_learner(bad, scheme, groups)
 
+    def test_return_discounts_and_trace_weights(self) -> None:
+        """Check discount and trace endpoints for each type of return.
+
+        Returns:
+            None. Reject nonfinite or extrapolating weights before training.
+        """
+        for name, field in (
+            ("qmix", "gamma"),
+            ("ia2c", "gamma"),
+            ("ippo", "gamma"),
+            ("happo", "gae_lambda"),
+            ("mat_dec", "gae_lambda"),
+            ("commformer", "gae_lambda"),
+            ("ices", "td_lambda"),
+            ("eoi", "ivf_gamma"),
+            ("eoi", "ivf_target_update_coef"),
+        ):
+            args = configured_args(name, batch_size_run=1)
+            if name == "eoi":
+                args.eoi_mode = "exploration"
+            for value in (True, False, None, "1", -0.01, 1.01, float("inf"), float("nan")):
+                with self.subTest(name=name, key=field, value=value):
+                    setattr(args, field, value)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+            for value in (0, 0.5, 1):
+                setattr(args, field, value)
+                validate_algorithm_config(args)
+
+        for mode in ("reward_shaping", "auxiliary_gradient"):
+            args = configured_args(
+                "eoi",
+                learner="q_learner",
+                agent_output_type="q",
+                action_selector="epsilon_greedy",
+                eoi_mode=mode,
+            )
+            args.ivf_gamma = args.ivf_target_update_coef = None
+            validate_algorithm_config(args)
+
+    def test_active_return_horizons_and_cutoff_flags(self) -> None:
+        """Require whole horizons only where the learner counts rewards.
+
+        Returns:
+            None. Both PPO estimators apply the cutoff flag. GAE ignores q_nstep.
+        """
+        for name in ("ia2c", "maa2c_ns", "ippo_ns", "mappo", "eoi"):
+            args = configured_args(name, batch_size_run=1)
+            if args.learner == "ppo_learner":
+                args.advantage_estimator = "gae"
+                args.q_nstep = None
+                validate_algorithm_config(args)
+                with self.assertRaisesRegex(AssertionError, "add_value_last_step"):
+                    args.add_value_last_step = "False"
+                    validate_algorithm_config(args)
+                args.add_value_last_step = False
+                args.advantage_estimator = "nstep"
+            args.q_nstep = 0
+            validate_algorithm_config(args)
+            with self.assertRaisesRegex(AssertionError, "add_value_last_step"):
+                args.add_value_last_step = 1
+                validate_algorithm_config(args)
+            args.add_value_last_step = True
+            for value in (False, 1.0, 1.5, -1, "2", None):
+                with self.subTest(name=name, value=value):
+                    args.q_nstep = value
+                    with self.assertRaisesRegex(AssertionError, "q_nstep"):
+                        validate_algorithm_config(args)
+
     def test_collection_counts_and_training_schedule(self) -> None:
         """Reject invalid loop bounds and time thresholds before collection starts.
 

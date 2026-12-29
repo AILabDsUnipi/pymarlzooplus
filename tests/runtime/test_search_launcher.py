@@ -208,6 +208,12 @@ class TestSearchPreflight(unittest.TestCase):
         per = {"--config": "qmix", "prioritized_buffer": True}
         cases = (
             ({"--config": "qmix"}, "t_max", [100, -1]),
+            ({"--config": "qmix"}, "gamma", [0.99, 1.01]),
+            ({"--config": "ia2c"}, "q_nstep", [5, 1.5]),
+            ({"--config": "mappo"}, "add_value_last_step", [True, 1]),
+            ({"--config": "ices"}, "td_lambda", [0.95, -0.1]),
+            ({"--config": "happo"}, "gae_lambda", [1, False]),
+            ({"--config": "eoi", "eoi_mode": "exploration"}, "ivf_gamma", [1, 1.01]),
             ({"--config": "qmix"}, "load_step", [0, 50]),
             ({"--config": "qmix", "checkpoint_path": "models"}, "load_step", [100, -1]),
             ({"--config": "qmix"}, "test_interval", [10, 0]),

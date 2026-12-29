@@ -74,8 +74,8 @@ eoi_auxiliary_gradient_coef: 0.05  # Nonnegative alpha on the individual IVF obj
 # To match 3s_vs_5z, set eoi_action_override_prob=0.8 explicitly. Maps do not change it.
 eoi_exploration_episode_prob: 0.4  # Chance of enabling overrides for a training episode
 eoi_action_override_prob: 0.2      # Chance of an override per step in an enabled episode
-ivf_gamma: 0.92                # Intrinsic discount
-ivf_target_update_coef: 0.995  # Online weight c in (1 - c) * old_target + c * online
+ivf_gamma: 0.92                # Exploration IVF discount in [0, 1]
+ivf_target_update_coef: 0.995  # Online weight c in [0, 1] for (1 - c) * old_target + c * online
 ivf_intrinsic_reward_coef: 10  # Scale inside the exploration IVF target only
 
 # --- MAA2C only ---

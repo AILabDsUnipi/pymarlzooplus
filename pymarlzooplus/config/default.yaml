@@ -144,7 +144,7 @@ replay_compression: "auto"     # auto compresses off-policy pixels. Options: aut
 cnn_microbatch_size: 0
 
 # --- RL hyperparameters ---
-gamma: 0.99
+gamma: 0.99  # Discount in [0, 1]. Zero uses immediate rewards and one keeps future rewards.
 batch_size: 32 # Positive integer number of episodes per learner update.
 buffer_size: 32 # Integer replay capacity in episodes, at least batch_size.
 replay_burn_in_episodes: 0 # Integer from 0 to buffer_size. Sampling still requires batch_size.

@@ -179,6 +179,47 @@ def validate_ppo_epochs(epochs: int) -> None:
         raise ValueError("ppo_epochs must be a positive integer")
 
 
+def _require_unit_interval(key: str, value: object) -> None:
+    """Validate a discount or interpolation coefficient before target construction.
+
+    Args:
+        key: Name to show in the configuration error.
+        value: Candidate coefficient from the merged settings.
+
+    Returns:
+        None. Endpoints are usable, including a zero reward discount.
+
+    Raises:
+        AssertionError: The coefficient is boolean, nonnumeric or outside [0, 1].
+    """
+    _require(
+        type(value) in (int, float) and 0 <= value <= 1,
+        f"{key} must be a number in [0, 1]",
+    )
+
+
+def _validate_bootstrap(args: SimpleNamespace, *, nstep: bool) -> None:
+    """Check time-limit handling and the active fixed-horizon estimator.
+
+    Args:
+        args: Merged settings of a learner with a configurable cutoff policy.
+        nstep: Whether this estimator counts rewards before bootstrapping.
+
+    Returns:
+        None. A zero-step lookup returns the current value. Trace estimators
+        ignore q_nstep even when the preset supplies it.
+
+    Raises:
+        AssertionError: The cutoff flag or active horizon is invalid.
+    """
+    _require(type(args.add_value_last_step) is bool, "add_value_last_step must be a boolean")
+    if nstep:
+        _require(
+            type(args.q_nstep) is int and args.q_nstep >= 0,
+            "q_nstep must be a nonnegative integer",
+        )
+
+
 def validate_ppo_advantages(args: SimpleNamespace) -> None:
     """Validate independent advantage settings for shared and non-shared IPPO/MAPPO.
 
@@ -189,12 +230,14 @@ def validate_ppo_advantages(args: SimpleNamespace) -> None:
         None. All eight combinations are supported.
 
     Raises:
-        AssertionError: The estimator, update frequency or normalization flag is invalid.
+        AssertionError: The estimator, bootstrap settings, update frequency or
+            normalization flag is invalid.
     """
     _require(
         args.advantage_estimator in ("gae", "nstep"),
         "advantage_estimator must be 'gae' or 'nstep'",
     )
+    _validate_bootstrap(args, nstep=args.advantage_estimator == "nstep")
     _require(
         args.advantage_update in ("per_rollout", "per_epoch"),
         "advantage_update must be 'per_rollout' or 'per_epoch'",
@@ -482,20 +525,9 @@ def validate_coma_returns(args: SimpleNamespace) -> None:
         args.return_estimator in ("td_lambda", "nstep"),
         "COMA return_estimator must be 'td_lambda' or 'nstep'",
     )
-    _require(
-        type(args.add_value_last_step) is bool,
-        "COMA add_value_last_step must be a boolean",
-    )
+    _validate_bootstrap(args, nstep=args.return_estimator == "nstep")
     if args.return_estimator == "td_lambda":
-        _require(
-            type(args.td_lambda) in (int, float) and 0 <= args.td_lambda <= 1,
-            "COMA td_lambda must be a number in [0, 1]",
-        )
-    else:
-        _require(
-            type(args.q_nstep) is int and args.q_nstep >= 0,
-            "COMA q_nstep must be a nonnegative integer",
-        )
+        _require_unit_interval("td_lambda", args.td_lambda)
 
 
 def validate_commformer_objectives(args: SimpleNamespace) -> None:
@@ -770,6 +802,10 @@ def validate_eoi_config(args: SimpleNamespace) -> str:
             "eoi_intrinsic_reward_coef must be finite and nonnegative",
         )
     else:
+        # The scalar auxiliary IVF uses the task discount and QMIX schedule.
+        # Only the exploration IVF has its own discount and soft target update.
+        _require_unit_interval("ivf_gamma", args.ivf_gamma)
+        _require_unit_interval("ivf_target_update_coef", args.ivf_target_update_coef)
         for key, probability in (
             ("eoi_exploration_episode_prob", args.eoi_exploration_episode_prob),
             ("eoi_action_override_prob", args.eoi_action_override_prob),
@@ -1224,7 +1260,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         None: The configuration is left unchanged.
 
     Raises:
-        AssertionError: A component setting or collection schedule is invalid.
+        AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
             update schedule, checkpoint request or W&B resume is invalid.
@@ -1248,6 +1284,11 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     _require(args.runner in ("episode", "parallel"), "runner must be episode or parallel")
     _validate_collection_schedule(args)
+    _require_unit_interval("gamma", args.gamma)
+    if args.learner == "actor_critic_learner":
+        _validate_bootstrap(args, nstep=True)
+    elif args.learner == "ices_learner":
+        _require_unit_interval("td_lambda", args.td_lambda)
 
     if args.learner in ("q_learner", "actor_critic_learner", "coma_learner"):
         validate_target_update(args)
@@ -1304,6 +1345,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     expected_fields = set()
     if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
         validate_value_normalization(args)
+        _require_unit_interval("gae_lambda", args.gae_lambda)
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
         _require(not args.obs_last_action, f"{args.learner} requires obs_last_action=False")
         _require(
