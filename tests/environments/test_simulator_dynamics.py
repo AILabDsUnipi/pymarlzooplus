@@ -6,13 +6,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import gymnasium as gym
 import numpy as np
 
+from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper
 from pymarlzooplus.envs.gym_wrapper import _GymmaWrapper
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py import utils as overcooked_utils
@@ -148,6 +150,38 @@ class TestParticleActions(unittest.TestCase):
 
 class TestGridDynamics(unittest.TestCase):
     """Check observable state and physical interactions in registered simulators."""
+
+    def test_grid_registration_preserves_existing_specs(self) -> None:
+        """Open training and evaluation environments in one process.
+
+        Returns:
+            None. Independent instances reuse the same registration and keep
+            their own horizons. An unrelated registration survives a conflict.
+        """
+        for kind, key in (
+            ("boxpushing", "BoxPushing-6x6-2a-v0"),
+            ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
+        ):
+            with self.subTest(kind=kind, case="reuse"), patch.dict(gym.envs.registry):
+                gym.envs.registry.pop(key, None)
+                with closing(REGISTRY[kind](key=key, time_limit=2)) as train:
+                    registered = gym.spec(key)
+                    with closing(REGISTRY[kind](key=key, time_limit=5)) as evaluation:
+                        self.assertIs(gym.spec(key), registered)
+                        self.assertIsNot(
+                            train.original_env.unwrapped,
+                            evaluation.original_env.unwrapped,
+                        )
+                        self.assertEqual((train.episode_limit, evaluation.episode_limit), (2, 5))
+
+            with self.subTest(kind=kind, case="conflict"), patch.dict(gym.envs.registry):
+                gym.envs.registry.pop(key, None)
+                gym.register(id=key, entry_point="other_package:OtherEnv")
+                foreign = gym.spec(key)
+                with self.assertRaisesRegex(ValueError, key):
+                    with closing(REGISTRY[kind](key=key)):
+                        pass
+                self.assertIs(gym.spec(key), foreign)
 
     def test_checkpoint_continues_pressure_plate_shuffle(self) -> None:
         """Preserve the permutation shuffled in place across unseeded resets.

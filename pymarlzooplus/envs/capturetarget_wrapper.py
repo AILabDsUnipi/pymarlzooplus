@@ -4,9 +4,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 
 import gymnasium as gym
 import numpy as np
-from gymnasium import register
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
+from pymarlzooplus.envs.gym_registration import ensure_grid_registration
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
@@ -116,7 +116,8 @@ class _CaptureTargetWrapper(MultiAgentEnv):
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: The episode budget is not a positive integer.
+            ValueError: The episode budget is invalid or the task ID is already
+                registered with different settings.
         """
 
         super().__init__(seed=seed)
@@ -182,16 +183,21 @@ class _CaptureTargetWrapper(MultiAgentEnv):
 
     @staticmethod
     def gym_registration() -> None:
-        """Register the supported size/observation variants with Gym before constructing an
-        environment.
+        """Register the bundled Capture Target task once per process.
 
         Returns:
-            None: No value is returned.
+            None. Reuses an existing matching registration.
+
+        Raises:
+            ValueError: Another specification already owns the task ID.
         """
-        register(
-            id="CaptureTarget-6x6-1t-2a-v0",
-            entry_point="pymarlzooplus.envs.capture_target.src.capture_target_ai_py.environment:CaptureTarget",
-            kwargs={"n_target": 1, "n_agent": 2, "grid_dim": [6, 6]},
+        ensure_grid_registration(
+            task_id="CaptureTarget-6x6-1t-2a-v0",
+            entry_point=(
+                "pymarlzooplus.envs.capture_target.src."
+                "capture_target_ai_py.environment:CaptureTarget"
+            ),
+            options={"n_target": 1, "n_agent": 2, "grid_dim": [6, 6]},
         )
 
     def get_print_info(self) -> Optional[str]:
