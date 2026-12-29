@@ -345,9 +345,14 @@ any tensor is read, even when Sacred saved a matching `config.json`.
 The selected critic determines whether `obs_individual_obs` changes the input
 layout. The tests check that centralized critics and MAT-Dec reject a changed
 setting before loading weights. Local critics, CommFormer and MAGIC omit the
-field and accept a redundant Boolean in version-1 metadata. The same applies
+field and reject obsolete fields or older metadata versions. The same applies
 to UPDeT and EOI with QMIX, which have no separate value critic. The grid
 launcher rejects ineffective overrides before starting any experiment.
+
+Model metadata v2 is mandatory for every load. Replay v3 checks the full
+training random state, including policy sampling for uniform and prioritized
+replay, cached Gaussian draws, and the per-worker generators used at reset.
+Model-only loads and standalone evaluation leave replay and its streams alone.
 
 `test_optimizers` checks the preset defaults and performs a real update with the
 other optimizer on each learner. It also checks independently selected auxiliary

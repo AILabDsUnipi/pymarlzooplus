@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Dict, Optional, Sequence, Tuple, Union
 
@@ -10,6 +11,7 @@ from pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging.environment import
     Action,
     ForagingEnv,
 )
+from pymarlzooplus.utils.runtime import checkpoint_rng
 
 LevelBound = Union[int, Sequence[int]]
 LevelProfile = Tuple[LevelBound, LevelBound, LevelBound, Optional[LevelBound], bool]
@@ -305,6 +307,26 @@ class TestLBFSeeding(unittest.TestCase):
         )
         self.addCleanup(environment.close)
         return environment
+
+    def test_replay_checkpoint_continues_layout_sequence(self) -> None:
+        """Load a real Gymma generator into a fresh environment before reset.
+
+        Returns:
+            None. The next layout matches every player and food cell instead
+            of repeating the first layout after normal seeded construction.
+        """
+        source = self.make_wrapper(False, False, 50)
+        source.reset()
+        first = foraging_state(source._env.unwrapped)
+        source.reset()
+        saved = json.dumps(checkpoint_rng.capture_environment_rng(source, "gymma"))
+        source.reset()
+        expected = foraging_state(source._env.unwrapped)
+        self.assertNotEqual(first, expected)
+        restored = self.make_wrapper(False, False, 50)
+        checkpoint_rng.restore_environment_rng(restored, "gymma", json.loads(saved))
+        restored.reset()
+        self.assertEqual(foraging_state(restored._env.unwrapped), expected)
 
     def test_wrapper_rollouts_match_with_native_and_external_limits(self) -> None:
         """Replay constructor, explicit, and continuing seeds through actual Gymma steps.

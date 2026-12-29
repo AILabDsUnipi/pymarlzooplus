@@ -363,6 +363,7 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
     Returns:
         Dict: Verified collection, evaluation accounting, weight updates, and independent
         parent/worker thread counts during initialization and subsequent operations.
+        QMIX also verifies that each process restores its own random streams.
     """
     from tests.helpers.component_helpers import (
         Logger,
@@ -390,6 +391,15 @@ def healthy_scenario(algorithm: str, root: Path) -> Dict[str, object]:
                 started = json.loads((output / "threads-{}.json".format(index)).read_text())
                 assert started["initialization"] == worker_threads, started
             setup_runner(case, runner)
+            if algorithm == "qmix":
+                saved = json.loads(json.dumps(runner.capture_rng()))
+                workers = saved["workers"]
+                assert len(workers) == 2 and workers[0]["process"] != workers[1]["process"]
+                swapped = dict(saved, workers=workers[::-1])
+                runner.restore_rng(swapped)
+                assert runner.capture_rng() == swapped
+                runner.restore_rng(saved)
+                assert runner.capture_rng() == saved
             batch, returns = runner.run()
             assert returns == [2.0, 4.0] and runner.t_env == 6
             assert batch["filled"].sum(dim=1).flatten().tolist() == [3, 5]

@@ -1255,6 +1255,41 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 {"id": "abc", "project": "marl", "entity": "team", "t_env": 2},
             )
 
+    def test_full_resume_reproduces_uninterrupted_updates(self) -> None:
+        """Restart QMIX from the middle of a completed run with a different seed.
+
+        Returns:
+            None. Both replay samplers reproduce the same policy parameters,
+            mixer weights, Adam history and next policy draws after two updates.
+        """
+        for prioritized in (False, True):
+            with self.subTest(prioritized=prioritized), tempfile.TemporaryDirectory() as root:
+                histories = []
+                for resume in (False, True):
+                    seed_everything(73 if resume else 19)
+                    with runner_case("qmix", prioritized_buffer=prioritized) as (case, runner):
+                        args = case.args
+                        args.t_max = 8
+                        args.batch_size = 2
+                        args.buffer_size = 5
+                        args.results_path = root
+                        args.save_model = not resume
+                        args.save_replay_buffer = True
+                        args.save_model_interval = 2
+                        if resume:
+                            args.checkpoint_path = str(Path(root) / "models")
+                            args.load_step = 4
+                        self.namespace.update(
+                            r_REGISTRY={args.runner: mock.Mock(return_value=runner)},
+                            mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                            le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                            buffer_REGISTRY=buffer_REGISTRY,
+                        )
+                        self.namespace["run_sequential"](args, mock.Mock())
+                        self.assertEqual(case.learner.training_steps, 3)
+                        histories.append((optimizer_snapshot(case), torch.get_rng_state()))
+                assert_nested_equal(self, histories[0], histories[1])
+
     def test_checkpoint_resumes_training_with_saved_episodes(self) -> None:
         """Train a real QMIX learner on the first new episode after a checkpoint.
 

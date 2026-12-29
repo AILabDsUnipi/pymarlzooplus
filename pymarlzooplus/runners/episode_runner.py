@@ -12,6 +12,7 @@ from pymarlzooplus.envs import REGISTRY as env_REGISTRY
 from pymarlzooplus.runners.episode_stats import log_episode_stats
 from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
+from pymarlzooplus.utils.runtime import checkpoint_rng
 from pymarlzooplus.utils.runtime.config_utils import resolve_image_encoding
 
 if TYPE_CHECKING:
@@ -157,6 +158,34 @@ class EpisodeRunner:
                 to allocate rollout tensors.
         """
         return self.env.get_env_info()
+
+    def capture_rng(self) -> Dict[str, Any]:
+        """Capture the private reset streams after an episode.
+
+        Returns:
+            JSON data for the training environment. The replay writer owns
+            the process streams shared with the policy and learner.
+        """
+        return {
+            "runner": "episode",
+            "environment": checkpoint_rng.capture_environment_rng(self.env, self.args.env),
+        }
+
+    def restore_rng(self, state: Dict[str, Any]) -> None:
+        """Continue the saved environment sequence before collection resumes.
+
+        Args:
+            state: Single-environment snapshot from capture_rng().
+
+        Returns:
+            None. No reset or action is performed.
+
+        Raises:
+            ValueError: This snapshot belongs to a different or incomplete runner.
+        """
+        if not isinstance(state, dict) or state.get("runner") != "episode":
+            raise ValueError("Expected replay random state for the episode runner")
+        checkpoint_rng.restore_environment_rng(self.env, self.args.env, state.get("environment"))
 
     def save_replay(self) -> None:
         """Request an environment replay from the underlying environment.

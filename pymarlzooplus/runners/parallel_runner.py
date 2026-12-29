@@ -33,6 +33,7 @@ from pymarlzooplus.utils.environments.env_utils import check_env_installation
 from pymarlzooplus.utils.environments.worker_utils import WorkerChannel, WorkerError
 from pymarlzooplus.utils.learning.exploration_utils import make_explorer_hooks
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.runtime import checkpoint_rng
 from pymarlzooplus.utils.runtime.config_utils import resolve_image_encoding
 from pymarlzooplus.utils.runtime.evaluation import evaluation_batch_count
 from pymarlzooplus.utils.torch_utils import to_cuda, validate_torch_num_threads
@@ -450,6 +451,42 @@ class ParallelRunner:
                 to allocate rollout tensors.
         """
         return self.env_info
+
+    def capture_rng(self) -> Dict[str, Any]:
+        """Collect training worker streams in stable rollout row order.
+
+        Returns:
+            JSON-compatible state from every idle worker. Keep process streams
+            as well as environment generators since simulators can use either.
+        """
+        for index in range(self.batch_size):
+            self._send(index, "get_rng", self.args.env)
+        workers = [self._receive(index) for index in range(self.batch_size)]
+        return {"runner": "parallel", "workers": workers}
+
+    def restore_rng(self, state: Dict[str, Any]) -> None:
+        """Restore each training worker before the next batched reset.
+
+        Args:
+            state: Parallel snapshot with one entry per rollout row.
+
+        Returns:
+            None. All workers acknowledge restoration through the same bounded
+            channels used for rollout commands.
+
+        Raises:
+            ValueError: There is no one-to-one mapping from saved workers.
+            WorkerError: A worker rejected its snapshot or failed to respond.
+        """
+        if not isinstance(state, dict) or state.get("runner") != "parallel":
+            raise ValueError("Expected replay random state for the parallel runner")
+        workers = state.get("workers")
+        if not isinstance(workers, list) or len(workers) != self.batch_size:
+            raise ValueError("Replay random state requires the same parallel worker count")
+        for index, snapshot in enumerate(workers):
+            self._send(index, "set_rng", (self.args.env, snapshot))
+        for index in range(self.batch_size):
+            self._receive(index)
 
     def save_replay(self) -> None:
         """Ask the first environment worker to save its replay.
@@ -921,6 +958,16 @@ def env_worker(
             elif command == "reset":
                 env.reset()
                 payload = _worker_observation(env, image_encoder, shared_state)
+            elif command == "get_rng":
+                payload = {
+                    "environment": checkpoint_rng.capture_environment_rng(env, data),
+                    "process": checkpoint_rng.capture_process_rng(),
+                }
+            elif command == "set_rng":
+                kind, snapshot = data
+                checkpoint_rng.restore_environment_rng(env, kind, snapshot["environment"])
+                checkpoint_rng.restore_process_rng(snapshot["process"])
+                payload = None
             elif command == "get_env_info":
                 payload = env.get_env_info()
             elif command == "get_stats":

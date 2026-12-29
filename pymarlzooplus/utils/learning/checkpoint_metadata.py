@@ -8,7 +8,7 @@ from typing import Dict, Sequence, Union
 from pymarlzooplus.utils.runtime.config_utils import FIXED_OBSERVATION_CRITICS
 
 _FILENAME = "checkpoint_metadata.json"
-_VERSION = 1
+_VERSION = 2
 
 # Only settings that describe saved networks, their features or the units of
 # their predictions belong here. Presets declare different subsets. In particular,
@@ -97,13 +97,11 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
         # same k. The preset accepts both 1 and 1.0 for a fully connected graph.
         fields["communication_graph_sparsity"] = float(args.communication_graph_sparsity)
     if args.name == "magic":
-        # Version 1 already describes the two-scheduler model. Keep its exact
-        # representation for existing independent checkpoints. Other modes
-        # change the parameter set and must fail validation before loading.
+        # Record the architecture even for the default two-scheduler model.
+        # Changing the graph mode changes which parameter sets exist.
         # The training options detach_gap and graph_reuse_mode leave the
         # model architecture unchanged.
-        if args.communication_graph_mode != "independent":
-            fields["communication_graph_mode"] = args.communication_graph_mode
+        fields["communication_graph_mode"] = args.communication_graph_mode
         if args.communication_graph_mode != "complete":
             fields["graph_encoder_output_dim"] = args.graph_encoder_output_dim
             fields["graph_encoder_num_heads"] = args.graph_encoder_num_heads
@@ -133,13 +131,12 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
                 subtract_one_from_advantage_weights=args.subtract_one_from_advantage_weights,
             )
         if args.mixer == "qplex_qatten":
-            # Version 1 records the extra column in each key projection as a Boolean.
-            # The two named modes have exactly the same layouts as the original flag.
-            # Keep matching checkpoints loadable and reject a switch before tensor I/O.
+            # The selected_q mode adds a column to each key projection.
+            # Store the configured mode directly so mismatches name the setting.
             fields.update(
                 mixer_attention_heads=args.mixer_attention_heads,
                 use_advantage_attention=args.use_advantage_attention,
-                include_q_values_in_attention_keys=args.attention_key_mode == "selected_q",
+                attention_key_mode=args.attention_key_mode,
                 use_mixer_state_bias=args.use_mixer_state_bias,
                 mask_inactive_agents_in_attention=args.mask_inactive_agents_in_attention,
             )
@@ -192,8 +189,8 @@ def validate(path: str, args: SimpleNamespace) -> None:
 
     Returns:
         None. Validation reads only the metadata saved in this step directory.
-        A redundant Boolean observation flag from an earlier version-1 writer
-        is ignored only for layouts with no configurable observation block.
+        Training and evaluation require the same current schema. A model-only
+        load may omit the replay archive but cannot bypass the version check.
 
     Raises:
         FileNotFoundError: The checkpoint has no checkpoint_metadata.json.
@@ -215,14 +212,6 @@ def validate(path: str, args: SimpleNamespace) -> None:
     # Compare every field in both directions. JSON values distinguish True from
     # 1 even inside a shape. Report both sides of an equal-width input swap.
     current = _metadata(args)
-    # Earlier version-1 writers also stored this flag for fixed-input critics
-    # and two Q-learning presets. Only these layouts can have a redundant flag.
-    # Unexpected fields on other presets and non-Boolean values still fail.
-    fixed_inputs = current.get("critic_type") in FIXED_OBSERVATION_CRITICS or (
-        args.learner == "q_learner" and args.name in ("eoi", "updet")
-    )
-    if fixed_inputs and type(saved.get("obs_individual_obs")) is bool:
-        del saved["obs_individual_obs"]
     differences = []
     for key in sorted(saved.keys() | current.keys()):
         if key in saved and key in current and json.dumps(saved[key]) == json.dumps(current[key]):

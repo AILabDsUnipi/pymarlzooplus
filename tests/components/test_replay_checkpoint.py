@@ -18,6 +18,7 @@ from pymarlzooplus.components.buffers.replay_checkpoint import (
     load_replay_buffer,
     save_replay_buffer,
 )
+from pymarlzooplus.utils.runtime import checkpoint_rng
 
 
 class TestReplayCheckpoint(unittest.TestCase):
@@ -34,6 +35,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.directory = directory.name
         self.addCleanup(np.random.set_state, np.random.get_state())
         self.addCleanup(random.setstate, random.getstate())
+        self.addCleanup(torch.set_rng_state, torch.get_rng_state())
         self.args = SimpleNamespace(
             name="qmix",
             learner="q_learner",
@@ -97,6 +99,97 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertFalse(empty.can_sample(1))
         self.assertEqual(empty.buffer_index, 0)
         self.assertFalse(empty["filled"].any())
+
+    def test_replay_restores_all_training_draws(self) -> None:
+        """Check sampler, policy and cached Gaussian draws for both replay modes.
+
+        Returns:
+            None. Saving consumes no draws and loading supersedes the restart seed.
+        """
+        for prioritized in (False, True):
+            with self.subTest(prioritized=prioritized):
+                cls = PrioritizedReplayBuffer if prioritized else ReplayBuffer
+                options = {"alpha": 0.6} if prioritized else {}
+                first = cls(self.scheme, {}, 7, 3, **options)
+                first.insert_episode_batch(self.batch)
+                random.seed(81)
+                np.random.seed(81)
+                torch.manual_seed(81)
+                random.gauss(0, 1)
+                np.random.normal()
+                before = torch.get_rng_state()
+                save_replay_buffer(self.directory, first, self.args)
+                self.assertTrue(torch.equal(before, torch.get_rng_state()))
+                python_draw = random.gauss(0, 1)
+                numpy_draw = np.random.normal()
+                actions = torch.multinomial(torch.ones(8, 4), 1)
+                random.seed(99)
+                np.random.seed(99)
+                torch.manual_seed(99)
+                restored = cls(self.scheme, {}, 7, 3, **options)
+                load_replay_buffer(self.directory, restored, self.args)
+                self.assertEqual(random.gauss(0, 1), python_draw)
+                self.assertEqual(np.random.normal(), numpy_draw)
+                self.assertTrue(torch.equal(torch.multinomial(torch.ones(8, 4), 1), actions))
+
+    def test_process_checkpoint_respects_initialized_devices(self) -> None:
+        """Check lazy CUDA handling on CPU and actual device draws when available.
+
+        Returns:
+            None. No CUDA state access occurs on the CPU-only path. Initialized
+            devices continue their independent sequences after a round trip.
+        """
+        with mock.patch.object(torch.cuda, "is_initialized", return_value=False):
+            with mock.patch.object(torch.cuda, "get_rng_state_all") as capture:
+                state = checkpoint_rng.capture_process_rng()
+                self.assertEqual(state["cuda"], [])
+                checkpoint_rng.restore_process_rng(state)
+                capture.assert_not_called()
+                with self.assertWarnsRegex(RuntimeWarning, "CUDA device count"):
+                    checkpoint_rng.restore_process_rng(dict(state, cuda=["AAAA"]))
+        if torch.cuda.is_available():
+            devices = [f"cuda:{index}" for index in range(torch.cuda.device_count())]
+            with torch.random.fork_rng():
+                state = checkpoint_rng.capture_process_rng()
+                self.assertEqual(len(state["cuda"]), len(devices))
+                expected = [torch.rand(8, device=device) for device in devices]
+                checkpoint_rng.restore_process_rng(state)
+                for device, draw in zip(devices, expected):
+                    self.assertTrue(torch.equal(draw, torch.rand(8, device=device)))
+
+    def test_replay_rejects_old_or_incomplete_random_state(self) -> None:
+        """Reject legacy and damaged archives without installing partial generator states.
+
+        Returns:
+            None. Missing CPU or CUDA fields and malformed byte arrays cannot
+            trigger an implicit reseed or change the caller's next draws.
+        """
+        save_replay_buffer(self.directory, self._uniform_buffer(), self.args)
+        path = Path(self.directory) / "replay_buffer.npz"
+        with np.load(path, allow_pickle=False) as archive:
+            contents = dict(archive)
+        metadata = json.loads(contents["metadata"].item())
+        self.assertEqual(metadata["schema"]["version"], 3)
+        rng = metadata["rng"]
+        for invalid in (
+            dict(metadata, schema=dict(metadata["schema"], version=2)),
+            {key: value for key, value in metadata.items() if key != "rng"},
+            dict(metadata, rng={key: value for key, value in rng.items() if key != "cuda"}),
+            dict(metadata, rng=dict(rng, cpu="AAAA")),
+            dict(metadata, rng=dict(rng, numpy=["MT19937", [], 0, 0, 0.0])),
+            dict(metadata, rng=dict(rng, python=None)),
+        ):
+            contents["metadata"] = np.asarray(json.dumps(invalid))
+            np.savez(path, **contents)
+            random.seed(91)
+            np.random.seed(91)
+            torch.manual_seed(91)
+            before = torch.get_rng_state()
+            with self.assertRaisesRegex(ValueError, "replay|random|RNG"):
+                load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
+            self.assertEqual(random.random(), random.Random(91).random())
+            self.assertEqual(np.random.random(), np.random.RandomState(91).random())
+            self.assertTrue(torch.equal(before, torch.get_rng_state()))
 
     def test_resume_requires_policy_and_storage_metadata(self) -> None:
         """Reject unmarked rollouts for every learner, including PPO.

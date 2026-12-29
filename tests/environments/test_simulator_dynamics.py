@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pickle
 import unittest
 
@@ -15,6 +16,7 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp im
 )
 from pymarlzooplus.envs.pressureplate_wrapper import _PressurePlateWrapper
 from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import ObserationType
+from pymarlzooplus.utils.runtime import checkpoint_rng
 
 
 class TestParticleActions(unittest.TestCase):
@@ -52,6 +54,25 @@ class TestParticleActions(unittest.TestCase):
             rewards.append(reward)
         self.assertEqual(len(set(rewards)), 3)
 
+    def test_checkpoint_continues_particle_world(self) -> None:
+        """Keep the MPE world's private RandomState across a Gymma restart.
+
+        Returns:
+            None. Both the Gym generator and the next scenario reset agree.
+        """
+        source = _GymmaWrapper(key="mpe:SimpleSpread-3-v0", seed=29)
+        self.addCleanup(source.close)
+        source.reset()
+        saved = json.dumps(checkpoint_rng.capture_environment_rng(source, "gymma"))
+        restored = _GymmaWrapper(key="mpe:SimpleSpread-3-v0", seed=41)
+        self.addCleanup(restored.close)
+        checkpoint_rng.restore_environment_rng(restored, "gymma", json.loads(saved))
+        np.testing.assert_array_equal(source.reset()[0], restored.reset()[0])
+        self.assertEqual(
+            source.original_env.unwrapped.np_random.random(),
+            restored.original_env.unwrapped.np_random.random(),
+        )
+
     def test_direct_reset_restarts_only_an_explicit_seed(self) -> None:
         """Replay the world RNG even when bypassing Gymma's explicit seed method."""
         wrapper = _GymmaWrapper(key="mpe:SimpleSpread-3-v0", seed=29)
@@ -66,6 +87,29 @@ class TestParticleActions(unittest.TestCase):
 
 class TestGridDynamics(unittest.TestCase):
     """Check observable state and physical interactions in registered simulators."""
+
+    def test_checkpoint_continues_pressure_plate_shuffle(self) -> None:
+        """Preserve the permutation shuffled in place across unseeded resets.
+
+        Returns:
+            None. Identical conflict resolution requires the starting agent
+            order as well as the generator's next random numbers.
+        """
+        source = _PressurePlateWrapper(key="pressureplate-linear-4p-v0", seed=42)
+        self.addCleanup(source.close)
+        source.reset()
+        source.step([4] * 4)
+        saved = json.dumps(checkpoint_rng.capture_environment_rng(source, "pressureplate"))
+        restored = _PressurePlateWrapper(key="pressureplate-linear-4p-v0", seed=77)
+        self.addCleanup(restored.close)
+        checkpoint_rng.restore_environment_rng(restored, "pressureplate", json.loads(saved))
+        for env in (source, restored):
+            env.reset()
+            env.step([4] * 4)
+        self.assertEqual(
+            source.original_env.unwrapped.agent_order,
+            restored.original_env.unwrapped.agent_order,
+        )
 
     def test_pressure_plate_occupancy_seed_and_bounds(self) -> None:
         """The occupancy layer follows resolved movement in all three layouts."""

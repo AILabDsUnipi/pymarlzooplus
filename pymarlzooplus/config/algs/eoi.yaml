@@ -10,8 +10,8 @@
 #   buffer_size=5000 batch_size=32 eoi_mode=auxiliary_gradient
 # Omit eoi_mode for the authors' later SMAC exploration approach.
 # For the episode runner also set runner=episode batch_size_run=1.
-# Resume with the same learner and effective mode. For older QMIX shaping
-# checkpoints specify eoi_mode=reward_shaping explicitly.
+# Resume with the same learner and effective mode. QMIX reward shaping requires
+# eoi_mode=reward_shaping for both training and loading.
 
 # --- Algorithm and components ---
 name: "eoi"

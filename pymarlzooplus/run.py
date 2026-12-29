@@ -445,7 +445,13 @@ def run_sequential(
             if args.save_replay_buffer:
                 from pymarlzooplus.components.buffers import replay_checkpoint
 
-                replay_checkpoint.load_replay_buffer(model_path, buffer, args, ec_buffer)
+                replay_checkpoint.load_replay_buffer(
+                    model_path,
+                    buffer,
+                    args,
+                    ec_buffer,
+                    runner=runner,
+                )
 
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
@@ -626,7 +632,13 @@ def run_sequential(
                     if args.save_replay_buffer:
                         from pymarlzooplus.components.buffers import replay_checkpoint
 
-                        replay_checkpoint.save_replay_buffer(staging, buffer, args, ec_buffer)
+                        replay_checkpoint.save_replay_buffer(
+                            staging,
+                            buffer,
+                            args,
+                            ec_buffer,
+                            runner=runner,
+                        )
                     if args.wandb["enable"]:
                         logger.save_wandb_checkpoint(staging, runner.t_env)
                 model_save_time = runner.t_env

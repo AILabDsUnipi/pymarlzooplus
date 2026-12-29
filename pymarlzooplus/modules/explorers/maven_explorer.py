@@ -209,8 +209,9 @@ class mavenExplorer:
         torch.save(self.policy.state_dict(), "{}/explorer_policy.th".format(path))
         torch.save(self.optimizer.state_dict(), "{}/explorer_optim.th".format(path))
         if self.args.save_replay_buffer:
-            # Bandit samples use NumPy even when prioritized episode replay
-            # checkpoints only Python's random stream.
+            # A standalone explorer round trip must reproduce NumPy bandit draws.
+            # On a full resume the replay archive restores the process snapshot
+            # last, after all model and explorer construction has finished.
             algorithm, keys, position, cached, gaussian = np.random.get_state()
             torch.save(
                 {

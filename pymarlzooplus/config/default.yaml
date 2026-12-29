@@ -42,11 +42,12 @@ extra_in_buffer: []  # Additional rollout fields; nonempty fields require the pa
 use_tensorboard: False # Record local scalars at their environment steps, independently of W&B.
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Save models after this many timesteps
-# Training resumes require episodes.txt and, when enabled, replay_buffer.npz.
-# Evaluation skips both files.
-# Resume restores the sampler's process-wide RNG (NumPy for uniform, Python for prioritized).
-# Replay archives (v2) require matching learner, EOI mode and environment settings.
-# Older archives lack these checks. Leave this off for a model-only resume.
+# All loads require model metadata v2. Training also requires episodes.txt.
+# True restores replay v3, Python, NumPy, PyTorch CPU and initialized CUDA streams,
+# plus supported environment generators. Use the same runner and worker count.
+# Keep devices and software unchanged for reproducible draws across a restart.
+# False starts with empty replay and fresh streams. Evaluation never restores replay.
+# Older checkpoint formats are rejected.
 save_replay_buffer: False # Save replay_buffer.npz with the model and restore it on resume.
 # Training, evaluation and recording require checkpoint_metadata.json in the selected step.
 # Checkpoints without this file are rejected even if the run has a Sacred config.json.

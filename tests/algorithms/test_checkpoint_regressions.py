@@ -205,7 +205,7 @@ class TestCheckpointRegressions(unittest.TestCase):
         self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
 
     def test_qatten_checkpoints_preserve_key_projection_layout(self) -> None:
-        """Load both version-1 key layouts and reject a switch between them.
+        """Load both supported Qatten key layouts and reject a switch between them.
 
         Returns:
             None. Matching models restore identical mixer weights. A different
@@ -218,22 +218,23 @@ class TestCheckpointRegressions(unittest.TestCase):
                 source.save_models(directory)
                 metadata = Path(directory) / "checkpoint_metadata.json"
                 saved = json.loads(metadata.read_text(encoding="utf-8"))
-                self.assertIs(saved["include_q_values_in_attention_keys"], mode == "selected_q")
+                self.assertEqual(saved["attention_key_mode"], mode)
+                self.assertNotIn("include_q_values_in_attention_keys", saved)
                 _, _, restored, _ = rollout("qplex", **options)
                 restored.load_models(directory)
                 self.assert_state_equal(source.mixer.state_dict(), restored.mixer.state_dict())
 
                 options["attention_key_mode"] = other
                 _, _, incompatible, _ = rollout("qplex", **options)
-                with self.assertRaisesRegex(ValueError, "include_q_values_in_attention_keys"):
+                with self.assertRaisesRegex(ValueError, "attention_key_mode"):
                     incompatible.load_models(directory)
 
-    def test_fixed_critic_inputs_ignore_only_the_redundant_observation_flag(self) -> None:
-        """Restore checkpoints written before and after pruning the unused flag.
+    def test_fixed_critic_inputs_reject_obsolete_observation_flags(self) -> None:
+        """Require the current metadata schema even for fixed observation layouts.
 
         Returns:
-            None. An old Boolean flag cannot block an equivalent model. Malformed
-            metadata and real changes to the observation layout still fail.
+            None. Matching models restore exactly. An obsolete Boolean field,
+            malformed metadata and changes to the observation layout all fail.
         """
         qmix = dict(learner="q_learner", agent_output_type="q", action_selector="epsilon_greedy")
         for name, options in (
@@ -256,17 +257,15 @@ class TestCheckpointRegressions(unittest.TestCase):
                 self.assertNotIn("obs_individual_obs", data)
                 self.assertEqual("critic_type" in data, args.learner != "q_learner")
                 restored.load_models(directory)
-                for value in (True, False):
-                    data["obs_individual_obs"] = value
-                    path.write_text(json.dumps(data), encoding="utf-8")
-                    restored.load_models(directory)
-                    self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
-                    if "critic_type" in data:
-                        self.assert_state_equal(
-                            source.critic.state_dict(),
-                            restored.critic.state_dict(),
-                        )
+                self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
+                if "critic_type" in data:
+                    self.assert_state_equal(
+                        source.critic.state_dict(),
+                        restored.critic.state_dict(),
+                    )
                 for key, invalid in (
+                    ("obs_individual_obs", True),
+                    ("obs_individual_obs", False),
                     ("obs_individual_obs", 1),
                     ("obs_agent_id", not data["obs_agent_id"]),
                     ("critic_type", "cv_critic"),
@@ -348,16 +347,17 @@ class TestCheckpointRegressions(unittest.TestCase):
             learner.save_models(directory)
             path = Path(directory) / "checkpoint_metadata.json"
             data = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], 1)
+            self.assertEqual(data["version"], 2)
             for content, problem in (
                 ("{", "Invalid checkpoint"),
                 ("[]", "JSON object"),
                 ("{}", "version"),
-                (json.dumps(dict(data, version=2)), "version"),
+                (json.dumps(dict(data, version=1)), "version"),
+                (json.dumps(dict(data, version=3)), "version"),
                 (json.dumps(dict(data, version=True)), "version"),
                 (json.dumps(dict(data, obs_agent_id=1)), "obs_agent_id"),
                 (json.dumps(dict(data, obs_individual_obs=False)), "obs_individual_obs"),
-                (json.dumps({"version": 1}), "obs_last_action"),
+                (json.dumps({"version": 2}), "obs_last_action"),
             ):
                 with self.subTest(problem=problem):
                     path.write_text(content, encoding="utf-8")

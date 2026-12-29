@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import math
-import random
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional, Tuple, Union
@@ -14,6 +13,7 @@ import torch as th
 from pymarlzooplus.components.buffers.per_buffer import PrioritizedReplayBuffer, SumTree
 from pymarlzooplus.components.buffers.regular_buffer import ReplayBuffer
 from pymarlzooplus.components.buffers.replay_budget import observation_fields
+from pymarlzooplus.utils.runtime import checkpoint_rng
 from pymarlzooplus.utils.runtime.config_utils import ON_POLICY_LEARNERS
 
 if TYPE_CHECKING:
@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from torch import Tensor
 
     from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
+    from pymarlzooplus.runners.episode_runner import EpisodeRunner
+    from pymarlzooplus.runners.parallel_runner import ParallelRunner
 
 Buffer = Union[ReplayBuffer, PrioritizedReplayBuffer]
 _FILENAME = "replay_buffer.npz"
@@ -85,7 +87,7 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
     }
     environment = {key: value for key, value in args.env_args.items() if key not in execution}
     schema = {
-        "version": 2,
+        "version": 3,
         "algorithm": args.name,
         "learner": args.learner,
         "eoi_mode": args.eoi_mode if args.name == "eoi" else None,
@@ -185,6 +187,8 @@ def save_replay_buffer(
     buffer: Buffer,
     args: SimpleNamespace,
     memory: Optional[EpisodicMemoryBuffer] = None,
+    *,
+    runner: Optional[Union[EpisodeRunner, ParallelRunner]] = None,
 ) -> None:
     """Atomically add replay to a model checkpoint after the learning updates.
 
@@ -194,6 +198,8 @@ def save_replay_buffer(
         args: Algorithm and environment configuration for compatibility checks.
         memory: Optional EMC memory. Store the live rows and last published index
             separately so a checkpoint cannot advance the learner's refresh schedule.
+        runner: Training collector between episodes. Standalone buffer snapshots
+            omit the collector and can only be loaded without a runner.
 
     Returns:
         None. Writes a pickle-free NPZ with only occupied slots. Streaming avoids
@@ -209,6 +215,8 @@ def save_replay_buffer(
         "on_policy": args.learner in ON_POLICY_LEARNERS,
         "memory_size": memory_size,
         "records": list(buffer.stored_fields),
+        "collection": runner.capture_rng() if runner is not None else None,
+        "rng": checkpoint_rng.capture_process_rng(),
     }
     if memory is not None:
         count, pending, previous = memory.ec_buffer.snapshot_index()
@@ -222,10 +230,6 @@ def save_replay_buffer(
     if isinstance(buffer, PrioritizedReplayBuffer):
         sampler = buffer.proportional
         metadata["maximum"] = sampler.max_priority
-        metadata["rng"] = random.getstate()
-    else:
-        algorithm, keys, position, cached, gaussian = np.random.get_state()
-        metadata["rng"] = [algorithm, keys.tolist(), position, cached, gaussian]
 
     destination = Path(directory) / _FILENAME
     with TemporaryDirectory(dir=directory) as staging:
@@ -268,6 +272,8 @@ def load_replay_buffer(
     buffer: Buffer,
     args: SimpleNamespace,
     memory: Optional[EpisodicMemoryBuffer] = None,
+    *,
+    runner: Optional[Union[EpisodeRunner, ParallelRunner]] = None,
 ) -> bool:
     """Restore a training checkpoint into fresh replay before the first collection.
 
@@ -277,10 +283,11 @@ def load_replay_buffer(
         args: Current algorithm and environment configuration.
         memory: Optional EMC memory. Restore both the last published tree and any
             pending writes without publishing newly inserted keys early.
+        runner: Fresh training collector matching the saved runner type and
+            worker count. Omit only when restoring a standalone buffer.
 
     Returns:
-        True after restoring the buffer and the global RNG used by the sampler
-        (Python for prioritized replay and NumPy for uniform replay). Restored
+        True after restoring replay, the collector and all training streams. Restored
         transitions have no live rollout indices, even in reused storage.
 
     Raises:
@@ -294,8 +301,14 @@ def load_replay_buffer(
         metadata = json.loads(archive["metadata"].item())
         fields = _storage(buffer, memory)
         expected = _schema(buffer, args, fields)
-        if metadata.get("schema") != expected:
+        if not isinstance(metadata, dict) or metadata.get("schema") != expected:
             raise ValueError(f"Incompatible replay buffer configuration or tensor layout: {path}")
+        if (
+            "rng" not in metadata
+            or "collection" not in metadata
+            or (metadata["collection"] is None) != (runner is None)
+        ):
+            raise ValueError(f"Missing or incompatible replay random state in {path}")
         if metadata.get("on_policy") is not (args.learner in ON_POLICY_LEARNERS):
             raise ValueError(f"Missing or incompatible on_policy flag in {path}")
         # Both dense and external storage can be restored into either backend.
@@ -375,9 +388,9 @@ def load_replay_buffer(
             )
     buffer.buffer_index = cursor
     buffer.episodes_in_buffer = size
-    rng = metadata["rng"]
-    if isinstance(buffer, PrioritizedReplayBuffer):
-        random.setstate((rng[0], tuple(rng[1]), rng[2]))
-    else:
-        np.random.set_state((rng[0], np.asarray(rng[1], dtype=np.uint32), *rng[2:]))
+    # Construction of the model, auxiliary explorers and workers can consume
+    # random draws. Install the authoritative parent state after all of them.
+    if runner is not None:
+        runner.restore_rng(metadata["collection"])
+    checkpoint_rng.restore_process_rng(metadata["rng"])
     return True
