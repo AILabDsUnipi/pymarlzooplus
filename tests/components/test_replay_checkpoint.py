@@ -221,6 +221,64 @@ class TestReplayCheckpoint(unittest.TestCase):
                             load_replay_buffer(self.directory, target, self.args)
                         self.assertEqual(target.episodes_in_buffer, 0)
 
+    def test_invalid_ring_metadata_fails_before_insertion(self) -> None:
+        """Check malformed JSON values that compare equal to integer indices.
+
+        Returns:
+            None. A bad cursor cannot be accepted at load only to crash the next
+            insertion. Invalid priority masses never reach the live sampler.
+        """
+        first = PrioritizedReplayBuffer(self.scheme, {}, 3, 3, 1.0)
+        first.insert_episode_batch(self.batch[:1])
+        save_replay_buffer(self.directory, first, self.args)
+        # A numeric option specified as 1 instead of 1.0 is still the same
+        # exponent. A JSON Boolean in the stored schema is never a number.
+        equivalent = PrioritizedReplayBuffer(self.scheme, {}, 3, 3, 1)
+        self.assertTrue(load_replay_buffer(self.directory, equivalent, self.args))
+        path = Path(self.directory) / "replay_buffer.npz"
+        with np.load(path, allow_pickle=False) as archive:
+            contents = dict(archive)
+        metadata = json.loads(contents["metadata"].item())
+        invalid = [
+            {"schema": dict(metadata["schema"], version=3.0)},
+            {"schema": dict(metadata["schema"], alpha=True)},
+            {"maximum": True},
+            {"maximum": 0.5},
+            {"maximum": None},
+        ]
+        for field in ("size", "cursor"):
+            invalid.extend({field: value} for value in (True, 1.0, None))
+        for change in invalid:
+            with self.subTest(change=change):
+                contents["metadata"] = np.asarray(json.dumps(dict(metadata, **change)))
+                np.savez(path, **contents)
+                target = PrioritizedReplayBuffer(self.scheme, {}, 3, 3, 1.0)
+                with self.assertRaisesRegex(ValueError, "replay"):
+                    load_replay_buffer(self.directory, target, self.args)
+                self.assertEqual(target.episodes_in_buffer, 0)
+                self.assertEqual(target.proportional.tree.filled_size(), 0)
+        contents["metadata"] = np.asarray(json.dumps(metadata))
+        for weight in (True, "1.0", 2.0):
+            with self.subTest(weight=weight):
+                contents["priorities"] = np.asarray([weight])
+                np.savez(path, **contents)
+                target = PrioritizedReplayBuffer(self.scheme, {}, 3, 3, 1.0)
+                with self.assertRaisesRegex(ValueError, "replay priorities"):
+                    load_replay_buffer(self.directory, target, self.args)
+
+        full = PrioritizedReplayBuffer(self.scheme, {}, 3, 3, 1.0)
+        full.insert_episode_batch(self.batch)
+        save_replay_buffer(self.directory, full, self.args)
+        with np.load(path, allow_pickle=False) as archive:
+            contents = dict(archive)
+        metadata = json.loads(contents["metadata"].item())
+        contents["metadata"] = np.asarray(json.dumps(dict(metadata, maximum=1e308)))
+        contents["priorities"] = np.full(3, 1e308)
+        np.savez(path, **contents)
+        target = PrioritizedReplayBuffer(self.scheme, {}, 3, 3, 1.0)
+        with self.assertRaisesRegex(ValueError, "total mass"):
+            load_replay_buffer(self.directory, target, self.args)
+
     def test_prioritized_wraparound_and_sampling(self) -> None:
         """Check non-power-of-two rings with nonuniform and uniform PER sampling.
 

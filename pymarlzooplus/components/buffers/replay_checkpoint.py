@@ -95,7 +95,7 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
         # Round-trip tuple-valued options into the same representation as JSON on disk.
         "environment": json.loads(json.dumps(environment, allow_nan=False)),
         "image_layout": buffer.image_layout,
-        "gamma": args.gamma,
+        "gamma": float(args.gamma),
         "capacity": buffer.buffer_size,
         "burn_in": buffer.burn_in_period,
         "groups": {name: int(count) for name, count in buffer.groups.items()},
@@ -106,8 +106,8 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
     for field in buffer.stored_fields:
         schema["fields"]["transition." + field][0][0] = buffer.buffer_size
     if isinstance(buffer, PrioritizedReplayBuffer):
-        schema["alpha"] = buffer.proportional.alpha
-        schema["epsilon"] = buffer.proportional.epsilon
+        schema["alpha"] = float(buffer.proportional.alpha)
+        schema["epsilon"] = float(buffer.proportional.epsilon)
     return schema
 
 
@@ -301,7 +301,10 @@ def load_replay_buffer(
         metadata = json.loads(archive["metadata"].item())
         fields = _storage(buffer, memory)
         expected = _schema(buffer, args, fields)
-        if not isinstance(metadata, dict) or metadata.get("schema") != expected:
+        # Python considers True, 1 and 1.0 equal inside nested dictionaries.
+        # Compare the types written by the current schema as well as the values.
+        saved = metadata.get("schema") if isinstance(metadata, dict) else None
+        if json.dumps(saved, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError(f"Incompatible replay buffer configuration or tensor layout: {path}")
         if (
             "rng" not in metadata
@@ -317,31 +320,53 @@ def load_replay_buffer(
         if records not in ([], external):
             raise ValueError(f"Missing or incompatible replay records in {path}")
         stream_fields = set(records).union(buffer.stored_fields)
-        size, cursor = metadata["size"], metadata["cursor"]
+        size, cursor = metadata.get("size"), metadata.get("cursor")
         capacity = buffer.buffer_size
-        if not (0 <= size <= capacity and 0 <= cursor < capacity):
+        # The cursor becomes a slice bound on the next insertion. A float can
+        # pass every range check and fail only after another complete rollout.
+        if (
+            type(size) is not int
+            or type(cursor) is not int
+            or not 0 <= size <= capacity
+            or not 0 <= cursor < capacity
+        ):
             raise ValueError("Invalid replay size or insertion cursor")
         if size < capacity and cursor != size:
             raise ValueError("Invalid cursor for partially filled replay")
-        memory_size = metadata["memory_size"]
+        memory_size = metadata.get("memory_size")
         memory_capacity = memory.ec_buffer.capacity if memory is not None else 0
         if type(memory_size) is not int or not 0 <= memory_size <= memory_capacity:
             raise ValueError("Invalid EMC memory size")
 
         if isinstance(buffer, PrioritizedReplayBuffer):
             leaves = archive["priorities"]
-            maximum = metadata["maximum"]
+            maximum = metadata.get("maximum")
+            # The historical maximum starts at 1.0 and can only increase.
+            # Leaves already contain priority ** alpha. Comparing unpowered
+            # values directly would accept invalid masses when alpha < 1.
             if (
                 leaves.shape != (size,)
+                or leaves.dtype != np.float64
                 or not np.isfinite(leaves).all()
                 or (leaves <= 0).any()
+                or type(maximum) is not float
                 or not math.isfinite(maximum)
-                or maximum <= 0
+                or maximum < 1.0
+                or (buffer.proportional.alpha == 0 and (leaves != 1.0).any())
             ):
                 raise ValueError("Invalid replay priorities")
+            # The last bit of pow() may differ between platforms. Do not
+            # reject a valid archive solely for that rounding difference.
+            if size:
+                largest = float(leaves.max())
+                bound = maximum**buffer.proportional.alpha
+                if largest > bound and not math.isclose(largest, bound, rel_tol=1e-14):
+                    raise ValueError("Invalid replay priorities above the saved maximum")
             tree = SumTree(capacity)
             for weight in leaves:
                 tree.add(float(weight))
+            if not math.isfinite(tree.tree[0]):
+                raise ValueError("Invalid total mass in replay priorities")
             tree.cursor = cursor
             buffer.proportional.tree = tree
             buffer.proportional.max_priority = maximum
