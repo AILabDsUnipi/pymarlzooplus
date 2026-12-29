@@ -13,6 +13,7 @@ from pymarlzooplus.envs.capturetarget_wrapper import _CaptureTargetWrapper
 from pymarlzooplus.envs.gym_wrapper import _GymmaWrapper
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     Action,
+    ObjectState,
     OvercookedGridworld,
     SoupState,
 )
@@ -225,6 +226,47 @@ class TestGridDynamics(unittest.TestCase):
 
 class TestRecipeIsolation(unittest.TestCase):
     """Interleave real grids, successor copies and dictionary-key lookups."""
+
+    def test_state_space_json_preserves_soup_rules(self) -> None:
+        """Decode a pot and a held soup after another layout becomes the default.
+
+        Returns:
+            None. The pot uses its original recipe once cooking starts and a
+            held soup keeps its explicit duration. Neither decode path changes
+            the subsequent default recipe settings.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedStateSpace,
+        )
+
+        layout = ["XSPXX", "O1 2O", "X   X", "XDXXX"]
+        grid = OvercookedGridworld.from_grid(layout, dict(num_items_for_soup=2, cook_time=3))
+        state = grid.get_standard_start_state()
+        space = OvercookedStateSpace(state)
+        state.objects[(2, 0)] = SoupState.get_soup((2, 0), num_onions=2)
+        player = state.players[0]
+        held = SoupState(
+            player.position,
+            ingredients=[ObjectState("onion", player.position) for _ in range(2)],
+            cook_time=5,
+        )
+        player.set_object(held)
+        data = json.dumps(space.to_jsonable([state]))
+        OvercookedGridworld.from_grid(layout, dict(num_items_for_soup=3, cook_time=7))
+        (restored,) = space.from_jsonable(json.loads(data))
+        pot = restored.objects[(2, 0)]
+        for soup, duration in ((pot, 3), (restored.players[0].held_object, 5)):
+            self.assertTrue(soup.is_full)
+            soup.begin_cooking()
+            self.assertEqual(soup.cook_time, duration)
+            for _ in range(duration):
+                self.assertFalse(soup.is_ready)
+                soup.cook()
+            self.assertTrue(soup.is_ready)
+        self.assertFalse(SoupState.get_soup((2, 0), num_onions=2).is_full)
+        with self.assertRaises(KeyError):
+            space.from_jsonable([{}])
+        self.assertFalse(SoupState.get_soup((2, 0), num_onions=2).is_full)
 
     def test_grids_keep_rewards_limits_and_cook_times(self) -> None:
         """Different ingredient limits and payoffs must survive alternation and pickling."""

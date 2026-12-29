@@ -23,6 +23,7 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.actions import Ac
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
     EVENT_TYPES,
     OvercookedGridworld,
+    OvercookedState,
 )
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_trajectory import (
     DEFAULT_TRAJ_KEYS,
@@ -40,13 +41,9 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.utils import (
 )
 
 if TYPE_CHECKING:
-    from gymnasium.spaces import Space
     from numpy import ndarray
 
     from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.agent import AgentPair
-    from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
-        OvercookedState,
-    )
     from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_pettingzoo import (
         OvercookedEnvPettingZoo as OvercookedEnvPettingZoo,
     )
@@ -972,63 +969,122 @@ def __getattr__(name: str) -> type:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-class Overcooked(gym.Env):
-    """Wrapper for the Env class above that is SOMEWHAT compatible with the standard gymnasium API.
-    Why only somewhat? Because we need to flatten a multi-agent env to be a single-agent env (as gymnasium requires).
-
-    NOTE: Observations returned are in a dictionary format with various information that is
-     necessary to be able to handle the multi-agent nature of the environment. There are probably
-     better ways to handle this, but we found this to work with minor modifications to OpenAI Baselines.
-
-    NOTE: The index of the main agent (as gym envs are 'single-agent') in the mdp is randomized at each reset
-     of the environment, and is kept track of by the self.agent_idx attribute. This means that it is necessary
-     to pass on this information in the output to know for which agent index featurizations should be made for
-     other agents.
-
-    For example, say one is training A0 paired with A1, and A1 takes a custom state featurization.
-    Then in the runner.py loop in OpenAI Baselines, we will get the lossless encodings of the state,
-    and the true Overcooked state. When we encode the true state to feed to A1, we also need to know
-    what agent index it has in the environment (as encodings will be index-dependent).
+class OvercookedStateSpace(gym.Space):
+    """Describe the Python state object in a native Overcooked observation.
 
     Args:
-        base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
-            rewards, and episode control.
-        featurize_fn (Callable[..., Any]): Callback implementing the named state-generation,
-            search, metadata, or feature operation.
-        baselines_reproducible (bool): Whether to use the compatibility behavior required by
-            the baseline rollout interface. Defaults to ``False``.
+        initial: Standard starting state for this layout. A private copy is
+            used for samples and supplies the recipe settings for JSON decoding.
+
+    The state includes objects and recipes with variable lengths. It has no
+    fixed tensor shape. The policy features live separately in both_agent_obs.
+    """
+
+    def __init__(self, initial: OvercookedState) -> None:
+        """Save a detached start state without retaining the live simulator.
+
+        Args:
+            initial: Initial state of the two-player grid.
+
+        Returns:
+            None. Constructing this space does not reset or step the environment.
+        """
+        super().__init__(shape=None, dtype=None)
+        self._initial = initial.deepcopy()
+
+    @property
+    def is_np_flattenable(self) -> bool:
+        """Indicate whether Gymnasium can flatten this space into a Box.
+
+        Returns:
+            False because the full object has a variable number of items.
+        """
+        return False
+
+    def contains(self, x: object) -> bool:
+        """Check the observation type and player count without running dynamics.
+
+        Args:
+            x: Candidate state supplied to Gymnasium's membership check.
+
+        Returns:
+            True for a simulator state with the expected number of players.
+        """
+        return isinstance(x, OvercookedState) and len(x.players) == len(self._initial.players)
+
+    def sample(self, mask: None = None, probability: None = None) -> OvercookedState:
+        """Produce an independent valid example without consuming simulator draws.
+
+        Args:
+            mask: Unsupported for object states.
+            probability: Unsupported for object states.
+
+        Returns:
+            A fresh copy of the layout's standard starting state.
+
+        Raises:
+            ValueError: A sampling mask or probability was supplied.
+        """
+        if mask is not None or probability is not None:
+            raise ValueError("OvercookedStateSpace does not support weighted or masked sampling")
+        return self._initial.deepcopy()
+
+    def to_jsonable(self, sample_n: Sequence[OvercookedState]) -> List[Dict[str, Any]]:
+        """Encode a batch of states using the simulator's state records.
+
+        Args:
+            sample_n: State objects in observation order.
+
+        Returns:
+            One dictionary per state, including players, items, orders and time.
+        """
+        return [state.to_dict() for state in sample_n]
+
+    def from_jsonable(self, sample_n: Sequence[Dict[str, Any]]) -> List[OvercookedState]:
+        """Restore state objects with this layout's recipe settings.
+
+        Args:
+            sample_n: State records produced by to_jsonable().
+
+        Returns:
+            Independent reconstructed states, even if a different layout has
+            since changed the default recipe book.
+        """
+        return [
+            OvercookedState.from_dict(record, book=self._initial._book) for record in sample_n
+        ]
+
+
+class Overcooked(gym.Env):
+    """Expose the two-player cooking simulator through a joint Gymnasium API.
+
+    Args:
+        base_env: Simulator advanced by the pair of discrete actions.
+        featurize_fn: Maps a state to two equally shaped player feature arrays.
+        baselines_reproducible: Synchronize assignments using a private seed-zero stream.
+
+    Every observation retains the full state and the physical index of the
+    second player. The pair of feature rows follows policy order, which can
+    change at each reset. PyMARL extracts these rows in physical player order.
     """
 
     env_name = "Overcooked-v0"
 
-    # gym checks for the action space and obs space while initializing the env and throws an error if none exists
-    # custom_init after __init__ no longer works
-    # might as well move all the initialization into the actual __init__
     def __init__(
         self,
         base_env: OvercookedEnv,
-        featurize_fn: Callable[..., Any],
+        featurize_fn: Callable[[OvercookedState], Sequence[ndarray]],
         baselines_reproducible: bool = False,
     ) -> None:
-        """base_env: OvercookedEnv
-        featurize_fn(mdp, state): fn used to featurize states returned in the 'both_agent_obs' field
-
-        Example creating a gym env:
-
-        mdp = OvercookedGridworld.from_layout_name("asymmetric_advantages")
-        base_env = OvercookedEnv.from_mdp(mdp, horizon=500)
-        env = gym.make("Overcooked-v0",base_env = base_env, featurize_fn =base_env.featurize_state_mdp)
+        """Build the joint spaces and initialize the native player assignment.
 
         Args:
-            base_env (OvercookedEnv): Cooking environment wrapped to adapt observations,
-                rewards, and episode control.
-            featurize_fn (Callable[..., Any]): Callback implementing the named state-generation,
-                search, metadata, or feature operation.
-            baselines_reproducible: Use the baseline's seed-zero player order
-                independently of other environments and the learner.
+            base_env: Two-player simulator with a fixed layout.
+            featurize_fn: Produces a feature array for each physical player.
+            baselines_reproducible: Use the baseline's seed-zero assignment sequence.
 
         Returns:
-            None: Initializes the instance in place.
+            None. All three native observation fields remain available to callers.
         """
         # Preserve the baseline's MT19937 sequence without reseeding replay.
         # The regular Gym adapter uses the environment's own Gymnasium generator.
@@ -1043,11 +1099,9 @@ class Overcooked(gym.Env):
         self.action_space = gym.spaces.Tuple(
             tuple(gym.spaces.Discrete(len(Action.ALL_ACTIONS)) for _ in range(2)),
         )
+        self.mdp: OvercookedGridworld
+        self.agent_idx: int
         self.reset()
-
-        # Placeholders
-        self.mdp = None
-        self.agent_idx = None
 
     @cached_property
     def visualizer(self) -> StateVisualizer:
@@ -1061,19 +1115,39 @@ class Overcooked(gym.Env):
 
         return StateVisualizer()
 
-    def _setup_observation_space(self) -> Space:
-        """Infer the feature space from the configured featurizer on a standard start state.
+    def _setup_observation_space(self) -> gym.spaces.Dict:
+        """Describe all fields emitted by both reset and step.
 
         Returns:
-            Space: Gymnasium space defining the corresponding observation or action
-                representation. Per-agent accessor methods select the requested agent space.
+            Two interchangeable feature spaces, the raw simulator state and
+            the physical index of the secondary policy.
+
+        Raises:
+            ValueError: The two assignments would require different feature shapes.
         """
-        dummy_mdp = self.base_env.mdp
-        dummy_state = dummy_mdp.get_standard_start_state()
-        obs_shape = self.featurize_fn(dummy_state)[0].shape
-        high = np.ones(obs_shape) * float("inf")
-        low = np.zeros(obs_shape)
-        return gym.spaces.Box(low, high, dtype=np.float32)
+        initial = self.base_env.mdp.get_standard_start_state()
+        first, second = self.featurize_fn(initial)
+        if first.shape != second.shape:
+            raise ValueError("Overcooked player observations must have the same shape")
+        # Either player can be first. Preserve the native feature precision
+        # and signed distances, including negative relative coordinates.
+        dtype = np.result_type(first.dtype, second.dtype)
+        if np.issubdtype(dtype, np.integer):
+            low, high = np.iinfo(dtype).min, np.iinfo(dtype).max
+        elif np.issubdtype(dtype, np.bool_):
+            low, high = 0, 1
+        else:
+            low, high = -np.inf, np.inf
+        rows = tuple(
+            gym.spaces.Box(low=low, high=high, shape=first.shape, dtype=dtype) for _ in range(2)
+        )
+        return gym.spaces.Dict(
+            {
+                "both_agent_obs": gym.spaces.Tuple(rows),
+                "overcooked_state": OvercookedStateSpace(initial),
+                "other_agent_env_idx": gym.spaces.Discrete(2),
+            },
+        )
 
     def step(
         self,
@@ -1131,13 +1205,17 @@ class Overcooked(gym.Env):
         Args:
             seed: Restart player assignment on this seed. An unseeded reset
                 continues the current stream, including after a checkpoint.
-            options: Reserved Gymnasium reset options. Only None is supported.
+            options: Gymnasium accepts None or an empty mapping for this fixed layout.
 
         Returns:
             The two policy-ordered observations, simulator state and secondary
             player's physical index in a dictionary, plus empty reset info.
+
+        Raises:
+            ValueError: A layout-specific reset option was supplied.
         """
-        assert options is None, "Options must be None"
+        if options:
+            raise ValueError("Overcooked does not support custom reset options")
         super().reset(seed=seed)
         self.base_env.reset()
         self.mdp = self.base_env.mdp

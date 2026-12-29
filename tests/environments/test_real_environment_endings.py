@@ -48,6 +48,66 @@ class TestRealEnvironmentEndings(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_overcooked_native_observation_space(self) -> None:
+        """Check both player orders, terminal observations and the raw state space.
+
+        Returns:
+            None. Dictionary samples are valid and independent of the simulator.
+            The wrapper exposes the same two feature rows and centralized state.
+        """
+        import gymnasium as gym
+
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp import (
+            OvercookedState,
+        )
+
+        wrapper = REGISTRY["overcooked"](key="cramped_room", seed=17, time_limit=2)
+        self.addCleanup(wrapper.close)
+        native = wrapper.original_env
+        space = native.observation_space
+        self.assertIsInstance(space, gym.spaces.Dict)
+        self.assertEqual(
+            set(space.spaces),
+            {"both_agent_obs", "other_agent_env_idx", "overcooked_state"},
+        )
+        self.assertFalse(space.is_np_flattenable)
+        self.assertTrue(space.contains(space.sample()))
+        with self.assertRaisesRegex(ValueError, "reset options"):
+            native.unwrapped.reset(options={"layout": "unknown"})
+        seen = set()
+        for seed in range(8):
+            initial, _ = native.reset(seed=seed, options={})
+            seen.add(initial["other_agent_env_idx"])
+            stepped, _, _, _, _ = native.step((4, 4))
+            final, _, done, _, _ = native.step((4, 4))
+            self.assertTrue(done)
+            for time, observation in enumerate((initial, stepped, final)):
+                self.assertTrue(space.contains(observation))
+                self.assertIsInstance(observation["overcooked_state"], OvercookedState)
+                self.assertEqual(observation["overcooked_state"].timestep, time)
+            self.assertFalse(space.contains(dict(initial, overcooked_state={})))
+            self.assertFalse(space.contains(dict(initial, other_agent_env_idx=2)))
+            self.assertFalse(space.contains(dict(initial, both_agent_obs=(np.zeros(1),))))
+        self.assertEqual(seen, {0, 1})
+        state_space = space["overcooked_state"]
+        sample = state_space.sample()
+        sample.timestep = 99
+        self.assertEqual(state_space.sample().timestep, 0)
+        self.assertEqual(native.unwrapped.base_env.state.timestep, 2)
+        encoded = json.dumps(space.to_jsonable([initial, final]))
+        for original, decoded in zip((initial, final), space.from_jsonable(json.loads(encoded))):
+            self.assertTrue(space.contains(decoded))
+            self.assertEqual(original["overcooked_state"], decoded["overcooked_state"])
+            np.testing.assert_array_equal(original["both_agent_obs"], decoded["both_agent_obs"])
+
+        obs, state = wrapper.reset(seed=17)
+        self.assertTrue(wrapper._env.observation_space.contains(obs))
+        self.assertEqual(wrapper.get_obs_size(), len(obs[0]))
+        self.assertEqual(wrapper.get_state_size(), len(state))
+        np.testing.assert_array_equal(state, np.concatenate(obs).astype(np.float32))
+        wrapper.step([5, 0])
+        self.assertTrue(wrapper._env.observation_space.contains(wrapper.get_obs()))
+
     def test_native_overcooked_samples_valid_joint_actions(self) -> None:
         """Check Gymnasium's joint action contract and the per-agent controller width.
 

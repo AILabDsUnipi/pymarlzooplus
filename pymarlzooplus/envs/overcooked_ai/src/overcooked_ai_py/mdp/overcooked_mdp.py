@@ -1068,7 +1068,10 @@ class SoupState(ObjectState):
         info_dict["is_cooking"] = self.is_cooking
         info_dict["is_ready"] = self.is_ready
         info_dict["is_idle"] = self.is_idle
-        info_dict["cook_time"] = -1 if self.is_idle else self.cook_time
+        # Idle soups without an override do not have a recipe yet. Keep
+        # explicit durations, even when the first cooking tick is still ahead.
+        use_recipe_later = self.is_idle and self._cook_time is None
+        info_dict["cook_time"] = -1 if use_recipe_later else self.cook_time
 
         # This is for backwards compatibility w/ overcooked-demo
         # Should be removed once overcooked-demo is updated to use 'cooking_tick' instead of '_cooking_tick'
@@ -1116,6 +1119,10 @@ class SoupState(ObjectState):
             ObjectState.from_dict(ing_dict) for ing_dict in obj_dict["_ingredients"]
         ]
         obj_dict["ingredients"] = ingredients_objs
+        # The idle marker means the recipe will determine the duration when
+        # cooking starts. A literal -1 duration would make it ready at tick 0.
+        if obj_dict.get("cooking_tick", -1) == -1 and obj_dict.get("cook_time") == -1:
+            obj_dict.pop("cook_time")
         return cls(**obj_dict)
 
     @classmethod
@@ -1770,22 +1777,35 @@ class OvercookedState(object):
         }
 
     @staticmethod
-    def from_dict(state_dict: Dict[str, Any]) -> OvercookedState:
+    def from_dict(
+        state_dict: Dict[str, Any],
+        *,
+        book: Optional[_RecipeBook] = None,
+    ) -> OvercookedState:
         """Reconstruct players and position-indexed objects from a serialized state dictionary.
 
         Args:
-            state_dict (Dict[str, Any]): Named cooking-state, event, or configuration fields
-                consumed by this operation.
+            state_dict: Serialized players, objects, orders and timestep.
+            book: Recipe settings for this state and all nested objects.
+                If omitted, use the current context's default settings.
 
         Returns:
             OvercookedState: Reconstructed, loaded, or copied OvercookedState instance with the
                 fields described above.
         """
-        state_dict = copy.deepcopy(state_dict)
-        state_dict["players"] = [PlayerState.from_dict(p) for p in state_dict["players"]]
-        object_list = [SoupState.from_dict(o) for o in state_dict["objects"]]
-        state_dict["objects"] = {ob.position: ob for ob in object_list}
-        return OvercookedState(**state_dict)
+        # A player can hold a soup, and the grid can contain other soups.
+        # Decode the entire object tree under one recipe book without changing
+        # the caller's default when environments are interleaved or decoding fails.
+        token = _default_recipes.set(book) if book is not None else None
+        try:
+            state_dict = copy.deepcopy(state_dict)
+            state_dict["players"] = [PlayerState.from_dict(p) for p in state_dict["players"]]
+            object_list = [SoupState.from_dict(o) for o in state_dict["objects"]]
+            state_dict["objects"] = {ob.position: ob for ob in object_list}
+            return OvercookedState(**state_dict)
+        finally:
+            if token is not None:
+                _default_recipes.reset(token)
 
 
 BASE_REW_SHAPING_PARAMS = {

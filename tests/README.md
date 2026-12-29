@@ -931,6 +931,9 @@ The full environment jobs additionally run `test_real_environment_endings` with 
 Box Pushing, Capture Target, LBF v2, RWARE v1, Pressure Plate, Overcooked, and Atari
 ROMs. Bundled collection budgets report truncation; real task completion wins when
 it coincides with a cap. Overcooked's native task horizon retains terminal semantics.
+The native Overcooked observation checks cover both player orders, signed feature
+vectors, the secondary player index and independent samples of the simulator state.
+The simulator tests also verify JSON round trips across layouts with different recipes.
 Legacy backends must provide `TimeLimit.truncated` to identify a timeout: an adapter
 does not guess that an undocumented `done` flag is truncation from its timing alone.
 The existing PyMARL `(reward, done, info)` interface is unchanged; `episode_limit`

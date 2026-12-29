@@ -53,6 +53,13 @@ class EndingBackend(gym.Env):
         self.observation_space = gym.spaces.Tuple(tuple(
             gym.spaces.Box(-np.inf, np.inf, shape=(3,), dtype=np.float32) for _ in range(2)
         ))
+        if overcooked:
+            self.observation_space = gym.spaces.Dict(
+                {
+                    "both_agent_obs": self.observation_space,
+                    "other_agent_env_idx": gym.spaces.Discrete(2),
+                },
+            )
         self.action_space = gym.spaces.Tuple(tuple(gym.spaces.Discrete(3) for _ in range(2)))
 
     def observations(self) -> Any:

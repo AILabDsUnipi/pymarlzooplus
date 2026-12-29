@@ -99,7 +99,9 @@ class ObservationOvercooked(ObservationWrapper):
         """
         super(ObservationOvercooked, self).__init__(env)
 
-        self.observation_space: tuple = env.observation_space.shape
+        # The adapter returns only the player rows. The raw simulator state
+        # and assignment remain available in the native Gym dictionary.
+        self.observation_space = env.observation_space["both_agent_obs"]
         self.timelimit_env = env
         self.other_agent_idx = None
         self.agent_policy_idx = None
@@ -297,8 +299,9 @@ class _OvercookedWrapper(MultiAgentEnv):
         )
         self._env = ObservationOvercooked(self.timelimit_env)
 
-        # Define the observation space
-        self.observation_space: tuple = self._env.observation_space  # type: ignore[override]
+        # PyMARL allocates one feature vector per agent and builds the
+        # centralized state from both rows, independently of the raw state.
+        self.observation_space: tuple = self._env.observation_space[0].shape
 
         # Gym exposes a pair of Discrete spaces. PyMARL's controller uses
         # the common per-player width and supplies a separate agent axis.
