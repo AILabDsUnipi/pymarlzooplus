@@ -147,12 +147,11 @@ class _PressurePlateWrapper(MultiAgentEnv):
             )
             self.render_capable = False
 
-        ## We import the environment to do the "gymnasium make" base env sourced by gym.make with all its args
-        from pymarlzooplus.envs.pressureplate_ai.pressureplate.environment import (
-            PressurePlate,
-        )
+        # Importing this package registers the three layouts with Gymnasium.
+        # Let gym.make resolve the environment class for the selected layout.
+        import pymarlzooplus.envs.pressureplate_ai.pressureplate  # noqa: F401
 
-        self.original_env = gym.make(f"{key}")
+        self.original_env = gym.make(key)
         self._seed = self.original_env.unwrapped.seed(self._seed)
 
         # Get the number of agents

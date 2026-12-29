@@ -26,8 +26,8 @@ from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_mdp im
 )
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_trajectory import (
     DEFAULT_TRAJ_KEYS,
-    EPISODE_TRAJ_KEYS,
-    TIMESTEP_TRAJ_KEYS,
+    EPISODE_TRAJ_KEYS as EPISODE_TRAJ_KEYS,
+    TIMESTEP_TRAJ_KEYS as TIMESTEP_TRAJ_KEYS,
 )
 from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.planning.planners import (
     NO_COUNTERS_PARAMS,
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
         OvercookedState,
     )
     from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_pettingzoo import (
-        OvercookedEnvPettingZoo,
+        OvercookedEnvPettingZoo as OvercookedEnvPettingZoo,
     )
     from ..visualization.state_visualizer import StateVisualizer
 
