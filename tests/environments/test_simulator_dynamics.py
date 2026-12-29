@@ -332,6 +332,43 @@ class TestOvercookedTrajectories(unittest.TestCase):
         first = FixedPlanAgent([Action.STAY, Action.STAY, Action.INTERACT])
         return env.get_rollouts(AgentPair(first, StayAgent()), 2, final_state=final, info=False)
 
+    def test_episode_selection_and_removal_keep_whole_rows(self) -> None:
+        """Check dense, mixed-length and metadata rows stay aligned.
+
+        Returns:
+            None. Selecting repeated indices preserves all timesteps. Removal
+            neither drops metadata nor changes the input on an invalid index.
+        """
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.agents.benchmarking import (
+            AgentEvaluator,
+        )
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp.overcooked_env import (
+            OvercookedEnv,
+        )
+        from pymarlzooplus.envs.overcooked_ai.src.overcooked_ai_py.mdp import (
+            overcooked_trajectory as records,
+        )
+
+        batch = self._deliveries(True)
+        batch["metadatas"]["name"] = ["first", "second"]
+        picked = AgentEvaluator.take_traj_indices(batch, [1, 0, 1])
+        self.assertEqual(picked["ep_states"].shape, (3, 4))
+        self.assertEqual(picked["metadatas"]["name"], ["second", "first", "second"])
+        self.assertEqual(OvercookedEnv.get_agent_infos_for_trajectories(picked, 0), {})
+        with self.assertRaises(IndexError):
+            AgentEvaluator.remove_traj_idx(batch, 2)
+        self.assertEqual(batch["metadatas"]["name"], ["first", "second"])
+        removed = AgentEvaluator.remove_traj_idx(batch, -1)
+        self.assertEqual(removed["metadatas"]["name"], ["second"])
+        self.assertEqual(batch["metadatas"]["name"], ["first"])
+        self.assertEqual(batch["ep_states"].shape, (1, 4))
+        initial = records.append_trajectories(records.get_empty_trajectory(), batch)
+        joined = records.append_trajectories(initial, self._deliveries(False))
+        reordered = AgentEvaluator.take_traj_indices(joined, [1, 0])
+        self.assertEqual([len(row) for row in reordered["ep_states"]], [3, 4])
+        for current in (picked, batch, removed, joined, reordered):
+            AgentEvaluator.check_trajectories(current)
+
     def test_delivery_survives_pickle_and_json(self) -> None:
         """Restore trajectories after switching to a grid with different rewards.
 

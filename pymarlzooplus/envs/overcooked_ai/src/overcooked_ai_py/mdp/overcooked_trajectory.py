@@ -53,8 +53,8 @@ def get_empty_trajectory() -> Dict[str, Any]:
 def append_trajectories(traj_one: Dict[str, Any], traj_two: Dict[str, Any]) -> Dict[str, Any]:
     """Concatenate matching trajectory fields while dropping metadata.
 
-    Validate the canonical key sets and corresponding value types; list fields concatenate
-    directly and array fields concatenate on the episode axis.
+    Dense arrays retain their timestep axes when compatible. Mixed-length
+    fields are stored as lists of full episode rows without padding.
 
     Args:
         traj_one (Dict[str, Any]): Aligned trajectory fields containing recorded states,
@@ -63,7 +63,11 @@ def append_trajectories(traj_one: Dict[str, Any], traj_two: Dict[str, Any]) -> D
             actions, rewards, and metadata.
 
     Returns:
-        Dict[str, Any]: Concatenate matching trajectory fields while dropping metadata.
+        A new batch in input order. This helper omits metadata. Use
+        AgentEvaluator.merge_trajs to merge matching metadata fields as well.
+
+    Raises:
+        ValueError: A nonempty batch has an unexpected field set.
     """
     # Note: Drops metadatas for now
     if not traj_one and not traj_two:
@@ -76,16 +80,19 @@ def append_trajectories(traj_one: Dict[str, Any], traj_two: Dict[str, Any]) -> D
     if set(traj_one.keys()) != DEFAULT_TRAJ_KEYS or set(traj_two.keys()) != DEFAULT_TRAJ_KEYS:
         raise ValueError("Trajectory key mismatch!")
 
-    appended_traj = {"metadatas": {}}
-    for k in traj_one:
-        if k != "metadatas":
-            traj_one_value = traj_one[k]
-            traj_two_value = traj_two[k]
-            assert type(traj_one_value) == type(traj_two_value), "mismatched trajectory types!"
-
-            if type(traj_one_value) == list:
-                appended_traj[k] = traj_one_value + traj_two_value
-            else:
-                appended_traj[k] = np.concatenate([traj_one_value, traj_two_value], axis=0)
-
+    appended_traj: Dict[str, Any] = {"metadatas": {}}
+    for key in DEFAULT_TRAJ_KEYS - {"metadatas"}:
+        left, right = traj_one[key], traj_two[key]
+        if not len(left):
+            appended_traj[key] = right.copy()
+        elif not len(right):
+            appended_traj[key] = left.copy()
+        elif (
+            isinstance(left, np.ndarray)
+            and isinstance(right, np.ndarray)
+            and left.shape[1:] == right.shape[1:]
+        ):
+            appended_traj[key] = np.concatenate((left, right), axis=0)
+        else:
+            appended_traj[key] = list(left) + list(right)
     return appended_traj

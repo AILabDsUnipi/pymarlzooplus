@@ -928,8 +928,9 @@ class OvercookedEnv(object):
                 with as keys the keys returned by the agent in it's agent_info dictionary
         """
         agent_infos = []
-        for traj_idx in range(len(trajectories["ep_lengths"])):
-            ep_infos = trajectories["ep_infos"][traj_idx]
+        for traj_idx, length in enumerate(trajectories["ep_lengths"]):
+            # The optional last observation has no action or agent metadata.
+            ep_infos = trajectories["ep_infos"][traj_idx][:length]
             traj_agent_infos = [step_info["agent_infos"][agent_idx] for step_info in ep_infos]
 
             # Append all dictionaries together

@@ -399,54 +399,61 @@ def merge_dictionaries(dictionaries: Sequence[Dict[str, Any]]) -> Dict[str, Any]
 
 
 def rm_idx_from_dict(d: Dict[str, Sequence[Any]], idx: int) -> Dict[str, Any]:
-    """Takes in a dictionary with lists as values, and returns
-    a dictionary with lists as values, but containing
-    only the desired index
-
-    NOTE: this is a MUTATING METHOD, returns the POPPED IDX
+    """Pop an entire episode from aligned arrays and lists.
 
     Args:
-        d (Dict[str, Sequence[Any]]): Dictionary of aligned value sequences to summarize or
-            select by index.
-        idx (int): Zero-based entry or graph-node index in the corresponding collection.
+        d: Fields with the episode axis first. Replacement rows are assigned
+            to this mapping only when all fields can be indexed.
+        idx: Episode index, including negative indexing from the end.
 
     Returns:
-        Dict[str, Any]: Takes in a dictionary with lists as values, and returns a dictionary
-            with lists as values, but containing only the desired index
+        A one-episode batch retaining all remaining axes.
+
+    Raises:
+        IndexError: The episode is missing from any of the input fields.
     """
-    assert all(isinstance(v, Iterable) for v in d.values())
-    new_d = {}
-    for k, v in d.items():
-        new_d[k] = [d[k].pop(idx)]
-    return new_d
+    removed = take_indexes_from_dict(d, [idx])
+    remaining = {}
+    for key, rows in d.items():
+        if isinstance(rows, np.ndarray):
+            remaining[key] = np.delete(rows, idx, axis=0)
+        else:
+            values = list(rows)
+            values.pop(idx)
+            remaining[key] = values
+    d.update(remaining)
+    return removed
 
 
 def take_indexes_from_dict(
-    d: Dict[str, Sequence[Any]], indices: Sequence[int], keys_to_ignore: Sequence[str] = ()
+    d: Dict[str, Sequence[Any]],
+    indices: Sequence[int],
+    keys_to_ignore: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """Takes in a dictionary with lists as values, and returns
-    a dictionary with lists as values, but with subsampled indices
-    based on the `indices` input
+    """Select episode rows without changing timestep, player or feature axes.
 
     Args:
-        d (Dict[str, Sequence[Any]]): Dictionary of aligned value sequences to summarize or
-            select by index.
-        indices (Sequence[int]): Indices selecting entries in the corresponding trajectory,
-            action, or value collection.
-        keys_to_ignore (Sequence[str]): Dictionary field names to select, validate, or
-            exclude from the operation. Defaults to ``()``.
+        d: Episode arrays or lists, including lists of unequal-length episodes.
+        indices: Episode indices in the desired order. Repetitions are allowed.
+        keys_to_ignore: Keys handled separately by the caller.
 
     Returns:
-        Dict[str, Any]: Takes in a dictionary with lists as values, and returns a dictionary
-            with lists as values, but with subsampled indices based on the `indices` input
+        Selected fields with arrays kept as arrays and nested lists kept intact.
+
+    Raises:
+        IndexError: An index is outside the corresponding field.
     """
-    assert all(isinstance(v, Iterable) for v in d.values())
-    new_d = {}
-    for k, v in d.items():
-        if k in keys_to_ignore:
+    selected = {}
+    for key, rows in d.items():
+        if key in keys_to_ignore:
             continue
-        new_d[k] = np.take(d[k], indices)
-    return new_d
+        # np.take flattens by default. Converting a list to an array would
+        # also split tuple-valued actions or reject variable episode lengths.
+        if isinstance(rows, np.ndarray):
+            selected[key] = np.take(rows, indices, axis=0)
+        else:
+            selected[key] = [rows[index] for index in indices]
+    return selected
 
 
 def profile(fnc: Callable[..., Any]) -> Callable[..., Any]:

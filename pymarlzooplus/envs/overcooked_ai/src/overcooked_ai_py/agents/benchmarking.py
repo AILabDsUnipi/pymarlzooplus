@@ -858,17 +858,22 @@ class AgentEvaluator(object):
             idx (int): Zero-based entry or graph-node index in the corresponding collection.
 
         Returns:
-            Dict[str, Any]: Removed episode fields; the supplied trajectory dictionary is also
-                updated in place.
+            Removed episode fields with the leading episode axis intact.
+
+        Raises:
+            IndexError: The index is missing from any field. The batch is
+                updated in place only after all fields have been selected.
         """
-        # NOTE: MUTATING METHOD for trajs, returns the POPPED IDX
-        metadatas = trajs["metadatas"]
-        del trajs["metadatas"]
-        removed_idx_d = rm_idx_from_dict(trajs, idx)
-        removed_idx_metas = rm_idx_from_dict(metadatas, idx)
-        trajs["metadatas"] = metadatas
-        removed_idx_d["metadatas"] = removed_idx_metas
-        return removed_idx_d
+        # Stage both parts in temporary mappings. An invalid index or
+        # inconsistent metadata must leave the entire input untouched.
+        fields = {key: value for key, value in trajs.items() if key != "metadatas"}
+        removed = rm_idx_from_dict(fields, idx)
+        if "metadatas" in trajs:
+            metadata = dict(trajs["metadatas"])
+            removed["metadatas"] = rm_idx_from_dict(metadata, idx)
+            fields["metadatas"] = metadata
+        trajs.update(fields)
+        return removed
 
     @staticmethod
     def take_traj_indices(trajs: Dict[str, Any], indices: Sequence[int]) -> Dict[str, Any]:
@@ -881,13 +886,14 @@ class AgentEvaluator(object):
                 action, or value collection.
 
         Returns:
-            Dict[str, Any]: Trajectory dictionary with aligned episodes, states, actions,
-                rewards, lengths, and metadata.
+            A new episode batch retaining any nested timestep or player axes.
+
+        Raises:
+            IndexError: A requested episode is missing from an input field.
         """
-        # NOTE: non mutating method
         subset_trajs = take_indexes_from_dict(trajs, indices, keys_to_ignore=["metadatas"])
-        # TODO: Make metadatas field into additional keys for trajs, rather than having a metadatas field?
-        subset_trajs["metadatas"] = take_indexes_from_dict(trajs["metadatas"], indices)
+        if "metadatas" in trajs:
+            subset_trajs["metadatas"] = take_indexes_from_dict(trajs["metadatas"], indices)
         return subset_trajs
 
     @staticmethod

@@ -1226,6 +1226,9 @@ Double Q target, MASER distance features and ICES padding invariance. The compon
 runner suites check sliced replay, per-worker EOI decisions, terminal targets and
 gradient-free collection. `tests.environments.test_simulator_dynamics` checks registered
 layouts, movement and speech, observation values and interleaved Overcooked grids.
+It compares Overcooked policy inputs with the joint planner and checks fractional
+rewards, invalid actions, trajectory replay, file round trips and episode selection.
+The trajectory checks cover both conventions for storing the final observation.
 
 `tests.algorithms.test_eoi` checks the EOI modes in `pymarlzooplus/config/algs/eoi.yaml`. With
 shaping, MAA2C receives each agent's identity bonus and QMIX receives the team
