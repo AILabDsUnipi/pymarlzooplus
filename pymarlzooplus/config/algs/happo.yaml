@@ -36,7 +36,7 @@ obs_individual_obs: False  # Append each agent's local observation to critic inp
 mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities. Options: true, false
 
 # --- Policy and critic networks ---
-hidden_dim: 64                          # Hidden width of policy and critic networks using this setting
+hidden_dim: 64  # Integer width of at least 2. Both networks normalize their hidden features.
 # Set both switches together. True (default) adds a GRU to each network and
 # trains on chunks. False sends the base features directly to the action and
 # value heads and shuffles individual transitions. Adjust extra_in_buffer above.

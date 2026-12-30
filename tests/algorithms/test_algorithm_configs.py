@@ -981,6 +981,50 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, "use_rnn"):
                             REGISTRIES["modules.critics"]["ices_critic"](7, args)
 
+    def test_policy_widths_respect_hidden_layer_normalization(self) -> None:
+        """Check recurrent and feed-forward widths before and during construction.
+
+        Returns:
+            None. HAPPO rejects width one even without input normalization.
+            Plain recurrent and linear policies still accept that width.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        for name in ("qmix", "iql_ns", "cds", "emc", "ices", "happo"):
+            base = small_args(name)
+            scheme, groups, _, _ = make_data(base)
+            for value in (0, -1, True, 2.5, "8"):
+                with self.subTest(name=name, value=value):
+                    args = copy.copy(base)
+                    args.hidden_dim = value
+                    with self.assertRaisesRegex(AssertionError, "hidden_dim"):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, "hidden_dim"):
+                        REGISTRIES["controllers"][args.mac](scheme, groups, args)
+
+        for recurrent in (True, False):
+            args = small_args("qmix", hidden_dim=1, use_rnn=recurrent)
+            validate_algorithm_config(args)
+            agent = REGISTRIES["modules.agents"][args.agent](3, args)
+            self.assertEqual(agent.init_hidden().shape, (1, 1))
+
+            args = small_args(
+                "happo",
+                hidden_dim=1,
+                use_rnn=recurrent,
+                use_rnn_critic=recurrent,
+                use_feature_normalization=False,
+                use_feature_normalization_critic=False,
+            )
+            if not recurrent:
+                args.extra_in_buffer = ["log_probs", "values"]
+            with self.assertRaisesRegex(AssertionError, "hidden_dim"):
+                validate_algorithm_config(args)
+            with self.assertRaisesRegex(AssertionError, "hidden_dim"):
+                REGISTRIES["modules.agents"][args.agent](3, args)
+            with self.assertRaisesRegex(AssertionError, "hidden_dim"):
+                REGISTRIES["modules.critics"][args.critic_type]({}, args)
+
     def test_transformer_sizes_match_the_actual_head_layout(self) -> None:
         """Check grid and registry validation against the two attention layouts.
 

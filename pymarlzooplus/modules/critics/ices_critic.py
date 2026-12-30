@@ -10,7 +10,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_state_conditioned_images,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_rnn_mode
+from pymarlzooplus.utils.runtime.config_utils import validate_hidden_dim, validate_rnn_mode
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -43,10 +43,11 @@ class icesCritic(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The recurrence setting is invalid for this network.
+            AssertionError: Invalid recurrence setting or hidden width.
         """
         super(icesCritic, self).__init__()
         validate_rnn_mode(args.use_rnn)
+        validate_hidden_dim(args.hidden_dim)
         self.args = args
         self.use_rnn: bool = args.use_rnn
         self.is_image = False

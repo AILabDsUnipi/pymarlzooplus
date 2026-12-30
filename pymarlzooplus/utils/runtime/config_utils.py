@@ -206,6 +206,26 @@ def validate_critic_observations(args: SimpleNamespace) -> None:
         )
 
 
+def validate_hidden_dim(width: int, *, normalized: bool = False) -> None:
+    """Check the feature width used by a recurrent or feed-forward policy.
+
+    Args:
+        width: Configured hidden_dim before layer or replay construction.
+        normalized: Whether LayerNorm always operates on the hidden features.
+
+    Returns:
+        None. A one-unit policy is valid without hidden feature normalization.
+
+    Raises:
+        AssertionError: The width is invalid or normalization removes its signal.
+    """
+    _require(type(width) is int and width > 0, "hidden_dim must be a positive integer")
+    if normalized:
+        # With one coordinate x - mean(x) is identically zero. Even when
+        # input normalization is off, HAPPO normalizes every hidden block.
+        _require(width >= 2, "hidden_dim must be at least 2 for LayerNorm")
+
+
 def validate_rnn_mode(use_rnn: bool, *, required: Optional[bool] = None) -> None:
     """Keep the recurrent layer and its forward signature consistent.
 
@@ -274,8 +294,9 @@ def validate_happo_networks(args: SimpleNamespace) -> None:
         projections, so both choices are meaningful without a GRU.
 
     Raises:
-        AssertionError: A switch is ambiguous or conflicts with the rollout layout.
+        AssertionError: Invalid hidden width, ambiguous switch or inconsistent layout.
     """
+    validate_hidden_dim(args.hidden_dim, normalized=True)
     # Even equality between two identical strings or between 1 and True can
     # pass a mode comparison. The rollout schema uses boolean identity while
     # chunk sampling tests truthiness, so validate the types first.
@@ -1813,6 +1834,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             if args.learner not in ("mat_learner", "commformer_learner"):
                 _require(type(args.test_greedy) is bool, "test_greedy must be a boolean")
 
+    if args.agent in ("rnn", "rnn_ns", "rnn_cds", "rnn_emc"):
+        validate_hidden_dim(args.hidden_dim)
     if args.agent in ("rnn", "rnn_ns"):
         validate_rnn_mode(args.use_rnn)
     if args.learner == "happo_learner":

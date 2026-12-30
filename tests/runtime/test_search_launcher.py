@@ -291,6 +291,8 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "maven"}, "bandit_update_epochs", [1, 0]),
             ({"--config": "maven"}, "bandit_entropy_coef", [0.0, 1e40]),
             ({"--config": "maven"}, "hidden_dim", [8, 0]),
+            ({"--config": "qmix_ns"}, "hidden_dim", [8, 0]),
+            ({"--config": "happo"}, "hidden_dim", [8, 1]),
             ({"--config": "maven"}, "mixing_embed_dim", [16, 0]),
             ({"--config": "maven"}, "trajectory_encoder_hidden_dim", [8, 0]),
             ({"--config": "maven"}, "discriminator_hidden_dim", [8, 0]),

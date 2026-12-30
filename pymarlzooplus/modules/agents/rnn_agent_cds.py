@@ -15,7 +15,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_rnn_mode
+from pymarlzooplus.utils.runtime.config_utils import validate_hidden_dim, validate_rnn_mode
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -47,10 +47,11 @@ class cdsRnnAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The recurrence setting is invalid for this network.
+            AssertionError: Invalid recurrence setting or hidden width.
         """
         super(cdsRnnAgent, self).__init__()
         validate_rnn_mode(args.use_rnn, required=True)
+        validate_hidden_dim(args.hidden_dim)
         self.args = args
         self.algo_name = args.name
         self.use_rnn: bool = args.use_rnn
