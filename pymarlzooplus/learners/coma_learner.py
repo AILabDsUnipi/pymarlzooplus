@@ -168,8 +168,7 @@ class comaLearner:
         terminated = batch["terminated"][:, :-1].float()
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         q_vals, critic_train_stats = self._train_critic(
             batch, rewards, terminated, actions, mask, valid_steps
@@ -289,7 +288,7 @@ class comaLearner:
         taken = th.gather(target_q, dim=3, index=actions).squeeze(3)
         if self.args.standardise_returns:
             # Recover reward units with the moments from before this update.
-            taken = taken * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
+            taken = taken * self.ret_ms.scale + self.ret_ms.mean
 
         if self.args.return_estimator == "td_lambda":
             return td_lambda_returns(
@@ -346,8 +345,7 @@ class comaLearner:
         """
         targets = self._critic_targets(batch, rewards, terminated, actions, mask)
         if self.args.standardise_returns:
-            self.ret_ms.update(targets[mask.squeeze(-1).bool()])
-            targets = (targets - self.ret_ms.mean) / th.sqrt(self.ret_ms.var)
+            targets = self.ret_ms.update_and_normalize(targets, mask)
 
         actions = actions[:, :-1]
         mask = mask.expand_as(targets)

@@ -155,6 +155,21 @@ class RunningMeanStd(object):
         batch_count = arr.shape[0]
         self.update_from_moments(batch_mean, batch_var, batch_count)
 
+    @property
+    def scale(self) -> Tensor:
+        """Return the per-feature divisor used in both directions of normalization.
+
+        Returns:
+            Tensor: Standard deviations on the moments' device and dtype,
+            with unit scale for constant features. Stored variances stay exact.
+        """
+        # A zero initial count or a restored zero variance is valid. For a
+        # constant feature, centering already gives zero. Dividing by one
+        # keeps its gradient finite and makes the inverse transform consistent.
+        # Replace exact zeros before sqrt to avoid its singular derivative.
+        # Preserve every positive variance, including very small ones.
+        return self.var.masked_fill(self.var == 0, 1.0).sqrt()
+
     def update_and_normalize(self, arr: Tensor, mask: Tensor) -> Tensor:
         """Update moments from real sample rows and standardize them, zeroing invalid rows.
 
@@ -173,8 +188,8 @@ class RunningMeanStd(object):
         Returns:
             Tensor: Standardized values with the input shape and ordinary floating dtype
             promotion. Invalid rows are exactly zero. Empty valid selections leave statistics
-            unchanged. Input tensors are not mutated; moment updates are detached, while
-            normalization retains gradients through valid input samples only.
+            unchanged. Constant features use unit scale. Moment updates are detached
+            and normalization retains gradients through valid input samples only.
 
         Raises:
             ValueError: The mask does not supply exactly one flag per sample row.
@@ -190,7 +205,7 @@ class RunningMeanStd(object):
             self.update(samples)
         # Select before centering so NaN/Inf padding cannot contaminate the transform.
         safe = th.where(valid, arr, self.mean)
-        normalized = (safe - self.mean) / th.sqrt(self.var)
+        normalized = (safe - self.mean) / self.scale
         return th.where(valid, normalized, 0.0)
 
     def update_from_moments(self, batch_mean: Tensor, batch_var: Tensor, batch_count: int) -> None:

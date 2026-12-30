@@ -257,7 +257,7 @@ class qLearner:
                 target_max_qvals = self.target_mixer(target_max_qvals, batch["state"][:, 1:])
 
         if self.args.standardise_returns:
-            target_max_qvals = target_max_qvals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
+            target_max_qvals = target_max_qvals * self.ret_ms.scale + self.ret_ms.mean
 
         # Calculate 1-step Q-Learning targets
         targets = one_step_returns(

@@ -325,7 +325,7 @@ class ppoLearner:
         baseline = values if use_gae else target_critic(batch).squeeze(3)
         if self.args.standardise_returns:
             # Bootstrap in reward units using the moments BEFORE fitting new returns.
-            baseline = baseline * self.ret_ms.var.sqrt() + self.ret_ms.mean
+            baseline = baseline * self.ret_ms.scale + self.ret_ms.mean
 
         if use_gae:
             continuation = 1.0 - terminated.float()

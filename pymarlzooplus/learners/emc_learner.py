@@ -187,8 +187,7 @@ class emcLearner:
         actions_onehot = batch["actions_onehot"][:, :-1]
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         # Calculate estimated Q-Values
         mac.init_hidden(batch.batch_size)
@@ -307,7 +306,7 @@ class emcLearner:
         reward_mean, reward_std = 0.0, 1.0
         if self.args.standardise_rewards:
             reward_mean = self.rew_ms.mean.item()
-            reward_std = self.rew_ms.var.sqrt().item()
+            reward_std = self.rew_ms.scale.item()
         values, hits = ec_buffer.lookup_successors(
             batch["state"][:, 1:], mask, reward_mean, reward_std
         )

@@ -272,11 +272,10 @@ def train_value_critic(
     if return_statistics is not None:
         # Estimate returns in reward units first; only the critic's supervised
         # targets are normalized using the newly updated running moments.
-        target_vals = target_vals * th.sqrt(return_statistics.var) + return_statistics.mean
+        target_vals = target_vals * return_statistics.scale + return_statistics.mean
     target_returns = build_returns(rewards, mask, target_vals)
     if return_statistics is not None:
-        return_statistics.update(target_returns[mask[:, :, 0].bool()])
-        target_returns = (target_returns - return_statistics.mean) / th.sqrt(return_statistics.var)
+        target_returns = return_statistics.update_and_normalize(target_returns, mask[:, :, :1])
     return optimize_value_critic(
         critic(batch)[:, :-1].squeeze(3),
         target_returns,

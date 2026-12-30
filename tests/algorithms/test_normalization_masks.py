@@ -369,6 +369,60 @@ class TestNormalizationMasks(unittest.TestCase):
             torch.testing.assert_close(case.learner.ret_ms.var, expected.var)
             self.assertEqual(case.learner.ret_ms.count, expected.count)
 
+    def test_constant_features_keep_exact_moments_and_finite_gradients(self) -> None:
+        """Check zero variance, a tiny positive variance and a padded row together.
+
+        Returns:
+            None. Unit scale centers just the constant coordinate. Restoration
+            preserves its actual variance and subsequent nonconstant samples
+            resume ordinary scaling.
+        """
+        values = torch.tensor(
+            [[[3.0, -1e-10], [3.0, 1e-10], [float("nan"), float("inf")]]],
+            dtype=torch.float64,
+            requires_grad=True,
+        )
+        moments = normalization.RunningMeanStd(epsilon=0, shape=(2,))
+        actual = moments.update_and_normalize(values, torch.tensor([[[1], [1], [0]]]))
+        expected = values.new_tensor([[[0.0, -1.0], [0.0, 1.0], [0.0, 0.0]]])
+        torch.testing.assert_close(actual, expected)
+        actual.sum().backward()
+        gradient = values.new_tensor([[[1.0, 1e10], [1.0, 1e10], [0.0, 0.0]]])
+        torch.testing.assert_close(values.grad, gradient)
+
+        restored = normalization.RunningMeanStd(shape=(2,))
+        restored.load_state_dict(moments.state_dict())
+        self.assertEqual(restored.var[0].item(), 0.0)
+        expected_scale = values.new_tensor([1.0, 1e-10])
+        torch.testing.assert_close(restored.scale, expected_scale, atol=0, rtol=1e-8)
+        restored.update(values.new_tensor([[9.0, 0.0]]))
+        torch.testing.assert_close(restored.var[0], values.new_tensor(8.0))
+        torch.testing.assert_close(restored.scale[0], values.new_tensor(8.0).sqrt())
+
+    def test_maddpg_restores_constant_features_before_bootstrapping(self) -> None:
+        """Decode critic predictions after loading zero-variance return statistics.
+
+        Returns:
+            None. The first target retains the scaled critic predictions. The
+            terminal target uses only its reward, and the optimizer stays finite.
+        """
+        case = self._case("maddpg", False, True)
+        case.args.gamma = 0.5
+        batch = case.batch[0:1, :3]
+        batch["terminated"][0, :2, 0] = torch.tensor([0, 1])
+        batch["reward"][0, :2, 0] = torch.tensor([0.0, 2.0])
+        moments = normalization.RunningMeanStd(epsilon=0, shape=(2,))
+        moments.update(torch.tensor([[2.0, 4.0]]))
+        case.learner.ret_ms.load_state_dict(moments.state_dict())
+        predictions = torch.tensor([[[[2.0], [10.0]], [[2.0], [10.0]]]])
+        with mock.patch.object(case.learner.target_critic, "forward", return_value=predictions):
+            self._update(case, batch)
+        # With unit scales the next prediction decodes to [4, 14]. The
+        # first coordinate then remains constant across the whole history.
+        moments.update(torch.tensor([[2.0, 7.0], [2.0, 2.0]]))
+        torch.testing.assert_close(case.learner.ret_ms.mean, moments.mean)
+        torch.testing.assert_close(case.learner.ret_ms.var, moments.var)
+
     def test_empty_updates_leave_running_statistics_unchanged(self) -> None:
         """Keep empty minibatches from replacing valid moments with NaNs.
 

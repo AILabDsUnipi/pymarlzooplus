@@ -263,7 +263,7 @@ class maddpgLearner:
         target_vals = target_vals.reshape(batch_size, -1, self.n_agents)
 
         if self.args.standardise_returns:
-            target_vals = target_vals * th.sqrt(self.ret_ms.var) + self.ret_ms.mean
+            target_vals = target_vals * self.ret_ms.scale + self.ret_ms.mean
 
         targets = one_step_returns(
             rewards.squeeze(-1),

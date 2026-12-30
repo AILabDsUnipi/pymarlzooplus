@@ -191,8 +191,7 @@ class vdnLearner:
         avail_actions = batch["avail_actions"]
 
         if self.args.standardise_rewards:
-            self.rew_ms.update(rewards[mask.squeeze(-1).bool()])
-            rewards = (rewards - self.rew_ms.mean) / th.sqrt(self.rew_ms.var)
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
         # Calculate estimated Q-Values
         mac.init_hidden(batch.batch_size)
