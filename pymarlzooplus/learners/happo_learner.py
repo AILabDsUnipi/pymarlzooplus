@@ -23,6 +23,7 @@ from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advan
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_happo_networks,
+    validate_policy_loss_weights,
     validate_ppo_epochs,
     validate_ppo_minibatches,
     validate_ppo_value_loss,
@@ -180,13 +181,14 @@ class happoLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Network, regression, normalization or minibatch settings are invalid.
+            AssertionError: Invalid network, loss, normalization or minibatch settings.
             ValueError: The number of PPO optimization epochs is not a positive integer.
         """
         validate_happo_networks(args)
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_minibatches(args)
         validate_ppo_value_loss(args)
+        validate_policy_loss_weights(args)
         self.args = args
         self.logger = logger
         self.current_episode = 0

@@ -24,6 +24,7 @@ from pymarlzooplus.utils.learning.learner_utils import log_actor_critic_stats, o
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, nstep_returns, standardize_advantages
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_critic_type,
+    validate_policy_loss_weights,
     validate_ppo_advantages,
     validate_ppo_epochs,
     validate_ppo_value_loss,
@@ -107,13 +108,14 @@ class ppoLearner:
 
         Raises:
             ValueError: The number of PPO optimization epochs is not a positive integer.
-            AssertionError: Invalid critic type, advantage, critic loss or target update setting.
+            AssertionError: Invalid critic type, advantage, loss or target update setting.
         """
         validate_critic_type("ppo_learner", args.critic_type)
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_advantages(args)
         validate_target_interval_or_tau(args.target_update_interval_or_tau)
         validate_ppo_value_loss(args)
+        validate_policy_loss_weights(args)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions

@@ -372,6 +372,35 @@ def validate_ppo_advantages(args: SimpleNamespace) -> None:
     )
 
 
+def validate_policy_loss_weights(args: SimpleNamespace) -> None:
+    """Validate the coefficients that enter the selected policy's FP32 update.
+
+    Args:
+        args: Merged settings after resolving the learner, including the
+            actor-critic or QMIX variant of EOI.
+
+    Returns:
+        None. Signed entropy weights allow either an exploration bonus or a
+        penalty. Value regression has a nonnegative multiplier. Both terms
+        accept an explicit zero for ablations.
+
+    Raises:
+        AssertionError: A weight is ambiguous, has an invalid sign or cannot
+            be represented as a finite FP32 number without underflow.
+        AttributeError: A coefficient used by this learner is missing.
+    """
+    # ICES trains a second, categorical policy alongside its Q learner.
+    # EOI uses the ordinary entropy weight only with its MAA2C learner.
+    if args.learner == "ices_learner":
+        _require_signed_weight("intrinsic_entropy_coef", args.intrinsic_entropy_coef)
+    elif args.learner in ON_POLICY_LEARNERS:
+        _require_signed_weight("entropy_coef", args.entropy_coef)
+
+    # IPPO and MAPPO optimize the critic separately without this multiplier.
+    if args.learner in ("happo_learner", "mat_learner", "commformer_learner", "magic_learner"):
+        _require_nonnegative_weight("value_loss_coef", args.value_loss_coef)
+
+
 def validate_ppo_value_loss(args: SimpleNamespace) -> None:
     """Check the regression rule and clipping thresholds of each PPO learner.
 
@@ -1644,6 +1673,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.learner == "ices_learner":
         validate_ices_learner_optimizer(args)
     validate_gradient_clipping(args)
+    validate_policy_loss_weights(args)
     if args.name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
         optimizer_spec(args.aux_optimizer, "aux_optimizer")
 

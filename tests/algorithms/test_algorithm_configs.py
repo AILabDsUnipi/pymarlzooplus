@@ -1091,6 +1091,51 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(bad, scheme, groups)
 
+    def test_active_policy_weights_survive_fp32_conversion(self) -> None:
+        """Check startup and direct constructors for each active loss weight.
+
+        Returns:
+            None. Signed entropy weights and explicit zeros remain available.
+            Inactive EOI settings do not restrict QMIX experiments.
+        """
+        a2c = ("ia2c", "ia2c_ns", "maa2c", "maa2c_ns", "eoi")
+        ppo = ("ippo", "ippo_ns", "mappo", "mappo_ns")
+        values = ("happo", "mat_dec", "commformer", "magic")
+        entropy = (*a2c, "coma", "coma_ns", *ppo, *values)
+        for field, names in (
+            ("entropy_coef", entropy),
+            ("intrinsic_entropy_coef", ("ices",)),
+            ("value_loss_coef", values),
+        ):
+            for name in names:
+                args = configured_args(name, **{field: 0.0})
+                validate_algorithm_config(args)
+                constructor = REGISTRIES["learners"][args.learner]
+                invalid = [False, "1", None, 1e-50, 1e40, float("nan"), float("inf")]
+                if field == "value_loss_coef":
+                    invalid.append(-0.1)
+                else:
+                    setattr(args, field, -0.1)
+                    validate_algorithm_config(args)
+                for value in invalid:
+                    with self.subTest(name=name, field=field, value=value):
+                        setattr(args, field, value)
+                        with self.assertRaisesRegex(AssertionError, field):
+                            validate_algorithm_config(args)
+                        # Fail before touching a controller or its parameters.
+                        with self.assertRaisesRegex(AssertionError, field):
+                            constructor(None, {}, Logger(), args)
+
+        validate_algorithm_config(
+            configured_args(
+                "eoi",
+                learner="q_learner",
+                agent_output_type="q",
+                action_selector="epsilon_greedy",
+                entropy_coef=None,
+            ),
+        )
+
     def test_qtran_constraint_weights(self) -> None:
         """Check that the two penalty coefficients survive conversion to FP32.
 

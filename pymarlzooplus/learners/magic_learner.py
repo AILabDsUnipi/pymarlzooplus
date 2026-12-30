@@ -11,6 +11,7 @@ from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states, save_states
+from pymarlzooplus.utils.runtime.config_utils import validate_policy_loss_weights
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -60,7 +61,11 @@ class magicLearner:
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The entropy or value regression weight is invalid.
         """
+        validate_policy_loss_weights(args)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions

@@ -20,7 +20,11 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns, td_lambda_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_coma_returns, validate_critic_type
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_coma_returns,
+    validate_critic_type,
+    validate_policy_loss_weights,
+)
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
     preserve_optimizer_bindings,
@@ -81,11 +85,12 @@ class comaLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid critic type, rate, update mode, estimator or target schedule.
+            AssertionError: Invalid critic, rate, entropy weight, return or update settings.
             ValueError: The learner optimizer settings are invalid.
         """
         validate_critic_type("coma_learner", args.critic_type)
         validate_coma_returns(args)
+        validate_policy_loss_weights(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         self.n_agents = args.n_agents

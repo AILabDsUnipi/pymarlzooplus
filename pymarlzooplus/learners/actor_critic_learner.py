@@ -27,7 +27,11 @@ from pymarlzooplus.utils.learning.learner_utils import (
     train_value_critic,
 )
 from pymarlzooplus.utils.learning.rl_utils import nstep_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_critic_type, validate_eoi_config
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_critic_type,
+    validate_eoi_config,
+    validate_policy_loss_weights,
+)
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
     preserve_optimizer_bindings,
@@ -91,9 +95,10 @@ class actorcriticLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The critic type, target update schedule or EOI integration is invalid.
+            AssertionError: Invalid critic, entropy weight, target schedule or EOI integration.
         """
         validate_critic_type("actor_critic_learner", args.critic_type)
+        validate_policy_loss_weights(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         if args.name == "eoi":

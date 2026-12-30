@@ -20,6 +20,7 @@ from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import (
+    validate_policy_loss_weights,
     validate_ppo_epochs,
     validate_ppo_minibatches,
     validate_ppo_value_loss,
@@ -116,12 +117,13 @@ class matLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Critic normalization, regression or minibatch settings are invalid.
+            AssertionError: Invalid normalization, loss or minibatch settings.
             ValueError: The PPO epoch count or optimizer settings are invalid.
         """
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_minibatches(args)
         validate_ppo_value_loss(args)
+        validate_policy_loss_weights(args)
         self.args = args
         self.logger = logger
         self.num_agents = args.n_agents
