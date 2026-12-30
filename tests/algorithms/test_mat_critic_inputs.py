@@ -3,9 +3,12 @@ from __future__ import annotations
 import copy
 import unittest
 from typing import Any, Dict
+from unittest import mock
 
 import torch
 
+from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
+from tests.algorithms.test_algorithm_configs import configured_args, validate_algorithm_config
 from tests.helpers.component_helpers import (
     REGISTRIES,
     AlgorithmCase,
@@ -13,7 +16,6 @@ from tests.helpers.component_helpers import (
     make_case,
     seed_everything,
 )
-from tests.algorithms.test_algorithm_configs import configured_args, validate_algorithm_config
 from tests.images.test_image_observations import image_rollout
 from tests.runners.test_runners import runner_case
 
@@ -147,6 +149,53 @@ class TestMatCriticInputs(unittest.TestCase):
             validate_algorithm_config(args)
         with self.assertRaisesRegex(AssertionError, "obs_last_action=False"):
             REGISTRIES["controllers"]["mat_mac"]({}, {}, args)
+
+    @torch.no_grad()
+    def test_collection_decodes_once_and_preserves_agent_sampling_order(self) -> None:
+        """Compare MAT-Dec collection with the original per-agent computation.
+
+        Returns:
+            None. Greedy and sampled actions, log probabilities and the CPU
+            generator state match exactly with and without availability masks.
+            A single decoder pass supplies all agents in the selected batch.
+        """
+        case = self.make_mat_case(image=False)
+        actor = case.mac.agent
+        observations = torch.randn(2, case.args.n_agents, actor.input_shape)
+        available = case.batch["avail_actions"][:, 0].clone()
+        available.fill_(1)
+        available[0, 0, 0] = 0
+        available[1, 1, -1] = 0
+        for greedy in (False, True):
+            for mask in (None, available):
+                with self.subTest(greedy=greedy, masked=mask is not None):
+                    state = torch.get_rng_state()
+                    actions, logs = [], []
+                    for i in range(case.args.n_agents):
+                        scores = actor.decoder(observations)[:, i, :]
+                        if mask is not None:
+                            scores = masked_policy_logits(scores, mask[:, i, :])
+                        policy = torch.distributions.Categorical(logits=scores)
+                        action = policy.probs.argmax(dim=-1) if greedy else policy.sample()
+                        actions.append(action)
+                        logs.append(policy.log_prob(action))
+                    expected_state = torch.get_rng_state()
+                    torch.set_rng_state(state)
+                    with mock.patch.object(
+                        actor.decoder,
+                        "forward",
+                        wraps=actor.decoder.forward,
+                    ) as decode:
+                        chosen, scores = actor.discrete_autoregreesive_act(
+                            observations,
+                            observations.shape[0],
+                            mask,
+                            greedy,
+                        )
+                    decode.assert_called_once_with(observations)
+                    self.assertTrue(torch.equal(torch.get_rng_state(), expected_state))
+                    self.assertTrue(torch.equal(chosen, torch.stack(actions, dim=1).unsqueeze(-1)))
+                    self.assertTrue(torch.equal(scores, torch.stack(logs, dim=1).unsqueeze(-1)))
 
     def test_collection_values_survive_action_storage_and_ppo_preparation(self) -> None:
         """Keep rollout baselines unchanged before the first genuine parameter update.

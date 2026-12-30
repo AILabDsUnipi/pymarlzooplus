@@ -204,6 +204,9 @@ only where the transformer would lose the entire image signal.
 and prepared PPO minibatches before parameters change. Vector/raw-image cases cover
 agent IDs and repeated local observations, joint-observation gradients, absent or
 nonfinite current-action fields, finite actor/critic/CNN updates and optimizer state.
+Collection uses one decoder pass per joint action. Greedy and sampled actions,
+log probabilities and the next RNG state must match the per-agent reference
+with and without action masks.
 Configuration validation and direct controller construction both reject
 `obs_last_action=True`; the critic has no previous-action input path.
 Real parallel rollouts cover unequal lengths, true termination, time-limit bootstraps

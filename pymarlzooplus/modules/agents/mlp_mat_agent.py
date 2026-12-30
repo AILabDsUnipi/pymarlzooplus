@@ -3,7 +3,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
-import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
@@ -174,8 +173,8 @@ class matMlpAgent(nn.Module):
             available_actions (Optional[Tensor]): Legal-action indicator with the same leading
                 axes and final action axis as the policy scores; zero marks an unavailable
                 action. Defaults to ``None``.
-            deterministic (bool): Whether to choose the highest-probability action or exact
-                graph instead of sampling. Defaults to ``False``.
+            deterministic (bool): Choose the highest-probability available action
+                for each agent when True. Defaults to ``False``.
 
         Returns:
             Tuple[Tensor, Tensor, Tensor]: Action indices, action log probabilities, and
@@ -183,10 +182,13 @@ class matMlpAgent(nn.Module):
                 these into its rollout interface.
         """
 
-        batch_size = np.shape(obs)[0]
+        batch_size = obs.shape[0]
         v_loc = self.critic(ep_batch, t)
         output_action, output_action_log = self.discrete_autoregreesive_act(
-            obs, batch_size, available_actions, deterministic
+            obs,
+            batch_size,
+            available_actions,
+            deterministic,
         )
 
         return output_action, output_action_log, v_loc
@@ -200,8 +202,9 @@ class matMlpAgent(nn.Module):
     ) -> Tuple[Tensor, Tensor]:
         """Generate discrete actions and their log probabilities in agent order.
 
-        Availability masks remove invalid actions; deterministic selects the categorical mode,
-        otherwise actions are sampled.
+        MAT-Dec applies the same local MLP to every observation. An agent's
+        scores do not depend on actions sampled earlier in the team. The
+        per-agent sampling order is still part of seeded experiment behavior.
 
         Args:
             obs (Tensor): Agent observations with an agent axis and final observation-feature
@@ -211,21 +214,28 @@ class matMlpAgent(nn.Module):
             available_actions (Optional[Tensor]): Legal-action indicator with the same leading
                 axes and final action axis as the policy scores; zero marks an unavailable
                 action. Defaults to ``None``.
-            deterministic (bool): Whether to choose the highest-probability action or exact
-                graph instead of sampling. Defaults to ``False``.
+            deterministic (bool): Choose the highest-probability available action
+                for each agent when True. Defaults to ``False``.
 
         Returns:
-            Tuple[Tensor, Tensor]: Autoregressively sampled action indices and their conditional
-                log probabilities, both shaped (batch, agents, 1).
+            Integer actions and their float32 log probabilities, both shaped
+            (batch, agents, 1). The caller controls gradient recording.
         """
 
         output_action = torch.zeros(
-            (batch_size, self.n_agent, 1), dtype=torch.long, device=self.device
+            (batch_size, self.n_agent, 1),
+            dtype=torch.long,
+            device=self.device,
         )
         output_action_log = torch.zeros_like(output_action, dtype=torch.float32)
 
+        # Decode (batch, agents, actions) once. Repeating this inside the
+        # loop evaluates every agent's MLP once per teammate. Keep the
+        # categorical draws separate so replay sees the same sampled joint
+        # action and subsequent steps start from the same generator state.
+        logits = self.decoder(obs)
         for i in range(self.n_agent):
-            logit = self.decoder(obs)[:, i, :]
+            logit = logits[:, i, :]
             if available_actions is not None:
                 logit = masked_policy_logits(logit, available_actions[:, i, :])
 
