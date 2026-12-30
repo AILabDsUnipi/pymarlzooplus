@@ -13,7 +13,10 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     select_frame_steps,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_transformer_dimensions
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_transformer_dimensions,
+    validate_transformer_input,
+)
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
@@ -59,7 +62,7 @@ class matCritic(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The configured transformer dimensions are invalid.
+            AssertionError: Invalid transformer dimensions or a constant input after LayerNorm.
         """
         super(matCritic, self).__init__()
         validate_transformer_dimensions(args, split_heads=True)
@@ -73,6 +76,13 @@ class matCritic(nn.Module):
         if self.is_image:
             self.cnn = TrainableImageEncoder(self.input_shape, args)
             self.input_shape = self.cnn.features_dim + self.input_shape[1]
+
+        # A second copy of a scalar is still constant across coordinates.
+        # Count the original observation once, plus any distinct ID columns.
+        width = self.cnn.features_dim if self.is_image else scheme["obs"]["vshape"]
+        if args.obs_agent_id:
+            width += self.n_agents
+        validate_transformer_input(width, mat_dec=True)
 
         self.encoder = matEncoder(
             self.input_shape,

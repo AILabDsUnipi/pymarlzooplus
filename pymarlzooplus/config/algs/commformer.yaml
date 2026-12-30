@@ -23,7 +23,9 @@ prioritized_buffer: False  # Keep False: this on-policy algorithm does not suppo
 action_selector: "soft_policies"  # Action selection required by the controller and its rollout-data contract. Options: soft_policies
 
 # --- Observations ---
-obs_agent_id: False        # Keep false: the CommFormer controller rejects appended agent identifiers. Options: false
+# The shared encoder normalizes each agent's observation before projecting it.
+# Supply at least two vector features or use cnn_features_dim >= 2 for raw images.
+obs_agent_id: False  # CommFormer does not append agent IDs. Options: false
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
 
 # --- Policy and critic networks ---

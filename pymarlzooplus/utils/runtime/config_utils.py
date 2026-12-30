@@ -270,6 +270,52 @@ def validate_rnn_mode(use_rnn: bool, *, required: Optional[bool] = None) -> None
         _require(use_rnn is required, f"This architecture requires use_rnn={required}")
 
 
+def validate_transformer_input(width: int, *, mat_dec: bool) -> None:
+    """Reject observation tokens that LayerNorm would map to a constant.
+
+    Args:
+        width: Features per agent after any image projection and identity
+            augmentation. Count a repeated local observation only once.
+        mat_dec: Whether the architecture can append one-hot agent IDs.
+
+    Returns:
+        None. The configured input layout and normalization stay unchanged.
+
+    Raises:
+        AssertionError: The observation has fewer than two usable coordinates.
+    """
+    # This normalization precedes the first linear projection. For x or [x, x],
+    # subtracting the token mean leaves zero for every possible observation.
+    # Increasing transformer_embed_dim cannot restore the lost signal.
+    name = "MAT-Dec" if mat_dec else "CommFormer"
+    remedy = "Use at least two observation features (cnn_features_dim >= 2 for images)."
+    if mat_dec:
+        remedy += " Alternatively set obs_agent_id=True. Repeating the scalar does not help."
+    _require(width >= 2, f"{name} input LayerNorm would erase the observation. {remedy}")
+
+
+def validate_happo_input(width: int, *, critic: bool) -> None:
+    """Check the exact vector passed to HAPPO's optional input LayerNorm.
+
+    Args:
+        width: Assembled actor input width or the unaugmented critic state width.
+        critic: True for the value network and False for the policy.
+
+    Returns:
+        None. Only callers applying input normalization need this check.
+
+    Raises:
+        AssertionError: Subtracting the feature mean would erase the input.
+    """
+    network = "critic state" if critic else "actor input"
+    flag = "use_feature_normalization_critic" if critic else "use_feature_normalization"
+    _require(
+        width >= 2,
+        f"HAPPO {network} LayerNorm needs at least two features. "
+        f"Set {flag}=False for a scalar {network}.",
+    )
+
+
 def validate_transformer_dimensions(args: SimpleNamespace, *, split_heads: bool) -> None:
     """Validate attention dimensions before constructing the policy or critic.
 
@@ -1899,6 +1945,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
         validate_trainable_cnn_options(args.cnn_features_dim, args.cnn_microbatch_size)
+        # A raw-image token's width is known before launching workers. Vector
+        # widths come from the environment and are checked at model construction.
+        if args.learner == "commformer_learner":
+            validate_transformer_input(args.cnn_features_dim, mat_dec=False)
+        elif args.learner == "mat_learner" and not args.obs_agent_id:
+            validate_transformer_input(args.cnn_features_dim, mat_dec=True)
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)
     _require_optimizer_rate("weight_decay", args.weight_decay)

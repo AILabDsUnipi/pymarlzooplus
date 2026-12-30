@@ -14,6 +14,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_commformer_graph,
     validate_critic_observations,
     validate_transformer_dimensions,
+    validate_transformer_input,
 )
 from pymarlzooplus.utils.torch_utils import gumbel_softmax_topk, init_orthogonal
 
@@ -52,7 +53,7 @@ class commformerCritic(nn.Module):
 
         Raises:
             AssertionError: Invalid observation override, graph density,
-                graph schedule or transformer dimensions.
+                graph schedule, transformer dimensions or observation token width.
         """
         super().__init__()
         validate_critic_observations(args)
@@ -67,6 +68,8 @@ class commformerCritic(nn.Module):
             self.cnn = TrainableImageEncoder((self.input_shape, 0), args)
             self.input_shape = self.cnn.features_dim
             self.is_image = True
+        # Both the policy and value head depend on the same normalized token.
+        validate_transformer_input(self.input_shape, mat_dec=False)
         self.n_block = args.transformer_num_blocks
         self.n_embd = args.transformer_embed_dim
         self.n_head = args.transformer_num_heads

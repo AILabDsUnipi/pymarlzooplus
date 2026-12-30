@@ -13,7 +13,10 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_transformer_dimensions
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_transformer_dimensions,
+    validate_transformer_input,
+)
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
@@ -47,19 +50,21 @@ class matMlpAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The configured transformer dimensions are invalid.
+            AssertionError: Invalid transformer dimensions or a constant input after LayerNorm.
         """
         super(matMlpAgent, self).__init__()
         validate_transformer_dimensions(args, split_heads=True)
         self.args = args
 
-        # Currently, only vector-based input is supported
+        # The controller includes the one-hot identity width in the vector
+        # or in the extra features concatenated after the CNN projection.
         self.is_image = False
         if isinstance(input_shape, tuple):
             self.cnn = TrainableImageEncoder(input_shape, args)
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
 
+        validate_transformer_input(input_shape, mat_dec=True)
         self.n_agent = args.n_agents
         self.input_shape = input_shape
         self.decoder = matDecoder(input_shape, args.n_actions, args.transformer_embed_dim)

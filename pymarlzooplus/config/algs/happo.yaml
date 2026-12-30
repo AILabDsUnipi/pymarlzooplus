@@ -50,8 +50,12 @@ use_rnn_critic: True                    # Critic. Options: true, false
 # Gains are sqrt(2) for ReLU features, 1 for GRUs and values, and 0.01 for logits.
 use_orthogonal_init_rnn: True           # Actor in either mode. Options: true, false
 use_orthogonal_init_rnn_critic: True    # Critic in either mode. Options: true, false
-use_feature_normalization: True         # Apply layer normalization to HAPPO policy inputs. Options: true, false
-use_feature_normalization_critic: True  # Apply layer normalization to HAPPO critic inputs. Options: true, false
+# LayerNorm subtracts the input's own mean. Disable the corresponding switch
+# for a scalar vector input. The actor counts appended agent IDs. The critic
+# normalizes the state before adding any local observations. Image inputs
+# bypass both input switches. Hidden LayerNorm still requires hidden_dim >= 2.
+use_feature_normalization: True         # Normalize actor inputs. Options: true, false
+use_feature_normalization_critic: True  # Normalize critic states. Options: true, false
 
 # --- Optimization ---
 lr: 0.0005          # Learning rate for the main policy/learner optimizer

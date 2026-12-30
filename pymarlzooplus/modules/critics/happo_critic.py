@@ -13,7 +13,7 @@ import torch.nn as nn
 
 from pymarlzooplus.utils.learning.rl_utils import recurrent_step_mask
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
-from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
+from pymarlzooplus.utils.runtime.config_utils import validate_happo_input, validate_happo_networks
 from pymarlzooplus.utils.torch_utils import init, init_gru, masked_gru
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ class happoCritic(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The actor and critic settings are ambiguous or inconsistent.
+            AssertionError: Inconsistent network settings or a normalized scalar state.
         """
         super(happoCritic, self).__init__()
         validate_happo_networks(args)
@@ -87,7 +87,11 @@ class happoCritic(nn.Module):
             self.cnn = TrainableImageEncoder([input_shape[0][1:]], args)
 
         if self.is_image is False and self.use_feature_normalization_critic is True:
-            self.feature_norm = nn.LayerNorm(self.state_dim - n_extra_feat)
+            # _build_inputs normalizes state before appending local observations.
+            # Those later columns cannot prevent a scalar state from disappearing.
+            state_width = self.state_dim - n_extra_feat
+            validate_happo_input(state_width, critic=True)
+            self.feature_norm = nn.LayerNorm(state_width)
 
         weight_init = (
             nn.init.orthogonal_

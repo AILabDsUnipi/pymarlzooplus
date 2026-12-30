@@ -22,7 +22,10 @@ prioritized_buffer: False  # Keep False: this on-policy algorithm does not suppo
 action_selector: "soft_policies"  # Action selection required by the controller and its rollout-data contract. Options: soft_policies
 
 # --- Observations ---
-obs_agent_id: True         # Append a one-hot agent identifier to network inputs. Options: true, false
+# Without IDs, input LayerNorm requires two or more observation features
+# (cnn_features_dim >= 2 for raw images). Repeating a scalar in the critic
+# still leaves every coordinate equal. Keep IDs enabled for scalar inputs.
+obs_agent_id: True  # Append a one-hot agent ID to actor and critic inputs. Options: true, false
 obs_last_action: False  # Required: MAT-DEC does not support previous-action inputs. Options: false
 # The critic already receives local observations. True adds a second copy per agent.
 obs_individual_obs: False  # Options: true, false

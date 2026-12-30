@@ -192,6 +192,12 @@ learner check requires the attention penalty to contribute to the actual optimiz
 loss. Bootstrap observations remain available to target networks. These checks run
 in every Python 3.8-3.14 core compatibility job.
 
+`test_algorithm_configs` checks the width seen by each input LayerNorm. CommFormer
+rejects scalar observations, MAT-Dec can append IDs, and a repeated scalar in the
+critic alone is insufficient. HAPPO checks vector actor inputs and unaugmented
+states independently. The grid tests reject single-feature image projections
+only where the transformer would lose the entire image signal.
+
 `test_mat_critic_inputs` checks that MAT-DEC collection values match action evaluation
 and prepared PPO minibatches before parameters change. Vector/raw-image cases cover
 agent IDs and repeated local observations, joint-observation gradients, absent or

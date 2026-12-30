@@ -1028,6 +1028,125 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "hidden_dim"):
                 REGISTRIES["modules.critics"][args.critic_type]({}, args)
 
+    def test_transformer_input_layer_norm_requires_distinct_coordinates(self) -> None:
+        """Check observation tokens independently of the transformer embedding.
+
+        Returns:
+            None. Actors and critics reject scalar tokens, including a repeated
+            scalar in MAT-Dec. A frozen encoder ignores the trainable CNN width.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        for name in ("commformer", "mat_dec"):
+            options = {"key": "pistonball_v6", "trainable_cnn": True}
+            args = small_args(
+                name,
+                env="pettingzoo",
+                env_args=options,
+                obs_agent_id=False,
+                cnn_features_dim=1,
+            )
+            agent = REGISTRIES["modules.agents"][args.agent]
+            critic = REGISTRIES["modules.critics"][args.critic_type]
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(AssertionError, "cnn_features_dim"):
+                    validate_algorithm_config(args)
+                options["trainable_cnn"] = False
+                validate_algorithm_config(args)
+                options["trainable_cnn"] = True
+                for shape in (1, (3, 40, 44)):
+                    image = isinstance(shape, tuple)
+                    with self.assertRaisesRegex(AssertionError, "input LayerNorm"):
+                        agent((shape, 0) if image else shape, args)
+                    for repeat in ((False, True) if name == "mat_dec" else (False,)):
+                        if name == "mat_dec":
+                            args.obs_individual_obs = repeat
+                        with self.assertRaisesRegex(AssertionError, "input LayerNorm"):
+                            critic({"obs": {"vshape": shape}}, args)
+                args.cnn_features_dim = 2
+                validate_algorithm_config(args)
+
+    def test_mat_agent_ids_preserve_a_single_observation_feature(self) -> None:
+        """Check both normalized token layouts with an appended one-hot identifier.
+
+        Returns:
+            None. Changing only the scalar changes the normalized actor and
+            critic inputs, even when the critic appends a copy of the scalar.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        args = small_args(
+            "mat_dec",
+            env="pettingzoo",
+            env_args={"key": "pistonball_v6", "trainable_cnn": True},
+            cnn_features_dim=1,
+            obs_agent_id=True,
+            obs_individual_obs=True,
+        )
+        validate_algorithm_config(args)
+        actor = REGISTRIES["modules.agents"][args.agent]
+        critic = REGISTRIES["modules.critics"][args.critic_type]
+        scalar = torch.tensor([[-1.0], [1.0]])
+        identity = torch.eye(args.n_agents)[:1].expand(2, -1)
+        for shape in (1, (3, 40, 44)):
+            with self.subTest(shape=shape):
+                width = (shape, args.n_agents) if isinstance(shape, tuple) else 1 + args.n_agents
+                policy = actor(width, args)
+                value = critic({"obs": {"vshape": shape}}, args)
+                tokens = (
+                    policy.decoder.mlp[0](torch.cat([scalar, identity], dim=-1)),
+                    value.encoder.obs_encoder[0](torch.cat([scalar, scalar, identity], dim=-1)),
+                )
+                for token in tokens:
+                    self.assertTrue(torch.isfinite(token).all().item())
+                    self.assertFalse(torch.equal(token[0], token[1]))
+
+    def test_happo_checks_only_the_vectors_actually_normalized(self) -> None:
+        """Distinguish the assembled policy input from the critic's original state.
+
+        Returns:
+            None. An actor can include IDs before normalization. Appending
+            observations after state normalization cannot save a scalar state.
+            Either normalization can be disabled, and raw images bypass both.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        args = small_args("happo", cnn_features_dim=1, obs_individual_obs=True)
+        agent = REGISTRIES["modules.agents"][args.agent]
+        critic = REGISTRIES["modules.critics"][args.critic_type]
+        scheme = {"state": {"vshape": 1}, "obs": {"vshape": 1}}
+        with self.assertRaisesRegex(AssertionError, "use_feature_normalization=False"):
+            agent(1, args)
+        with self.assertRaisesRegex(AssertionError, "use_feature_normalization_critic=False"):
+            critic(scheme, args)
+
+        args.use_feature_normalization = False
+        self.assertNotIn("feature_norm", dict(agent(1, args).named_children()))
+        with self.assertRaisesRegex(AssertionError, "use_feature_normalization_critic=False"):
+            critic(scheme, args)
+        args.use_feature_normalization_critic = False
+        value = critic(scheme, args)
+        state = torch.tensor([[[-1.0]], [[1.0]]])
+        batch = {
+            "batch_size": 2,
+            "max_seq_length": 1,
+            "state": state,
+            "team_obs": torch.zeros(2, 1, args.n_agents, 1),
+        }
+        inputs, _, _ = value._build_inputs(batch)
+        torch.testing.assert_close(inputs[:, :, 0, :1], state)
+
+        args.use_feature_normalization = True
+        args.use_feature_normalization_critic = True
+        args.obs_agent_id = True
+        policy = REGISTRIES["controllers"][args.mac](scheme, {"agents": args.n_agents}, args)
+        self.assertEqual(policy.agent.feature_norm.normalized_shape, (1 + args.n_agents,))
+        args.obs_individual_obs = False
+        image_actor = agent(((3, 40, 44), 0), args)
+        image_critic = critic({"state": {"vshape": (args.n_agents, 3, 40, 44)}}, args)
+        for network in (image_actor, image_critic):
+            self.assertNotIn("feature_norm", dict(network.named_children()))
+
     def test_magic_validates_only_active_graph_dimensions(self) -> None:
         """Check message processors and optional graph encoders independently.
 

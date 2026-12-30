@@ -14,6 +14,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import encode_image_inputs
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_commformer_ppo_graph_mode,
     validate_transformer_dimensions,
+    validate_transformer_input,
 )
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
@@ -54,7 +55,7 @@ class commformerAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid PPO graph mode or transformer dimensions.
+            AssertionError: Invalid PPO graph mode, transformer dimensions or token width.
         """
 
         super().__init__()
@@ -69,6 +70,7 @@ class commformerAgent(nn.Module):
         # critic owns the single CNN used by both the policy and the value loss.
         self.is_image: bool = isinstance(input_shape, tuple)
         self.input_shape: int = args.cnn_features_dim if self.is_image else input_shape
+        validate_transformer_input(self.input_shape, mat_dec=False)
 
         self.action_dim = args.n_actions
         self.n_embd = args.transformer_embed_dim

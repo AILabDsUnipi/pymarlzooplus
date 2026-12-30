@@ -15,7 +15,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
+from pymarlzooplus.utils.runtime.config_utils import validate_happo_input, validate_happo_networks
 from pymarlzooplus.utils.torch_utils import init, init_gru, masked_gru
 
 if TYPE_CHECKING:
@@ -47,7 +47,7 @@ class happoRnnAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The actor and critic settings are ambiguous or inconsistent.
+            AssertionError: Inconsistent network settings or a normalized scalar input.
         """
         super(happoRnnAgent, self).__init__()
         validate_happo_networks(args)
@@ -65,6 +65,9 @@ class happoRnnAgent(nn.Module):
             self.is_image = True
 
         if self.is_image is False and self.use_feature_normalization is True:
+            # The controller has already appended any one-hot agent ID to
+            # this vector. Image inputs bypass this LayerNorm altogether.
+            validate_happo_input(input_shape, critic=False)
             self.feature_norm = nn.LayerNorm(input_shape)
 
         weight_init = (

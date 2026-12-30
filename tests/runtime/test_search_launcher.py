@@ -206,6 +206,11 @@ class TestSearchPreflight(unittest.TestCase):
             and the offending configuration field.
         """
         per = {"--config": "qmix", "prioritized_buffer": True}
+        pixels = {
+            "--env-config": "pettingzoo",
+            "env_args.key": "pistonball_v6",
+            "env_args.trainable_cnn": True,
+        }
         cases = (
             ({"--config": "qmix"}, "t_max", [100, -1]),
             ({"--config": "qmix"}, "gamma", [0.99, 1.01]),
@@ -219,6 +224,8 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "mat_dec"}, "ppo_num_minibatches", [1, 1.5]),
             ({"--config": "mat_dec"}, "transformer_num_heads", [1, 3]),
             ({"--config": "commformer"}, "transformer_embed_dim", [64, 1]),
+            ({**pixels, "--config": "commformer"}, "cnn_features_dim", [2, 1]),
+            ({**pixels, "--config": "mat_dec", "obs_agent_id": False}, "cnn_features_dim", [2, 1]),
             ({"--config": "updet"}, "transformer_num_blocks", [2, 0]),
             ({"--config": "commformer"}, "ppo_num_minibatches", [1, True]),
             ({"--config": "happo"}, "data_chunk_length", [3, 1.5]),
