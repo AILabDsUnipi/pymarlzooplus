@@ -46,6 +46,9 @@ t_max: 10000000
 # key choices: rware:rware-small-4ag-hard-v1, rware:rware-tiny-4ag-hard-v1, rware:rware-tiny-2ag-hard-v1
 
 # RWARE version 2
+# Gymma starts single-robot hard tasks with one request, as in v1. The released
+# v2 registration rounds half a request down to zero, preventing any delivery.
+# All other team sizes and difficulty levels keep their native request counts.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=500 env_args.key="rware:rware-tiny-2ag-hard-v2"
 # key choices: rware:rware-small-4ag-hard-v2, rware:rware-tiny-4ag-hard-v2, rware:rware-tiny-2ag-hard-v2
 

@@ -13,6 +13,7 @@ from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
     RewardType,
     Warehouse,
 )
+from tests.helpers.warehouse_fixtures import prepare_delivery
 
 
 WarehouseState = Tuple[Tuple[Tuple[int, int, int], ...], Tuple[int, ...]]
@@ -31,27 +32,6 @@ def warehouse_state(environment: Warehouse) -> WarehouseState:
         tuple((int(a.x), int(a.y), int(a.dir.value)) for a in environment.agents),
         tuple(int(shelf.id) for shelf in environment.request_queue),
     )
-
-
-def prepare_delivery(environment: Warehouse) -> int:
-    """Place a requested shelf and its carrier one real forward step before a goal.
-
-    Args:
-        environment: Freshly reset one-agent warehouse using the global reward rule.
-
-    Returns:
-        int: Requested shelf ID that the next forward action should deliver. Only
-            geometry and carrying state are arranged; the simulator selects the replacement.
-    """
-    shelf = environment.request_queue[0]
-    agent = environment.agents[0]
-    goal_x, goal_y = environment.goals[0]
-    agent.x = shelf.x = goal_x
-    agent.y = shelf.y = goal_y - 1
-    agent.dir = Direction.DOWN
-    agent.carrying_shelf = shelf
-    environment._recalc_grid()
-    return int(shelf.id)
 
 
 class TestWarehouseSeeding(unittest.TestCase):

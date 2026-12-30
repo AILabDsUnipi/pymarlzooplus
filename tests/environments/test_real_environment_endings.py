@@ -15,6 +15,7 @@ import numpy as np
 
 from pymarlzooplus.envs import REGISTRY
 from pymarlzooplus.utils.runtime import checkpoint_rng
+from tests.helpers.warehouse_fixtures import prepare_delivery
 
 
 class TestRealEnvironmentEndings(unittest.TestCase):
@@ -321,6 +322,42 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             baseline.reset()
             self.assertEqual(baseline.agent_idx, expected.choice([0, 1]))
         self.assertEqual(np.random.random(), np.random.RandomState(41).random())
+
+    def test_single_robot_hard_warehouses_can_deliver_in_v2(self) -> None:
+        """Drive a requested shelf to the goal on each external single-robot hard map.
+
+        Returns:
+            None. Every map issues one request, rewards its delivery through Gymma
+            and replenishes it. Other registrations and explicit sizes are preserved.
+        """
+        from rware.warehouse import Action
+
+        for size in ("tiny", "small", "medium", "large"):
+            with self.subTest(size=size):
+                key = f"rware:rware-{size}-1ag-hard-v2"
+                with closing(REGISTRY["gymma"](key=key, seed=17)) as environment:
+                    environment.reset()
+                    native = environment.original_env.unwrapped
+                    self.assertEqual(len(native.request_queue), 1)
+                    delivered = prepare_delivery(native)
+                    reward, done, _ = environment.step([Action.FORWARD.value])
+                    self.assertEqual(reward, 1.0)
+                    self.assertFalse(done)
+                    self.assertEqual(len(native.request_queue), 1)
+                    self.assertNotEqual(native.request_queue[0].id, delivered)
+
+        cases = (
+            ("1ag-hard", {"request_queue_size": 3}, 3),
+            ("1ag-easy", {}, 2),
+            ("4ag-hard", {}, 2),
+            ("11ag-hard", {}, 5),
+        )
+        for task, options, count in cases:
+            with self.subTest(task=task):
+                key = f"rware:rware-tiny-{task}-v2"
+                with closing(REGISTRY["gymma"](key=key, seed=17, **options)) as environment:
+                    environment.reset()
+                    self.assertEqual(len(environment.original_env.unwrapped.request_queue), count)
 
     def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
         """Check Gymma's policy indices against real RWARE v1 and v2 observations.
