@@ -20,6 +20,37 @@ from pymarlzooplus.utils.runtime import checkpoint_rng
 class TestRealEnvironmentEndings(unittest.TestCase):
     """Check real bundled simulators and Atari ROMs with complete installed dependencies."""
 
+    def test_failed_time_limit_setup_releases_each_gym_backend(self) -> None:
+        """Interrupt each production constructor before it can return to the runner.
+
+        Returns:
+            None. Every backend is closed once and the time-limit error reaches
+            the caller even though the outer wrapper was never assigned.
+        """
+        import gymnasium as gym
+
+        cases = (
+            ("gymma", "mpe:SimpleSpread-v0", "gym_wrapper.TimeLimit"),
+            ("boxpushing", "BoxPushing-6x6-2a-v0", "boxpushing_wrapper.TimeLimitBP"),
+            ("capturetarget", "CaptureTarget-6x6-1t-2a-v0", "capturetarget_wrapper.TimeLimitCT"),
+            (
+                "pressureplate",
+                "pressureplate-linear-4p-v0",
+                "pressureplate_wrapper.TimeLimitPressurePlate",
+            ),
+            ("overcooked", "cramped_room", "overcooked_wrapper.TimeLimitOvercooked"),
+        )
+        for kind, key, adapter in cases:
+            with self.subTest(kind=kind):
+                backend = mock.Mock(spec=gym.Env)
+                failure = RuntimeError("time limit setup failed")
+                with mock.patch.object(gym, "make", return_value=backend):
+                    with mock.patch("pymarlzooplus.envs." + adapter, side_effect=failure):
+                        with self.assertRaises(RuntimeError) as caught:
+                            REGISTRY[kind](key=key, time_limit=2)
+                self.assertIs(caught.exception, failure)
+                backend.close.assert_called_once_with()
+
     def test_overcooked_headless_uses_only_the_gym_adapter(self) -> None:
         """Collect a real episode without importing optional display or agent adapters.
 

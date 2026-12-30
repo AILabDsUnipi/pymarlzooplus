@@ -1010,6 +1010,9 @@ The full environment jobs additionally run `test_real_environment_endings` with 
 Box Pushing, Capture Target, LBF v2, RWARE v1, Pressure Plate, Overcooked, and Atari
 ROMs. Bundled collection budgets report truncation; real task completion wins when
 it coincides with a cap. Overcooked's native task horizon retains terminal semantics.
+Each Gymnasium adapter must close its backend once if time-limit setup fails.
+Gymma also checks interruption during seeding, preservation of the first error
+when cleanup fails, and ownership through a successful reset/step/reset cycle.
 The native Overcooked observation checks cover both player orders, signed feature
 vectors, the secondary player index and independent samples of the simulator state.
 The simulator tests also verify JSON round trips across layouts with different recipes.

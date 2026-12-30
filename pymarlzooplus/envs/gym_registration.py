@@ -1,5 +1,42 @@
+from __future__ import annotations
+
+from contextlib import contextmanager, suppress
 from importlib import import_module
-from typing import Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Union
+
+if TYPE_CHECKING:
+    from gymnasium import Env
+
+
+@contextmanager
+def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
+    """Keep the backend open only if its PyMARL wrapper finishes construction.
+
+    The runner can close an environment only after the factory returns it.
+    Until then, even a failed seed or space conversion must release the
+    object returned by Gymnasium. The outer wrappers may still be missing.
+
+    Args:
+        key: Registered Gymnasium task identifier, optionally module-prefixed.
+        **kwargs: Task-specific settings or simulator objects passed to gym.make.
+
+    Yields:
+        The new Gymnasium environment. On successful setup the caller owns
+        it and closes it through its normal wrapper chain after collection.
+
+    Raises:
+        BaseException: Propagates the original construction error or interrupt,
+            even if the simulator also raises during cleanup.
+    """
+    import gymnasium as gym
+
+    env = gym.make(key, **kwargs)
+    try:
+        yield env
+    except BaseException:
+        with suppress(BaseException):
+            env.close()
+        raise
 
 
 def ensure_grid_registration(

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
+from pymarlzooplus.envs.gym_registration import make_gym_env
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
@@ -95,7 +95,11 @@ class _PressurePlateWrapper(MultiAgentEnv):
     """
 
     def __init__(
-        self, key: str, seed: Optional[int] = 1, time_limit: int = 500, render: bool = False
+        self,
+        key: str,
+        seed: Optional[int] = 1,
+        time_limit: int = 500,
+        render: bool = False,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
@@ -112,7 +116,8 @@ class _PressurePlateWrapper(MultiAgentEnv):
                 plotting behavior. Defaults to ``False``.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Owns the Gymnasium environment until close. If setup fails,
+            the backend is closed before the original exception propagates.
 
         Raises:
             ValueError: The layout key or episode budget is invalid.
@@ -155,25 +160,26 @@ class _PressurePlateWrapper(MultiAgentEnv):
         # Let gym.make resolve the environment class for the selected layout.
         import pymarlzooplus.envs.pressureplate_ai.pressureplate  # noqa: F401
 
-        self.original_env = gym.make(key)
-        self._seed = self.original_env.unwrapped.seed(self._seed)
+        with make_gym_env(key) as self.original_env:
+            self._seed = self.original_env.unwrapped.seed(self._seed)
 
-        # Get the number of agents
-        self.n_agents = self.original_env.unwrapped.n_agents
+            # Get the number of agents
+            self.n_agents = self.original_env.unwrapped.n_agents
 
-        # Use the TimiLimit wrapper for handling the time limit properly.
-        self.episode_limit = time_limit
-        self._env = TimeLimitPressurePlate(
-            self.original_env, max_episode_steps=self.episode_limit
-        )
+            # Apply the configured collection limit.
+            self.episode_limit = time_limit
+            self._env = TimeLimitPressurePlate(
+                self.original_env,
+                max_episode_steps=self.episode_limit,
+            )
 
-        # Define the observation space
-        self.observation_space = self._env.observation_space.spaces[0].shape
-        # Define the action space
-        self.action_space = self._env.action_space.spaces[0].n
-        # Placeholders
-        self._obs = None
-        self._info = None
+            # Define the observation space
+            self.observation_space = self._env.observation_space.spaces[0].shape
+            # Define the action space
+            self.action_space = self._env.action_space.spaces[0].n
+            # Placeholders
+            self._obs = None
+            self._info = None
 
     def get_print_info(self) -> Optional[str]:
         """Return the environment description used in experiment logging.

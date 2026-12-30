@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium import ObservationWrapper
 from gymnasium.utils import seeding
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
+from pymarlzooplus.envs.gym_registration import make_gym_env
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
@@ -235,7 +235,8 @@ class _OvercookedWrapper(MultiAgentEnv):
                 plotting behavior. Defaults to ``False``.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Owns the Gymnasium environment until close. If setup fails,
+            the backend is closed before the original exception propagates.
 
         Raises:
             ValueError: An unknown layout, invalid horizon or unsupported reward
@@ -288,31 +289,32 @@ class _OvercookedWrapper(MultiAgentEnv):
 
         mdp = OvercookedGridworld.from_layout_name(self.key)
         base_env = OvercookedEnv.from_mdp(mdp, horizon=time_limit)
-        self.original_env = gym.make(
+        with make_gym_env(
             "Overcooked-v0",
             base_env=base_env,
             featurize_fn=base_env.featurize_state_mdp,
-        )
-        # The native constructor performs a private reset. Start the experiment
-        # stream here so the first public reset matches reset(seed=seed). A
-        # resumed runner can replace this state before collection starts.
-        self.original_env.unwrapped.np_random, _ = seeding.np_random(seed)
+        ) as self.original_env:
+            # The native constructor performs a private reset. Start the experiment
+            # stream here so the first public reset matches reset(seed=seed). A
+            # resumed runner can replace this state before collection starts.
+            self.original_env.unwrapped.np_random, _ = seeding.np_random(seed)
 
-        # Use the wrappers for handling the time limit and the environment observations properly.
-        self.episode_limit = time_limit
-        self.n_agents = 2  # Always 2 agents
-        self.timelimit_env = TimeLimitOvercooked(
-            self.original_env, max_episode_steps=self.episode_limit
-        )
-        self._env = ObservationOvercooked(self.timelimit_env)
+            # Apply the time limit before converting player observations.
+            self.episode_limit = time_limit
+            self.n_agents = 2  # Always 2 agents
+            self.timelimit_env = TimeLimitOvercooked(
+                self.original_env,
+                max_episode_steps=self.episode_limit,
+            )
+            self._env = ObservationOvercooked(self.timelimit_env)
 
-        # PyMARL allocates one feature vector per agent and builds the
-        # centralized state from both rows, independently of the raw state.
-        self.observation_space: tuple = self._env.observation_space[0].shape
+            # PyMARL allocates one feature vector per agent and builds the
+            # centralized state from both rows, independently of the raw state.
+            self.observation_space: tuple = self._env.observation_space[0].shape
 
-        # Gym exposes a pair of Discrete spaces. PyMARL's controller uses
-        # the common per-player width and supplies a separate agent axis.
-        self.action_space = int(self._env.action_space[0].n)
+            # Gym exposes a pair of Discrete spaces. PyMARL's controller uses
+            # the common per-player width and supplies a separate agent axis.
+            self.action_space = int(self._env.action_space[0].n)
 
     def get_print_info(self) -> Optional[str]:
         """Return the environment description used in experiment logging.

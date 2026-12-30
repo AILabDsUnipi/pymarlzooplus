@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
-from pymarlzooplus.envs.gym_registration import ensure_grid_registration
+from pymarlzooplus.envs.gym_registration import ensure_grid_registration, make_gym_env
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
@@ -113,7 +112,8 @@ class _BoxPushingWrapper(MultiAgentEnv):
                 configuration builder.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Owns the Gymnasium environment until close. If setup fails,
+            the backend is closed before the original exception propagates.
 
         Raises:
             ValueError: The episode budget is invalid or the task ID is already
@@ -134,53 +134,50 @@ class _BoxPushingWrapper(MultiAgentEnv):
         # Gymnasium registration
         self.gym_registration()
 
-        # Keep the original environment
-        self.original_env = gym.make(f"{key}", **kwargs)
+        with make_gym_env(key, **kwargs) as self.original_env:
+            self._seed = self.original_env.unwrapped.seed(self._seed)
 
-        # Set the seed
-        self._seed = self.original_env.unwrapped.seed(self._seed)
+            # Get the timelimit
+            self.episode_limit = self.original_env.unwrapped.terminate_step
 
-        # Get the timelimit
-        self.episode_limit = self.original_env.unwrapped.terminate_step
+            # TimeLimit wrapper
+            self._env = TimeLimitBP(self.original_env, max_episode_steps=self.episode_limit)
 
-        # TimeLimit wrapper
-        self._env = TimeLimitBP(self.original_env, max_episode_steps=self.episode_limit)
+            # Get the number of agents
+            self.n_agents = self.original_env.unwrapped.n_agent
+            # Check if there are only 2 agents
+            assert self.n_agents == 2
 
-        # Get the number of agents
-        self.n_agents = self.original_env.unwrapped.n_agent
-        # Check if there are only 2 agents
-        assert self.n_agents == 2
+            # Define the observation space
+            self._obs_size = self.original_env.unwrapped.obs_size[0]
 
-        # Define the observation space
-        self._obs_size = self.original_env.unwrapped.obs_size[0]
+            # Define the action space
+            self.action_space = self.original_env.unwrapped.n_action[0]
 
-        # Define the action space
-        self.action_space = self.original_env.unwrapped.n_action[0]
+            # Placeholders
+            self._obs = None
+            self._info = {"TimeLimit.truncated": False}
+            self.internal_print_info = None
 
-        # Placeholders
-        self._obs = None
-        self._info = {"TimeLimit.truncated": False}
-        self.internal_print_info = None
+            # A headless machine can still collect episodes.
+            self.render_capable = True
+            if self.render_bool is True and not display_available():
+                self.render_bool = False
+                self.internal_print_info = (
+                    "\n\n###########################################################"
+                    "\nThe 'render' is set to 'False' due to the lack of display capabilities!"
+                    "\n###########################################################\n"
+                )
+                self.render_capable = False
 
-        # Check the consistency between the 'render_bool' and the display capabilities of the machine
-        self.render_capable = True
-        if self.render_bool is True and not display_available():
-            self.render_bool = False
-            self.internal_print_info = (
-                "\n\n###########################################################"
-                "\nThe 'render' is set to 'False' due to the lack of display capabilities!"
-                "\n###########################################################\n"
+            # Check if obs_size is the same for every agent
+            assert all(
+                [self._obs_size == obs_size for obs_size in self.original_env.unwrapped.obs_size]
             )
-            self.render_capable = False
-
-        # Check if obs_size is the same for every agent
-        assert all(
-            [self._obs_size == obs_size for obs_size in self.original_env.unwrapped.obs_size]
-        )
-        # Check if n_action is the same for every agent
-        assert all(
-            [self.action_space == n_action for n_action in self.original_env.unwrapped.n_action]
-        )
+            # Check if n_action is the same for every agent
+            assert all(
+                [self.action_space == n_action for n_action in self.original_env.unwrapped.n_action]
+            )
 
     @staticmethod
     def gym_registration() -> None:

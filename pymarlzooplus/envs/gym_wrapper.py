@@ -2,13 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-import gymnasium as gym
 import numpy as np
 from gymnasium import ObservationWrapper, spaces
 from gymnasium.spaces import flatdim
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
-from pymarlzooplus.envs.gym_registration import ensure_gym_registration
+from pymarlzooplus.envs.gym_registration import ensure_gym_registration, make_gym_env
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
@@ -206,7 +205,8 @@ class _GymmaWrapper(MultiAgentEnv):
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Owns the Gymnasium environment until close. If setup fails,
+            the backend is closed before the original exception propagates.
 
         Raises:
             ValueError: Invalid reward reduction, unsupported key or invalid episode budget.
@@ -260,26 +260,27 @@ class _GymmaWrapper(MultiAgentEnv):
             self.render_capable = False
 
         # Wrappers
-        self.original_env = gym.make(f"{key}", **kwargs)
-        self.timelimit_env = TimeLimit(self.original_env, max_episode_steps=time_limit)
-        self._env = FlattenObservation(self.timelimit_env)
+        with make_gym_env(key, **kwargs) as self.original_env:
+            self.timelimit_env = TimeLimit(self.original_env, max_episode_steps=time_limit)
+            self._env = FlattenObservation(self.timelimit_env)
 
-        # Define the number of agents
-        self.n_agents = self._env.unwrapped.n_agents
+            # Define the number of agents
+            self.n_agents = self._env.unwrapped.n_agents
 
-        # Placeholders
-        self._obs = None
-        self._info = None
+            # Placeholders
+            self._obs = None
+            self._info = None
 
-        # Common observation and action spaces for different agent types
-        self.longest_action_space = max(self._env.action_space.spaces, key=lambda x: x.n)
-        self.longest_observation_space = max(
-            self._env.observation_space.spaces, key=lambda x: x.shape
-        )
+            # Common observation and action spaces for different agent types
+            self.longest_action_space = max(self._env.action_space.spaces, key=lambda x: x.n)
+            self.longest_observation_space = max(
+                self._env.observation_space.spaces,
+                key=lambda x: x.shape,
+            )
 
-        # Set seed
-        self._seed = seed
-        self._env.unwrapped.seed(self._seed)
+            # Set seed
+            self._seed = seed
+            self._env.unwrapped.seed(self._seed)
 
     def get_print_info(self) -> Optional[str]:
         """Return the environment description used in experiment logging.

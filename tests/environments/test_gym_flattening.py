@@ -6,6 +6,7 @@ from collections import OrderedDict
 from typing import Any, List, Optional, Sequence, Tuple
 from unittest import mock
 
+import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 from numpy import ndarray
@@ -250,7 +251,7 @@ class TestGymFlattening(unittest.TestCase):
         for mode in ("sum", "mean"):
             backend = StructuredBackend(spaces.Discrete(3), (0, 1))
             with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
-                with mock.patch.object(gym_wrapper.gym, "make", return_value=backend) as make:
+                with mock.patch.object(gym, "make", return_value=backend) as make:
                     env = gym_wrapper._GymmaWrapper(
                         "mpe:flatten-fixture-v0",
                         reward_scalarisation=mode,
@@ -280,7 +281,7 @@ class TestGymFlattening(unittest.TestCase):
             None. Invalid modes fail before Gymnasium registration or construction.
         """
         with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
-            with mock.patch.object(gym_wrapper.gym, "make") as make:
+            with mock.patch.object(gym, "make") as make:
                 for mode in ("average", "SUM", None, True):
                     with self.subTest(mode=mode), self.assertRaisesRegex(
                         ValueError,
@@ -289,6 +290,23 @@ class TestGymFlattening(unittest.TestCase):
                         gym_wrapper._GymmaWrapper("mpe:fixture-v0", reward_scalarisation=mode)
                 make.assert_not_called()
             register.assert_not_called()
+
+    def test_seed_interrupt_closes_gymma_and_preserves_the_interrupt(self) -> None:
+        """Check late setup failure after the observation wrapper already exists.
+
+        Returns:
+            None. Even a secondary close error leaves the original interrupt visible.
+        """
+        backend = StructuredBackend(spaces.Discrete(3), (0, 1))
+        interrupt = KeyboardInterrupt()
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
+            with mock.patch.object(gym, "make", return_value=backend):
+                with mock.patch.object(backend, "seed", side_effect=interrupt):
+                    with mock.patch.object(backend, "close", side_effect=OSError()) as close:
+                        with self.assertRaises(KeyboardInterrupt) as caught:
+                            gym_wrapper._GymmaWrapper("mpe:fixture-v0")
+        self.assertIs(caught.exception, interrupt)
+        close.assert_called_once_with()
 
     def test_gymma_maps_zero_based_actions_to_each_native_space(self) -> None:
         """Exercise different action offsets and widths through a real wrapper.
@@ -302,7 +320,7 @@ class TestGymFlattening(unittest.TestCase):
             (spaces.Discrete(3, start=-2), spaces.Discrete(2, start=5)),
         )
         with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
-            with mock.patch.object(gym_wrapper.gym, "make", return_value=backend):
+            with mock.patch.object(gym, "make", return_value=backend):
                 env = gym_wrapper._GymmaWrapper("mpe:flatten-fixture-v0", time_limit=3)
         self.addCleanup(env.close)
         env.reset()
@@ -342,11 +360,14 @@ class TestGymFlattening(unittest.TestCase):
                             # flattened vectors the wrapper returns to the runner.
                             backend.state_size = np.int64(1)
                         with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
-                            with mock.patch.object(gym_wrapper.gym, "make", return_value=backend):
+                            with mock.patch.object(gym, "make", return_value=backend):
                                 environment = gym_wrapper._GymmaWrapper(
-                                    "mpe:flatten-fixture-v0", time_limit=2, seed=7
+                                    "mpe:flatten-fixture-v0",
+                                    time_limit=2,
+                                    seed=7,
                                 )
                         try:
+                            self.assertFalse(backend.closed)
                             width = max(len(expected[0]), 2)
                             self.assertEqual(environment.get_obs_size(), width)
                             self.assertEqual(environment.get_state_size(), 2 * width)
