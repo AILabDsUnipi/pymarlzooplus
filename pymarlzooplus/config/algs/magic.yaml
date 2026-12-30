@@ -115,6 +115,15 @@ graph_reuse_mode: "original"  # Options: original, replay_noise
 gat_hidden_dim: 32            # Per-head width of the first graph-attention message processor
 gat_num_heads: 4              # Attention heads in the first message processor (concatenated)
 gat_num_heads_out: 1          # Attention heads in the output message processor (averaged)
-# The scheduler encoder is used only in independent and shared modes.
-graph_encoder_output_dim: 64  # Graph-encoder output width used by the communication schedulers
-graph_encoder_num_heads: 4    # Attention heads in the communication graph encoder
+
+# Only learned graphs use this encoder. It averages its heads before the
+# scheduler pairs agents. These settings are independent of the processors
+# above and must match the checkpoint, including during evaluation.
+#
+# CORE-Robotics-Lab/MAGIC at 0ad3a61 uses these output widths and head counts.
+# Predator-Prey Medium uses 32 and 8 with independent graphs (our default).
+# Football uses 32 and 8 with a shared graph. Predator-Prey Hard uses 32 and 4
+# with a shared graph. Traffic Junction uses complete graphs and skips the encoder.
+# The parser defaults of 64 and 4 remain available through explicit overrides.
+graph_encoder_output_dim: 32  # Features per agent after averaging the encoder heads.
+graph_encoder_num_heads: 8    # Parallel attention heads in the scheduler encoder.

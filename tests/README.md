@@ -475,6 +475,9 @@ For MAGIC, `test_policy_consistency` traces gradients from the action and value
 heads across the LSTM detachment boundary. It checks full-episode gradients
 with `detach_gap=0` and the released experiments' ten-step interval. It inspects
 both processors' adjacency matrices for independent, shared and complete graphs.
+The default scheduler encoder averages eight 32-feature heads. A controlled
+projection checks the mean and each head's gradient. Resume checks distinguish
+encoder widths and head counts even when the projection matrix size is unchanged.
 The tests compare live rollout outputs with reconstruction from saved Gumbel draws,
 including partial replay recovery, optimizer updates and graph-mode compatibility
 on resume. Complete graphs use no scheduler parameters or random graph draws.

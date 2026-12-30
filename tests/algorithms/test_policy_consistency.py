@@ -419,6 +419,32 @@ class TestPolicyConsistency(unittest.TestCase):
                     self.assertTrue(torch.isfinite(tensor.grad).all())
                     self.assertGreater(torch.count_nonzero(tensor.grad).item(), 0)
 
+    def test_magic_graph_encoder_averages_heads_before_pairing_agents(self) -> None:
+        """Check the default scheduler input with a distinct signal in each head.
+
+        Returns:
+            None. Every sender has a unit first coordinate. Head k projects
+            it to k in all 32 channels, so the eight-head mean must be 4.5
+            per agent. The two schedulers each consume two such vectors.
+        """
+        case = make_case("magic")
+        agent = case.mac.agent
+        encoder = agent.gat_encoder
+        self.assertEqual((encoder.out_features, encoder.num_heads), (32, 8))
+        with torch.no_grad():
+            encoder.W.zero_()
+            encoder.W[0].copy_(torch.arange(1, 9).repeat_interleave(32))
+            encoder.bias.zero_()
+        n = case.args.n_agents
+        features = torch.ones(n, case.args.hidden_dim)
+        encoded = encoder(features, torch.ones(n, n))
+        torch.testing.assert_close(encoded, torch.full((n, 32), 4.5))
+        for scheduler in (agent.sub_scheduler_mlp1, agent.sub_scheduler_mlp2):
+            self.assertEqual(scheduler[0].in_features, 64)
+        encoded.sum().backward()
+        # Each head contributes one eighth of each receiver's feature.
+        torch.testing.assert_close(encoder.W.grad[0], torch.full((256,), n / 8))
+
     def test_magic_processors_receive_the_configured_graphs(self) -> None:
         """Check the actual adjacencies consumed by both attention processors.
 
@@ -745,7 +771,8 @@ class TestPolicyConsistency(unittest.TestCase):
         """Distinguish architecture changes from training controls on resume.
 
         Returns:
-            None. A different scheduler count fails before loading weights.
+            None. A different scheduler count or encoder layout fails before
+            loading weights, even when the projection matrix still fits.
             Changing the gradient interval or rollout recovery preserves the
             saved agent weights and optimizer moments.
         """
@@ -756,6 +783,16 @@ class TestPolicyConsistency(unittest.TestCase):
                 collect_actions(case)
                 train_case(case)
                 case.learner.save_models(path)
+                if mode != "complete":
+                    for width, heads in ((32, 4), (64, 4)):
+                        changed = make_case(
+                            "magic",
+                            communication_graph_mode=mode,
+                            graph_encoder_output_dim=width,
+                            graph_encoder_num_heads=heads,
+                        )
+                        with self.assertRaisesRegex(ValueError, "graph_encoder_"):
+                            changed.learner.load_models(path)
                 for other in modes:
                     resumed = make_case(
                         "magic",

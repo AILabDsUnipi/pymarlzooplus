@@ -102,6 +102,12 @@ class magicAgent(nn.Module):
         self.sub_scheduler_mlp1: Optional[Module] = None
         self.sub_scheduler_mlp2: Optional[Module] = None
         if self.communication_graph_mode != "complete":
+            # The released train_pp_medium.sh enables two independent graphs
+            # and overrides main.py's encoder defaults (CORE-Robotics-Lab/MAGIC
+            # at 0ad3a61). Its eight 32-wide heads each attend over all agents.
+            # The mean gives 32 features per agent, hence 64 per ordered pair.
+            # Four 64-wide heads have the same projection matrix size but
+            # compute different attention scores and double the pair width.
             gat_encoder_out_dim = args.graph_encoder_output_dim
             self.gat_encoder = magicGraphAttention(
                 self.hidden_dim,
