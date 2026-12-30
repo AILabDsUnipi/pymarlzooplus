@@ -7,7 +7,12 @@ from gymnasium import ActionWrapper, ObservationWrapper, spaces
 from gymnasium.spaces import flatdim
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
-from pymarlzooplus.envs.gym_registration import ensure_gym_registration, make_gym_env
+from pymarlzooplus.envs.gym_registration import (
+    LBF_V3_ENTRY,
+    LBF_V3_GRID_ENTRY,
+    ensure_gym_registration,
+    make_gym_env,
+)
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
@@ -131,7 +136,7 @@ class TimeLimit(GymTimeLimit):
         spec = env.unwrapped.spec
         foraging_v3 = (
             spec is not None
-            and spec.entry_point == "lbforaging.foraging:ForagingEnv"
+            and spec.entry_point in (LBF_V3_ENTRY, LBF_V3_GRID_ENTRY)
             and spec.id.endswith("-v3")
         )
         if foraging_v3:

@@ -1050,8 +1050,9 @@ cell, swaps and uncontested rotations must succeed. Loading still earns the
 normal reward when followers are blocked.
 LBF visibility checks compare the two versions on identical boards, including
 corners, edges, interior cells and the last transition. They cover player
-vectors with and without levels, full visibility, unchanged food
-records, compact padding and the centralized state.
+vectors with and without levels, full visibility, unchanged food records,
+compact padding and the centralized state. Grid tests compare all three native
+layers and verify that a concurrent vector task retains its original registration.
 Gymma also checks interruption during seeding, preservation of the first error
 when cleanup fails, and ownership through a successful reset/step/reset cycle.
 The native Overcooked observation checks cover both player orders, signed feature

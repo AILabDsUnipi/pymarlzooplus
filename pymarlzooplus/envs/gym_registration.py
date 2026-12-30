@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Tuple, Union
 
 if TYPE_CHECKING:
     from gymnasium import Env
+    from gymnasium.envs.registration import EnvSpec
+
+
+LBF_V3_ENTRY = "lbforaging.foraging:ForagingEnv"
+LBF_V3_GRID_ENTRY = "pymarlzooplus.envs.lbf_registration:GridForagingEnv"
 
 
 @contextmanager
@@ -30,7 +36,16 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
     """
     import gymnasium as gym
 
-    env = gym.make(key, **kwargs)
+    task: Union[str, EnvSpec] = key
+    if key.startswith("lbforaging:") and key.endswith("-v3"):
+        # LBF 2.0.0 fails while constructing the grid Box, before an
+        # ObservationWrapper could run. Override only this instance's factory.
+        # The same registered ID can concurrently serve a normal vector task.
+        spec = gym.spec(key.split(":", 1)[1])
+        grid = kwargs.get("grid_observation", spec.kwargs.get("grid_observation", False))
+        if spec.entry_point == LBF_V3_ENTRY and grid:
+            task = replace(spec, entry_point=LBF_V3_GRID_ENTRY)
+    env = gym.make(task, **kwargs)
     try:
         yield env
     except BaseException:

@@ -544,8 +544,8 @@ for task in (native_id, extra_id):
         """Compare every observer on identical boards at edges and in the interior.
 
         Returns:
-            None. Both vector layouts agree across versions, including at the
-            final cutoff. Food and fully visible observations are unchanged.
+            None. Both vector layouts and grids agree across versions, including
+            at cutoff. Food, full views and flattened grid values are unchanged.
         """
         layouts = (
             [(0, 0), (0, 4), (2, 2), (1, 0)],
@@ -554,8 +554,16 @@ for task in (native_id, extra_id):
             [(10, 10), (10, 7), (8, 8), (9, 10)],
             [(5, 5), (2, 5), (3, 7), (5, 4)],
         )
-        for prefix, levels in (("2s-", True), ("2s-", False), ("4s-", True), ("", True)):
-            with self.subTest(prefix=prefix, levels=levels), ExitStack() as stack:
+        for prefix, grid, levels in (
+            ("2s-", False, True),
+            ("2s-", False, False),
+            ("4s-", False, True),
+            ("", False, True),
+            ("2s-", True, True),
+            ("4s-", True, False),
+            ("", True, True),
+        ):
+            with self.subTest(prefix=prefix, grid=grid, levels=levels), ExitStack() as stack:
                 environments = []
                 for version in (2, 3):
                     key = f"lbforaging:Foraging-{prefix}11x11-4p-3f-coop-v{version}"
@@ -563,6 +571,7 @@ for task in (native_id, extra_id):
                         key=key,
                         seed=7,
                         time_limit=len(layouts),
+                        grid_observation=grid,
                         observe_agent_levels=levels,
                     )
                     environments.append(stack.enter_context(closing(environment)))
@@ -584,10 +593,55 @@ for task in (native_id, extra_id):
                     np.testing.assert_array_equal(external.get_state(), bundled.get_state())
                     native = external.original_env.unwrapped._make_gym_obs()
                     for original, vector in zip(native, external.get_obs()):
-                        if not prefix:
-                            np.testing.assert_array_equal(vector, original)
+                        if grid or not prefix:
+                            np.testing.assert_array_equal(vector, original.ravel())
                         else:
                             np.testing.assert_array_equal(vector[:9], original[:9])
+
+    def test_foraging_v3_grid_does_not_change_the_vector_registration(self) -> None:
+        """Open both layouts at once and check their native and flattened spaces.
+
+        Returns:
+            None. The original task stays a vector task. Explicit food levels,
+            binary agent occupancy and native timeouts survive grid construction.
+        """
+        import gymnasium as gym
+
+        from pymarlzooplus.envs.gym_registration import ensure_gym_registration
+
+        task = "Foraging-2s-11x11-3p-2f-coop-v3"
+        key = "lbforaging:" + task
+        ensure_gym_registration(key)
+        original = gym.spec(task)
+        with ExitStack() as stack:
+            grid = REGISTRY["gymma"](
+                key=key,
+                seed=23,
+                grid_observation=True,
+                observe_agent_levels=False,
+                max_food_level=[3, 5],
+            )
+            stack.enter_context(closing(grid))
+            vector = stack.enter_context(closing(REGISTRY["gymma"](key=key, seed=23)))
+            grid.reset()
+            vector.reset()
+            native = grid.original_env.unwrapped
+            box = native.observation_space[0]
+            self.assertEqual(box.shape, (3, 5, 5))
+            self.assertEqual(box.dtype, np.dtype(np.float32))
+            np.testing.assert_array_equal(box.high[:, 0, 0], [1, 5, 1])
+            self.assertTrue(native.observation_space.contains(native._make_gym_obs()))
+            self.assertEqual(grid.get_obs_size(), 75)
+            self.assertEqual(grid.get_state_size(), 225)
+            self.assertEqual(vector.get_obs_size(), 15)
+            self.assertEqual(vector.get_state_size(), 45)
+            self.assertIs(gym.spec(task), original)
+            self.assertEqual(original.entry_point, "lbforaging.foraging:ForagingEnv")
+            self.assertFalse(original.kwargs["grid_observation"])
+            native.current_step = native._max_episode_steps - 1
+            _, done, info = grid.step([0] * 3)
+            self.assertTrue(done)
+            self.assertTrue(info["episode_limit"])
 
     def test_foraging_v3_reset_is_independent_of_previous_occupancy(self) -> None:
         """Replay the same seed and restore the next unseeded layout into a fresh task.

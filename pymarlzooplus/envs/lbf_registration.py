@@ -1,15 +1,43 @@
 from __future__ import annotations
 
-from importlib import import_module
+from typing import TYPE_CHECKING
 
-from pymarlzooplus.envs.gym_registration import ensure_grid_registration
+from lbforaging.foraging import ForagingEnv
 
-# Gymma imports this module only when LBF v3 is selected. Let lbforaging
-# install its own tasks first, even when the caller has never imported it.
-# Registering those same IDs here used to make their levels depend on which
-# module ran last. Keep the package's original EnvSpec objects intact.
-import_module("lbforaging")
+from pymarlzooplus.envs.gym_registration import LBF_V3_ENTRY, ensure_grid_registration
+from pymarlzooplus.utils.environments.foraging import foraging_grid_space
 
+if TYPE_CHECKING:
+    from gymnasium.spaces import Box
+
+
+class GridForagingEnv(ForagingEnv):
+    """Declare the native LBF v3 grid shape before Gymnasium checks the bounds.
+
+    Args:
+        *args: Native ForagingEnv player, food and board settings.
+        **kwargs: Native task options with grid_observation enabled. The
+            simulator retains ownership of spawning, observations and rewards.
+    """
+
+    def _get_observation_space(self) -> Box:
+        """Describe the three layers returned by the released grid renderer.
+
+        Returns:
+            A float32 Box matching every axis of the bounds. lbforaging 2.0.0
+            passes only len(low) as the shape, dropping both spatial axes.
+        """
+        return foraging_grid_space(
+            self.sight,
+            self._observe_agent_levels,
+            self.max_player_level,
+            self.max_food_level,
+        )
+
+
+# Gymma imports this module only for LBF v3. Importing ForagingEnv above
+# installs the native tasks first. Keep their original EnvSpec objects intact
+# so their levels never depend on the order of imports.
 # Additional vector layouts beyond lbforaging 2.0.0's built-in catalog.
 # Each row gives the board side, sight radius, players, foods and cooperation.
 # Full visibility omits the sight prefix in the registered name.
@@ -43,7 +71,7 @@ for side, sight, players, foods, cooperative in _EXTRA_LAYOUTS:
     # one player load alone even when force_coop=True.
     ensure_grid_registration(
         task_id=task_id,
-        entry_point="lbforaging.foraging:ForagingEnv",
+        entry_point=LBF_V3_ENTRY,
         options={
             "players": players,
             "min_player_level": 1,

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections import Counter
 from enum import Enum
-from typing import TYPE_CHECKING, Dict, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
+    from gymnasium.spaces import Box
     from numpy import ndarray
 
 
@@ -101,3 +102,33 @@ def limit_foraging_sight(
     slots[: len(visible)] = visible
     slots[len(visible) :] = (-1, -1, 0)[: players.shape[1]]
     return result
+
+
+def foraging_grid_space(
+    sight: int,
+    observe_agent_levels: bool,
+    player_limits: ndarray,
+    food_limits: Optional[ndarray],
+) -> Box:
+    """Declare one player's centered observation grid for either LBF version.
+
+    Args:
+        sight: Cells visible on each side of the observer, including diagonals.
+        observe_agent_levels: Encode strength when true and occupancy otherwise.
+        player_limits: Maximum strength for each player, in simulator order.
+        food_limits: Maximum level per food slot, or None to derive a bound
+            from the weakest three players as the simulator does at reset.
+
+    Returns:
+        A float32 Box with axes (layer, row, column). All layers start at zero.
+        Players and food have independent level bounds. Access is binary.
+    """
+    import numpy as np
+    from gymnasium.spaces import Box
+
+    players = max(player_limits) if observe_agent_levels else 1
+    food = max(food_limits) if food_limits is not None else sum(sorted(player_limits)[:3])
+    side = 2 * sight + 1
+    high = np.empty((3, side, side), dtype=np.float32)
+    high[:] = np.asarray([players, food, 1], dtype=np.float32)[:, None, None]
+    return Box(low=np.zeros_like(high), high=high, dtype=np.float32)

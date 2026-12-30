@@ -21,7 +21,7 @@ import numpy as np
 from gymnasium import Env
 from gymnasium.utils import seeding
 
-from pymarlzooplus.utils.environments.foraging import foraging_moves
+from pymarlzooplus.utils.environments.foraging import foraging_grid_space, foraging_moves
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space
@@ -331,60 +331,42 @@ class ForagingEnv(Env):
             self._np_random, seed = seeding.np_random(seed)
 
     def _get_observation_space(self) -> Space:
-        """The Observation Space for each agent.
-        - all of the board (board_size^2) with foods
-        - player description (x, y, level)*player_count
+        """Describe a single observer's grid or flat entity records.
 
         Returns:
-            Space: Gymnasium space defining the corresponding observation or action
-                representation. Per-agent accessor methods select the requested agent space.
+            A float32 Box. Grids retain both spatial axes. Vectors contain
+            food triples followed by player coordinates and optional levels.
         """
+        if self._grid_observation:
+            return foraging_grid_space(
+                self.sight,
+                self._observe_agent_levels,
+                self.max_player_level,
+                self.max_food_level,
+            )
+
         player_levels = sorted(self.max_player_level)
         max_food_level = (
             max(self.max_food_level) if self.max_food_level is not None else sum(player_levels[:3])
         )
-        if not self._grid_observation:
-            field_x = self.field.shape[1]
-            field_y = self.field.shape[0]
-            # field_size = field_x * field_y
+        field_x = self.field.shape[1]
+        field_y = self.field.shape[0]
 
-            max_num_food = self.max_num_food
+        max_num_food = self.max_num_food
 
-            if self._observe_agent_levels:
-                min_obs = [-1, -1, 0] * max_num_food + [-1, -1, 0] * len(self.players)
-                max_obs = [field_x - 1, field_y - 1, max_food_level] * max_num_food + [
-                    field_x - 1,
-                    field_y - 1,
-                    max(self.max_player_level),
-                ] * len(self.players)
-            else:
-                min_obs = [-1, -1, 0] * max_num_food + [-1, -1] * len(self.players)
-                max_obs = [field_x - 1, field_y - 1, max_food_level] * max_num_food + [
-                    field_x - 1,
-                    field_y - 1,
-                ] * len(self.players)
+        if self._observe_agent_levels:
+            min_obs = [-1, -1, 0] * max_num_food + [-1, -1, 0] * len(self.players)
+            max_obs = [field_x - 1, field_y - 1, max_food_level] * max_num_food + [
+                field_x - 1,
+                field_y - 1,
+                max(self.max_player_level),
+            ] * len(self.players)
         else:
-            # grid observation space
-            grid_shape = (1 + 2 * self.sight, 1 + 2 * self.sight)
-
-            # agents layer: agent levels
-            agents_min = np.zeros(grid_shape, dtype=np.float32)
-            if self._observe_agent_levels:
-                agents_max = np.ones(grid_shape, dtype=np.float32) * max(self.max_player_level)
-            else:
-                agents_max = np.ones(grid_shape, dtype=np.float32)
-
-            # foods layer: foods level
-            foods_min = np.zeros(grid_shape, dtype=np.float32)
-            foods_max = np.ones(grid_shape, dtype=np.float32) * max_food_level
-
-            # access layer: i the cell available
-            access_min = np.zeros(grid_shape, dtype=np.float32)
-            access_max = np.ones(grid_shape, dtype=np.float32)
-
-            # total layer
-            min_obs = np.stack([agents_min, foods_min, access_min])
-            max_obs = np.stack([agents_max, foods_max, access_max])
+            min_obs = [-1, -1, 0] * max_num_food + [-1, -1] * len(self.players)
+            max_obs = [field_x - 1, field_y - 1, max_food_level] * max_num_food + [
+                field_x - 1,
+                field_y - 1,
+            ] * len(self.players)
 
         return gym.spaces.Box(np.array(min_obs), np.array(max_obs), dtype=np.float32)
 
