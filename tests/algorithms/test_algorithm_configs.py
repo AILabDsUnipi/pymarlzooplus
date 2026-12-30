@@ -910,7 +910,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     self.assertEqual(learner.loss_aggregation, mode)
                     self.assertEqual((learner.ind, learner.expl, learner.dis), coefficients)
 
-        invalid = {key: (-0.1, float("inf"), float("nan"), True, "0.1", None) for key in keys}
+        for weight in (-0.1, 0, 0.1):
+            args = configured_args("maser", batch_size_run=1, maser_intrinsic_reward_coef=weight)
+            validate_algorithm_config(args)
+        unusable = (1e-50, 1e40, 10**500, float("inf"), float("nan"), True, "0.1", None)
+        invalid = {key: (-0.1, *unusable) for key in keys}
+        invalid["maser_intrinsic_reward_coef"] = unusable
         invalid["maser_loss_aggregation"] = ("mean", None, True)
         invalid["maser_auxiliary_loss_coef"] = (0.2,)
         for key, values in invalid.items():

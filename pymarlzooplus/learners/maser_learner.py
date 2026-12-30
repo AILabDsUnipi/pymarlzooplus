@@ -106,12 +106,12 @@ class maserLearner:
 
         # MASER Hyperparameters
         self.last_target_update_episode = 0
-        self.lam = args.maser_intrinsic_reward_coef
+        self.lam: float = float(args.maser_intrinsic_reward_coef)
         self.alpha = args.maser_subgoal_individual_q_weight
         self.loss_aggregation: str = args.maser_loss_aggregation
-        self.ind: float = args.maser_individual_td_loss_coef
-        self.expl: float = args.maser_exploration_loss_coef
-        self.dis: float = args.maser_distance_loss_coef
+        self.ind: float = float(args.maser_individual_td_loss_coef)
+        self.expl: float = float(args.maser_exploration_loss_coef)
+        self.dis: float = float(args.maser_distance_loss_coef)
         self.distance_embed_dim = args.distance_embed_dim
 
         assert args.mixer is not None

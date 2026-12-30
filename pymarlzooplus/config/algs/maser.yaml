@@ -60,11 +60,14 @@ maser_reward_allocation: "original"  # Options: original, paper
 
 # --- MASER subgoals and intrinsic rewards ---
 distance_embed_dim: 128                 # Hidden width of the MASER observation-distance network
-maser_intrinsic_reward_coef: 0.03       # Coefficient of distance-based intrinsic rewards in team and individual targets
+# Both team and individual targets use negative distance. Positive coefficients
+# reward proximity, zero disables shaping, and a negative sign reverses it.
+maser_intrinsic_reward_coef: 0.03       # Finite FP32 multiplier on negative distance
 maser_subgoal_individual_q_weight: 0.5  # Individual-Q weight when selecting subgoals; 1-weight uses mean joint Q
 
 # --- MASER loss weights (Jeon et al., Eq. 10 and Appendix A) ---
-# These are direct multipliers relative to team TD (weight 1). Zero disables a term.
+# Each weight must be nonnegative and representable in FP32. Multipliers are
+# relative to team TD (weight 1). Set a weight to zero to disable that term.
 # Settings in the order individual TD, exploration, distance
 #   Paper except 8m (default)            0.001,  0.001,   0.001
 #   Paper on SMAC 8m (set explicitly)    0.0007, 0.0003,  0.0003

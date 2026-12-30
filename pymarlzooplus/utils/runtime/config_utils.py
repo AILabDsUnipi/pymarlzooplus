@@ -930,10 +930,10 @@ def validate_maven_bandit(args: SimpleNamespace) -> None:
         ("bandit_update_epochs", args.bandit_update_epochs),
     ):
         _require(type(count) is int and count > 0, f"MAVEN {key} must be a positive integer")
-    _validate_maven_weight("bandit_entropy_coef", args.bandit_entropy_coef)
+    _require_signed_weight("bandit_entropy_coef", args.bandit_entropy_coef)
 
 
-def _validate_maven_weight(key: str, coefficient: object) -> None:
+def _require_signed_weight(key: str, coefficient: object) -> None:
     """Check the magnitude of a loss weight multiplied into an FP32 tensor.
 
     Args:
@@ -951,7 +951,7 @@ def _validate_maven_weight(key: str, coefficient: object) -> None:
         isinstance(coefficient, Real)
         and not isinstance(coefficient, bool)
         and is_valid_optimizer_rate(abs(coefficient)),
-        f"MAVEN {key} must be zero or a finite nonzero number in FP32",
+        f"{key} must be zero or a finite nonzero number in FP32",
     )
 
 
@@ -981,7 +981,7 @@ def validate_maven_networks(args: SimpleNamespace) -> None:
         ("discriminator_num_layers", args.discriminator_num_layers),
     ):
         _require(type(width) is int and width > 0, f"MAVEN {key} must be a positive integer")
-    _validate_maven_weight("mutual_information_loss_coef", args.mutual_information_loss_coef)
+    _require_signed_weight("mutual_information_loss_coef", args.mutual_information_loss_coef)
 
 
 def validate_ices_kl_mode(mode: str) -> None:
@@ -1094,13 +1094,14 @@ def validate_ices_world_schedule(args: SimpleNamespace) -> None:
 
 
 def validate_maser_losses(args: SimpleNamespace) -> None:
-    """Validate MASER's direct loss coefficients and independent reduction rule.
+    """Validate MASER's shaping coefficient, loss weights and reduction rule.
 
     Args:
         args: Merged settings used by the launcher or standalone MASER learner.
 
     Returns:
-        None. Zero is valid for ablations of any of the three local objectives.
+        None. A zero shaping coefficient leaves task rewards unchanged. The three
+        nonnegative auxiliary weights can independently disable their terms.
 
     Raises:
         AssertionError: A nested weight, unknown reduction, or invalid coefficient
@@ -1118,15 +1119,16 @@ def validate_maser_losses(args: SimpleNamespace) -> None:
         args.maser_loss_aggregation in ("original", "paper"),
         "maser_loss_aggregation must be 'original' or 'paper'",
     )
+    # Distances enter both the team and individual rewards before TD regression.
+    # Preserve the sign of the shaping experiment while checking representability
+    # at tensor precision. The three loss weights remain nonnegative penalties.
+    _require_signed_weight("maser_intrinsic_reward_coef", args.maser_intrinsic_reward_coef)
     for key, value in (
         ("maser_individual_td_loss_coef", args.maser_individual_td_loss_coef),
         ("maser_exploration_loss_coef", args.maser_exploration_loss_coef),
         ("maser_distance_loss_coef", args.maser_distance_loss_coef),
     ):
-        _require(
-            type(value) in (float, int) and math.isfinite(value) and value >= 0,
-            f"{key} must be finite and nonnegative",
-        )
+        _require_nonnegative_weight(key, value)
 
 
 def validate_double_q_flag(double_q: bool) -> None:
