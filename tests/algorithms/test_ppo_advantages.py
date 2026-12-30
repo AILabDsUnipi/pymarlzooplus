@@ -9,7 +9,14 @@ import torch
 from pymarlzooplus.components.buffers.regular_buffer import transition_mask
 from pymarlzooplus.utils.learning.learner_utils import optimize_value_critic
 from pymarlzooplus.utils.runtime.config_utils import validate_algorithm_config
-from tests.helpers.component_helpers import collect_actions, make_case, seed_everything, train_case
+from tests.helpers.component_helpers import (
+    assert_nested_equal,
+    collect_actions,
+    make_case,
+    optimizer_snapshot,
+    seed_everything,
+    train_case,
+)
 
 
 PRESETS = ("ippo", "ippo_ns", "mappo", "mappo_ns")
@@ -17,6 +24,55 @@ PRESETS = ("ippo", "ippo_ns", "mappo", "mappo_ns")
 
 class TestPPOAdvantages(unittest.TestCase):
     """Check advantage values, actor weights and value fits across real PPO epochs."""
+
+    def test_observation_only_ppo_batch_preserves_a_trained_learner(self) -> None:
+        """Check empty updates after optimizer momentum and running moments exist.
+
+        Returns:
+            None. Neither padded nor single-observation batches can advance
+            training, refresh the target network or change the next log step.
+        """
+        for name in PRESETS:
+            with self.subTest(name=name):
+                seed_everything()
+                case = make_case(name, standardise_rewards=True, standardise_returns=True)
+                collect_actions(case)
+                train_case(case)
+                learner = case.learner
+                before = optimizer_snapshot(case)
+                counts = (learner.rew_ms.count, learner.ret_ms.count)
+                steps = (learner.critic_training_steps, learner.log_stats_t)
+                case.batch["filled"][:, 1:] = 0
+                with mock.patch.object(learner.old_mac, "load_state") as refresh:
+                    train_case(case, t_env=100000)
+                    learner.train(case.batch[:, :1], t_env=100001, episode_num=1)
+                refresh.assert_not_called()
+                assert_nested_equal(self, optimizer_snapshot(case), before)
+                self.assertEqual(counts, (learner.rew_ms.count, learner.ret_ms.count))
+                self.assertEqual(steps, (learner.critic_training_steps, learner.log_stats_t))
+
+    def test_ppo_scores_only_executed_actions_in_unequal_episodes(self) -> None:
+        """Compare a normal rollout with illegal index placeholders in its padding.
+
+        Returns:
+            None. Old and live policy lookups ignore the final observation and
+            every padded step without changing the saved actions or the update.
+        """
+        for name in PRESETS:
+            with self.subTest(name=name):
+                results = []
+                for poison in (False, True):
+                    seed_everything()
+                    case = make_case(name, ppo_epochs=2)
+                    collect_actions(case)
+                    case.batch["filled"][0, 2:] = 0
+                    if poison:
+                        case.batch["actions"][0, 1:] = case.args.n_actions
+                    recorded = case.batch["actions"].clone()
+                    train_case(case)
+                    self.assertTrue(torch.equal(recorded, case.batch["actions"]))
+                    results.append(optimizer_snapshot(case))
+                assert_nested_equal(self, results[0], results[1])
 
     def test_gae_separates_terminals_cutoffs_and_padding(self) -> None:
         """Compare two agents' traces with independently calculated two-step values.

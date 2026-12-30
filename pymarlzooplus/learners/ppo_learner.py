@@ -149,7 +149,9 @@ class ppoLearner:
         epochs. The advantage_update setting controls only the returns and advantages.
         With per_rollout they are fixed before either optimizer steps. With per_epoch
         they are recomputed from the latest critic on each pass. The value reference
-        belongs to this rollout only and is never saved in a checkpoint.
+        belongs to this rollout only and is never saved in a checkpoint. A
+        rollout without an executed action leaves both optimizers, the target
+        networks, running statistics and update counters untouched.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -165,9 +167,19 @@ class ppoLearner:
         """
 
         # ---------------- Rollout preparation ---------------- #
-        rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :-1]
         valid = transition_mask(batch)
+        actor_count = valid.sum() * self.n_agents
+        if actor_count == 0:
+            # A single observation can be filled without an outgoing transition.
+            # Clamping a loss denominator would still step optimizer momentum.
+            return
+
+        # A final observation and its padding have no required action index.
+        # Both policies score the same safe placeholder in those positions.
+        # Broadcast (batch, time, 1, 1) over agents and legal-action columns.
+        invalid = valid.unsqueeze(-1) == 0
+        actions = batch["actions"][:, :-1].masked_fill(invalid, 0)
+        rewards = batch["reward"][:, :-1]
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, valid)
         mask = valid.expand(-1, -1, self.n_agents)
@@ -179,8 +191,7 @@ class ppoLearner:
                 agent_outs = self.old_mac.forward(batch, t=t)
                 old_mac_out.append(agent_outs)
             old_mac_out = th.stack(old_mac_out, dim=1)  # Concat over time
-            old_pi = old_mac_out
-            old_pi[mask == 0] = 1.0
+            old_pi = old_mac_out.masked_fill_(invalid, 1.0)
 
             old_pi_taken = th.gather(old_pi, dim=3, index=actions).squeeze(3)
             old_log_pi_taken = th.log(old_pi_taken + 1e-10)
@@ -201,7 +212,6 @@ class ppoLearner:
 
         # ---------------- PPO optimization ---------------- #
         log_now = t_env - self.log_stats_t >= self.args.learner_log_interval
-        actor_count = mask.sum()
         for epoch in range(self.args.ppo_epochs):
             mac_out = []
             self.mac.init_hidden(batch.batch_size)
@@ -225,7 +235,7 @@ class ppoLearner:
             )
 
             # Calculate policy grad with mask
-            pi[mask == 0] = 1.0
+            pi.masked_fill_(invalid, 1.0)
 
             pi_taken = th.gather(pi, dim=3, index=actions).squeeze(3)
             log_pi_taken = th.log(pi_taken + 1e-10)
