@@ -326,6 +326,7 @@ class TestGymFlattening(unittest.TestCase):
             self.addCleanup(env.close)
             self.assertNotIn("reward_scalarisation", make.call_args.kwargs)
             self.assertNotIn("msg_bits", make.call_args.kwargs)
+            self.assertNotIn("lbf_action_mask", make.call_args.kwargs)
             for reward, total, average in rewards:
                 with self.subTest(mode=mode, reward=reward):
                     env.reset()
@@ -341,6 +342,28 @@ class TestGymFlattening(unittest.TestCase):
                 with mock.patch.object(backend, "step", return_value=result):
                     with self.assertRaisesRegex(ValueError, "reward shape"):
                         env.step([0, 0])
+
+    def test_invalid_lbf_action_masks_fail_before_gym_registration(self) -> None:
+        """Check configuration errors before importing an optional simulator.
+
+        Returns:
+            None. Unknown modes, nonstrings and unrelated tasks fail early.
+        """
+        task = "lbforaging:Foraging-2s-11x11-3p-2f-coop-v3"
+        cases = (
+            (task, True),
+            (task, None),
+            (task, "valid"),
+            ("mpe:SimpleSpread-v0", "native"),
+            ("rware:rware-tiny-2ag-hard-v2", "native"),
+            ("lbforaging:Foraging-2s-11x11-3p-2f-coop-v1", "native"),
+        )
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
+            for key, mode in cases:
+                with self.subTest(key=key, mode=mode):
+                    with self.assertRaisesRegex(ValueError, "lbf_action_mask"):
+                        gym_wrapper._GymmaWrapper(key, lbf_action_mask=mode)
+            register.assert_not_called()
 
     def test_invalid_message_settings_fail_before_gym_registration(self) -> None:
         """Validate message widths and task support before any simulator work.

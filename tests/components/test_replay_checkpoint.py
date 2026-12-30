@@ -461,6 +461,25 @@ class TestReplayCheckpoint(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                     load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
 
+    def test_replay_rejects_a_changed_lbf_action_mask(self) -> None:
+        """Keep stored action support consistent with future transitions.
+
+        Returns:
+            None. Old masks cannot enter a buffer using a different mode.
+        """
+        self.args.env_args.update(
+            key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v2",
+            lbf_action_mask="native",
+        )
+        replay = self._uniform_buffer()
+        replay.insert_episode_batch(self.batch)
+        save_replay_buffer(self.directory, replay, self.args)
+        self.args.env_args["lbf_action_mask"] = "all"
+        target = self._uniform_buffer()
+        with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+            load_replay_buffer(self.directory, target, self.args)
+        self.assertEqual(target.episodes_in_buffer, 0)
+
     def test_incompatible_and_interrupted_checkpoints(self) -> None:
         """Reject a changed environment, layout or sampler and preserve a previous good file.
 

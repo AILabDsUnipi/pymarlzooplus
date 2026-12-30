@@ -24,6 +24,15 @@ env_args:
   # doubles the policy output, masks and one-hot action width. The int64 index
   # limit is 60 bits, far beyond practical memory limits. Use 0 for other tasks.
   msg_bits: 0
+  # LBF v2/v3 only. "all" matches EPyMARL and offers all six commands.
+  # A blocked move into a wall or food, or LOAD without adjacent food,
+  # becomes a wait. Use "all" for RWARE and MPE as well.
+  # "native" masks these attempts before selection. Wait is always legal.
+  # Moves into other players' cells and cooperative LOAD attempts stay
+  # available because their success depends on the other players' actions.
+  # The mask can reveal a wall missing from a partial observation. Keep
+  # the mode fixed across training, replay, evaluation and comparisons.
+  lbf_action_mask: "all"  # Options: all, native
 
 test_nepisode: 100
 test_interval: 50000

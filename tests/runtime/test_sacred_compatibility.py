@@ -135,6 +135,7 @@ class TestSacredRuntime(unittest.TestCase):
         Returns:
             None. The real Sacred observer, W&B setup and experiment arguments agree
             on the number of episodes per pass and retain the original request.
+            A native LBF mask override is recorded only on its own run.
         """
         child = """
 import json
@@ -145,7 +146,13 @@ from unittest.mock import patch
 from pymarlzooplus import main
 
 commands = [
-    ["main.py", "--config=commformer", "--env-config=gymma"],
+    [
+        "main.py",
+        "--config=commformer",
+        "--env-config=gymma",
+        "with",
+        "env_args.lbf_action_mask=native",
+    ],
     ["main.py", "--config=magic", "--env-config=gymma"],
     ["main.py", "--config=ices", "--env-config=gymma"],
     ["main.py", "--config=ices", "with", "test_nepisode=27", "batch_size_run=10"],
@@ -158,11 +165,15 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch(
     for command in commands:
         main.pymarlzooplus(command)
     assert execute.call_count == setup.call_count == len(commands)
-    for call, backend in zip(execute.call_args_list, setup.call_args_list):
+    results = zip(execute.call_args_list, setup.call_args_list)
+    for index, (call, backend) in enumerate(results):
         args = call.kwargs["args"]
         config = backend.args[1]
         saved = json.loads((Path(args.results_path) / "config.json").read_bytes())
         assert args.test_nepisode == config["test_nepisode"] == saved["test_nepisode"]
+        mode = "native" if index == 0 else "all"
+        assert saved["env_args"]["lbf_action_mask"] == args.env_args["lbf_action_mask"] == mode
+        assert config["env_args"]["lbf_action_mask"] == mode
         requested = saved["requested_test_nepisode"]
         assert args.requested_test_nepisode == config["requested_test_nepisode"] == requested
 """

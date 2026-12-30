@@ -692,6 +692,76 @@ for task in (native_id, extra_id):
                 restored_rng = checkpoint_rng.capture_environment_rng(restored, "gymma")
                 self.assertEqual(advanced, restored_rng)
 
+    def test_foraging_action_masks_follow_each_player_through_cutoff(self) -> None:
+        """Check command order, legal sampling and next-state masks in both versions.
+
+        Returns:
+            None. A corner, occupied food cells and simultaneous loaders have
+            distinct masks. Both modes produce the same board for the same
+            submitted commands, including invalid attempts that become waits.
+        """
+        all_actions = [[1] * 6 for _ in range(3)]
+        # NONE, NORTH, SOUTH, WEST, EAST, LOAD. The second and third
+        # players stand on opposite sides of the food at (1, 2).
+        before = [
+            [1, 0, 1, 0, 1, 0],
+            [1, 1, 1, 1, 0, 1],
+            [1, 1, 1, 0, 1, 1],
+        ]
+        after = [
+            [1, 1, 1, 0, 1, 0],
+            [1, 1, 1, 1, 1, 0],
+            [1, 1, 1, 1, 1, 0],
+        ]
+        for version in (2, 3):
+            key = f"lbforaging:Foraging-2s-11x11-3p-2f-coop-v{version}"
+            for mode in ("all", "native"):
+                with self.subTest(version=version, mode=mode):
+                    options = {} if mode == "all" else {"lbf_action_mask": mode}
+                    env = REGISTRY["gymma"](key=key, time_limit=2, seed=7, **options)
+                    with closing(env):
+                        if mode == "native":
+                            with self.assertRaisesRegex(RuntimeError, "Reset LBF"):
+                                env.get_avail_actions()
+                        self.assertEqual(env.get_total_actions(), 6)
+                        env.reset()
+                        raw = env.original_env.unwrapped
+                        initial = env.get_avail_actions()
+                        for index, player in enumerate(raw.players):
+                            legal = {action.value for action in raw._valid_actions[player]}
+                            mask = [int(i in legal) for i in range(6)]
+                            expected = mask if mode == "native" else all_actions[index]
+                            self.assertEqual(initial[index], expected)
+
+                        raw.field.fill(0)
+                        raw.field[1, 2] = 2
+                        raw.field[8, 9] = 3
+                        raw._food_spawned = 5
+                        start = [(0, 0), (1, 1), (1, 3)]
+                        for player, position in zip(raw.players, start):
+                            player.position = position
+                        raw._gen_valid_moves()
+                        attempts = [5, 4, 3]
+                        self.assertEqual(env.step(attempts)[:2], (0.0, False))
+                        self.assertEqual(attempts, [5, 4, 3])
+                        self.assertEqual([p.position for p in raw.players], start)
+                        current = env.get_avail_actions()
+                        self.assertEqual(current, before if mode == "native" else all_actions)
+                        for _ in range(16):
+                            for index, action in enumerate(env.sample_actions()):
+                                self.assertEqual(current[index][action], 1)
+
+                        reward, done, info = env.step([2, 5, 5])
+                        self.assertAlmostEqual(reward, 2 / 5)
+                        self.assertTrue(done and info["episode_limit"])
+                        self.assertEqual(raw.players[0].position, (1, 0))
+                        self.assertEqual(raw.field[1, 2], 0)
+                        expected = after if mode == "native" else all_actions
+                        self.assertEqual(env.get_avail_actions(), expected)
+                        self.assertEqual(current, before if mode == "native" else all_actions)
+                        env.reset(seed=7)
+                        self.assertEqual(env.get_avail_actions(), initial)
+
     def test_foraging_joint_movement_preserves_distinct_player_cells(self) -> None:
         """Check blocking, free chains, swaps, rotations and simultaneous loading.
 

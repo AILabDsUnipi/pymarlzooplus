@@ -17,6 +17,7 @@ from pymarlzooplus.components.optimizers import (
 from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
+    validate_lbf_action_mask,
 )
 from pymarlzooplus.utils.runtime.path_utils import checked_load_step
 
@@ -1992,6 +1993,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.env == "gymma":
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
         validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"])
+        validate_lbf_action_mask(args.env_args["key"], args.env_args["lbf_action_mask"])
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
         validate_trainable_cnn_options(args.cnn_features_dim, args.cnn_microbatch_size)
         # A raw-image token's width is known before launching workers. Vector

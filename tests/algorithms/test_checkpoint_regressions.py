@@ -229,6 +229,22 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assertIn("env_args.reward_scalarisation", logs.output[0])
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
+    def test_training_rejects_a_changed_lbf_action_mask(self) -> None:
+        """Prevent a silent change to policy support with a six-action head.
+
+        Returns:
+            None. The mask conflict is reported before reading model tensors.
+        """
+        options = dict(key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v3", lbf_action_mask="all")
+        args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            args.env_args["lbf_action_mask"] = "native"
+            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                with self.assertRaisesRegex(ValueError, "env_args.lbf_action_mask"):
+                    learner.load_models(directory)
+                read.assert_not_called()
+
     def test_training_rejects_a_changed_warehouse_message_width(self) -> None:
         """Isolate the task setting check from network and replay shape checks.
 

@@ -23,6 +23,7 @@ from pymarlzooplus.utils.environments.foraging import foraging_moves, limit_fora
 from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
+    validate_lbf_action_mask,
 )
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
@@ -410,6 +411,8 @@ class _GymmaWrapper(MultiAgentEnv):
         reward_scalarisation: How to reduce per-agent rewards, either sum or mean.
         msg_bits: Number of binary digits sent per robot per step in RWARE.
             Zero preserves the native discrete action space.
+        lbf_action_mask: "all" follows EPyMARL. "native" offers only commands
+            currently valid for each LBF v2 or v3 player.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -421,6 +424,7 @@ class _GymmaWrapper(MultiAgentEnv):
         render: bool = False,
         reward_scalarisation: str = "sum",
         msg_bits: int = 0,
+        lbf_action_mask: str = "all",
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -441,6 +445,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 arithmetic mean. This wrapper consumes the option before gym.make.
             msg_bits: RWARE communication width. With positive widths each
                 robot chooses one of 5 * 2**msg_bits command/message pairs.
+            lbf_action_mask: Availability mode used for sampling and rollout
+                masks, including evaluation and the last bootstrap observation.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -448,7 +454,7 @@ class _GymmaWrapper(MultiAgentEnv):
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: Unsupported task, episode budget, reward mode or message layout.
+            ValueError: Unsupported task, budget, reward, message or action mask setting.
         """
 
         super().__init__(seed=seed)
@@ -456,7 +462,9 @@ class _GymmaWrapper(MultiAgentEnv):
         # Resolve defaults before registration and before opening a simulator.
         validate_gymma_reward_scalarisation(reward_scalarisation)
         validate_gymma_msg_bits(key, msg_bits)
+        validate_lbf_action_mask(key, lbf_action_mask)
         self.reward_scalarisation: str = reward_scalarisation
+        self.lbf_action_mask: str = lbf_action_mask
         if "lbforaging" in key:
             time_limit = checked_time_limit(50 if time_limit is None else time_limit, maximum=50)
         elif "rware" in key:
@@ -609,6 +617,7 @@ class _GymmaWrapper(MultiAgentEnv):
         Raises:
             ValueError: Invalid joint action or a reward with the wrong shape.
             TypeError: The backend returned a nonnumeric reward.
+            RuntimeError: Native LBF masking requires a reset before stepping.
         """
 
         if self.render_bool is True:
@@ -645,7 +654,7 @@ class _GymmaWrapper(MultiAgentEnv):
         return team_reward, bool(done), episode_end_info(done and not truncated, truncated)
 
     def filter_actions(self, actions: Union[List[int], ndarray]) -> Union[List[int], ndarray]:
-        """Repair padded slots before converting policy indices to Gym actions.
+        """Repair padded slots and masked LBF choices before native conversion.
 
         Args:
             actions: Mutable zero-based indices in agent order.
@@ -657,6 +666,7 @@ class _GymmaWrapper(MultiAgentEnv):
         Raises:
             ValueError: Missing or extra actions, or an index outside the
                 shared controller width. Negative indices cannot wrap around.
+            RuntimeError: Native LBF masking requires a reset before filtering.
         """
         if len(actions) != self.n_agents:
             raise ValueError(f"Expected {self.n_agents} actions, got {len(actions)}")
@@ -667,7 +677,12 @@ class _GymmaWrapper(MultiAgentEnv):
         for agent_idx, space in enumerate(self._env.action_space.spaces):
             if not 0 <= actions[agent_idx] < width:
                 raise ValueError(f"Invalid action index for agent {agent_idx}")
-            if actions[agent_idx] >= space.n:
+            if actions[agent_idx] >= space.n or (
+                self.lbf_action_mask == "native"
+                and not self.get_avail_agent_actions(agent_idx)[actions[agent_idx]]
+            ):
+                # LBF always permits NONE at index zero. A direct caller can
+                # still submit an illegal command, which LBF treats as NONE.
                 actions[agent_idx] = 0
 
         return actions
@@ -728,6 +743,9 @@ class _GymmaWrapper(MultiAgentEnv):
         Returns:
             Sequence[Sequence[int]]: Binary legal-action masks, with an outer entry for each
                 agent.
+
+        Raises:
+            RuntimeError: Native LBF availability was requested before reset.
         """
         avail_actions = []
         for agent_id in range(self.n_agents):
@@ -737,14 +755,37 @@ class _GymmaWrapper(MultiAgentEnv):
         return avail_actions
 
     def get_avail_agent_actions(self, agent_id: int) -> Sequence[int]:
-        """Return a binary mask of actions supported by the selected agent.
+        """Return the current mask in the controller's fixed action order.
 
         Args:
             agent_id (int): Zero-based index identifying the selected agent or player.
 
         Returns:
-            Sequence[int]: Binary legal-action mask of length n_actions for the selected agent.
+            A fresh binary list of length n_actions. EPyMARL's default masks
+            only padding. Native LBF additionally masks commands the simulator
+            would replace with NONE before resolving simultaneous moves.
+
+        Raises:
+            RuntimeError: Native LBF availability was requested before reset.
         """
+        if self.lbf_action_mask == "native":
+            if self._obs is None:
+                raise RuntimeError("Reset LBF before requesting native action masks")
+            native = self.original_env.unwrapped
+            # Both versions regenerate this mapping after reset and every
+            # transition, including a time limit. Read it for the observation
+            # being stored, so replay can bootstrap with the final legal set.
+            # The enum values remain the six original policy indices.
+            # Do not predict joint collisions or whether enough players will
+            # load together. Both depend on other players' simultaneous choices.
+            mask = [0] * self.get_total_actions()
+            for action in native._valid_actions[native.players[agent_id]]:
+                mask[action.value] = 1
+            return mask
+
+        # EPyMARL exposes all six LBF commands and lets the backend turn
+        # illegal attempts into waits. The native mask can reveal a hidden
+        # boundary when two clipped observation vectors are identical.
         valid = flatdim(self._env.action_space[agent_id]) * [1]
         invalid = [0] * (self.longest_action_space.n - len(valid))
 

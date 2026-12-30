@@ -36,6 +36,29 @@ def validate_gymma_reward_scalarisation(mode: str) -> None:
         raise ValueError("env_args.reward_scalarisation must be 'sum' or 'mean'")
 
 
+def validate_lbf_action_mask(key: str, mode: str) -> None:
+    """Validate Gymma's LBF action availability before launching workers.
+
+    Args:
+        key: Gymma task ID including its registration module.
+        mode: "all" offers every command. "native" reads per-player LBF legality.
+
+    Returns:
+        None. The default is also valid for Gymma tasks outside LBF.
+
+    Raises:
+        ValueError: The mode is unknown or native masking lacks an LBF backend.
+    """
+    if not isinstance(mode, str) or mode not in ("all", "native"):
+        raise ValueError("env_args.lbf_action_mask must be 'all' or 'native'")
+    if mode == "native" and not (
+        isinstance(key, str)
+        and key.startswith("lbforaging:Foraging-")
+        and key.endswith(("-v2", "-v3"))
+    ):
+        raise ValueError("env_args.lbf_action_mask='native' requires LBF v2 or v3")
+
+
 def validate_gymma_msg_bits(key: str, msg_bits: int) -> None:
     """Validate the RWARE communication channel before opening the simulator.
 
