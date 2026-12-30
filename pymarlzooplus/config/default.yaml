@@ -51,7 +51,7 @@ use_tensorboard: False # Record local scalars at their environment steps, indepe
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Finite, nonnegative steps. Zero saves every collection.
 # All loads require model metadata v3. Training also requires episodes.txt.
-# True requires replay v5. It restores the last periodic evaluation step and
+# True requires replay v6. It restores the last periodic evaluation step and
 # separate training and evaluation random states for Python, NumPy, PyTorch
 # CPU, initialized CUDA devices and supported environment or worker generators.
 # Saved evaluation seeds reproduce runner setup even if the new run seed differs.
@@ -60,7 +60,8 @@ save_model_interval: 50000 # Finite, nonnegative steps. Zero saves every collect
 # Full resumes keep unreported training returns, episode lengths and info totals.
 # The next runner, learner and console reports each count from their own last step.
 # The next save counts from the selected checkpoint. If you change an interval,
-# the new value applies to that same starting step. No old scalar is logged again.
+# the new value applies to that same starting step. Console averages keep the
+# last five samples per metric (one for epsilon) without logging old scalars again.
 # The final collection still flushes the runner window and summary and saves once
 # when enabled. Learner metrics keep their regular interval. Timing starts afresh.
 # Keep devices and software unchanged for reproducible draws across a restart.

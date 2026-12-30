@@ -78,7 +78,7 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
         transition even when two configurations have identical tensor shapes.
     """
     schema = {
-        "version": 5,
+        "version": 6,
         "algorithm": args.name,
         "learner": args.learner,
         "eoi_mode": args.eoi_mode if args.name == "eoi" else None,
@@ -193,8 +193,8 @@ def save_replay_buffer(
         runner: Training collector between episodes. Standalone buffer snapshots
             omit the collector and can only be loaded without a runner.
         evaluation: Periodic test clock and streams paired with the collector.
-        progress: Reporting and save clocks paired with the collector. Standalone
-            buffer snapshots omit all three training components.
+        progress: Reporting and save clocks with the latest console window.
+            Standalone buffer snapshots omit all three training components.
 
     Returns:
         None. Writes a pickle-free NPZ with only occupied slots. Streaming avoids

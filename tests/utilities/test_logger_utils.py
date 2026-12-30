@@ -876,6 +876,78 @@ class TestLoggerUtils(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(math.isnan(self.logger._to_float(value)))
 
+    def test_resumed_console_windows_do_not_replay_events(self) -> None:
+        """Compare Rich output through two restarts before a sparse metric is due.
+
+        Returns:
+            None. Missing samples keep their position, epsilon has its own window
+            and no prior display value reaches a new history or logging backend.
+        """
+        for step in range(7):
+            loss = float("nan") if step == 4 else float(step)
+            self.logger.log_stat("loss", loss, step)
+            self.logger.log_stat("epsilon", step / 10, step)
+        self.logger.log_stat("score", np.float32(2.5), 1)
+        self.logger.log_stat("episode", 7, 7)
+        saved = {}
+        self.logger.save_console_history(saved)
+        self.assertEqual(saved["loss"], [2.0, 3.0, None, 5.0, 6.0])
+        self.assertEqual(saved["epsilon"], [0.6])
+        self.assertNotIn("episode", saved)
+
+        for step in (8, 9):
+            resumed = Logger(self.console_logger)
+            sacred = SimpleNamespace(info={}, log_scalar=Mock())
+            resumed.setup_sacred(sacred)
+            resumed.use_tb = resumed.use_wandb = True
+            resumed.tb_logger = Mock()
+            resumed._wandb_run = Mock()
+            resumed.restore_console_history(json.loads(json.dumps(saved, allow_nan=False)))
+            self.assertFalse(resumed.stats)
+            self.assertFalse(sacred.info)
+            sacred.log_scalar.assert_not_called()
+            resumed.tb_logger.assert_not_called()
+            resumed._wandb_run.log.assert_not_called()
+
+            tables = []
+            for logger in (self.logger, resumed):
+                # The first resumed summary has no new metrics at all.
+                if step == 9:
+                    logger.log_stat("loss", 9.0, step)
+                logger.log_stat("episode", step, step)
+                self.output.seek(0)
+                self.output.truncate(0)
+                logger.print_recent_stats()
+                tables.append(self.output.getvalue())
+            self.assertIn("score", tables[0])
+            self.assertEqual(tables[0], tables[1])
+            self.assertNotIn("score", resumed.stats)
+            self.assertNotIn("score", sacred.info)
+            resumed.save_console_history(saved)
+            expected = {}
+            self.logger.save_console_history(expected)
+            self.assertEqual(saved, expected)
+
+    def test_invalid_console_history_is_rejected(self) -> None:
+        """Keep unbounded, nonnumeric or invocation-specific rows out of summaries.
+
+        Returns:
+            None. Reject malformed values before installing any part of a window.
+        """
+        for invalid in (
+            {"loss": [float("inf")]},
+            {"loss": [False]},
+            {"loss": [1.0] * 6},
+            {"epsilon": [0.2, 0.1]},
+            {"episode": [1.0]},
+            {"training_time_seconds": [10.0]},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "console"):
+                self.logger.restore_console_history({"valid": [0.1], **invalid})
+            saved = {}
+            self.logger.save_console_history(saved)
+            self.assertFalse(saved)
+
     def test_recent_statistics_respect_windows_and_ignore_unavailable_values(self) -> None:
         """Render actual rolling statistics with a separate exploration-rate window.
 

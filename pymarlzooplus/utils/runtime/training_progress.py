@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Protocol, Union
 if TYPE_CHECKING:
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.runners.parallel_runner import ParallelRunner
+    from pymarlzooplus.utils.logger_utils import ConsoleHistory
 
     Runner = Union[EpisodeRunner, ParallelRunner]
 
@@ -31,6 +32,7 @@ class TrainingProgress:
     Attributes:
         last_summary: Last episode count and console summary step, initially zero.
         last_save: Last published checkpoint step, or None before the first save.
+        console: Bounded rolling values used only for the logger's next console tables.
     """
 
     def __init__(self, name: str, learner: Any) -> None:
@@ -46,6 +48,7 @@ class TrainingProgress:
         """
         self.last_summary: int = 0
         self.last_save: Optional[int] = None
+        self.console: ConsoleHistory = {}
         self._sources: Dict[str, _MetricSource]
         if name == "happo_learner":
             # The order in which HAPPO optimizes agents changes between updates.
@@ -71,6 +74,7 @@ class TrainingProgress:
         return {
             "step": runner.t_env,
             "summary": self.last_summary,
+            "console": self.console.copy(),
             "runner": runner.log_train_stats_t if runner.log_train_stats_t >= 0 else None,
             "learners": {
                 key: unit.log_stats_t if unit.log_stats_t >= 0 else None
@@ -89,14 +93,15 @@ class TrainingProgress:
             runner: Fresh training collector positioned at the selected step.
 
         Returns:
-            None. Restore only unreported episodes. No previous scalar is emitted
-            again and changed intervals are measured from the last actual reports.
+            None. Restore only unreported episodes to the runner. The console
+            history stays separate and no previous scalar is emitted again.
+            Changed intervals are measured from the last actual reports.
 
         Raises:
             ValueError: A clock, learner identity or pending window is inconsistent
                 with the selected checkpoint or the training collector.
         """
-        keys = {"step", "summary", "runner", "learners", "returns", "lengths", "stats"}
+        keys = {"step", "summary", "console", "runner", "learners", "returns", "lengths", "stats"}
         if not isinstance(state, dict) or set(state) != keys:
             raise ValueError("Missing or invalid training reporting state")
         step, summary, last = state["step"], state["summary"], state["runner"]
@@ -106,6 +111,7 @@ class TrainingProgress:
             or step != runner.t_env
             or type(summary) is not int
             or not 0 <= summary <= step
+            or not isinstance(state["console"], dict)
             or not isinstance(clocks, dict)
             or clocks.keys() != self._sources.keys()
         ):
@@ -134,6 +140,7 @@ class TrainingProgress:
 
         self.last_save = step
         self.last_summary = summary
+        self.console = state["console"].copy()
         if last is not None:
             runner.log_train_stats_t = last
         for key, clock in clocks.items():

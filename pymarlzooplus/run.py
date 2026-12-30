@@ -254,8 +254,8 @@ def run_sequential(
     excluded. The last collection triggers evaluation after all its updates and
     a summary at the actual training step, even if it exceeds the budget.
     Standalone evaluation logs the completed episode count at the checkpoint step.
-    Full replay resumes continue the periodic test streams, reporting windows and
-    save intervals. Fresh runs and model-only restores start new reporting windows
+    Full replay resumes continue test streams, reporting windows, console averages
+    and save intervals. Fresh runs and model-only restores start new reporting windows
     and evaluate and save (when enabled) after their first collection.
     New numeric checkpoint directories appear only after every writer succeeds.
 
@@ -485,6 +485,7 @@ def run_sequential(
                 evaluation=evaluation,
                 progress=progress,
             )
+            logger.restore_console_history(progress.console)
 
         if model_path is not None and resume_wandb is not None:
             # Replay and MAVEN can restore process-wide RNGs. SDK startup must not
@@ -628,6 +629,7 @@ def run_sequential(
                     if args.save_replay_buffer:
                         from pymarlzooplus.components.buffers import replay_checkpoint
 
+                        logger.save_console_history(progress.console)
                         replay_checkpoint.save_replay_buffer(
                             staging,
                             buffer,

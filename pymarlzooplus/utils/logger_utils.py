@@ -5,7 +5,7 @@ import os
 import re
 from collections import defaultdict
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Union
 from uuid import uuid4
 
 import numpy as np
@@ -29,6 +29,11 @@ if TYPE_CHECKING:
     from sacred.run import Run
     from torch.utils.tensorboard import SummaryWriter
     from wandb.sdk.wandb_run import Run as WandbRun
+
+
+ConsoleHistory = Dict[str, List[Optional[float]]]
+_STAT_WINDOW = 5
+_EPSILON_WINDOW = 1
 
 
 class Logger:
@@ -69,6 +74,9 @@ class Logger:
         self._wandb_consecutive_failures: int = 0
 
         self.stats = defaultdict(lambda: [])
+        # Keep the display prefix separate. Only this invocation's new samples
+        # belong in stats, Sacred, TensorBoard and W&B.
+        self._previous: Dict[str, List[float]] = {}
 
     # Startup runs after seeding and before the networks are initialized.
     # Include lazy imports and writer construction in the same RNG boundary.
@@ -415,7 +423,7 @@ class Logger:
                     )
 
     @staticmethod
-    def _to_float(x: Union[float, int, Tensor, ndarray]) -> Optional[float]:
+    def _to_float(x: Union[float, int, Tensor, ndarray]) -> float:
         """Robustly convert numpy/torch scalars to float (NaN on failure).
 
         Args:
@@ -423,7 +431,7 @@ class Logger:
                 NumPy representation before logging.
 
         Returns:
-            Optional[float]: Robustly convert numpy/torch scalars to float (NaN on failure).
+            A Python float, or NaN if the input cannot be converted to a scalar.
         """
         try:
             if isinstance(x, (Tensor, np.ndarray, np.generic)):
@@ -454,35 +462,94 @@ class Logger:
 
         return None
 
-    def print_recent_stats(self, default_window: int = 5, epsilon_window: int = 1) -> None:
-        """Pretty logging of recent rolling stats.
-        - default_window: rolling window for all metrics except 'epsilon'
-        - epsilon_window: window for 'epsilon'
-        - cols: columns in plain-text fallback
-        - include_std: add a Std column (Rich only)
+    def _recent_values(self, key: str, window: int) -> List[float]:
+        """Combine the saved prefix with the most recent local values for one row.
 
         Args:
-            default_window (int): Number of most recent logged entries included in the printed
-                moving average. Defaults to ``5``.
-            epsilon_window (int): Number of most recent logged entries included in the printed
-                moving average. Defaults to ``1``.
+            key: Scalar name in the console table.
+            window: Maximum number of samples displayed for this metric.
 
         Returns:
-            None: No value is returned.
+            Values in logging order. Each new value displaces one previous value,
+            including when saving again before a full window has accumulated.
         """
-        # Header values
-        t_env, ep = self.stats["episode"][-1]
+        local = self.stats.get(key, [])[-window:]
+        prefix = self._previous.get(key, [])
+        return (prefix + [self._to_float(value) for _, value in local])[-window:]
 
-        # Collect (name, mean, std, window)
+    def save_console_history(self, target: ConsoleHistory) -> None:
+        """Copy the bounded display values into the pending training checkpoint.
+
+        Args:
+            target: JSON-compatible mapping owned by the training progress tracker.
+
+        Returns:
+            None. Replace the snapshot without retaining tensors or emitting any
+            metrics. Unavailable values occupy their position as JSON null.
+        """
+        target.clear()
+        for key in self._previous.keys() | self.stats.keys():
+            if key in ("episode", "training_time_seconds"):
+                continue
+            window = _EPSILON_WINDOW if key.lower() == "epsilon" else _STAT_WINDOW
+            recent = self._recent_values(key, window)
+            if recent:
+                target[key] = [value if np.isfinite(value) else None for value in recent]
+
+    def restore_console_history(self, history: ConsoleHistory) -> None:
+        """Seed the console display without replaying any old logger events.
+
+        Args:
+            history: Per-metric values saved with the full replay checkpoint.
+
+        Returns:
+            None. The next table may include metrics whose first new report
+            is due later. Episode count and elapsed time come from the live run.
+
+        Raises:
+            ValueError: A row has an invalid name, length or scalar.
+        """
+        previous = {}
+        for key, values in history.items():
+            if not isinstance(key, str) or key in ("episode", "training_time_seconds"):
+                raise ValueError(f"Invalid console history key {key!r}")
+            window = _EPSILON_WINDOW if key.lower() == "epsilon" else _STAT_WINDOW
+            if (
+                not isinstance(values, list)
+                or not 0 < len(values) <= window
+                or any(
+                    x is not None and (type(x) is not float or not np.isfinite(x))
+                    for x in values
+                )
+            ):
+                raise ValueError(f"Invalid console history for {key}")
+            previous[key] = [float("nan") if x is None else x for x in values]
+        self._previous = previous
+
+    def print_recent_stats(
+        self,
+        default_window: int = _STAT_WINDOW,
+        epsilon_window: int = _EPSILON_WINDOW,
+    ) -> None:
+        """Display rolling means and population deviations at the live episode count.
+
+        Args:
+            default_window: Number of most recent entries per ordinary metric.
+            epsilon_window: Separate window for the exploration probability.
+
+        Returns:
+            None. A full resume includes up to the default window of previous
+            samples per metric. Unavailable samples are omitted from reductions.
+        """
+        t_env, ep = self.stats["episode"][-1]
         items = []
-        for k in sorted(self.stats.keys()):
+        for k in sorted(self._previous.keys() | self.stats.keys()):
             if k == "episode":
                 continue
             window = epsilon_window if k.lower() == "epsilon" else default_window
-            recent = self.stats[k][-window:]
-            vals = [self._to_float(v) for _, v in recent] if recent else []
-            mean_val = float(np.nanmean(vals)) if len(vals) else float("nan")
-            std_val = float(np.nanstd(vals)) if len(vals) else float("nan")
+            vals = self._recent_values(k, window)
+            mean_val = float(np.nanmean(vals)) if vals else float("nan")
+            std_val = float(np.nanstd(vals)) if vals else float("nan")
             items.append((k, mean_val, std_val, window))
 
         # Render a nice table to the Rich console

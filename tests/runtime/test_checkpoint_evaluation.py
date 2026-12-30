@@ -1527,6 +1527,7 @@ class TestCheckpointEvaluation(unittest.TestCase):
             None. Restart before learning, during a partially filled reporting
             window and just after a loss report. Parallel workers finish at
             different steps, so the step count alone cannot recover their returns.
+            Restore previous console values without emitting any of them again.
         """
         for parallel, stride in ((False, 2), (True, 6)):
             with self.subTest(parallel=parallel), tempfile.TemporaryDirectory() as root:
@@ -1552,7 +1553,9 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         if restart:
                             args.checkpoint_path = str(Path(root) / "0" / "models")
                             args.load_step = restart
-                        logger = runner.logger = case.learner.logger = mock.Mock()
+                        console, _ = checkpoint_console()
+                        logger = mock.Mock(wraps=Logger(console))
+                        runner.logger = case.learner.logger = logger
                         if not parallel:
                             step = runner.env.step
 
@@ -1586,6 +1589,11 @@ class TestCheckpointEvaluation(unittest.TestCase):
                         self.namespace["run_sequential"](args, logger)
                         models = Path(args.results_path) / "models"
                         saves = sorted(int(path.name) for path in models.iterdir())
+                        if restart:
+                            logger.restore_console_history.assert_called_once()
+                            previous = logger.restore_console_history.call_args.args[0]
+                            self.assertIn("return_mean", previous)
+                            self.assertNotIn("episode", previous)
                         # Wall time belongs to this invocation. Compare metrics by name
                         # because environment info dictionaries need no fixed key order.
                         metrics = [call.args for call in logger.log_stat.call_args_list]

@@ -170,7 +170,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         with np.load(path, allow_pickle=False) as archive:
             contents = dict(archive)
         metadata = json.loads(contents["metadata"].item())
-        self.assertEqual(metadata["schema"]["version"], 5)
+        self.assertEqual(metadata["schema"]["version"], 6)
         self.assertIsNone(metadata["reporting"])
         self.assertIsNone(metadata["evaluation"])
         rng = metadata["rng"]
@@ -178,6 +178,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             dict(metadata, schema=dict(metadata["schema"], version=2)),
             dict(metadata, schema=dict(metadata["schema"], version=3)),
             dict(metadata, schema=dict(metadata["schema"], version=4)),
+            dict(metadata, schema=dict(metadata["schema"], version=5)),
             {key: value for key, value in metadata.items() if key != "reporting"},
             dict(metadata, reporting={"step": 1}),
             {key: value for key, value in metadata.items() if key != "evaluation"},
@@ -249,7 +250,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             contents = dict(archive)
         metadata = json.loads(contents["metadata"].item())
         invalid = [
-            {"schema": dict(metadata["schema"], version=5.0)},
+            {"schema": dict(metadata["schema"], version=6.0)},
             {"schema": dict(metadata["schema"], alpha=True)},
             {"maximum": True},
             {"maximum": 0.5},
