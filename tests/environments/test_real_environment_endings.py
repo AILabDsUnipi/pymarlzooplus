@@ -6,7 +6,7 @@ import random
 import subprocess
 import sys
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Dict, List
 from unittest import mock
@@ -406,15 +406,26 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 env.step(actions[0])
 
     def test_foraging_registration_preserves_the_callers_warning_policy(self) -> None:
-        """Check first-time registration of each foraging family in a new interpreter.
+        """Check first-time registration with each possible LBF v3 import order.
 
         Returns:
-            None. Constructing either task still lets the caller observe unrelated
-            user and deprecation warnings from subsequent training code.
+            None. Gymma preserves native registrations and unrelated user and
+            deprecation warnings. A native and an extra layout use the same levels.
         """
         child = """
+import sys
 import warnings
 from contextlib import closing
+
+import gymnasium as gym
+
+native_id = "Foraging-2s-11x11-3p-2f-coop-v3"
+extra_id = "Foraging-4s-11x11-3p-2f-coop-v3"
+if sys.argv[1] == "package-first":
+    import lbforaging
+    before = gym.spec(native_id)
+else:
+    before = None
 
 from pymarlzooplus.envs import REGISTRY
 
@@ -427,16 +438,101 @@ for version in (2, 3):
         warnings.warn("training diagnostic", UserWarning)
         warnings.warn("deprecated training option", DeprecationWarning)
         messages = [(item.category, str(item.message)) for item in seen]
+        assert not any("Overriding environment Foraging" in text for _, text in messages)
         assert (UserWarning, "training diagnostic") in messages, (version, messages)
         assert (DeprecationWarning, "deprecated training option") in messages, (version, messages)
+if before is not None:
+    assert gym.spec(native_id) is before
+for task in (native_id, extra_id):
+    settings = gym.spec(task).kwargs
+    assert settings["min_player_level"] == settings["min_food_level"] == 1
+    assert settings["max_player_level"] == 2
+    assert settings["max_food_level"] is None
 """
-        result = subprocess.run(
-            [sys.executable, "-c", child],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for order in ("package-first", "gymma-first"):
+            with self.subTest(order=order):
+                result = subprocess.run(
+                    [sys.executable, "-c", child, order],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_foraging_v3_layouts_use_the_released_level_rules(self) -> None:
+        """Open every v3 counterpart of the original 47 PyMARL foraging IDs.
+
+        Returns:
+            None. Native and added layouts match their names. The installed
+            simulator samples legal levels and generates food for the actual
+            team, including two-player and larger cooperative cases.
+        """
+        import gymnasium as gym
+
+        from pymarlzooplus.envs.gym_registration import ensure_gym_registration
+
+        # Use the independent v2 catalog only for the historical task names.
+        # The v3 loader must not need to register or construct v2 itself.
+        ensure_gym_registration("lbforaging:Foraging-4s-11x11-3p-2f-coop-v2")
+        entry = "pymarlzooplus.envs.lb_foraging_v2.lbforaging_v2.foraging:ForagingEnv"
+        tasks = [s.id[:-2] + "v3" for s in gym.envs.registry.values() if s.entry_point == entry]
+        self.assertEqual(len(tasks), 47)
+        for task in tasks:
+            with self.subTest(task=task):
+                key = "lbforaging:" + task
+                with closing(REGISTRY["gymma"](key=key, seed=7)) as environment:
+                    environment.reset()
+                    raw = environment.original_env.unwrapped
+                    rows, cols = raw.field.shape
+                    sight = "" if raw.sight == rows else f"-{raw.sight}s"
+                    coop = "-coop" if raw.force_coop else ""
+                    size = f"{rows}x{cols}-{raw.n_agents}p-{raw.max_num_food}f"
+                    self.assertEqual(task, f"Foraging{sight}-{size}{coop}-v3")
+                    self.assertEqual(raw._max_episode_steps, 50)
+                    self.assertIsNone(raw.max_food_level)
+                    self.assertTrue((raw.min_player_level == 1).all())
+                    self.assertTrue((raw.max_player_level == 2).all())
+                    self.assertTrue((raw.min_food_level == 1).all())
+                    levels = sorted(player.level for player in raw.players)
+                    self.assertTrue(all(level in (1, 2) for level in levels))
+                    limit = sum(levels[:3])
+                    food = raw.field[raw.field > 0]
+                    self.assertGreater(food.size, 0)
+                    self.assertTrue((food <= limit).all())
+                    if raw.force_coop:
+                        self.assertTrue((food == limit).all())
+                        self.assertGreater(limit, max(levels))
+
+    def test_foraging_v3_cooperative_food_requires_joint_loading(self) -> None:
+        """Try to load the same food alone and together on native and extra layouts.
+
+        Returns:
+            None. With two players, the released cooperative level exceeds
+            either player's strength. A simultaneous load succeeds with full reward.
+        """
+        for sight in (2, 6):
+            with self.subTest(sight=sight):
+                key = f"lbforaging:Foraging-{sight}s-12x12-2p-2f-coop-v3"
+                with closing(REGISTRY["gymma"](key=key, seed=7)) as environment:
+                    environment.reset()
+                    raw = environment.original_env.unwrapped
+                    level = raw.field.max()
+                    raw.field.fill(0)
+                    raw.field[3, 3] = level
+                    raw._food_spawned = level
+                    raw.players[0].position = (3, 2)
+                    raw.players[1].position = (3, 4)
+                    raw._gen_valid_moves()
+                    for actions in ([5, 0], [0, 5]):
+                        reward, done, _ = environment.step(actions)
+                        self.assertFalse(done)
+                        self.assertEqual(reward, 0.0)
+                        self.assertEqual(raw.field[3, 3], level)
+                    reward, done, info = environment.step([5, 5])
+                    self.assertTrue(done)
+                    self.assertFalse(info["episode_limit"])
+                    self.assertAlmostEqual(reward, 1.0)
+                    self.assertFalse(raw.field.any())
 
     def test_external_gymma_budgets_keep_the_final_bootstrap_state(self) -> None:
         """Run both installed tasks to their real native budgets with no task progress.

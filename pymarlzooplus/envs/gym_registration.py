@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Tuple, Union
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -42,17 +42,18 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
 def ensure_grid_registration(
     task_id: str,
     entry_point: str,
-    options: Dict[str, Union[int, List[int]]],
+    options: Dict[str, Union[int, float, List[int], Tuple[int, int], None]],
 ) -> None:
-    """Share a bundled grid task's Gymnasium registration across instances.
+    """Share a grid task's Gymnasium registration across instances.
 
     The registry belongs to the whole process. Only the simulator defaults
-    belong there. Training and evaluation pass their own horizons to gym.make.
+    belong there. Each wrapper applies its own collection limit independently.
 
     Args:
-        task_id: Versioned Gymnasium identifier for the bundled task.
+        task_id: Versioned Gymnasium identifier for the task.
         entry_point: Import path of its native environment class.
-        options: Fixed grid dimensions and actor counts for this identifier.
+        options: Simulator defaults including grid dimensions, actor counts,
+            level bounds, cooperation flags and native interaction budgets.
 
     Returns:
         None. Registers a missing task once or reuses its unchanged specification.

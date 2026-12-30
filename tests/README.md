@@ -1034,8 +1034,10 @@ limits. Both versions of each task preserve the bootstrap state at timeouts,
 including RWARE inactivity. A real final food pickup remains terminal even at
 the LBF limit. Overcooked's native task horizon retains terminal semantics.
 Each Gymnasium adapter must close its backend once if time-limit setup fails.
-An isolated process checks that opening LBF v2 and v3 preserves the caller's
-warning policy for subsequent training and dependency diagnostics.
+Fresh processes check both LBF import orders, preservation of native registrations
+and the caller's warning policy. The 47 LBF v3 layouts are reset and checked for
+board size, visibility, team, food count and levels. On a native and a custom
+two-player layout, each solo pickup must fail and joint loading must succeed.
 Gymma also checks interruption during seeding, preservation of the first error
 when cleanup fails, and ownership through a successful reset/step/reset cycle.
 The native Overcooked observation checks cover both player orders, signed feature
