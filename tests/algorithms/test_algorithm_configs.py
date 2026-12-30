@@ -1133,6 +1133,36 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     self.assertTrue(torch.isfinite(token).all().item())
                     self.assertFalse(torch.equal(token[0], token[1]))
 
+    def test_happo_rejects_appended_observations_only_for_raw_image_states(self) -> None:
+        """Check startup and direct critic construction against the same restriction.
+
+        Returns:
+            None. Frozen features can be appended as team vectors. Raw images
+            require a single team stack, even outside the training launcher.
+        """
+        args = configured_args(
+            "happo",
+            env="pettingzoo",
+            env_args={"key": "pistonball_v6", "trainable_cnn": False},
+            obs_individual_obs=True,
+        )
+        critic = REGISTRIES["modules.critics"][args.critic_type]
+        validate_algorithm_config(args)
+        vector = critic({"state": {"vshape": 6}, "obs": {"vshape": 3}}, args)
+        self.assertEqual(vector.fc1[0].in_features, 6 + args.n_agents * 3)
+
+        args.env_args["trainable_cnn"] = True
+        pixels = {"state": {"vshape": (args.n_agents, 3, 40, 44)}}
+        with self.assertRaisesRegex(AssertionError, "obs_individual_obs=False") as startup:
+            validate_algorithm_config(args)
+        with self.assertRaisesRegex(AssertionError, "obs_individual_obs=False") as direct:
+            critic(pixels, args)
+        self.assertEqual(str(startup.exception), str(direct.exception))
+        args.obs_individual_obs = False
+        validate_algorithm_config(args)
+        image_critic = critic(pixels, args)
+        self.assertEqual(image_critic.fc1[0].in_features, args.n_agents * args.cnn_features_dim)
+
     def test_happo_checks_only_the_vectors_actually_normalized(self) -> None:
         """Distinguish the assembled policy input from the critic's original state.
 

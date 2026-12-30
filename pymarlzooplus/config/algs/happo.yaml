@@ -32,7 +32,10 @@ test_greedy: True  # Evaluate with the most probable legal action. False samples
 # The frame limit does not split a GRU sequence or add optimizer steps.
 obs_agent_id: False        # Append a one-hot agent identifier to network inputs. Options: true, false
 obs_last_action: False     # Keep False: previous-action augmentation is unsupported by this configuration. Options: false
-obs_individual_obs: False  # Append each agent's local observation to critic inputs; must be false for image states. Options: true, false
+# True appends every agent's local vector to the centralized critic state.
+# This includes frozen image features. With env_args.trainable_cnn=True,
+# the critic encodes the team image stack once and requires False.
+obs_individual_obs: False  # Options: true, false
 mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities. Options: true, false
 
 # --- Policy and critic networks ---

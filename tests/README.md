@@ -195,7 +195,9 @@ in every Python 3.8-3.14 core compatibility job.
 `test_algorithm_configs` checks the width seen by each input LayerNorm. CommFormer
 rejects scalar observations, MAT-Dec can append IDs, and a repeated scalar in the
 critic alone is insufficient. HAPPO checks vector actor inputs and unaugmented
-states independently. The grid tests reject single-feature image projections
+states independently. Startup and direct HAPPO construction allow appended
+local vectors from frozen encoders and reject them for raw team image stacks.
+The grid tests reject single-feature image projections
 only where the transformer would lose the entire image signal.
 
 `test_mat_critic_inputs` checks that MAT-DEC collection values match action evaluation

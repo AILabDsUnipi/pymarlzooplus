@@ -317,6 +317,27 @@ def validate_transformer_input(width: int, *, mat_dec: bool) -> None:
     _require(width >= 2, f"{name} input LayerNorm would erase the observation. {remedy}")
 
 
+def validate_happo_image_state(individual_obs: bool) -> None:
+    """Keep the raw HAPPO state consistent with its single team-image encoder.
+
+    Args:
+        individual_obs: Whether to append local observations to the critic state.
+
+    Returns:
+        None. Call only for raw images. Frozen encoders supply ordinary vectors.
+
+    Raises:
+        AssertionError: Appending a second observation block was requested.
+    """
+    # The critic encodes the team stack once. Its projection has no extra
+    # columns for a second copy, and its inputs cannot mix pixels and vectors.
+    _require(
+        individual_obs is False,
+        "HAPPO requires obs_individual_obs=False for raw image states. "
+        "Use env_args.trainable_cnn=False to append frozen feature vectors.",
+    )
+
+
 def validate_happo_input(width: int, *, critic: bool) -> None:
     """Check the exact vector passed to HAPPO's optional input LayerNorm.
 
@@ -1975,6 +1996,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             validate_transformer_input(args.cnn_features_dim, mat_dec=False)
         elif args.learner == "mat_learner" and not args.obs_agent_id:
             validate_transformer_input(args.cnn_features_dim, mat_dec=True)
+        elif args.learner == "happo_learner":
+            validate_happo_image_state(args.obs_individual_obs)
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)
     _require_optimizer_rate("weight_decay", args.weight_decay)

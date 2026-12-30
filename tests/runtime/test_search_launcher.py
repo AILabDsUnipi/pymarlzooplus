@@ -228,6 +228,7 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "mappo"}, "obs_individual_obs", [False, 1]),
             ({"--config": "commformer"}, "transformer_embed_dim", [64, 1]),
             ({**pixels, "--config": "commformer"}, "cnn_features_dim", [2, 1]),
+            ({**pixels, "--config": "happo"}, "obs_individual_obs", [False, True]),
             ({**pixels, "--config": "mat_dec", "obs_agent_id": False}, "cnn_features_dim", [2, 1]),
             ({"--config": "updet"}, "transformer_num_blocks", [2, 0]),
             ({"--config": "commformer"}, "ppo_num_minibatches", [1, True]),

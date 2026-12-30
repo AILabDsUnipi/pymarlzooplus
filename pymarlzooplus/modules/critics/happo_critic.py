@@ -13,7 +13,11 @@ import torch.nn as nn
 
 from pymarlzooplus.utils.learning.rl_utils import recurrent_step_mask
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
-from pymarlzooplus.utils.runtime.config_utils import validate_happo_input, validate_happo_networks
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_happo_image_state,
+    validate_happo_input,
+    validate_happo_networks,
+)
 from pymarlzooplus.utils.torch_utils import init, init_gru, masked_gru
 
 if TYPE_CHECKING:
@@ -51,7 +55,8 @@ class happoCritic(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Inconsistent network settings or a normalized scalar state.
+            AssertionError: Inconsistent network settings, a normalized scalar
+                state or local observations appended to raw images.
         """
         super(happoCritic, self).__init__()
         validate_happo_networks(args)
@@ -302,8 +307,11 @@ class happoCritic(nn.Module):
                 assert len(inputs) == 2, "length of inputs: {}".format(len(inputs))
         return inputs, bs, max_t
 
-    def _get_input_shape(self, scheme: Dict[str, Dict[str, Any]]) -> Union[int, Tuple[Any, ...]]:
-        """Derive network input dimensions from the batch scheme and enabled auxiliary features.
+    def _get_input_shape(
+        self,
+        scheme: Dict[str, Dict[str, Any]],
+    ) -> Tuple[Union[int, Tuple[Tuple[int, ...], int]], int]:
+        """Resolve the critic input layout before allocating its projection.
 
         Args:
             scheme (Dict[str, Dict[str, Any]]): Episode-field schema: each field specifies its
@@ -311,8 +319,12 @@ class happoCritic(nn.Module):
                 episode.
 
         Returns:
-            Union[int, Tuple[Any, ...]]: Flat critic feature width, or image shapes and
-                auxiliary-feature widths for the image-capable path.
+            The full vector width or a pair of team image shape and extra width,
+            followed by the number of appended scalar features. Image inputs
+            set is_image so the constructor creates the team's CNN.
+
+        Raises:
+            AssertionError: Local observations cannot be appended to raw images.
         """
 
         n_extra_feat = 0
@@ -329,14 +341,10 @@ class happoCritic(nn.Module):
             input_shape += n_extra_feat
         # image-state
         elif isinstance(input_shape, tuple):
-            assert self.args.obs_individual_obs is False, (
-                "In case of state-image, 'obs_individual_obs' argument is not supported."
-            )
+            validate_happo_image_state(self.args.obs_individual_obs)
             self.is_image = True
-            input_shape = [input_shape, 0]
             if self.args.obs_last_action:
                 n_extra_feat += scheme["actions_onehot"]["vshape"][0] * self.real_n_agents
-            input_shape[1] += n_extra_feat
-            input_shape = tuple(input_shape)
+            input_shape = (input_shape, n_extra_feat)
 
         return input_shape, n_extra_feat
