@@ -48,16 +48,22 @@ t_max: 10000000
 # choices per robot. Changing msg_bits requires a new training run.
 # Add env_args.msg_bits=2 to either RWARE command below to enable this example.
 
+# RWARE queue sizes in both versions
+# Hard tasks always start with at least one request. Tiny easy tasks with
+# 16-19 robots use 30 requests. Of 32 shelves, two remain available for the
+# two delivery bays. Requesting every shelf leaves no replacement on delivery.
+# Explicit request_queue_size values from direct callers take precedence.
+
 # RWARE version 1
 # Features follow Gymnasium's dictionary flattening order. Coordinates and carrying
-# status are categorical. Single-agent hard tasks start with one shelf request.
+# status are categorical.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=500 env_args.key="rware:rware-tiny-2ag-hard-v1"
 # key choices: rware:rware-small-4ag-hard-v1, rware:rware-tiny-4ag-hard-v1, rware:rware-tiny-2ag-hard-v1
 
 # RWARE version 2
 # Gymma starts single-robot hard tasks with one request, as in v1. The released
 # v2 registration rounds half a request down to zero, preventing any delivery.
-# All other team sizes and difficulty levels keep their native request counts.
+# Gymma applies both queue corrections locally, leaving the registry unchanged.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=500 env_args.key="rware:rware-tiny-2ag-hard-v2"
 # key choices: rware:rware-small-4ag-hard-v2, rware:rware-tiny-4ag-hard-v2, rware:rware-tiny-2ag-hard-v2
 

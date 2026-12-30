@@ -5,10 +5,13 @@ import itertools
 import gymnasium as gym
 
 from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
-    Action,
+    Action as Action,
     ObserationType,
     RewardType,
-    Warehouse,
+    Warehouse as Warehouse,
+)
+from pymarlzooplus.utils.environments.task_settings import (
+    warehouse_default_requests as _warehouse_default_requests,
 )
 
 _sizes = {
@@ -19,6 +22,23 @@ _sizes = {
 }
 
 _difficulty = {"-easy": 2, "": 1, "-hard": 0.5}
+
+
+def _request_count(size: str, diff: str, agents: int, height: int = 8) -> int:
+    """Resolve the default request count for a named RWARE v1 layout.
+
+    Args:
+        size: Map name indexing the number of storage rows and columns.
+        diff: Difficulty suffix selecting the per-robot multiplier.
+        agents: Number of robots registered for this task.
+        height: Cells per storage column, including shortened optional tasks.
+
+    Returns:
+        A playable initial queue size for both vector and image variants.
+    """
+    rows, columns = _sizes[size]
+    return _warehouse_default_requests(int(agents * _difficulty[diff]), rows, columns, height)
+
 
 _perms = itertools.product(
     _sizes.keys(),
@@ -38,7 +58,7 @@ for size, diff, agents in _perms:
             "n_agents": agents,
             "msg_bits": 0,
             "sensor_range": 1,
-            "request_queue_size": max(1, int(agents * _difficulty[diff])),
+            "request_queue_size": _request_count(size, diff, agents),
             "max_inactivity_steps": None,
             "max_steps": 500,
             "reward_type": RewardType.INDIVIDUAL,
@@ -83,7 +103,7 @@ def image_registration() -> None:
                 "n_agents": agents,
                 "msg_bits": 0,
                 "sensor_range": 1,
-                "request_queue_size": max(1, int(agents * _difficulty[diff])),
+                "request_queue_size": _request_count(size, diff, agents),
                 "max_inactivity_steps": None,
                 "max_steps": 500,
                 "reward_type": RewardType.INDIVIDUAL,
@@ -128,7 +148,7 @@ def full_registration() -> None:
                 "n_agents": agents,
                 "msg_bits": 0,
                 "sensor_range": _sensor_ranges[sensor_range],
-                "request_queue_size": max(1, int(agents * _difficulty[diff])),
+                "request_queue_size": _request_count(size, diff, agents, column_height),
                 "max_inactivity_steps": None,
                 "max_steps": 500,
                 "reward_type": RewardType.INDIVIDUAL,

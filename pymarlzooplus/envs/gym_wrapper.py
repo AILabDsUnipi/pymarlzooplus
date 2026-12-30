@@ -470,13 +470,6 @@ class _GymmaWrapper(MultiAgentEnv):
         elif "rware" in key:
             time_limit = checked_time_limit(500 if time_limit is None else time_limit, maximum=500)
             kwargs["msg_bits"] = msg_bits
-            # RWARE 2.0.0 registers hard tasks with int(n_agents * 0.5)
-            # requests. With one robot that is zero. Only requested shelves can
-            # earn rewards, and only a delivery creates a replacement request.
-            # Match v1's minimum on these IDs without changing the shared Gym
-            # registration or an explicit queue size from a direct caller.
-            if key.endswith("-1ag-hard-v2"):
-                kwargs.setdefault("request_queue_size", 1)
         elif "mpe" in key:
             time_limit = checked_time_limit(25 if time_limit is None else time_limit)
         else:

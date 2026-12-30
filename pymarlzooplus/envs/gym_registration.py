@@ -5,6 +5,8 @@ from dataclasses import replace
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Tuple, Union
 
+from pymarlzooplus.utils.environments.task_settings import warehouse_default_requests
+
 if TYPE_CHECKING:
     from gymnasium import Env
     from gymnasium.envs.registration import EnvSpec
@@ -45,6 +47,31 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
         grid = kwargs.get("grid_observation", spec.kwargs.get("grid_observation", False))
         if spec.entry_point == LBF_V3_ENTRY and grid:
             task = replace(spec, entry_point=LBF_V3_GRID_ENTRY)
+    elif key.startswith("rware:") and key.endswith("-v2"):
+        # Load the optional package only for its own tasks. Apply the same
+        # bounds as bundled v1 to difficulty-derived queues, per instance.
+        # Hard single-robot tasks otherwise have zero requests. On tiny easy
+        # maps 16-19 robots request at least as many shelves as exist.
+        import_module("rware")
+        spec = gym.spec(key.split(":", 1)[1])
+        if (
+            spec.entry_point == "rware.warehouse:Warehouse"
+            and "request_queue_size" not in kwargs
+            and "req-" not in spec.id
+        ):
+            settings = {**spec.kwargs, **kwargs}
+            requested = settings["request_queue_size"]
+            if settings.get("layout"):
+                # A text map supplies its own storage cells. Preserve the
+                # single-robot minimum without inferring capacity from blocks.
+                kwargs["request_queue_size"] = max(1, requested)
+            else:
+                kwargs["request_queue_size"] = warehouse_default_requests(
+                    requested,
+                    settings["shelf_rows"],
+                    settings["shelf_columns"],
+                    settings["column_height"],
+                )
     env = gym.make(task, **kwargs)
     try:
         yield env

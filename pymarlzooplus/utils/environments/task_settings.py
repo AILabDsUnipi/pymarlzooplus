@@ -59,6 +59,38 @@ def validate_lbf_action_mask(key: str, mode: str) -> None:
         raise ValueError("env_args.lbf_action_mask='native' requires LBF v2 or v3")
 
 
+def warehouse_default_requests(
+    requested: int,
+    shelf_rows: int,
+    shelf_columns: int,
+    column_height: int,
+) -> int:
+    """Keep automatic RWARE difficulty settings playable on generated layouts.
+
+    Args:
+        requested: Robot count scaled by difficulty and rounded down.
+        shelf_rows: Number of rows of storage blocks in the map.
+        shelf_columns: Odd number of storage blocks across each row.
+        column_height: Shelf cells along one side of each block.
+
+    Returns:
+        A positive request count leaving one spare per delivery bay on the
+        registered maps. Explicit queue sizes and text maps bypass this rule.
+
+    Raises:
+        ValueError: A custom block layout cannot support even one replacement.
+    """
+    # Both versions place two columns of shelves in each storage block.
+    # The lower middle block is an empty access lane for the two goals.
+    # A tiny map has 2 * 8 * (1 * 3 - 1) = 32 shelves. Requesting more
+    # fails at reset. Requesting exactly 32 leaves an empty candidate set
+    # at the first delivery. Reserve enough to replenish both bays together.
+    shelves = 2 * column_height * (shelf_rows * shelf_columns - 1)
+    if shelves < 2:
+        raise ValueError("RWARE requires at least two shelves to replenish a request")
+    return max(1, min(requested, shelves - 2))
+
+
 def validate_gymma_msg_bits(key: str, msg_bits: int) -> None:
     """Validate the RWARE communication channel before opening the simulator.
 

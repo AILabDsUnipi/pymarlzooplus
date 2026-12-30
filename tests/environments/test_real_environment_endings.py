@@ -359,6 +359,54 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                     environment.reset()
                     self.assertEqual(len(environment.original_env.unwrapped.request_queue), count)
 
+    def test_tiny_easy_warehouses_have_spare_shelves_in_both_versions(self) -> None:
+        """Drive two deliveries on the registered maps that saturated their queues.
+
+        Returns:
+            None. Every request is unique before and after the deliveries.
+            Adjoining team sizes, larger maps, explicit settings and the
+            package's global v2 registrations keep their original values.
+        """
+        import gymnasium as gym
+
+        for version in (1, 2):
+            for count in range(14, 20):
+                task = f"rware-tiny-{count}ag-easy-v{version}"
+                with self.subTest(task=task):
+                    with closing(REGISTRY["gymma"](key="rware:" + task, seed=7)) as env:
+                        env.reset()
+                        raw = env.original_env.unwrapped
+                        expected = min(2 * count, 30)
+                        self.assertEqual(len(raw.shelfs), 32)
+                        self.assertEqual(len(set(raw.request_queue)), expected)
+                        registered = gym.spec(task).kwargs["request_queue_size"]
+                        self.assertEqual(registered, expected if version == 1 else 2 * count)
+
+                        # Park the other robots in the first two rows, clear
+                        # of both delivery lanes on the bottom edge.
+                        for index, robot in enumerate(raw.agents[2:]):
+                            robot.y, robot.x = divmod(index, raw.grid_size[1])
+                        for robot, shelf, goal in zip(raw.agents, raw.request_queue, raw.goals):
+                            robot.x = shelf.x = goal[0]
+                            robot.y = shelf.y = goal[1] - 1
+                            robot.dir = type(robot.dir).DOWN
+                            robot.carrying_shelf = shelf
+                        raw._recalc_grid()
+                        reward, done, _ = env.step([1, 1] + [0] * (count - 2))
+                        self.assertEqual(reward, 2.0)
+                        self.assertFalse(done)
+                        self.assertEqual(len(raw.request_queue), expected)
+                        self.assertEqual(len(set(raw.request_queue)), expected)
+
+            for size, options, expected in (
+                ("tiny", {"request_queue_size": 5}, 5),
+                ("small", {}, 38),
+            ):
+                key = f"rware:rware-{size}-19ag-easy-v{version}"
+                with closing(REGISTRY["gymma"](key=key, seed=7, **options)) as env:
+                    env.reset()
+                    self.assertEqual(len(env.original_env.unwrapped.request_queue), expected)
+
     def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
         """Check Gymma's policy indices against real RWARE v1 and v2 observations.
 

@@ -1034,8 +1034,10 @@ limits. Both versions of each task preserve the bootstrap state at timeouts,
 including RWARE inactivity. A real final food pickup remains terminal even at
 the LBF limit. Overcooked's native task horizon retains terminal semantics.
 The RWARE v2 checks deliver a requested shelf and verify its reward and replacement
-on all four single-robot hard maps. Other team sizes and explicit request counts
-retain their original settings.
+on all four single-robot hard maps. Both RWARE versions also exercise two
+simultaneous deliveries on tiny easy maps with 14–19 robots. The tests verify
+queue capacity, distinct replacement requests, explicit sizes, larger maps
+and preservation of external Gymnasium registration defaults.
 Each Gymnasium adapter must close its backend once if time-limit setup fails.
 Fresh processes check both LBF import orders, preservation of native registrations
 and the caller's warning policy. The 47 LBF v3 layouts are reset and checked for
