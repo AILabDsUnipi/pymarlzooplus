@@ -385,14 +385,13 @@ class _GymmaWrapper(MultiAgentEnv):
         """
         return self._obs[agent_id]
 
-    def get_obs_size(self) -> Union[int, Tuple[int, ...]]:
-        """Return the observation feature dimension or image shape advertised to the runner.
+    def get_obs_size(self) -> int:
+        """Return the width after flattening and padding one agent's observation.
 
         Returns:
-            Union[int, Tuple[int, ...]]: Flat observation width or image dimensions, excluding
-                the agent axis.
+            int: Shared vector width used at reset and every subsequent step.
         """
-        return flatdim(self.longest_observation_space)
+        return int(flatdim(self.longest_observation_space))
 
     def get_state(self) -> ndarray:
         """Concatenate current agent observations into the centralized float32 state vector.
@@ -402,19 +401,17 @@ class _GymmaWrapper(MultiAgentEnv):
         """
         return np.concatenate(self._obs, axis=0).astype(np.float32)
 
-    def get_state_size(self) -> Union[int, Tuple[int, ...]]:
-        """Return the centralized state dimensions used when allocating episode batches.
+    def get_state_size(self) -> int:
+        """Report the width of the exact vector returned by get_state.
+
+        A backend can advertise a separate native state. Gymma constructs its
+        own by concatenating the padded agent vectors. The runner allocates
+        storage before reset, so use the same common width for every agent.
 
         Returns:
-            Union[int, Tuple[int, ...]]: Centralized state width or image dimensions, excluding
-                the batch axis.
+            int: Total flattened features across all agents, including padding.
         """
-        # Custom Gym environments may expose a centralized state width; otherwise
-        # the wrapper constructs the state by concatenating padded observations.
-        if hasattr(self.original_env, "state_size"):
-            return self.original_env.state_size
-
-        return self.n_agents * flatdim(self.longest_observation_space)
+        return int(self.n_agents) * self.get_obs_size()
 
     def get_avail_actions(self) -> Sequence[Sequence[int]]:
         """Return action-availability masks for all agents in their established order.

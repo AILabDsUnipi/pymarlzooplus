@@ -235,7 +235,8 @@ class TestGymFlattening(unittest.TestCase):
         Returns:
             None: Heterogeneous widths pad only after correct encoding. Observations,
             agent accessors, concatenated states and advertised dimensions agree through
-            reset/step/reset. Native terminal, truncated, simultaneous and external-limit
+            reset/step/reset even when the backend has its own state width.
+            Native terminal, truncated, simultaneous and external-limit
             endings retain their semantics for both backend APIs. Only simulator lookup
             and construction are replaced; adapter methods and cleanup remain real.
         """
@@ -245,6 +246,10 @@ class TestGymFlattening(unittest.TestCase):
                 for mode in ("terminal", "truncated", "both", "continuing"):
                     with self.subTest(space=name, legacy=legacy, mode=mode):
                         backend = StructuredBackend(original, samples, legacy=legacy, mode=mode)
+                        if legacy:
+                            # The simulator's private state is unrelated to the
+                            # flattened vectors the wrapper returns to the runner.
+                            backend.state_size = np.int64(1)
                         with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
                             with mock.patch.object(gym_wrapper.gym, "make", return_value=backend):
                                 environment = gym_wrapper._GymmaWrapper(
@@ -254,6 +259,8 @@ class TestGymFlattening(unittest.TestCase):
                             width = max(len(expected[0]), 2)
                             self.assertEqual(environment.get_obs_size(), width)
                             self.assertEqual(environment.get_state_size(), 2 * width)
+                            allocated = environment.get_env_info()["state_shape"]
+                            self.assertIs(type(allocated), int)
                             self.assertEqual(environment.get_avail_actions(), [[1, 1, 1]] * 2)
                             self.assertEqual(environment.get_total_actions(), 3)
                             for step in (0, 1, 2, 0):
@@ -279,6 +286,7 @@ class TestGymFlattening(unittest.TestCase):
                                 )
                                 self.assert_vectors(observations, reference)
                                 self.assert_vectors((state,), (reference[0] + reference[1],))
+                                self.assertEqual(state.shape, (allocated,))
                                 for agent in range(2):
                                     self.assertIs(
                                         environment.get_obs_agent(agent), observations[agent]

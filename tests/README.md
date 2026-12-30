@@ -960,7 +960,9 @@ Boxes, MultiBinary and nested Dict/Tuple spaces. Both legacy and modern backend 
 must produce float32 vectors matching the declared output spaces without mutating
 native inputs or spaces. Production Gymma reset/step/reset checks cover heterogeneous
 padding, centralized state, agent accessors, action dimensions and terminal/truncated
-endings. The 90 scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
+endings. The state width declared before reset must match the concatenated vectors
+even when a backend advertises a different native state size.
+The 90 scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
 and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
 
 ```bash
