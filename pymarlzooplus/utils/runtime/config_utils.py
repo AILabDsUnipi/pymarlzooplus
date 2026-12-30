@@ -1249,6 +1249,26 @@ def validate_qtran_mixer(args: SimpleNamespace) -> None:
         )
 
 
+def _require_nonnegative_weight(key: str, weight: object) -> None:
+    """Check a penalty before multiplying it into an FP32 training tensor.
+
+    Args:
+        key: Name of the setting in the merged configuration.
+        weight: Original scalar, before conversion to a Python float.
+
+    Returns:
+        None. Explicit zero disables the term. A positive nonzero weight must
+        survive the same FP32 conversion as a learning rate.
+
+    Raises:
+        AssertionError: The weight is ambiguous, negative, or outside FP32 range.
+    """
+    _require(
+        is_valid_optimizer_rate(weight),
+        f"{key} must be zero or a finite positive number in FP32",
+    )
+
+
 def validate_qtran_config(args: SimpleNamespace) -> None:
     """Reject unsupported QTRAN objectives before allocating the mixer.
 
@@ -1260,10 +1280,14 @@ def validate_qtran_config(args: SimpleNamespace) -> None:
 
     Raises:
         AttributeError: A required setting is missing.
-        AssertionError: The learner cannot implement the requested mixer.
+        AssertionError: The requested mixer or constraint penalty is invalid.
     """
     _require(args.mixer == "qtran_base", "QTRAN requires mixer='qtran_base'")
     validate_qtran_mixer(args)
+    # These are penalties on squared residuals. Negative coefficients reward
+    # constraint violations. A non-finite multiplier can corrupt even a zero loss.
+    _require_nonnegative_weight("opt_loss", args.opt_loss)
+    _require_nonnegative_weight("nopt_min_loss", args.nopt_min_loss)
 
 
 def validate_simple_advantage_depth(depth: int) -> None:

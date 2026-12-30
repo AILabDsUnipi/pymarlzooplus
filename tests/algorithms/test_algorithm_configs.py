@@ -967,6 +967,28 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(bad, scheme, groups)
 
+    def test_qtran_constraint_weights(self) -> None:
+        """Check that the two penalty coefficients survive conversion to FP32.
+
+        Returns:
+            None. Zero is an explicit ablation. The launcher and learner reject
+            invalid penalties before any gradient or optimizer operation.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        for field in ("opt_loss", "nopt_min_loss"):
+            args = small_args("qtran", **{field: 0})
+            validate_algorithm_config(args)
+            scheme, groups, _, _ = make_data(args)
+            make_learner(args, scheme, groups)
+            for value in (True, "1", None, -1, 1e-50, 1e40, float("inf"), float("nan")):
+                with self.subTest(field=field, value=value):
+                    setattr(args, field, value)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        make_learner(args, scheme, groups)
+
     def test_double_q_selectors(self) -> None:
         """Check action-selection modes in the launcher and registry.
 

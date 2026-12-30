@@ -86,11 +86,13 @@ class qtranLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target copy interval, Double Q setting or mixer is invalid.
+            AssertionError: Invalid target schedule, Double Q setting, mixer or loss weight.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
         validate_double_q(args)
         validate_qtran_config(args)
+        self.opt_loss_coef: float = float(args.opt_loss)
+        self.nopt_loss_coef: float = float(args.nopt_min_loss)
         self.args = args
         self.mac = mac
         self.logger = logger
@@ -306,7 +308,7 @@ class qtranLearner:
         )
         # ------------------------ End non-optimality loss ------------------------ #
 
-        loss = td_loss + self.args.opt_loss * opt_loss + self.args.nopt_min_loss * nopt_loss
+        loss = td_loss + self.opt_loss_coef * opt_loss + self.nopt_loss_coef * nopt_loss
 
         # Optimise
         self.optimiser.zero_grad()
