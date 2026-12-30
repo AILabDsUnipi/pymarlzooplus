@@ -923,6 +923,23 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(args, scheme, groups)
 
+    def test_required_learner_settings_cannot_be_omitted(self) -> None:
+        """Distinguish a missing setting from an explicit invalid override.
+
+        Returns:
+            None. The exception names the field omitted from the merged settings.
+        """
+        for name, field in (
+            ("qmix", "double_q"),
+            ("mat_dec", "ppo_num_minibatches"),
+            ("happo", "data_chunk_length"),
+        ):
+            with self.subTest(algorithm=name, field=field):
+                args = configured_args(name, batch_size_run=1)
+                delattr(args, field)
+                with self.assertRaisesRegex(AttributeError, field):
+                    validate_algorithm_config(args)
+
     def test_double_q_selectors(self) -> None:
         """Check action-selection modes in the launcher and registry.
 

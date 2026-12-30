@@ -32,7 +32,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
 from pymarlzooplus.utils.runtime.config_utils import (
-    validate_double_q,
+    validate_maser_double_q,
     validate_maser_losses,
     validate_maser_reward_allocation,
     validate_target_interval_episodes,
@@ -92,7 +92,7 @@ class maserLearner:
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
         validate_maser_losses(args)
-        validate_double_q(args)
+        validate_maser_double_q(args.double_q)
         validate_maser_reward_allocation(args.maser_reward_allocation)
         self.double_q: bool = args.double_q
         self.reward_allocation: str = args.maser_reward_allocation

@@ -231,10 +231,11 @@ def validate_ppo_minibatches(args: SimpleNamespace) -> None:
         transitions or recurrent chunks, which is only known after collection.
 
     Raises:
+        AttributeError: A required count is missing from the active configuration.
         AssertionError: A minibatch count or active chunk length cannot be used
             as a positive integer index.
     """
-    count = getattr(args, "ppo_num_minibatches", None)
+    count = args.ppo_num_minibatches
     _require(
         type(count) is int and count > 0,
         "ppo_num_minibatches must be a positive integer",
@@ -242,7 +243,7 @@ def validate_ppo_minibatches(args: SimpleNamespace) -> None:
     # Feed-forward HAPPO shuffles individual transitions just like MAT-Dec.
     # Recurrent HAPPO instead pads the last chunk of each episode separately.
     if args.learner == "happo_learner" and args.use_rnn:
-        length = getattr(args, "data_chunk_length", None)
+        length = args.data_chunk_length
         _require(
             type(length) is int and length > 0,
             "HAPPO data_chunk_length must be a positive integer",
@@ -1128,6 +1129,25 @@ def validate_maser_losses(args: SimpleNamespace) -> None:
         )
 
 
+def validate_double_q_flag(double_q: bool) -> None:
+    """Require a boolean action selector before evaluating its truth value.
+
+    Args:
+        double_q: True for online selection or False for target-network selection.
+
+    Returns:
+        None. Neither numeric switches nor strings are converted to booleans.
+
+    Raises:
+        AssertionError: The setting is ambiguous, including the truthy string "False".
+    """
+    _require(type(double_q) is bool, "double_q must be a boolean")
+
+
+# MASER exposes the selector check to callers that only have the flag.
+validate_maser_double_q = validate_double_q_flag
+
+
 def validate_double_q(args: SimpleNamespace) -> None:
     """Check which network selects the next action before computing target values.
 
@@ -1140,11 +1160,10 @@ def validate_double_q(args: SimpleNamespace) -> None:
         Both branches evaluate the selected action using the target network.
 
     Raises:
+        AttributeError: A required learner setting is missing.
         AssertionError: The choice is ambiguous or the learner requires Double Q.
     """
-    # A nonempty string such as "False" selects the online branch in Python.
-    # Validate before testing mandatory modes so it cannot pass those checks either.
-    _require(type(getattr(args, "double_q", None)) is bool, "double_q must be a boolean")
+    validate_double_q_flag(args.double_q)
     if args.name == "cds":
         _require(args.double_q, "CDS requires double_q=True for its sequence targets")
     if args.learner == "emc_learner":
