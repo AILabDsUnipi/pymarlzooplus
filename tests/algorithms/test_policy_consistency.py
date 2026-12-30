@@ -668,13 +668,21 @@ class TestPolicyConsistency(unittest.TestCase):
                 self.assertFalse(target.requires_grad)
 
     def test_qtran_logs_masked_targets_and_values(self) -> None:
-        """Use known mixer outputs to separate true TD targets from residuals and padding."""
+        """Check scalar values and event counts on a padded batch.
+
+        Returns:
+            None. Every series receives one value for the single learner update.
+        """
         case = make_case("qtran")
         batch = case.batch
         batch["filled"][:, 2:] = 0
         batch["terminated"][:, 0] = 1
         batch["reward"][:, 0] = 7
         collect_actions(case)
+        with torch.no_grad():
+            case.mac.init_hidden(batch.batch_size)
+            first = case.mac.forward(batch, t=0)
+            expected_individual = first.gather(-1, batch["actions"][:, 0]).mean().item()
         recorded = []
 
         def observe(
@@ -696,8 +704,13 @@ class TestPolicyConsistency(unittest.TestCase):
 
         handle = case.learner.mixer.register_forward_hook(observe)
         self.addCleanup(handle.remove)
-        train_case(case)
-        stats = case.learner.logger.stats
+        logger = case.learner.logger
+        with patch.object(logger, "log_stat", wraps=logger.log_stat) as log:
+            train_case(case)
+        stats = logger.stats
+        # The fixture dictionary alone would hide repeated writes to one key.
+        self.assertCountEqual([event.args[0] for event in log.call_args_list], list(stats))
+        self.assertAlmostEqual(stats["agent_indiv_qs"], expected_individual, places=6)
         self.assertAlmostEqual(stats["td_targets"], 7.0)
         for key, tensor in zip(("td_chosen_qs", "v_mean"), recorded[0]):
             expected = tensor.reshape(batch.batch_size, -1)[:, 0].mean().item()

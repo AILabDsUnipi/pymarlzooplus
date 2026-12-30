@@ -332,11 +332,12 @@ class qtranLearner:
             self.logger.log_stat("opt_loss", opt_loss.item(), t_env)
             self.logger.log_stat("nopt_loss", nopt_loss.item(), t_env)
             self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
-            if self.args.mixer == "qtran_base":
-                mask_elems = mask.sum().item()
-                self.logger.log_stat(
-                    "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
-                )
+            mask_elems = mask.sum().item()
+            self.logger.log_stat(
+                "td_error_abs",
+                masked_td_error.abs().sum().item() / mask_elems,
+                t_env,
+            )
             valid = mask.reshape(-1).bool()
             for name, value in (
                 ("td_targets", td_targets),
@@ -344,11 +345,13 @@ class qtranLearner:
                 ("v_mean", vs),
             ):
                 self.logger.log_stat(name, value.detach().reshape(-1)[valid].mean().item(), t_env)
-                self.logger.log_stat(
-                    "agent_indiv_qs",
-                    ((chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents)),
-                    t_env,
-                )
+            # One mean over valid transitions and agents per update. It is
+            # independent of the three joint statistics above.
+            self.logger.log_stat(
+                "agent_indiv_qs",
+                (chosen_action_qvals * mask).sum().item() / (mask_elems * self.args.n_agents),
+                t_env,
+            )
             self.log_stats_t = t_env
 
         if self.args.prioritized_buffer:
