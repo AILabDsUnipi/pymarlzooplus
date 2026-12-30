@@ -11,7 +11,7 @@ from gymnasium import spaces
 from numpy import ndarray
 
 from pymarlzooplus.envs import gym_wrapper
-from tests.helpers.episode_ending_fixtures import EndingBackend
+from tests.helpers.episode_ending_fixtures import EndingBackend, make_wrapped_ending
 
 
 class StructuredBackend(EndingBackend):
@@ -228,6 +228,42 @@ class TestGymFlattening(unittest.TestCase):
                         wrapper.close()
                     self.assertTrue(backend.closed)
         # -------------- End Native observation lifecycle checks -------------- #
+
+    def test_gymma_preserves_numpy_team_rewards_and_sums_agent_vectors(self) -> None:
+        """Check reward representations through Gymma's public step path.
+
+        Returns:
+            None. A scalar is counted once. Equivalent agent sequences and
+            arrays yield the same Python float, and unexpected axes fail.
+        """
+        env = make_wrapped_ending("gymma")
+        self.addCleanup(env.close)
+        backend = env.original_env
+        rewards = (
+            (np.float32(0.75), 0.75),
+            (np.int64(-3), -3.0),
+            (np.array(2.5), 2.5),
+            (np.array([2.0, -0.5], dtype=np.float32), 1.5),
+            (np.array([100, 100], dtype=np.int8), 200.0),
+            ([np.int8(100), np.int8(100)], 200.0),
+            ([2.0, -0.5], 1.5),
+            ((2.0, -0.5), 1.5),
+        )
+        for reward, expected in rewards:
+            with self.subTest(reward=reward):
+                env.reset()
+                result = (backend.observations(), reward, False, False, {})
+                with mock.patch.object(backend, "step", return_value=result):
+                    actual, done, _ = env.step([0, 0])
+                self.assertIs(type(actual), float)
+                self.assertEqual(actual, expected)
+                self.assertFalse(done)
+        for shape in ((3,), (2, 1)):
+            env.reset()
+            result = (backend.observations(), np.ones(shape), False, False, {})
+            with mock.patch.object(backend, "step", return_value=result):
+                with self.assertRaisesRegex(ValueError, "reward shape"):
+                    env.step([0, 0])
 
     def test_gymma_maps_zero_based_actions_to_each_native_space(self) -> None:
         """Exercise different action offsets and widths through a real wrapper.

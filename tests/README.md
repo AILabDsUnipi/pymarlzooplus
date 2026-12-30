@@ -966,6 +966,8 @@ endings. The state width declared before reset must match the concatenated vecto
 even when a backend advertises a different native state size.
 Gymma action checks cover both signs of Discrete offsets, zero-based masks,
 padded slots, invalid indices and ownership of the original controller actions.
+Scalar NumPy rewards count once. Per-agent arrays must have the expected width
+and produce the same team reward as equivalent lists and tuples.
 These scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
 and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
 

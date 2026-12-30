@@ -301,10 +301,12 @@ class _GymmaWrapper(MultiAgentEnv):
                 single agent. The controller's storage remains unchanged.
 
         Returns:
-            Team reward, stop flag and episode_limit metadata for truncation-only endings.
+            Team reward, stop flag and episode_limit metadata for truncation-only
+            endings. Scalar rewards pass through and per-agent rewards are summed.
 
         Raises:
-            ValueError: Action count or index is outside the common controller space.
+            ValueError: Invalid joint action or an array reward with the wrong shape.
+            TypeError: The backend returned a nonnumeric reward.
         """
 
         if self.render_bool is True:
@@ -334,10 +336,22 @@ class _GymmaWrapper(MultiAgentEnv):
             for o in self._obs
         )
 
+        # A scalar team reward can be a NumPy scalar or a zero-dimensional
+        # array. Only a vector with one entry per agent represents individual
+        # rewards. Reject extra axes before reducing a multi-objective array.
+        if isinstance(reward, np.ndarray):
+            if reward.shape not in ((), (self.n_agents,)):
+                raise ValueError(f"Unexpected Gymma reward shape {reward.shape}")
+            reward = reward.tolist()
         if isinstance(reward, (list, tuple)):
-            reward = sum(reward)
-        else:
-            assert isinstance(reward, (int, float)), f"type(reward): {type(reward)}"
+            # Match ndarray.tolist() for lists of NumPy scalars. In particular,
+            # adding two int8 rewards in their original dtype can wrap around.
+            reward = sum(
+                value.item() if isinstance(value, np.generic) else value for value in reward
+            )
+        if not isinstance(reward, (int, float, np.integer, np.floating)):
+            raise TypeError(f"Expected a real Gymma reward, got {type(reward).__name__}")
+
         if isinstance(done, (list, tuple)):
             done = all(done)
             assert isinstance(done, bool), f"type(done): {type(done)}"
