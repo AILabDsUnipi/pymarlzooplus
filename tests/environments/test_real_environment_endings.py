@@ -405,6 +405,39 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 self.assertEqual([env.sample_actions() for _ in range(100)], actions)
                 env.step(actions[0])
 
+    def test_foraging_registration_preserves_the_callers_warning_policy(self) -> None:
+        """Check first-time registration of each foraging family in a new interpreter.
+
+        Returns:
+            None. Constructing either task still lets the caller observe unrelated
+            user and deprecation warnings from subsequent training code.
+        """
+        child = """
+import warnings
+from contextlib import closing
+
+from pymarlzooplus.envs import REGISTRY
+
+for version in (2, 3):
+    key = f"lbforaging:Foraging-4s-11x11-3p-2f-coop-v{version}"
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        with closing(REGISTRY["gymma"](key=key, time_limit=2)):
+            pass
+        warnings.warn("training diagnostic", UserWarning)
+        warnings.warn("deprecated training option", DeprecationWarning)
+        messages = [(item.category, str(item.message)) for item in seen]
+        assert (UserWarning, "training diagnostic") in messages, (version, messages)
+        assert (DeprecationWarning, "deprecated training option") in messages, (version, messages)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", child],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_external_gymma_budgets_keep_the_final_bootstrap_state(self) -> None:
         """Run both installed tasks to their real native budgets with no task progress.
 

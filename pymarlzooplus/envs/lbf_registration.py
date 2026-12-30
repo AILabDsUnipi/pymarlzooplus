@@ -1,9 +1,4 @@
-import warnings
-
 from gymnasium import register
-
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 register(
     id="Foraging-8x8-5p-1f-coop-v3",
