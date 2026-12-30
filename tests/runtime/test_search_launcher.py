@@ -263,6 +263,11 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "ices"}, "intrinsic_action_prob_start", [0.1, 0.0]),
             ({"--config": "ices"}, "intrinsic_action_prob_finish", [0.0, 0.2]),
             ({"--config": "maven"}, "bandit_log_prob_mode", ["logits", "unknown"]),
+            ({"--config": "maven"}, "num_latent_skills", [1, 0]),
+            ({"--config": "maven"}, "bandit_buffer_size", [1, 0]),
+            ({"--config": "maven"}, "bandit_batch_size", [2, False]),
+            ({"--config": "maven"}, "bandit_update_epochs", [1, 0]),
+            ({"--config": "maven"}, "bandit_entropy_coef", [0.0, 1e40]),
             ({"--config": "eoi"}, "eoi_log_prob_mode", ["logits", "unknown"]),
             (
                 {"--config": "ices", "world_lr_decay_mode": "env_steps"},

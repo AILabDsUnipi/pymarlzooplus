@@ -1627,6 +1627,45 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "bandit_log_prob_mode"):
                     explorer(scheme, groups, args, args.episode_limit, Logger())
 
+    def test_maven_bandit_requires_usable_history_and_updates(self) -> None:
+        """Check startup and direct construction against the bandit's sampling rules.
+
+        Returns:
+            None. A one-record history supports larger replacement samples.
+            Empty histories, empty updates and unrepresentable weights fail early.
+        """
+        args = configured_args(
+            "maven",
+            batch_size_run=1,
+            bandit_buffer_size=1,
+            bandit_update_epochs=1,
+            bandit_batch_size=4,
+            bandit_entropy_coef=0,
+        )
+        scheme, groups, _, _ = make_data(args)
+        explorer = EXPLORERS[args.explorer]
+        validate_algorithm_config(args)
+        bandit = explorer(scheme, groups, args, args.episode_limit, Logger())
+        state = torch.randn(1, args.state_shape)
+        bandit.train(state, bandit.sample(state), [1.0], t=1)
+        self.assertEqual(len(bandit.buffer), 1)
+
+        counts = (0, -1, True, 1.5, "1", None)
+        for key, invalid in (
+            ("num_latent_skills", counts),
+            ("bandit_buffer_size", counts),
+            ("bandit_update_epochs", counts),
+            ("bandit_batch_size", counts),
+            ("bandit_entropy_coef", (False, None, float("nan"), 1e40, 1e-50)),
+        ):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    options = SimpleNamespace(**{**vars(args), key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(options)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        explorer(scheme, groups, options, args.episode_limit, Logger())
+
     def test_maven_bandit_updates_with_descriptive_config(self) -> None:
         """Verify maven bandit updates with descriptive config.
 

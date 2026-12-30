@@ -876,6 +876,39 @@ def validate_maven_bandit_log_prob_mode(mode: str) -> None:
     )
 
 
+def validate_maven_bandit(args: SimpleNamespace) -> None:
+    """Validate the skill sampler and its replay updates before construction.
+
+    Args:
+        args: MAVEN settings shared by training, grid search and the bandit.
+
+    Returns:
+        None. Single-skill policies and sampling more rows than the number of
+        retained records are both supported.
+
+    Raises:
+        AssertionError: A count, replay scoring mode or regularizer is invalid.
+    """
+    validate_maven_bandit_log_prob_mode(args.bandit_log_prob_mode)
+    # A zero-capacity deque silently discards every example. Each collection
+    # needs at least one update because the last minibatch supplies the entropy
+    # report. Sampling uses replacement, so capacity need not cover a full batch.
+    for key, count in (
+        ("num_latent_skills", args.num_latent_skills),
+        ("bandit_buffer_size", args.bandit_buffer_size),
+        ("bandit_batch_size", args.bandit_batch_size),
+        ("bandit_update_epochs", args.bandit_update_epochs),
+    ):
+        _require(type(count) is int and count > 0, f"MAVEN {key} must be a positive integer")
+    coefficient = args.bandit_entropy_coef
+    _require(
+        isinstance(coefficient, Real)
+        and not isinstance(coefficient, bool)
+        and is_valid_optimizer_rate(abs(coefficient)),
+        "MAVEN bandit_entropy_coef must be zero or a finite nonzero number in FP32",
+    )
+
+
 def validate_ices_kl_mode(mode: str) -> None:
     """Check the ICES reward convention before allocating world models.
 
@@ -1582,7 +1615,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")
-        validate_maven_bandit_log_prob_mode(args.bandit_log_prob_mode)
+        validate_maven_bandit(args)
         _require(
             type(args.evaluate_uniform_skills) is bool,
             "MAVEN evaluate_uniform_skills must be a boolean",

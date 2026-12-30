@@ -17,7 +17,7 @@ import torch.nn.functional as F
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
-from pymarlzooplus.utils.runtime.config_utils import validate_maven_bandit_log_prob_mode
+from pymarlzooplus.utils.runtime.config_utils import validate_maven_bandit
 from pymarlzooplus.utils.torch_utils import preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -71,10 +71,10 @@ class mavenExplorer:
             None. The active configuration selects scoring even on checkpoint resume.
 
         Raises:
-            AssertionError: The bandit log-probability mode is unknown.
+            AssertionError: The skill count, replay settings or regularizer are invalid.
             ValueError: The auxiliary optimizer settings are invalid.
         """
-        validate_maven_bandit_log_prob_mode(args.bandit_log_prob_mode)
+        validate_maven_bandit(args)
         self._use_bandit_logits: bool = args.bandit_log_prob_mode == "logits"
         self.args = args
         self.lr = args.lr
