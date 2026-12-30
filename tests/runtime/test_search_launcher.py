@@ -212,6 +212,8 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "ia2c"}, "q_nstep", [5, 1.5]),
             ({"--config": "mappo"}, "add_value_last_step", [True, 1]),
             ({"--config": "ices"}, "td_lambda", [0.95, -0.1]),
+            ({"--config": "ices"}, "q_lambda", [False, 1]),
+            ({"--config": "ices"}, "extrinsic_step_penalty", [0.0, -1e-50]),
             ({"--config": "happo"}, "gae_lambda", [1, False]),
             ({"--config": "happo"}, "ppo_num_minibatches", [1, 0]),
             ({"--config": "mat_dec"}, "ppo_num_minibatches", [1, 1.5]),

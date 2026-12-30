@@ -42,8 +42,10 @@ optim_eps: 0.00001             # World-model baselines only
 weight_decay: 0.0              # L2 penalty for learner and baseline optimizers
 
 # --- Returns, normalization, and target networks ---
-td_lambda: 0.6                        # Trace-decay coefficient for multi-step TD targets
-q_lambda: False                       # Use Q(lambda) targets instead of TD(lambda) targets. Options: true, false
+td_lambda: 0.6  # Trace weight in [0, 1] for both target estimators.
+# False uses TD(lambda). True adds the greedy minus recorded joint action value
+# to each step's reward before computing the same trace. Use an unquoted boolean.
+q_lambda: False
 target_update_interval_episodes: 200  # Episodes between hard target-network copies
 
 # --- Value mixing ---
@@ -110,4 +112,4 @@ intrinsic_critic_lr: 0.01          # Learning rate for the intrinsic value criti
 intrinsic_action_prob_start: 0.1   # Initial probability of choosing the intrinsic policy
 intrinsic_action_prob_finish: 0.1  # Floor applied from the first training decision
 intrinsic_entropy_coef: 0.1        # Entropy bonus coefficient for the intrinsic exploration policy
-extrinsic_step_penalty: -0.02      # Constant added to each environment reward before extrinsic TD targets
+extrinsic_step_penalty: -0.02  # Signed FP32 reward offset for both estimators. Zero disables it.

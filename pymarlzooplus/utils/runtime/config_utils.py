@@ -1112,6 +1112,27 @@ def validate_ices_intrinsic_schedule(args: SimpleNamespace) -> None:
     )
 
 
+def validate_ices_returns(args: SimpleNamespace) -> None:
+    """Check ICES's choice of trace target and its additive reward offset.
+
+    Args:
+        args: Merged settings used by the extrinsic Q learner.
+
+    Returns:
+        None. Both estimators use the same trace coefficient. The step
+        offset is signed and an explicit zero leaves the reward unchanged.
+
+    Raises:
+        AssertionError: The switch is ambiguous, lambda is outside [0, 1]
+            or the offset would overflow or underflow in FP32.
+    """
+    # A quoted "False" is truthy and would enable the recorded-action
+    # correction even though the experiment requested plain TD(lambda).
+    _require(type(args.q_lambda) is bool, "ICES q_lambda must be a boolean")
+    _require_unit_interval("td_lambda", args.td_lambda)
+    _require_signed_weight("extrinsic_step_penalty", args.extrinsic_step_penalty)
+
+
 def validate_ices_learner_optimizer(args: SimpleNamespace) -> None:
     """Check ICES overrides before an omitted value can select a different optimizer rate.
 
@@ -1683,7 +1704,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.learner == "actor_critic_learner":
         _validate_bootstrap(args, nstep=True)
     elif args.learner == "ices_learner":
-        _require_unit_interval("td_lambda", args.td_lambda)
+        validate_ices_returns(args)
 
     if args.learner in ("q_learner", "actor_critic_learner", "coma_learner"):
         validate_target_update(args)

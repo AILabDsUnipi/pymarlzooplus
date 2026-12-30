@@ -27,6 +27,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 from pymarlzooplus.utils.learning.rl_utils import td_lambda_returns
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_ices_learner_optimizer,
+    validate_ices_returns,
     validate_policy_loss_weights,
     validate_target_interval_episodes,
 )
@@ -86,11 +87,12 @@ class icesLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid target interval, intrinsic rate or entropy weight.
+            AssertionError: Invalid target settings, intrinsic rate or entropy weight.
             ValueError: The learner optimizer settings are invalid.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
         validate_ices_learner_optimizer(args)
+        validate_ices_returns(args)
         validate_policy_loss_weights(args)
         self.args = args
         self.mac = mac

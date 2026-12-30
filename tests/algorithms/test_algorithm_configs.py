@@ -1602,6 +1602,34 @@ class TestAlgorithmConfigs(unittest.TestCase):
             base.world_train_steps = 0
             validate_algorithm_config(base)
 
+    def test_ices_return_settings_at_both_entry_points(self) -> None:
+        """Check trace selection and reward offsets before building a mixer.
+
+        Returns:
+            None. Both modes allow zero or signed step offsets. Neither
+            accepts truthy strings or a silent loss of FP32 precision to zero.
+        """
+        base = configured_args("ices")
+        self.assertIs(base.q_lambda, False)
+        for field, invalid in (
+            ("q_lambda", (0, 1, None, "False", "True")),
+            ("td_lambda", (True, -0.1, 1.1, float("nan"))),
+            ("extrinsic_step_penalty", (False, "0", None, -1e-50, 1e40, float("inf"))),
+        ):
+            for value in invalid:
+                with self.subTest(field=field, value=value):
+                    args = copy.copy(base)
+                    setattr(args, field, value)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        REGISTRIES["learners"][args.learner](None, {}, Logger(), args)
+
+        for mode, offset in product((False, True), (-0.02, 0, 0.02)):
+            base.q_lambda = mode
+            base.extrinsic_step_penalty = offset
+            validate_algorithm_config(base)
+
     def test_ices_intrinsic_schedule_validation(self) -> None:
         """Check the intrinsic policy's start and floor at both ICES entry points.
 
