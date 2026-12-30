@@ -224,7 +224,8 @@ def validate(path: str, args: SimpleNamespace) -> None:
     Returns:
         None. Training requires the original task even with empty replay.
         Standalone evaluation and recording log one warning for a changed task
-        after checking every model and observation setting.
+        after checking every model and observation setting. Every transfer
+        needs two named scenarios, even if only a reward or horizon changes.
 
     Raises:
         FileNotFoundError: The checkpoint has no checkpoint_metadata.json.
@@ -254,16 +255,9 @@ def validate(path: str, args: SimpleNamespace) -> None:
         conflicts["env_args"] = "missing or invalid simulator settings"
     else:
         for key, change in _differences(options, expected).items():
-            # A transfer requires two named scenarios. Missing or corrupt IDs
-            # cannot establish where the weights came from. UPDeT also derives
-            # token boundaries from the task, even at equal observation widths.
-            if key == "key":
-                names = (options.get("key"), expected.get("key"))
-                named = all(isinstance(name, str) and name.strip() for name in names)
-                if args.agent == "updet" or not named:
-                    conflicts["env_args.key"] = change
-                    continue
-            if key in _INPUT_OPTIONS:
+            # UPDeT derives token boundaries from the task, even when two
+            # scenarios expose the same total observation width.
+            if key in _INPUT_OPTIONS or (key == "key" and args.agent == "updet"):
                 conflicts["env_args." + key] = change
             else:
                 task["env_args." + key] = change
@@ -276,6 +270,17 @@ def validate(path: str, args: SimpleNamespace) -> None:
     limit = saved.get("episode_limit")
     if "episode_limit" in conflicts and type(limit) is int and limit > 0:
         task["episode_limit"] = conflicts.pop("episode_limit")
+
+    # Check both names after identifying all task differences. Comparing only
+    # changed fields misses two absent or equally malformed keys when the
+    # environment, reward, horizon or other simulator settings change.
+    if task and isinstance(options, dict):
+        names = (options.get("key"), expected.get("key"))
+        if not all(isinstance(name, str) and name.strip() for name in names):
+            conflicts["env_args.key"] = task.pop(
+                "env_args.key",
+                "task transfers require nonempty saved and current scenario names",
+            )
 
     if not conflicts and not task:
         return

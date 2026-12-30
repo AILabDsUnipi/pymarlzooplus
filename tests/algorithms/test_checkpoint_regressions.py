@@ -292,6 +292,55 @@ class TestCheckpointRegressions(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "env_args.key"):
                     updet.load_models(directory)
 
+    def test_transfers_require_names_even_when_both_task_keys_match(self) -> None:
+        """Check task identifiers independently of which simulator setting changed.
+
+        Returns:
+            None. Identical absent or malformed identifiers cannot authorize a
+            change of environment, reward or horizon in any standalone mode.
+            Identical named scenarios still allow a change with one warning.
+        """
+        options = dict(key="cramped_room", reward_type="sparse", time_limit=4)
+        _, _, source, _ = rollout("qmix", env="overcooked", env_args=options)
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            original = json.loads(path.read_text(encoding="utf-8"))
+            for mode in ("evaluate", "save_video", "save_replay"):
+                with self.subTest(mode=mode):
+                    args, _, restored, _ = rollout(
+                        "qmix",
+                        env="overcooked",
+                        env_args=options.copy(),
+                        **{mode: True},
+                    )
+                    if mode == "evaluate":
+                        args.env = "gymma"
+                    elif mode == "save_video":
+                        args.env_args["reward_type"] = "shaped"
+                    else:
+                        args.episode_limit += 1
+                    path.write_text(json.dumps(original), encoding="utf-8")
+                    with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                        restored.load_models(directory)
+                    self.assertEqual(len(logs.output), 1)
+
+                    for missing in ({}, {"key": None}, {"key": "  "}, {"key": 3}):
+                        with self.subTest(identifier=missing):
+                            saved = original["env_args"].copy()
+                            del saved["key"]
+                            saved.update(missing)
+                            args.env_args.pop("key", None)
+                            args.env_args.update(missing)
+                            path.write_text(
+                                json.dumps(dict(original, env_args=saved)),
+                                encoding="utf-8",
+                            )
+                            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                                with self.assertRaisesRegex(ValueError, "env_args.key"):
+                                    restored.load_models(directory)
+                                read.assert_not_called()
+
     def test_equivalent_simulator_options_restore_without_a_warning(self) -> None:
         """Compare effective options across literal, pair and mapping representations.
 
