@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
 
 from pymarlzooplus.controllers.transformer_controller import TransformerController
+from pymarlzooplus.utils.runtime.config_utils import validate_rnn_mode
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -47,13 +48,16 @@ class matController(TransformerController):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The output, selector, observation or recurrence mode is invalid.
         """
+        validate_rnn_mode(args.use_rnn, required=False)
         assert args.agent_output_type == "pi_logits", "MAT requires agent_output_type='pi_logits'"
         assert args.action_selector == "soft_policies", (
             "MAT requires action_selector='soft_policies'"
         )
         assert not args.obs_last_action, "MAT requires obs_last_action=False"
-        assert not args.use_rnn, "MAT requires use_rnn=False"
 
         super().__init__(scheme, groups, args)
 

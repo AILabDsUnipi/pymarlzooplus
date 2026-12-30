@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
 
 from pymarlzooplus.controllers.transformer_controller import TransformerController
+from pymarlzooplus.utils.runtime.config_utils import validate_rnn_mode
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -47,7 +48,11 @@ class commformerController(TransformerController):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The output, selector, observation or recurrence mode is invalid.
         """
+        validate_rnn_mode(args.use_rnn, required=False)
         assert args.agent_output_type == "pi_logits", (
             "COMMFORMER requires agent_output_type='pi_logits'"
         )

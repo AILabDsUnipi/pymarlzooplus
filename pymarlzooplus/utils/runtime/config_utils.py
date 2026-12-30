@@ -206,6 +206,27 @@ def validate_critic_observations(args: SimpleNamespace) -> None:
         )
 
 
+def validate_rnn_mode(use_rnn: bool, *, required: Optional[bool] = None) -> None:
+    """Keep the recurrent layer and its forward signature consistent.
+
+    Args:
+        use_rnn: Raw setting from the merged experiment configuration.
+        required: Fixed architecture choice, or None for a configurable agent.
+
+    Returns:
+        None. A shared or independent policy may use either boolean value.
+
+    Raises:
+        AssertionError: The setting is ambiguous or conflicts with the architecture.
+    """
+    # A truthy string such as "False" can construct a linear layer under an
+    # identity test, then call it with both features and a hidden state. Check
+    # the raw type before choosing layers or recording the model in a checkpoint.
+    _require(type(use_rnn) is bool, "use_rnn must be a boolean")
+    if required is not None:
+        _require(use_rnn is required, f"This architecture requires use_rnn={required}")
+
+
 def validate_ppo_epochs(epochs: int) -> None:
     """Check that the policy update loop will execute at least once.
 
@@ -1649,6 +1670,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             if args.learner not in ("mat_learner", "commformer_learner"):
                 _require(type(args.test_greedy) is bool, "test_greedy must be a boolean")
 
+    if args.agent in ("rnn", "rnn_ns"):
+        validate_rnn_mode(args.use_rnn)
     if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_value_loss(args)
@@ -1701,7 +1724,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             ),
             "MAT requires mat_mac, mlp_mat, and mat_critic",
         )
-        _require(not args.use_rnn, "MAT requires use_rnn=False")
+        validate_rnn_mode(args.use_rnn, required=False)
     elif args.learner == "commformer_learner":
         _require(
             (args.mac, args.agent, args.critic_type) == (
@@ -1712,6 +1735,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             "CommFormer requires commformer_mac, commformer_agent, and commformer_critic",
         )
         _require(not args.obs_agent_id, "CommFormer requires obs_agent_id=False")
+        validate_rnn_mode(args.use_rnn, required=False)
         validate_commformer_objectives(args)
         validate_commformer_graph(args)
         validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
@@ -1770,7 +1794,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             (args.mac, args.agent) == ("cds_mac", "rnn_cds"),
             "CDS requires cds_mac and rnn_cds",
         )
-        _require(args.use_rnn, "CDS requires use_rnn=True for its recurrent auxiliary models")
+        validate_rnn_mode(args.use_rnn, required=True)
         _require(
             not args.obs_agent_id and args.obs_last_action,
             "CDS requires obs_agent_id=False and obs_last_action=True",
@@ -1784,7 +1808,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             (args.mac, args.agent) == ("emc_mac", "rnn_emc"),
             "EMC requires emc_mac and rnn_emc",
         )
-        _require(args.use_rnn, "EMC requires use_rnn=True for its recurrent curiosity model")
+        validate_rnn_mode(args.use_rnn, required=True)
         _require(
             not args.use_individual_q_outputs,
             "EMC requires use_individual_q_outputs=False",

@@ -951,6 +951,36 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(args, scheme, groups)
 
+    def test_recurrence_switch_matches_policy_construction(self) -> None:
+        """Check recurrent choices before grid launch and via direct construction.
+
+        Returns:
+            None. A configurable agent accepts both modes. Transformer and
+            sequence-only policies accept only the architecture they implement.
+        """
+        for name in ("qmix", "iql_ns", "ices", "cds", "emc", "mat_dec", "commformer"):
+            args = configured_args(name, batch_size_run=1)
+            scheme, groups, _, _ = make_data(args)
+            invalid = ["False", 0, 1, None]
+            if name in ("mat_dec", "commformer"):
+                invalid.append(True)
+            elif name in ("cds", "emc"):
+                invalid.append(False)
+            else:
+                for flag in (False, True):
+                    args.use_rnn = flag
+                    validate_algorithm_config(args)
+            for value in invalid:
+                with self.subTest(algorithm=name, use_rnn=value):
+                    args.use_rnn = value
+                    with self.assertRaisesRegex(AssertionError, "use_rnn"):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, "use_rnn"):
+                        REGISTRIES["controllers"][args.mac](scheme, groups, args)
+                    if name == "ices":
+                        with self.assertRaisesRegex(AssertionError, "use_rnn"):
+                            REGISTRIES["modules.critics"]["ices_critic"](7, args)
+
     def test_required_learner_settings_cannot_be_omitted(self) -> None:
         """Distinguish a missing setting from an explicit invalid override.
 

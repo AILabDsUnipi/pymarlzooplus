@@ -3,16 +3,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Sequence, Tuple, Union
 
-import numpy as np
-import torch as th
 import torch.nn as nn
 import torch.nn.functional as F
-import torch.nn.init as init
 
 from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_state_conditioned_images,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_rnn_mode
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -43,10 +41,14 @@ class icesCritic(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The recurrence setting is invalid for this network.
         """
         super(icesCritic, self).__init__()
+        validate_rnn_mode(args.use_rnn)
         self.args = args
-        self.use_rnn = args.use_rnn
+        self.use_rnn: bool = args.use_rnn
         self.is_image = False
         if isinstance(input_shape, tuple):
             self.cnn = TrainableImageEncoder(input_shape, args)
@@ -55,7 +57,7 @@ class icesCritic(nn.Module):
             self.is_image = True
 
         self.fc1 = nn.Linear(input_shape, args.hidden_dim)
-        if self.use_rnn is True:
+        if self.use_rnn:
             self.rnn = nn.GRUCell(args.hidden_dim, args.hidden_dim)
         else:
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
