@@ -57,6 +57,9 @@ value_loss_coef: 0.01  # Coefficient multiplying the value-function regression l
 # (Predator-Prey Hard and Google Research Football).
 # "complete" connects all agents including themselves in both rounds, with
 # learned attention but no scheduler or graph sampling (Traffic Junction).
+# In both learned modes, an agent can receive no messages. Its incoming
+# message sum is then zero, but the scheduler still gets a gradient for
+# every potential sender, following the authors' attention normalization.
 # These settings match the graph choices in CORE-Robotics-Lab/MAGIC at 0ad3a61.
 # Keep this mode fixed when resuming a checkpoint. It changes the network.
 communication_graph_mode: "independent"  # Options: independent, shared, complete

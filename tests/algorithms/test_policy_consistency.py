@@ -239,6 +239,38 @@ class TestPolicyConsistency(unittest.TestCase):
         torch.testing.assert_close(original[:, :, 0], changed[:, :, 0], rtol=0, atol=0)
         self.assertFalse(torch.equal(original[0, :, 1], changed[0, :, 1]))
 
+    def test_magic_empty_inbox_preserves_the_scheduler_gradient(self) -> None:
+        """Check the released two-mask rule for a receiver without senders.
+
+        Returns:
+            None. A closed row contributes no message but still trains its
+            two edge scores. A single open edge passes its sender unchanged.
+        """
+        from pymarlzooplus.modules.agents.magic_agent import magicGraphAttention
+
+        for average in (True, False):
+            layer = magicGraphAttention(
+                in_features=1,
+                out_features=1,
+                num_heads=2,
+                average=average,
+            )
+            with torch.no_grad():
+                layer.W.fill_(1)
+                layer.a_i.zero_()
+                layer.a_j.zero_()
+                layer.bias.zero_()
+            features = torch.tensor([[2.0], [6.0]], requires_grad=True)
+            edges = torch.tensor([[0.0, 0.0], [1.0, 0.0]], requires_grad=True)
+            messages = layer(features, edges)
+            expected = torch.tensor([[0.0], [2.0]]).expand_as(messages)
+            torch.testing.assert_close(messages, expected)
+
+            # The first receiver's pre-mask weights are 1/2 for each head.
+            messages[0].mean().backward()
+            torch.testing.assert_close(edges.grad[0], torch.tensor([1.0, 3.0]))
+            torch.testing.assert_close(features.grad, torch.zeros_like(features))
+
     def test_magic_replays_graph_noise_and_learns_pairwise_scores(self) -> None:
         """Check reconstruction from saved noise without retaining rollout graphs.
 

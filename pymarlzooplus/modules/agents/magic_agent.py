@@ -74,12 +74,17 @@ class magicAgent(nn.Module):
         self.obs_encoder = nn.Linear(input_shape, self.hidden_dim)
         self.lstm_cell = nn.LSTMCell(self.hidden_dim, self.hidden_dim)
 
+        # Both processors normalize over the sampled links in the authors'
+        # Predator-Prey and Football runs. Traffic Junction and the scheduler's
+        # own graph encoder use complete graphs, so softmax already does this.
+        learned_graph = self.communication_graph_mode != "complete"
         self.sub_processor1 = magicGraphAttention(
             self.hidden_dim,
             gat_hidden_dim,
             num_heads=gat_num_heads,
             self_loop_type=2,
             average=False,
+            normalize=learned_graph,
         )
         self.sub_processor2 = magicGraphAttention(
             gat_hidden_dim * gat_num_heads,
@@ -87,6 +92,7 @@ class magicAgent(nn.Module):
             num_heads=gat_num_heads_out,
             self_loop_type=2,
             average=True,
+            normalize=learned_graph,
         )
 
         self.gat_encoder: Optional[magicGraphAttention] = None
@@ -100,6 +106,7 @@ class magicAgent(nn.Module):
                 num_heads=args.graph_encoder_num_heads,
                 self_loop_type=1,
                 average=True,
+                normalize=False,
             )
             self.sub_scheduler_mlp1 = self._build_scheduler(gat_encoder_out_dim)
             if self.communication_graph_mode == "independent":
@@ -313,8 +320,7 @@ class magicGraphAttention(nn.Module):
     Args:
         in_features (int): Width of the input feature dimension.
         out_features (int): Width of the output feature dimension.
-        num_heads (int): Number of attention heads; the embedding width must split evenly
-            across heads. Defaults to ``1``.
+        num_heads (int): Number of independent projections. Defaults to ``1``.
         self_loop_type (int): Configured self-edge handling rule for the graph-attention
             layer. Defaults to ``2``.
         average (bool): Whether to average attention heads instead of concatenating their
@@ -323,6 +329,7 @@ class magicGraphAttention(nn.Module):
             training. Defaults to ``0.0``.
         negative_slope (float): Leaky-ReLU slope for negative attention scores. Defaults to
             ``0.2``.
+        normalize (bool): Renormalize attention after applying learned edges.
     """
 
     def __init__(
@@ -334,6 +341,7 @@ class magicGraphAttention(nn.Module):
         average: bool = False,
         dropout: float = 0.0,
         negative_slope: float = 0.2,
+        normalize: bool = True,
     ) -> None:
         """Construct the layers and configuration for this network.
 
@@ -342,8 +350,7 @@ class magicGraphAttention(nn.Module):
         Args:
             in_features (int): Width of the input feature dimension.
             out_features (int): Width of the output feature dimension.
-            num_heads (int): Number of attention heads; the embedding width must split evenly
-                across heads. Defaults to ``1``.
+            num_heads (int): Number of independent projections. Defaults to ``1``.
             self_loop_type (int): Configured self-edge handling rule for the graph-attention
                 layer. Defaults to ``2``.
             average (bool): Whether to average attention heads instead of concatenating their
@@ -352,6 +359,7 @@ class magicGraphAttention(nn.Module):
                 training. Defaults to ``0.0``.
             negative_slope (float): Leaky-ReLU slope for negative attention scores. Defaults to
                 ``0.2``.
+            normalize (bool): Renormalize over sampled edges. Complete graphs use False.
 
         Returns:
             None: Initializes the instance in place.
@@ -363,6 +371,7 @@ class magicGraphAttention(nn.Module):
         self.self_loop_type = self_loop_type
         self.average = average
         self.dropout = dropout
+        self.normalize = normalize
 
         self.W = nn.Parameter(th.zeros(in_features, num_heads * out_features))
         self.a_i = nn.Parameter(th.zeros(num_heads, out_features, 1))
@@ -428,9 +437,20 @@ class magicGraphAttention(nn.Module):
 
         adj = adj.unsqueeze(-1).expand(n_agents, n_agents, self.num_heads)
         attention = F.softmax(e * adj, dim=1) * adj
-        denom = attention.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        attention = attention / denom
-        attention = attention * adj
+        if self.normalize:
+            # Equation 8 leaves a receiver with no senders at 0/0. Follow
+            # CORE-Robotics-Lab/MAGIC at 0ad3a61 (gnn_layers.py, GraphAttention).
+            # Add epsilon to EACH masked weight before the sum. An empty row
+            # now has equal weights 1/N just before the final edge mask. The
+            # forward message is still zero, but differentiating that last
+            # multiplication sends 1/N of each projected feature back to the
+            # corresponding edge. Clamping only the denominator gives zero
+            # gradient for every edge of that receiver, starving the scheduler.
+            # FP16 rounds 1e-15 to zero, so do this small reduction in FP32.
+            weights = attention.float() if attention.dtype == th.float16 else attention
+            weights = weights + 1e-15
+            weights = weights / weights.sum(dim=1, keepdim=True)
+            attention = (weights * adj).to(dtype=attention.dtype)
         attention = F.dropout(attention, self.dropout, training=self.training)
 
         outputs = []
