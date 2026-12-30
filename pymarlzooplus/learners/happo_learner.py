@@ -27,6 +27,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_ppo_epochs,
     validate_ppo_minibatches,
     validate_ppo_value_loss,
+    validate_running_normalization,
 )
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -189,6 +190,7 @@ class happoLearner:
         validate_ppo_minibatches(args)
         validate_ppo_value_loss(args)
         validate_policy_loss_weights(args)
+        validate_running_normalization(args)
         self.args = args
         self.logger = logger
         self.current_episode = 0
@@ -492,8 +494,6 @@ class happoAgentLearner:
         self.n_actions = args.n_actions
         self.logger = logger
         self.device = "cuda" if args.use_cuda else "cpu"
-        assert self.args.standardise_returns is False
-        assert self.args.standardise_rewards is False
         assert self.args.obs_last_action is False
 
         # Edit mac

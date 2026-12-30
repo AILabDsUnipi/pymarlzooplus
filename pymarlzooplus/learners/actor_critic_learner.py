@@ -31,6 +31,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_critic_type,
     validate_eoi_config,
     validate_policy_loss_weights,
+    validate_running_normalization,
 )
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -95,10 +96,11 @@ class actorcriticLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid critic, entropy weight, target schedule or EOI integration.
+            AssertionError: Invalid critic, weight, normalization, schedule or EOI setting.
         """
         validate_critic_type("actor_critic_learner", args.critic_type)
         validate_policy_loss_weights(args)
+        validate_running_normalization(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         if args.name == "eoi":

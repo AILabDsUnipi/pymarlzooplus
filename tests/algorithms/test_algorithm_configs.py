@@ -2284,6 +2284,36 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertEqual(explorer.ivf_flag, [True] * args.batch_size)
         self.assertTrue(((actions >= 0) & (actions < args.n_actions)).all())
 
+    def test_running_normalization_requires_real_boolean_switches(self) -> None:
+        """Check each preset's declared normalization fields before model allocation.
+
+        Returns:
+            None. Reward-only learners require no return setting. Learners
+            with their own value normalizer require exactly False for both.
+        """
+        directory = ROOT / "pymarlzooplus" / "config" / "algs"
+        for path in sorted(directory.glob("*.yaml")):
+            base = configured_args(path.stem)
+            if base.runner == "episode":
+                base.batch_size_run = 1
+            if "standardise_rewards" not in vars(base):
+                continue
+            validate_algorithm_config(base)
+            constructor = REGISTRIES["learners"][base.learner]
+            fixed = path.stem in ("happo", "mat_dec", "commformer")
+            for key in ("standardise_rewards", "standardise_returns"):
+                if key not in vars(base):
+                    continue
+                invalid = ("False", 0, None, True) if fixed else ("False", 0, 1, None)
+                for value in invalid:
+                    with self.subTest(name=path.stem, key=key, value=value):
+                        args = copy.copy(base)
+                        setattr(args, key, value)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            validate_algorithm_config(args)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            constructor(None, {}, Logger(), args)
+
     def test_magic_normalization_defaults_and_switch_types(self) -> None:
         """Check the authors' experiment defaults and both validation paths.
 
@@ -2294,15 +2324,16 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args = configured_args("magic")
         validate_algorithm_config(args)
         learner = REGISTRIES["learners"][args.learner]
-        for key in ("standardise_rewards", "standardise_returns", "standardise_advantages"):
-            self.assertIs(getattr(args, key), False)
-            for value in ("False", 1, 0, None):
-                with self.subTest(key=key, value=value):
-                    invalid = configured_args("magic", **{key: value})
-                    with self.assertRaisesRegex(AssertionError, key):
-                        validate_algorithm_config(invalid)
-                    with self.assertRaisesRegex(AssertionError, key):
-                        learner(None, {}, Logger(), invalid)
+        self.assertIs(args.standardise_rewards, False)
+        self.assertIs(args.standardise_returns, False)
+        self.assertIs(args.standardise_advantages, False)
+        for value in ("False", 1, 0, None):
+            with self.subTest(value=value):
+                invalid = configured_args("magic", standardise_advantages=value)
+                with self.assertRaisesRegex(AssertionError, "standardise_advantages"):
+                    validate_algorithm_config(invalid)
+                with self.assertRaisesRegex(AssertionError, "standardise_advantages"):
+                    learner(None, {}, Logger(), invalid)
 
     def test_magic_uses_canonical_optimizer_and_value_loss_options(self) -> None:
         """Verify magic uses canonical optimizer and value loss options.

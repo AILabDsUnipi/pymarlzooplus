@@ -32,6 +32,7 @@ from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_maddpg_logit_penalty,
     validate_maddpg_teammate_actions,
+    validate_running_normalization,
     validate_target_interval_or_tau,
 )
 from pymarlzooplus.utils.torch_utils import (
@@ -92,13 +93,14 @@ class maddpgLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The teammate mode, logit penalty, critic input or target
-                update is invalid.
+            AssertionError: Invalid teammate mode, logit penalty, normalization, critic input
+                or target update.
         """
         validate_target_interval_or_tau(args.target_update_interval_or_tau)
         validate_maddpg_logit_penalty(args.actor_logit_l2_coef)
         validate_maddpg_teammate_actions(args.actor_teammate_actions)
         self._use_replay_teammates: bool = args.actor_teammate_actions == "replay"
+        validate_running_normalization(args)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions

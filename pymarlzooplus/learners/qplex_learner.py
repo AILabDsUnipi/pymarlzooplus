@@ -32,6 +32,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_double_q,
+    validate_running_normalization,
     validate_target_interval_episodes,
 )
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
@@ -92,10 +93,11 @@ class qplexLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target copy interval or Double Q setting is invalid.
+            AssertionError: Invalid target interval, Double Q or reward normalization setting.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
         validate_double_q(args)
+        validate_running_normalization(args)
         self.args = args
         self.mac = mac
         self.logger = logger

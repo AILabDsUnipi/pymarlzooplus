@@ -24,6 +24,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_ppo_epochs,
     validate_ppo_minibatches,
     validate_ppo_value_loss,
+    validate_running_normalization,
 )
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -124,6 +125,7 @@ class matLearner:
         validate_ppo_minibatches(args)
         validate_ppo_value_loss(args)
         validate_policy_loss_weights(args)
+        validate_running_normalization(args)
         self.args = args
         self.logger = logger
         self.num_agents = args.n_agents
@@ -163,12 +165,6 @@ class matLearner:
 
         self.value_normalizer = make_value_normalizer(args, self.device)
 
-        assert args.standardise_rewards is False, (
-            f"'args.standardise_rewards': {args.standardise_rewards}"
-        )
-        assert args.standardise_returns is False, (
-            f"'args.standardise_rewards': {args.standardise_returns}"
-        )
         assert args.obs_last_action is False, f"'args.obs_last_action': {args.obs_last_action}"
 
     def cal_value_loss(

@@ -24,6 +24,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_coma_returns,
     validate_critic_type,
     validate_policy_loss_weights,
+    validate_running_normalization,
 )
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -85,12 +86,13 @@ class comaLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid critic, rate, entropy weight, return or update settings.
+            AssertionError: Invalid critic, rate, weight, normalization, return or update settings.
             ValueError: The learner optimizer settings are invalid.
         """
         validate_critic_type("coma_learner", args.critic_type)
         validate_coma_returns(args)
         validate_policy_loss_weights(args)
+        validate_running_normalization(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         self.n_agents = args.n_agents

@@ -951,6 +951,46 @@ def validate_magic_networks(args: SimpleNamespace) -> None:
     validate_magic_dimensions(args)
 
 
+def validate_running_normalization(args: SimpleNamespace) -> None:
+    """Validate reward and return switches consumed by the selected learner.
+
+    Args:
+        args: Merged algorithm settings before allocating running statistics.
+
+    Returns:
+        None. EMC and QPLEX (including CDS) only consume the reward switch.
+        Presets without running normalization need neither key.
+
+    Raises:
+        AssertionError: A switch is ambiguous or conflicts with an internal
+            value normalizer that requires external scaling to stay disabled.
+    """
+    if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
+        _require(
+            args.standardise_rewards is False,
+            f"{args.learner} requires standardise_rewards=False",
+        )
+        _require(
+            args.standardise_returns is False,
+            f"{args.learner} requires standardise_returns=False",
+        )
+        return
+
+    reward_only = args.learner in ("emc_learner", "qplex_learner")
+    if reward_only or args.learner in ON_POLICY_LEARNERS or args.learner in (
+        "q_learner",
+        "maddpg_learner",
+    ):
+        # A nonempty string such as "False" otherwise enables statistics,
+        # changing both the learning targets and the required checkpoint files.
+        _require(type(args.standardise_rewards) is bool, "standardise_rewards must be a boolean")
+        if not reward_only:
+            _require(
+                type(args.standardise_returns) is bool,
+                "standardise_returns must be a boolean",
+            )
+
+
 def validate_magic_normalization(args: SimpleNamespace) -> None:
     """Keep MAGIC's reward, return and advantage transformations independent.
 
@@ -964,8 +1004,7 @@ def validate_magic_normalization(args: SimpleNamespace) -> None:
         AssertionError: A switch is ambiguous, including a nonempty string
             such as "False" that would otherwise turn normalization on.
     """
-    _require(type(args.standardise_rewards) is bool, "standardise_rewards must be a boolean")
-    _require(type(args.standardise_returns) is bool, "standardise_returns must be a boolean")
+    validate_running_normalization(args)
     _require(
         type(args.standardise_advantages) is bool,
         "standardise_advantages must be a boolean",
@@ -1838,6 +1877,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_ices_learner_optimizer(args)
     validate_gradient_clipping(args)
     validate_policy_loss_weights(args)
+    validate_running_normalization(args)
     if args.name in ("cds", "commformer", "emc", "eoi", "ices", "maven"):
         optimizer_spec(args.aux_optimizer, "aux_optimizer")
 
@@ -1919,14 +1959,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         _require_unit_interval("gae_lambda", args.gae_lambda)
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
         _require(not args.obs_last_action, f"{args.learner} requires obs_last_action=False")
-        _require(
-            not args.standardise_rewards,
-            f"{args.learner} requires standardise_rewards=False",
-        )
-        _require(
-            not args.standardise_returns,
-            f"{args.learner} requires standardise_returns=False",
-        )
         expected_fields.update(("log_probs", "values"))
     if args.learner == "happo_learner":
         _require(

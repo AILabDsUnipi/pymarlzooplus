@@ -25,7 +25,11 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.learner_utils import TargetUpdateSchedule
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_double_q, validate_eoi_config
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_double_q,
+    validate_eoi_config,
+    validate_running_normalization,
+)
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
     preserve_optimizer_bindings,
@@ -92,9 +96,10 @@ class qLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Target updates, Double Q or EOI integration are invalid.
+            AssertionError: Invalid target update, Double Q, normalization or EOI setting.
         """
         validate_double_q(args)
+        validate_running_normalization(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         if args.name == "eoi":
