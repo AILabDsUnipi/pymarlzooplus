@@ -87,6 +87,29 @@ def legal_policy(logits: Tensor, available: Tensor, mask_before_softmax: bool) -
     return weights / weights.sum(dim=-1, keepdim=True).clamp_min(1.0)
 
 
+def policy_log_probabilities(probabilities: Tensor) -> Tensor:
+    """Score HAPPO probabilities consistently during collection and training.
+
+    PyTorch's Categorical(probs=...) samples the normalized weights, but its
+    log_prob converts them to logits after clamping at machine epsilon. A
+    probability of 1e-8 is representable in FP32 yet smaller than epsilon.
+    Scoring it as epsilon during collection and adding 1e-10 during learning
+    gives an unchanged policy a PPO ratio near 0.085. Keep the true log for
+    normal positive probabilities, including log(1) for a forced action.
+
+    Args:
+        probabilities: Floating tensor of normalized probabilities, either all
+            actions or only those selected. The controller promotes FP16 logits
+            before softmax.
+
+    Returns:
+        Differentiable log probabilities on the same device. The smallest
+        positive normal value bounds the log and its derivative at zero so
+        illegal actions contribute zero to entropy without producing NaNs.
+    """
+    return probabilities.clamp_min(th.finfo(probabilities.dtype).tiny).log()
+
+
 class EpsilonGreedyActionSelector:
     """Combine available-action Q maximization with scheduled random exploration.
 
@@ -244,7 +267,8 @@ class SoftPoliciesSelector:
         else:
             picked_actions = policy.sample()
         if self.algo_name == "happo":
-            return picked_actions, policy.log_prob(picked_actions)
+            selected = policy.probs.gather(-1, picked_actions.unsqueeze(-1)).squeeze(-1)
+            return picked_actions, policy_log_probabilities(selected)
 
         return picked_actions
 

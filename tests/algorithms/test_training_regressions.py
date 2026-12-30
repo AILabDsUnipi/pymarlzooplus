@@ -1095,6 +1095,42 @@ class TestTrainingRegressions(unittest.TestCase):
             expected = (2 * ratio + 4) / 6
             np.testing.assert_allclose(logger.sacred_info[f"agent_{i}/ratio"], expected, atol=1e-6)
 
+    def test_happo_rare_action_scores_match_collection_before_any_update(self) -> None:
+        """Check rare legal actions, a forced action and an illegal high logit.
+
+        Returns:
+            None. Replaying a sampled action gives a unit importance ratio
+            before an update and retains the gradient of its log probability.
+        """
+        for mask_first in (True, False):
+            with self.subTest(mask_before_softmax=mask_first):
+                _, _, learner, batch = rollout("happo", mask_before_softmax=mask_first)
+                learner.init_hidden(batch.batch_size)
+                unit = learner.learners[0]
+                head = unit.mac.agent.fc3
+                with torch.no_grad():
+                    head.weight.zero_()
+                    head.bias.copy_(torch.tensor([0.0, -20.0, 80.0]))
+                    batch["avail_actions"][:, :, 0] = torch.tensor([1, 1, 0])
+                    batch["avail_actions"][1, :, 0, 0] = 0
+                    batch["actions"][:, :, 0] = 1
+                    # Force a rare draw without waiting for a one-in-485M sample.
+                    with mock.patch.object(
+                        torch.distributions.Categorical,
+                        "sample",
+                        return_value=torch.ones(2, 1, dtype=torch.long),
+                    ):
+                        _, extra = unit.mac.select_actions(batch, 0, 0, agent_id=0)
+                old = extra["log_probs"]
+                torch.testing.assert_close(old, torch.tensor([[-20.0], [0.0]]))
+                log_prob, entropy, _ = unit.evaluate_actions(batch)
+                ratio = (log_prob[:, 0] - old).exp()
+                torch.testing.assert_close(ratio, torch.ones_like(ratio))
+                self.assertTrue(torch.isfinite(entropy).all())
+                self.assertEqual(entropy[1, 0].item(), 0.0)
+                (-log_prob[0, 0].sum()).backward()
+                torch.testing.assert_close(head.bias.grad, torch.tensor([1.0, -1.0, 0.0]))
+
     def test_happo_ratio_weights_minibatches_by_valid_decisions(self) -> None:
         """Give two recurrent minibatches different sizes and known policy ratios.
 

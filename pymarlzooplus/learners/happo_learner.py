@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 
 import torch as th
 
+from pymarlzooplus.components.action_selection.selectors import policy_log_probabilities
 from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
     transition_mask,
@@ -643,15 +644,19 @@ class happoAgentLearner:
                 boundaries=batch.get("boundaries") if isinstance(batch, dict) else None,
             ).unsqueeze(2)
 
-        pi = mac_out
-        pi = pi[:, :, 0, :].unsqueeze(2)
-
-        # Calculate policy grad with mask
-        pi = th.where(mask.unsqueeze(-1).expand_as(pi) == 0, th.ones_like(pi), pi)
-
-        pi_taken = th.gather(pi, dim=3, index=actions[:, :, agent_id, :].unsqueeze(2)).squeeze(3)
-        log_pi_taken = th.log(pi_taken + 1e-10)
-        entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
+        # Categorical divides by the legal mass even when given softmax
+        # probabilities. Repeat that normalization for PPO and the sequential
+        # teammate correction. Empty padding cannot enter a zero denominator.
+        pi = mac_out[:, :, :1, :]
+        mass = pi.sum(dim=-1, keepdim=True)
+        pi = pi / mass.clamp_min(th.finfo(pi.dtype).tiny)
+        # An ignored decision has log probability zero, hence a neutral ratio.
+        # Each local policy has one agent slot even in the full team rollout.
+        pi = th.where(mask.unsqueeze(-1) == 0, 1.0, pi)
+        log_pi = policy_log_probabilities(pi)
+        selected = actions[:, :, agent_id, :].unsqueeze(-1)
+        log_pi_taken = log_pi.gather(-1, selected).squeeze(-1)
+        entropy = -(pi * log_pi).sum(dim=-1)
 
         return log_pi_taken, entropy, pi
 
