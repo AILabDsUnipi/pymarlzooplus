@@ -821,7 +821,7 @@ class TestTrainingRegressions(unittest.TestCase):
         Returns:
             None: Assertions raise if the expected behavior is violated.
         """
-        for chunk, recurrent in ((1, True), (3, True), (10, True), (3, False)):
+        for chunk, recurrent in ((1, True), (3, True), (10, True), (3, False), (None, False)):
             with self.subTest(chunk_length=chunk, recurrent=recurrent):
                 _, _, learner, batch = rollout(
                     "happo",

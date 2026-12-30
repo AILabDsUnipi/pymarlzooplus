@@ -20,7 +20,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.learner_utils import reduce_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
-from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_ppo_epochs,
+    validate_ppo_minibatches,
+)
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
     huber_loss,
@@ -157,10 +160,11 @@ class happoLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The critic normalization mode is invalid.
+            AssertionError: Critic normalization or minibatch settings are invalid.
             ValueError: The number of PPO optimization epochs is not a positive integer.
         """
         validate_ppo_epochs(args.ppo_epochs)
+        validate_ppo_minibatches(args)
         self.args = args
         self.logger = logger
         self.current_episode = 0
@@ -494,7 +498,7 @@ class happoAgentLearner:
         self.value_normalizer = make_value_normalizer(args, self.device)
         self.gamma = args.gamma
         self.gae_lambda = args.gae_lambda
-        self.data_chunk_length = args.data_chunk_length
+        self.data_chunk_length = args.data_chunk_length if args.use_rnn else None
         self.num_mini_batch = args.ppo_num_minibatches
         self.value_loss_coef = args.value_loss_coef
 
@@ -977,13 +981,12 @@ class happoAgentLearner:
             Python slicing. Feed-forward indices reside on the rollout device.
 
         Raises:
-            ValueError: Minibatch count or chunk length is not positive.
+            ValueError: Minibatch count or active recurrent chunk length is not positive.
         """
-        if self.num_mini_batch < 1 or self.data_chunk_length < 1:
-            raise ValueError("Minibatch count and recurrent chunk length must be positive")
+        if self.num_mini_batch < 1:
+            raise ValueError("ppo_num_minibatches must be positive")
         if layout is None:
-            width = self.data_chunk_length if self.mac.agent.use_rnn else None
-            layout = _RolloutLayout(batch, width)
+            layout = _RolloutLayout(batch, self.data_chunk_length)
         valid = layout.valid
         if valid.numel() == 0:
             return []

@@ -103,7 +103,7 @@ huber_delta: 10.0             # Error threshold where Huber loss changes from qu
 # --- PPO updates ---
 ppo_epochs: 15          # Each epoch visits the episodes assigned to its optimizer.
 ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
-ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
+ppo_num_minibatches: 1  # Positive integer per epoch, capped at valid transitions
 
 # --- CommFormer communication graph ---
 # Keep max(1, floor(sparsity * n_agents)) entries per row before adding self-loops.

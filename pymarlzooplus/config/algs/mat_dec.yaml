@@ -63,4 +63,4 @@ huber_delta: 10.0             # Error threshold where Huber loss changes from qu
 # --- PPO updates ---
 ppo_epochs: 15          # Number of PPO optimization passes over each sampled episode batch
 ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
-ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
+ppo_num_minibatches: 1  # Positive integer per epoch, capped at valid transitions

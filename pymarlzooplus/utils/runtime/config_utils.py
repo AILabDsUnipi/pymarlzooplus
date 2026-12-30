@@ -220,6 +220,35 @@ def validate_ppo_epochs(epochs: int) -> None:
         raise ValueError("ppo_epochs must be a positive integer")
 
 
+def validate_ppo_minibatches(args: SimpleNamespace) -> None:
+    """Validate how HAPPO, MAT-Dec and CommFormer partition their rollouts.
+
+    Args:
+        args: Merged settings for a learner that splits its PPO epochs.
+
+    Returns:
+        None. The learners cap the number of partitions at the available
+        transitions or recurrent chunks, which is only known after collection.
+
+    Raises:
+        AssertionError: A minibatch count or active chunk length cannot be used
+            as a positive integer index.
+    """
+    count = getattr(args, "ppo_num_minibatches", None)
+    _require(
+        type(count) is int and count > 0,
+        "ppo_num_minibatches must be a positive integer",
+    )
+    # Feed-forward HAPPO shuffles individual transitions just like MAT-Dec.
+    # Recurrent HAPPO instead pads the last chunk of each episode separately.
+    if args.learner == "happo_learner" and args.use_rnn:
+        length = getattr(args, "data_chunk_length", None)
+        _require(
+            type(length) is int and length > 0,
+            "HAPPO data_chunk_length must be a positive integer",
+        )
+
+
 def _require_unit_interval(key: str, value: object) -> None:
     """Validate a discount or interpolation coefficient before target construction.
 
@@ -1495,6 +1524,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     # Only these controllers provide behavior log probabilities and values.
     expected_fields = set()
     if args.learner in PPO_LEARNERS and args.learner != "ppo_learner":
+        validate_ppo_minibatches(args)
         validate_value_normalization(args)
         _require_unit_interval("gae_lambda", args.gae_lambda)
         _require(args.runner == "parallel", f"{args.learner} requires runner='parallel'")
@@ -1523,7 +1553,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         )
         if args.use_rnn:
             expected_fields.update(("hidden_states", "hidden_states_critic"))
-            _require(args.data_chunk_length > 0, "HAPPO data_chunk_length must be positive")
         else:
             _require(
                 not args.use_orthogonal_init_rnn and not args.use_orthogonal_init_rnn_critic,

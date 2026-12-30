@@ -76,5 +76,5 @@ huber_delta: 10.0     # Error threshold where Huber loss changes from quadratic 
 # attached to the same agents when HAPPO shuffles the update order.
 ppo_epochs: 5           # Number of PPO optimization passes over each sampled episode batch
 ppo_clip_epsilon: 0.2   # PPO policy-ratio and value-update clipping epsilon
-ppo_num_minibatches: 1  # Number of minibatches per PPO optimization epoch
-data_chunk_length: 10   # Timesteps per recurrent HAPPO training chunk
+ppo_num_minibatches: 1  # Positive integer per epoch, capped at valid chunks or transitions
+data_chunk_length: 10   # Positive integer for recurrent policies, ignored in feed-forward mode

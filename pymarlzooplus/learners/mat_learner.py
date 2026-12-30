@@ -19,7 +19,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import load_states
 from pymarlzooplus.utils.learning.learner_utils import log_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
-from pymarlzooplus.utils.runtime.config_utils import validate_ppo_epochs
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_ppo_epochs,
+    validate_ppo_minibatches,
+)
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
     huber_loss,
@@ -112,10 +115,11 @@ class matLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The critic normalization mode is invalid.
+            AssertionError: Critic normalization or minibatch settings are invalid.
             ValueError: The PPO epoch count or optimizer settings are invalid.
         """
         validate_ppo_epochs(args.ppo_epochs)
+        validate_ppo_minibatches(args)
         self.args = args
         self.logger = logger
         self.num_agents = args.n_agents

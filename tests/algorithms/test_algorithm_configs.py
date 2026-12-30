@@ -1134,6 +1134,28 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ppo_epochs"):
                 make_learner(args, scheme, groups)
 
+    def test_ppo_minibatches_require_positive_integer_counts(self) -> None:
+        """Check grid and registry validation before the first rollout.
+
+        Returns:
+            None. Every error identifies the active count that failed.
+        """
+        for name, key in (
+            ("happo", "ppo_num_minibatches"),
+            ("mat_dec", "ppo_num_minibatches"),
+            ("commformer", "ppo_num_minibatches"),
+            ("happo", "data_chunk_length"),
+        ):
+            for value in (0, -1, True, 1.5, "2", None):
+                with self.subTest(algorithm=name, key=key, value=value):
+                    args = configured_args(name, **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(args)
+            args = configured_args(name, **{key: 1.5})
+            scheme, groups, _, _ = make_data(args)
+            with self.assertRaisesRegex(AssertionError, key):
+                make_learner(args, scheme, groups)
+
     def test_supported_nondefault_combinations_pass_validation(self) -> None:
         """Keep supported feed-forward, mixer, and runner alternatives available.
 
@@ -1148,6 +1170,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     use_rnn_critic=False,
                     use_orthogonal_init_rnn=False,
                     use_orthogonal_init_rnn_critic=False,
+                    data_chunk_length=None,
                     extra_in_buffer=["values", "log_probs"],
                 ),
             ),
