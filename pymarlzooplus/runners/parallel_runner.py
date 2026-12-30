@@ -760,16 +760,27 @@ class ParallelRunner:
             post_transition_data = {"reward": [], "terminated": []}
             # Data for the next step we will insert in order to select an action
             pre_transition_data = {field: [] for field in self.observation_fields}
-            # The next stored state carries the recurrent state after the current
-            # policy step, allowing sampled training chunks to resume that history.
-            if "hidden_states" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states"] = extra_returns["hidden_states"][
-                    ~to_cuda(th.tensor(terminated), extra_returns["hidden_states"].device)
-                ]
-            if "hidden_states_critic" in self.args.extra_in_buffer:
-                pre_transition_data["hidden_states_critic"] = extra_returns["hidden_states_critic"][
-                    ~to_cuda(th.tensor(terminated), extra_returns["hidden_states_critic"].device)
-                ]
+            # HAPPO returns both histories in fixed worker order, including
+            # workers that only needed a final value. Store rows for the workers
+            # we just stepped, before their replies change the active set.
+            # EpisodeBatch copies the rows, so a full batch needs no gather.
+            # For a subset, share one index of known length across both GRUs.
+            # Boolean CUDA indexing would rediscover that length on the host.
+            active_rows = None
+            for key in ("hidden_states", "hidden_states_critic"):
+                if key not in self.args.extra_in_buffer:
+                    continue
+                states = extra_returns[key]
+                if len(envs_not_terminated) == self.batch_size:
+                    pre_transition_data[key] = states
+                    continue
+                if active_rows is None or active_rows.device != states.device:
+                    active_rows = th.as_tensor(
+                        envs_not_terminated,
+                        dtype=th.long,
+                        device=states.device,
+                    )
+                pre_transition_data[key] = states.index_select(0, active_rows)
 
             # Receive data back for each unterminated env
             for idx, parent_conn in enumerate(self.parent_conns):

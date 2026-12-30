@@ -997,6 +997,34 @@ class TestRunners(unittest.TestCase):
                     self.assertEqual(runner.logger.stats[prefix + "normalized_return_mean"], 1.0)
                     self.assertEqual(runner.logger.stats[prefix + "normalized_return_std"], 0.0)
 
+    @torch.no_grad()
+    def test_happo_parallel_histories_follow_the_workers_that_stepped(self) -> None:
+        """Recompute the next actor and critic states in the original worker order.
+
+        Returns:
+            None. All four workers retain their first two states. Only slots
+            one and three keep advancing after the other two episodes finish.
+        """
+        with runner_case("happo", parallel=True, batch_size_run=4) as (case, runner):
+            batch, _ = runner.run()
+            self.assert_rollout(batch, [2, 4, 2, 4])
+            for agent, unit in enumerate(case.learner.learners):
+                actor = batch["hidden_states"][:, :, agent : agent + 1]
+                critic = batch["hidden_states_critic"][:, :, agent : agent + 1]
+                for step in range(4):
+                    rows = [0, 1, 2, 3] if step < 2 else [1, 3]
+                    unit.mac.forward(
+                        batch,
+                        step,
+                        agent_id=agent,
+                        hidden_states=actor[:, step],
+                    )
+                    _, next_critic = unit.critic(batch, t=step, hidden_states=critic[:, step])
+                    torch.testing.assert_close(actor[rows, step + 1], unit.mac.hidden_states[rows])
+                    torch.testing.assert_close(critic[rows, step + 1], next_critic[rows])
+                for states in (actor, critic):
+                    self.assertEqual(states[[0, 2], 3:].count_nonzero().item(), 0)
+
     def test_happo_ratio_excludes_final_observations_and_padding(self) -> None:
         """Re-score two staggered episodes before the first policy update.
 
