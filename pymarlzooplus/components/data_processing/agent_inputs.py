@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Union
 import torch as th
 
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, select_frame_steps
+from pymarlzooplus.utils.runtime.config_utils import validate_agent_observations
 
 if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
@@ -13,7 +14,11 @@ AgentInputs = Union[th.Tensor, List[Union[th.Tensor, IndexedFrames, List[th.Tens
 
 
 def agent_input_shape(
-    scheme: Dict[str, Dict[str, Any]], n_agents: int, *, last_action: bool, agent_id: bool
+    scheme: Dict[str, Dict[str, Any]],
+    n_agents: int,
+    *,
+    last_action: bool,
+    agent_id: bool,
 ) -> Union[int, Tuple[Tuple[int, ...], int]]:
     """Derive network input dimensions from the same flags used during collection.
 
@@ -28,7 +33,11 @@ def agent_input_shape(
         Union[int, Tuple[Tuple[int, ...], int]]: Total width for vector observations,
         or ``(image_shape, extra_vector_width)`` for tuple-shaped observations.
         Image channels/spatial dimensions are kept separate from vector features.
+
+    Raises:
+        AssertionError: An observation switch is not a boolean.
     """
+    validate_agent_observations(agent_id=agent_id, last_action=last_action)
     observation = scheme["obs"]["vshape"]
     extra = scheme["actions_onehot"]["vshape"][0] if last_action else 0
     extra += n_agents if agent_id else 0

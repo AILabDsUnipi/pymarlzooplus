@@ -198,6 +198,27 @@ def validate_critic_type(learner: str, critic_type: str) -> None:
     )
 
 
+def validate_agent_observations(*, agent_id: bool, last_action: bool) -> None:
+    """Keep the policy input layout consistent across collection and training.
+
+    Args:
+        agent_id: Whether to append the one-hot agent identifier.
+        last_action: Whether to append the preceding action.
+
+    Returns:
+        None. Neither flag is coerced or inferred from the algorithm name.
+
+    Raises:
+        AssertionError: A flag is missing its required boolean type.
+    """
+    # The controller computes widths by truthiness. Some learners test
+    # identity with True or False when assembling replay features. For
+    # example, 0 passes a falsey check but fails MAT-Dec's explicit False
+    # requirement, and the string "False" enables an extra feature block.
+    _require(type(agent_id) is bool, "obs_agent_id must be a boolean")
+    _require(type(last_action) is bool, "obs_last_action must be a boolean")
+
+
 def validate_critic_observations(args: SimpleNamespace) -> None:
     """Reject ineffective observation overrides before constructing a value network.
 
@@ -211,8 +232,8 @@ def validate_critic_observations(args: SimpleNamespace) -> None:
         both layouts, including MAT-Dec's optional second copy of local inputs.
 
     Raises:
-        AssertionError: The requested setting cannot affect the selected critic.
-        AttributeError: The critic type or a local critic's required flag is missing.
+        AssertionError: The setting is ambiguous or cannot affect the selected critic.
+        AttributeError: The critic type or a required observation flag is missing.
     """
     if args.critic_type in _LOCAL_VALUE_CRITICS:
         _require(
@@ -227,6 +248,8 @@ def validate_critic_observations(args: SimpleNamespace) -> None:
             not hasattr(args, "obs_individual_obs"),
             f"Remove obs_individual_obs. {args.critic_type} has fixed observation inputs.",
         )
+    else:
+        _require(type(args.obs_individual_obs) is bool, "obs_individual_obs must be a boolean")
 
 
 def validate_hidden_dim(width: int, *, normalized: bool = False) -> None:
@@ -1941,6 +1964,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     # Grid search and training validate the same keys before opening environments.
     validate_run_settings(args)
     validate_device_flags(vars(args))
+    validate_agent_observations(agent_id=args.obs_agent_id, last_action=args.obs_last_action)
     if args.env == "gymma":
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
@@ -1988,7 +2012,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         raise ValueError(message)
     if args.name == "updet":
         validate_transformer_dimensions(args, split_heads=False)
-        _require(not args.obs_individual_obs, "UPDeT requires obs_individual_obs=False")
+        _require(args.obs_individual_obs is False, "UPDeT requires obs_individual_obs=False")
         _require(not args.obs_agent_id, "UPDeT requires obs_agent_id=False")
         _require(not args.obs_last_action, "UPDeT requires obs_last_action=False")
 

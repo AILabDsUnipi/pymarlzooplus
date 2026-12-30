@@ -504,6 +504,9 @@ A2C and PPO require one value per agent. COMA requires one value per action
 for each agent. Startup and direct construction reject incompatible or unknown
 critics. Both grid commands check later combinations before launching any run.
 EOI uses the A2C check only when its MAA2C learner is active.
+The observation switches for agent IDs, previous actions and appended local
+observations require booleans. Tests cover every preset's declared fields,
+both grid launch modes and direct policy construction for the shared input builder.
 
 The epsilon-greedy checks cover decreasing, constant and disabled exploration,
 the independent evaluation probability and invalid durations. Startup, direct

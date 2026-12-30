@@ -195,6 +195,38 @@ class TestAlgorithmConfigs(unittest.TestCase):
         scheme, groups, _, _ = make_data(qmix)
         make_learner(qmix, scheme, groups)
 
+    def test_observation_flags_cannot_change_layout_by_implicit_conversion(self) -> None:
+        """Check all declared observation switches and direct policy construction.
+
+        Returns:
+            None. Every preset rejects nonbooleans for its own fields.
+            A direct controller cannot allocate a different input width by
+            interpreting a quoted False as an enabled feature.
+        """
+        directory = ROOT / "pymarlzooplus" / "config"
+        defaults = yaml.safe_load((directory / "default.yaml").read_text(encoding="utf-8"))
+        for path in sorted((directory / "algs").glob("*.yaml")):
+            preset = yaml.safe_load(path.read_text(encoding="utf-8"))
+            base = SimpleNamespace(**{**defaults, **preset})
+            validate_algorithm_config(base)
+            for key in ("obs_agent_id", "obs_last_action", "obs_individual_obs"):
+                if key not in vars(base):
+                    continue
+                for value in ("False", 0, 1, None):
+                    with self.subTest(name=path.stem, key=key, value=value):
+                        args = copy.copy(base)
+                        setattr(args, key, value)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            validate_algorithm_config(args)
+
+        for name in ("qmix", "iql_ns", "maddpg"):
+            args = configured_args(name)
+            scheme, groups, _, _ = make_data(args)
+            for key in ("obs_agent_id", "obs_last_action"):
+                with self.subTest(name=name, key=key), mock.patch.object(args, key, "False"):
+                    with self.assertRaisesRegex(AssertionError, key):
+                        REGISTRIES["controllers"][args.mac](scheme, groups, args)
+
     def test_individual_observation_option_follows_the_selected_critic(self) -> None:
         """Check startup and direct construction with default and swapped critics.
 
