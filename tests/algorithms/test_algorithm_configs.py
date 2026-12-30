@@ -923,6 +923,47 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(args, scheme, groups)
 
+    def test_double_q_selectors(self) -> None:
+        """Check action-selection modes in the launcher and registry.
+
+        Returns:
+            None. Every configurable selector rejects truthy strings and numeric
+            switches. Modes that require the online selector also reject False.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        for name, changes, mandatory in (
+            ("qmix", {}, False),
+            ("maven", {}, False),
+            ("qtran", {}, False),
+            ("qplex", {}, False),
+            ("qplex", {"mixer": "qplex_qatten"}, True),
+            ("cds", {}, True),
+            ("emc", {}, True),
+        ):
+            args = small_args(name, **changes)
+            scheme, groups, _, _ = make_data(args)
+            for value in (True, False, "False", 0, 1, None):
+                with self.subTest(algorithm=name, mixer=args.mixer, double_q=value):
+                    args.double_q = value
+                    if type(value) is bool and (value or not mandatory):
+                        validate_algorithm_config(args)
+                        continue
+                    with self.assertRaisesRegex(AssertionError, "double_q"):
+                        validate_algorithm_config(args)
+                    if value == "False" or value is False:
+                        with self.assertRaisesRegex(AssertionError, "double_q"):
+                            make_learner(args, scheme, groups)
+
+        # EOI only uses this switch when launched with its QMIX learner.
+        args = small_args("eoi", double_q=None)
+        validate_algorithm_config(args)
+        args.learner = "q_learner"
+        args.agent_output_type = "q"
+        args.action_selector = "epsilon_greedy"
+        with self.assertRaisesRegex(AssertionError, "double_q"):
+            validate_algorithm_config(args)
+
     def test_maser_double_q(self) -> None:
         """Check the released default and reject non-boolean action selectors.
 

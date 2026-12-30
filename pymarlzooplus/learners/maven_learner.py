@@ -32,6 +32,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 )
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import (
+    validate_double_q,
     validate_maven_networks,
     validate_target_interval_episodes,
 )
@@ -93,10 +94,11 @@ class mavenLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target interval, model dimensions, discriminator
-                depth or mutual-information coefficient are invalid.
+            AssertionError: The target interval, Double Q setting, model dimensions,
+                discriminator depth or mutual-information coefficient are invalid.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
+        validate_double_q(args)
         validate_maven_networks(args)
         self.args = args
         self.mac = mac

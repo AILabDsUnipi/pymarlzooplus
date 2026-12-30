@@ -1128,16 +1128,29 @@ def validate_maser_losses(args: SimpleNamespace) -> None:
         )
 
 
-def validate_maser_double_q(double_q: bool) -> None:
-    """Check which network selects legal actions for MASER target values.
+def validate_double_q(args: SimpleNamespace) -> None:
+    """Check which network selects the next action before computing target values.
 
     Args:
-        double_q: True selects with the online network, False with the target network.
+        args: Settings for a learner with a configurable action selector for
+            bootstrapping. ICES always selects with its own fixed rule.
+
+    Returns:
+        None. True selects with the online network and False with the target.
+        Both branches evaluate the selected action using the target network.
 
     Raises:
-        AssertionError: The setting is not a boolean, e.g. the truthy string "False".
+        AssertionError: The choice is ambiguous or the learner requires Double Q.
     """
-    _require(type(double_q) is bool, "MASER double_q must be a boolean")
+    # A nonempty string such as "False" selects the online branch in Python.
+    # Validate before testing mandatory modes so it cannot pass those checks either.
+    _require(type(getattr(args, "double_q", None)) is bool, "double_q must be a boolean")
+    if args.name == "cds":
+        _require(args.double_q, "CDS requires double_q=True for its sequence targets")
+    if args.learner == "emc_learner":
+        _require(args.double_q, "EMC requires double_q=True for its sequence targets")
+    if args.learner in ("qplex_learner", "emc_learner") and args.mixer == "qplex_qatten":
+        _require(args.double_q, "qplex_qatten requires double_q=True in the current learners")
 
 
 def validate_maser_reward_allocation(mode: str) -> None:
@@ -1500,6 +1513,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             f"{args.learner} requires action_selector='epsilon_greedy'",
         )
         validate_epsilon_greedy(args)
+        if args.learner != "ices_learner":
+            validate_double_q(args)
     elif uses_critic:
         _require(
             args.agent_output_type == "pi_logits",
@@ -1641,7 +1656,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             not args.obs_agent_id and args.obs_last_action,
             "CDS requires obs_agent_id=False and obs_last_action=True",
         )
-        _require(args.double_q, "CDS requires double_q=True for its sequence targets")
     if args.learner == "emc_learner":
         _require(
             args.name == "emc",
@@ -1652,7 +1666,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             "EMC requires emc_mac and rnn_emc",
         )
         _require(args.use_rnn, "EMC requires use_rnn=True for its recurrent curiosity model")
-        _require(args.double_q, "EMC requires double_q=True for its sequence targets")
         _require(
             not args.use_individual_q_outputs,
             "EMC requires use_individual_q_outputs=False",
@@ -1664,10 +1677,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             f"{args.learner} mixer must be null, qplex, or qplex_qatten",
         )
         if args.mixer == "qplex_qatten":
-            _require(
-                args.double_q,
-                "qplex_qatten requires double_q=True in the current learners",
-            )
             _require(
                 not args.mask_inactive_agents_in_attention,
                 (
@@ -1685,7 +1694,6 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     elif args.learner == "maser_learner":
         _require(args.mixer in ("vdn", "qmix"), "MASER mixer must be vdn or qmix")
         validate_maser_losses(args)
-        validate_maser_double_q(args.double_q)
         validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")

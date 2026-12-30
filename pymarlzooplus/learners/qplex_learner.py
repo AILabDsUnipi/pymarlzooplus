@@ -30,7 +30,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_double_q,
+    validate_target_interval_episodes,
+)
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -89,9 +92,10 @@ class qplexLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target copy interval is not a positive episode count.
+            AssertionError: The target copy interval or Double Q setting is invalid.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
+        validate_double_q(args)
         self.args = args
         self.mac = mac
         self.logger = logger
