@@ -11,6 +11,7 @@ import numpy as np
 import torch as th
 import torch.nn as nn
 
+from pymarlzooplus.utils.learning.rl_utils import recurrent_step_mask
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
 from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
 from pymarlzooplus.utils.torch_utils import init, masked_gru
@@ -153,7 +154,8 @@ class happoCritic(nn.Module):
 
         Return [values, next_hidden_state] for recurrent critics or [values] otherwise. Training
         chunks supply their initial hidden state and masks. Collection evaluates one
-        timestep at a time. Indexed image rows retain the source agent order even
+        timestep at a time, keeping history through the action that ends an
+        episode. Indexed image rows retain the source agent order even
         when the encoder processes fewer than one joint state's worth of frames.
 
         Args:
@@ -187,16 +189,9 @@ class happoCritic(nn.Module):
             x = self.fc2(self.fc1(inputs))
 
         if self.use_rnn_critic is True:
-            # Create masks if not provided
             if masks is None:
                 assert t is not None
-
-                masks = 1 - batch["terminated"][:, slice(t, t + 1)]
-                assert len(masks.shape) == 3 and masks.shape[1] == masks.shape[2] == 1, (
-                    f"masks: {masks}"
-                )
-                masks = masks.squeeze(2)
-
+                masks = recurrent_step_mask(batch["terminated"], t)
                 assert len(x.shape) == 4 and x.shape[1] == x.shape[2] == 1, f"x: {x}"
 
             # Training chunks also carry singleton time/agent axes. Flatten those axes

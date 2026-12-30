@@ -3,6 +3,28 @@ from __future__ import annotations
 import torch as th
 
 
+def recurrent_step_mask(terminated: th.Tensor, t: int) -> th.Tensor:
+    """Choose which incoming histories to keep for observation t.
+
+    The runner stores the outcome of action t at the same index as its
+    observation. That outcome is unknown during action selection but already
+    present when replaying a completed episode. Only the previous transition
+    can reset the incoming state. A time limit leaves its terminal flag clear
+    so the final observation can bootstrap with the collected history.
+
+    Args:
+        terminated: True terminal flags with shape (batch, time, 1).
+        t: Zero-based observation index. At zero the caller supplies the
+            initial state and there is no previous transition to inspect.
+
+    Returns:
+        Boolean keep mask of shape (batch, 1) on the input device.
+    """
+    if t == 0:
+        return th.ones_like(terminated[:, 0], dtype=th.bool)
+    return terminated[:, t - 1] == 0
+
+
 def one_step_returns(
     rewards: th.Tensor,
     mask: th.Tensor,

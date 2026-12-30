@@ -7,6 +7,7 @@ import torch as th
 
 from pymarlzooplus.components.action_selection.selectors import legal_policy
 from pymarlzooplus.controllers.basic_controller import basicController
+from pymarlzooplus.utils.learning.rl_utils import recurrent_step_mask
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 
 if TYPE_CHECKING:
@@ -149,7 +150,8 @@ class happoController(basicController):
 
         Explicit hidden_states and masks let the learner initialize recurrent chunks from
         collection states and reset recurrence at episode boundaries. The resulting recurrent
-        state is retained on the controller.
+        state is retained on the controller. Without explicit masks a single
+        step resets history only after a true terminal transition.
 
         Args:
             ep_batch (Union[EpisodeBatch, Dict[str, Any]]): Rollout episode batch or prepared
@@ -188,14 +190,10 @@ class happoController(basicController):
         else:
             avail_actions = ep_batch["avail_actions"][:, :t, agent_id].unsqueeze(2)
 
-        # Create masks
         if masks is None:
-            if batch_inf is False:
-                masks = 1 - ep_batch["terminated"][:, t]
-                assert len(masks.shape) == 2 and masks.shape[1] == 1, f"masks: {masks}"
-                masks = masks.repeat(1, self.n_agents).view(-1, 1)
-            else:
+            if batch_inf:
                 raise NotImplementedError
+            masks = recurrent_step_mask(ep_batch["terminated"], t).expand(-1, self.n_agents)
 
         if batch_inf is False:
             masks = masks.reshape(-1, 1)

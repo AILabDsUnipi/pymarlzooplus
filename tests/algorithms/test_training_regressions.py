@@ -925,6 +925,45 @@ class TestTrainingRegressions(unittest.TestCase):
                     self.assertTrue(np.isfinite(unit.logger.stats["critic_loss"]))
                     self.assertTrue(np.isfinite(unit.logger.stats["pg_loss"]))
 
+    @torch.no_grad()
+    def test_happo_step_masks_follow_the_previous_action(self) -> None:
+        """Check actor and critic history before and after a recorded terminal.
+
+        Returns:
+            None. Implicit step masks must match explicit histories for the
+            final decision, its successor and a simultaneous time limit.
+        """
+        args, _, learner, batch = rollout("happo", data_chunk_length=2)
+        unit = learner.learners[0]
+        batch["terminated"].zero_()
+        batch["terminated"][0, 1] = 1
+        # A sentinel detects accidental negative indexing at the initial step.
+        batch["terminated"][:, -1] = 1
+        hidden = torch.randn(batch.batch_size, 1, args.hidden_dim)
+        for step, keep in enumerate(((1, 1), (1, 1), (0, 1))):
+            with self.subTest(step=step):
+                masks = hidden.new_tensor(keep).view(-1, 1)
+                actor = unit.mac.forward(batch, step, agent_id=0, hidden_states=hidden)
+                state = unit.mac.hidden_states
+                reference = unit.mac.forward(
+                    batch,
+                    step,
+                    masks=masks,
+                    agent_id=0,
+                    hidden_states=hidden,
+                )
+                torch.testing.assert_close(actor, reference)
+                torch.testing.assert_close(state, unit.mac.hidden_states)
+                value, state = unit.critic(batch, t=step, hidden_states=hidden)
+                expected, expected_state = unit.critic(
+                    batch,
+                    t=step,
+                    hidden_states=hidden,
+                    masks=masks,
+                )
+                torch.testing.assert_close(value, expected)
+                torch.testing.assert_close(state, expected_state)
+
     def test_happo_chunks_reproduce_collected_policy_and_values(self) -> None:
         """Shuffled chunks initialized from rollout states reproduce step-by-step inference.
 
