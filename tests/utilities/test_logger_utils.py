@@ -588,6 +588,83 @@ class TestLoggerUtils(unittest.TestCase):
             [call("loss", 2.0, 7), call("loss", 4.0, 9)],
         )
 
+    def test_repeated_updates_match_across_backends(self) -> None:
+        """Check all scalar events, including the contents of the TensorBoard file.
+
+        Returns:
+            None. Every backend gets a mean and numbered observations only for
+            repeated keys. Interleaved keys and successive collections are independent.
+        """
+        sacred = SimpleNamespace(info={}, log_scalar=Mock())
+        self.logger.setup_sacred(sacred)
+        run = wandb_run("updates")
+        self.logger.use_wandb = True
+        self.logger._wandb_run = run
+        expected = {
+            "loss": [(100, 4.0), (200, 5.0), (300, 6.0)],
+            "loss_update_1": [(100, 1.0), (200, 3.0)],
+            "loss_update_2": [(100, 3.0), (200, 7.0)],
+            "loss_update_3": [(100, 8.0)],
+            "grad_norm": [(100, 2.0)],
+        }
+        with tempfile.TemporaryDirectory() as root:
+            self.logger.setup_tb(root)
+            try:
+                with self.logger.collect_update_stats():
+                    self.logger.log_stat("loss", torch.tensor(1.0, requires_grad=True), 100)
+                    self.logger.log_stat("grad_norm", 2.0, 100)
+                    self.logger.log_stat("loss", np.float32(3), 100)
+                    self.logger.log_stat("loss", 8.0, 100)
+                    run.log.assert_not_called()
+                with self.logger.collect_update_stats():
+                    self.logger.log_stat("loss", 3.0, 200)
+                    self.logger.log_stat("loss", 7.0, 200)
+                with self.logger.collect_update_stats():
+                    self.logger.log_stat("loss", 6.0, 300)
+            finally:
+                self.logger.finish_tb()
+            self.assertEqual(read_tensorboard_scalars(Path(root)), expected)
+        self.assertEqual(dict(self.logger.stats), expected)
+        events = [(key, v, t) for key, series in expected.items() for t, v in series]
+        self.assertCountEqual(
+            [entry.args for entry in sacred.log_scalar.call_args_list],
+            events,
+        )
+        self.assertCountEqual(
+            [
+                (key, value, entry.kwargs["step"])
+                for entry in run.log.call_args_list
+                for key, value in entry.args[0].items()
+            ],
+            events,
+        )
+        for key, series in expected.items():
+            self.assertEqual(sacred.info[key], [v for _, v in series])
+            self.assertEqual(sacred.info[key + "_T"], [t for t, _ in series])
+
+    def test_interrupted_update_group_releases_buffer_and_preserves_routing(self) -> None:
+        """Keep emitted diagnostics while respecting the per-event Sacred opt-out.
+
+        Returns:
+            None. An empty group emits nothing. Failure leaves subsequent
+            metrics on the immediate path and retains no partial group.
+        """
+        sacred = SimpleNamespace(info={}, log_scalar=Mock())
+        self.logger.setup_sacred(sacred)
+        with self.logger.collect_update_stats():
+            pass
+        self.assertEqual(dict(self.logger.stats), {})
+        with self.assertRaises(KeyboardInterrupt):
+            with self.logger.collect_update_stats():
+                self.logger.log_stat("loss", 2.0, 5)
+                self.logger.log_stat("loss", 4.0, 5, to_sacred=False)
+                raise KeyboardInterrupt
+        self.assertEqual(self.logger.stats["loss"], [(5, 3.0)])
+        self.assertEqual(self.logger.stats["loss_update_2"], [(5, 4.0)])
+        sacred.log_scalar.assert_called_once_with("loss_update_1", 2.0, 5)
+        self.logger.log_stat("loss", 9.0, 6)
+        self.assertEqual(sacred.info["loss"], [9.0])
+
     def test_tensorboard_writers_are_independent_across_experiments(self) -> None:
         """Interleave two real writers and reuse a logger in the same interpreter.
 

@@ -331,6 +331,93 @@ class TestTrainingTime(unittest.TestCase):
         self.run_sequential(self.args, self.logger)
         self.learner.load_models.assert_called_once_with(str(models / "1"))
 
+    def test_replay_metrics_close_before_each_collection_summary(self) -> None:
+        """Group real logger reports across replay draws at the same environment step.
+
+        Returns:
+            None. A skipped collection contributes nothing, and each later
+            collection starts numbering at one and closes before its summary.
+        """
+        from pymarlzooplus.utils.logger_utils import Logger
+
+        self.args.training_updates_per_collection = 3
+        self.args.learner_log_interval = 0
+        self.args.t_max = 3
+        self.args.save_model = False
+        self.buffer_factory.return_value.can_sample.side_effect = [False] * 3 + [True] * 6
+        self.logger = Logger(logging.Logger("replay"))
+        losses = iter((1, 3, 8, 2, 4, 6))
+        summaries = []
+
+        def train(sample: buffers.EpisodeBatch, step: int, episode: int) -> None:
+            """Record a known loss on the real update path.
+
+            Args:
+                sample: Synthetic replay draw.
+                step: Environment step after collection.
+                episode: Completed episodes before collection.
+
+            Returns:
+                None. Uniform replay does not consume priorities.
+            """
+            self.logger.log_stat("loss", next(losses), step)
+
+        self.learner.train.side_effect = train
+        with mock.patch.object(
+            self.logger,
+            "print_recent_stats",
+            side_effect=lambda: summaries.append(list(self.logger.stats.get("loss", []))),
+        ):
+            self.run_sequential(self.args, self.logger)
+        self.assertEqual(summaries, [[], [(2, 4.0)], [(2, 4.0), (3, 4.0)]])
+        self.assertEqual(self.logger.stats["loss_update_1"], [(2, 1.0), (3, 2.0)])
+        self.assertEqual(self.logger.stats["loss_update_3"], [(2, 8.0), (3, 6.0)])
+        self.assertEqual(self.learner.train.call_count, 6)
+
+    def test_ices_world_reports_are_grouped_with_one_policy_draw(self) -> None:
+        """Check the explorer hook within the same scope as a single policy update.
+
+        Returns:
+            None. Alternating reports have independent counts for each branch.
+        """
+        from pymarlzooplus.utils.logger_utils import Logger
+
+        self.args.name = "ices"
+        self.args.has_explorer = True
+        self.args.explorer = "ices"
+        self.args.learner_log_interval = 0
+        self.args.t_max = 1
+        self.args.save_model = False
+        self.logger = Logger(logging.Logger("world"))
+        explorer = mock.Mock()
+        self.run_sequential.__globals__["explorer_REGISTRY"] = {
+            "ices": mock.Mock(return_value=explorer),
+        }
+
+        def fit_world(buffer: buffers.ReplayBuffer, step: int) -> None:
+            """Emit the sequence of three alternating world-model fits.
+
+            Args:
+                buffer: Shared replay fixture.
+                step: Environment step used by the policy.
+
+            Returns:
+                None. Each fit reports its own branch's loss.
+            """
+            self.logger.log_stat("pred_loss_global", 1.0, step)
+            self.logger.log_stat("pred_loss_local", 2.0, step)
+            self.logger.log_stat("pred_loss_global", 9.0, step)
+
+        explorer.train.side_effect = fit_world
+        with mock.patch.object(self.logger, "print_recent_stats"):
+            self.run_sequential(self.args, self.logger)
+        stats = self.logger.stats
+        self.assertEqual(stats["pred_loss_global"], [(1, 5.0)])
+        self.assertEqual(stats["pred_loss_global_update_1"], [(1, 1.0)])
+        self.assertEqual(stats["pred_loss_global_update_2"], [(1, 9.0)])
+        self.assertEqual(stats["pred_loss_local"], [(1, 2.0)])
+        self.assertNotIn("pred_loss_local_update_1", stats)
+
     def test_ices_releases_policy_sample_before_world_model_replay(self) -> None:
         """Check that the policy's trimmed image view expires before ICES samples again.
 

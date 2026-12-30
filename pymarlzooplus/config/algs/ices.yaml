@@ -90,6 +90,8 @@ world_grad_clip: 0.1
 # reporting history in both modes. Missing schedule fields are rejected on load.
 # Each branch logs its first valid fit, including world_lr_global or world_lr_local.
 # Later reports count learner_log_interval steps from that branch's last report.
+# At interval zero, repeated fits of one branch at one step log their mean and
+# numbered values, e.g. pred_loss_global_update_1. Local numbering is independent.
 # Increasing the interval on resume cannot delay an untrained branch's first report.
 world_lr_decay_mode: "original"  # Options: original, env_steps
 world_lr_decay_factor: 0.01      # Both modes require (0, 1]. Set 1 for a constant rate.

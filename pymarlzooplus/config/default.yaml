@@ -34,7 +34,12 @@ log_interval: 2000 # Steps between episode counts and console summaries.
 # Both runners report the first training collection immediately, even for long
 # intervals. A full replay resume continues the pending window from its saved step.
 runner_log_interval: 2000 # Steps between reports of completed training episodes.
-learner_log_interval: 2000 # Learner metrics keep their own schedule through the final update.
+# Positive intervals report the first eligible update at each due environment step.
+# At zero, several replay draws or ICES world fits may report the same metric at
+# one step. All backends then store its arithmetic mean under the original key
+# and each value as <key>_update_1, <key>_update_2, ... in reporting order.
+# Numbering restarts per metric and collection. A single report keeps only its key.
+learner_log_interval: 2000 # Environment steps between eligible learner reports. Zero logs all.
 # Use a finite nonnegative step budget. Zero starts no episodes on a fresh run.
 # Total training steps include those already collected. To resume, set t_max above
 # the actual step selected by load_step. Evaluation and recording ignore this limit.

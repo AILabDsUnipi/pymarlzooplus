@@ -4,8 +4,9 @@ import logging
 import os
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, Optional, Tuple, Union
 from uuid import uuid4
 
 import numpy as np
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
 
 ConsoleHistory = Dict[str, List[Optional[float]]]
+UpdateStats = Dict[Tuple[str, int], List[Tuple[float, bool]]]
 _STAT_WINDOW = 5
 _EPSILON_WINDOW = 1
 
@@ -74,6 +76,7 @@ class Logger:
         self._wandb_consecutive_failures: int = 0
 
         self.stats = defaultdict(lambda: [])
+        self._update_stats: Optional[UpdateStats] = None
         # Keep the display prefix separate. Only this invocation's new samples
         # belong in stats, Sacred, TensorBoard and W&B.
         self._previous: Dict[str, List[float]] = {}
@@ -341,6 +344,44 @@ class Logger:
                         f"{'update' if failures == 1 else 'updates'} during this run."
                     )
 
+    @contextmanager
+    def collect_update_stats(self) -> Iterator[None]:
+        """Report repeated learner and explorer metrics at their true environment step.
+
+        W&B accumulates one row per explicit step. Rewriting the same key replaces
+        its previous value. Buffer only the scalars from this collection so all
+        backends receive the same mean and one-based per-update series. Number
+        each metric independently because ICES alternates its two world models.
+
+        Yields:
+            None. A single report keeps its original key. Empty replay draws
+            contribute nothing. On exit, including an interruption, publish the
+            reports received so far and release the buffer before the next step.
+
+        Raises:
+            RuntimeError: Another collection is already open on this logger.
+        """
+        if self._update_stats is not None:
+            raise RuntimeError("Cannot nest training metric collections")
+        pending: UpdateStats = {}
+        self._update_stats = pending
+        try:
+            yield
+        finally:
+            # Resume normal dispatch before writing anything. A backend failure
+            # must never leave the next collection attached to this one.
+            self._update_stats = None
+            for (key, step), reports in pending.items():
+                if len(reports) == 1:
+                    value, to_sacred = reports[0]
+                    self.log_stat(key, value, step, to_sacred)
+                    continue
+                mean = sum(value for value, _ in reports) / len(reports)
+                # Do not expose an opted-out scalar through the Sacred average.
+                self.log_stat(key, mean, step, all(include for _, include in reports))
+                for index, (value, to_sacred) in enumerate(reports, start=1):
+                    self.log_stat(f"{key}_update_{index}", value, step, to_sacred)
+
     def log_stat(
         self,
         key: str,
@@ -350,6 +391,7 @@ class Logger:
     ) -> None:
         """Record a scalar at environment step t and forward it to enabled backends.
 
+        Inside collect_update_stats, defer dispatch until the collection closes.
         TensorBoard records the original tag and step even when Sacred logging is
         disabled for this metric or W&B has already committed the step on resume.
         Sacred stores values and their matching key_T timestamps. If a W&B call fails,
@@ -368,6 +410,12 @@ class Logger:
         Returns:
             None: No value is returned.
         """
+        if self._update_stats is not None:
+            # Never keep replay tensors, their storage or a gradient graph alive
+            # across optimizer updates just to compute a scalar average.
+            reports = self._update_stats.setdefault((key, t), [])
+            reports.append((self._to_float(value), to_sacred))
+            return
         self.stats[key].append((t, value))
 
         if self.use_tb and self.tb_logger is not None:

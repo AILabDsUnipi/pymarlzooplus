@@ -269,6 +269,12 @@ metrics and steps intended for each backend. In-memory startup tests also
 make the clients draw random numbers and check that Python, NumPy and PyTorch
 retain their original states, including after a failed W&B connection.
 
+With `learner_log_interval=0`, multiple reports of a metric at the same
+environment step produce one mean and numbered values in all three backends.
+`test_logger_utils` checks the saved events, Sacred routing and interrupted
+groups. `test_training_regressions` exercises the training loop during replay
+warm-up, repeated policy updates and alternating ICES world-model fits.
+
 Output directory components use reversible percent escapes: `lbforaging:task`
 becomes `lbforaging%3Atask`, and a literal percent becomes `%25`. Ordinary names and
 Unicode retain their spelling. TensorBoard timestamps use `YYYYMMDD_HHMMSS_ffffff`.

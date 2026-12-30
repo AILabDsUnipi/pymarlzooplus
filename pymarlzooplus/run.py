@@ -286,7 +286,7 @@ def run_sequential(
             configuration is invalid, or images exceed the pixel budget.
     """
 
-    from contextlib import ExitStack
+    from contextlib import ExitStack, nullcontext
 
     validate_algorithm_config(args)
     validate_replay_config(args, le_REGISTRY[args.learner])
@@ -521,57 +521,69 @@ def run_sequential(
                 buffer.insert_episode_batch(episode_batch)
 
             # ------------------- Replay sampling and learner/explorer updates ------------------- #
-            for _ in range(args.training_updates_per_collection):
-                if direct or buffer.can_sample(args.batch_size):
-                    if direct:
-                        episode_sample = episode_batch
-                    elif args.prioritized_buffer:
-                        sample_indices, episode_sample, importance_weights = buffer.sample(
-                            args.batch_size, beta=replay_beta(args, runner.t_env)
+            # At interval zero, replay draws and ICES world fits can repeat a
+            # metric at this same t_env. Close the group before any evaluation,
+            # console summary or checkpoint. Positive intervals keep their own
+            # per-learner clocks and the usual immediate logging path.
+            group_updates = args.learner_log_interval == 0 and (
+                args.training_updates_per_collection > 1 or args.name == "ices"
+            )
+            with logger.collect_update_stats() if group_updates else nullcontext():
+                for _ in range(args.training_updates_per_collection):
+                    if direct or buffer.can_sample(args.batch_size):
+                        if direct:
+                            episode_sample = episode_batch
+                        elif args.prioritized_buffer:
+                            sample_indices, episode_sample, importance_weights = buffer.sample(
+                                args.batch_size,
+                                beta=replay_beta(args, runner.t_env),
+                            )
+                        else:
+                            episode_sample = buffer.sample(args.batch_size)
+
+                        # In the case of EOI, train the explorer.
+                        explorer_hooks.before_learning(episode_sample)
+
+                        # Truncate batch to only filled timesteps
+                        # Retain the final filled observation used for bootstrapping, but discard
+                        # unused padding after the longest episode in this sampled batch.
+                        max_ep_t = episode_sample.max_t_filled()
+                        episode_sample = episode_sample[:, :max_ep_t]
+
+                        if episode_sample.device != args.device:
+                            to_cuda(episode_sample, args.device)
+
+                        # Learner training
+                        train_kwargs = {}
+                        # In the case of EMC, pass its episodic memory to the learner.
+                        if args.name == "emc":
+                            train_kwargs["ec_buffer"] = ec_buffer
+                        if args.prioritized_buffer:
+                            train_kwargs["per_weights"] = importance_weights
+                        # The normal learner API is retained. Optional keyword arguments supply
+                        # algorithm-specific memory or episode-level importance weights.
+                        # PyMARL passes the training episode count at collection start.
+                        # Every replay draw here sees the same number. Only the learner's
+                        # own update count advances within this loop.
+                        priorities = learner.train(
+                            episode_sample,
+                            runner.t_env,
+                            episode,
+                            **train_kwargs,
                         )
-                    else:
-                        episode_sample = buffer.sample(args.batch_size)
+                        if args.prioritized_buffer:
+                            buffer.update_priority(sample_indices, priorities)
 
-                    # In the case of EOI, train the explorer.
-                    explorer_hooks.before_learning(episode_sample)
+                        # The policy update and any priority writes are complete. The
+                        # trimmed view can keep the full image batch alive, so release
+                        # it before ICES draws its own replay batches for the world models.
+                        del episode_sample
+                        explorer_hooks.after_learning(buffer, runner.t_env)
 
-                    # Truncate batch to only filled timesteps
-                    # Retain the final filled observation used for bootstrapping, but discard
-                    # unused padding after the longest episode in this sampled batch.
-                    max_ep_t = episode_sample.max_t_filled()
-                    episode_sample = episode_sample[:, :max_ep_t]
-
-                    if episode_sample.device != args.device:
-                        to_cuda(episode_sample, args.device)
-
-                    # Learner training
-                    train_kwargs = {}
-                    # In the case of EMC, pass its episodic memory to the learner.
-                    if args.name == "emc":
-                        train_kwargs["ec_buffer"] = ec_buffer
-                    if args.prioritized_buffer:
-                        train_kwargs["per_weights"] = importance_weights
-                    # The normal learner API is retained. Optional keyword arguments supply
-                    # algorithm-specific memory or episode-level importance weights.
-                    # PyMARL passes the training episode count at collection start.
-                    # Every replay draw here sees the same number. Only the learner's
-                    # own update count advances within this loop.
-                    priorities = learner.train(
-                        episode_sample, runner.t_env, episode, **train_kwargs
-                    )
-                    if args.prioritized_buffer:
-                        buffer.update_priority(sample_indices, priorities)
-
-                    # The policy update and any priority writes are complete. The
-                    # trimmed view can keep the full image batch alive, so release
-                    # it before ICES draws its own replay batches for the world models.
-                    del episode_sample
-                    explorer_hooks.after_learning(buffer, runner.t_env)
-
-                    if args.learner in ON_POLICY_LEARNERS and not direct:
-                        # Accumulate as many collections as needed for one update, then
-                        # discard every episode from the old policy, including unsampled rows.
-                        buffer.clear()
+                        if args.learner in ON_POLICY_LEARNERS and not direct:
+                            # Accumulate as many collections as needed for one update, then
+                            # discard every episode from the old policy, including unsampled rows.
+                            buffer.clear()
 
             # Release the last collection before evaluation or the next rollout.
             # Keeping it here overlaps training and evaluation image storage.
