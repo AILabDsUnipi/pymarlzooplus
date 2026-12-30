@@ -583,7 +583,11 @@ class icesLearner:
         valid = mask.bool()
         expected = th.where(valid, exp_qvals[:, :-1], 0.0)
         selected = th.where(valid, qvals[:, :-1], 0.0)
-        corrected_rewards = rewards + expected - selected
+        # Form the correction first. On a greedy transition the two estimates
+        # coincide, so the recorded reward must survive exactly. In FP32,
+        # adding 0.25 to 2**24 before subtracting that estimate loses the
+        # whole reward, including on a true terminal with no bootstrap term.
+        corrected_rewards = rewards + (expected - selected)
         return td_lambda_returns(corrected_rewards, terminated, mask, exp_qvals, gamma, td_lambda)
 
     def get_parameters_num(self, param_list: Iterable[Tensor]) -> str:

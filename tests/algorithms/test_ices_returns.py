@@ -192,6 +192,20 @@ class TestICESReturns(unittest.TestCase):
                             self.assertEqual(actual.dtype, values.dtype)
                             self.assertEqual(actual.device, values.device)
 
+    def test_q_lambda_preserves_small_rewards_at_large_q_values(self) -> None:
+        """Check FP32 cancellation for greedy and non-greedy terminal actions.
+
+        Returns:
+            None. Zero correction preserves the reward bit for bit. A
+            two-unit correction retains the same fractional reward.
+        """
+        rewards = torch.tensor([[[0.25]]], dtype=torch.float32)
+        ended = torch.ones_like(rewards)
+        expected = torch.tensor([[[2**24, 2**24 + 2], [0, 0]]], dtype=torch.float32)
+        selected = torch.tensor([[[2**24, 2**24], [0, 0]]], dtype=torch.float32)
+        targets = self._returns(rewards, ended, ended, expected, 0.99, 0.6, selected)
+        torch.testing.assert_close(targets, torch.tensor([[[0.25, 2.25]]]), rtol=0, atol=0)
+
     def test_true_terminal_cuts_a_trace_even_with_later_filled_slots(self) -> None:
         """Prevent a true terminal from importing rewards from a later stored segment.
 
