@@ -28,7 +28,7 @@ obs_last_action: True      # Append the previous action as a one-hot input. Opti
 mask_before_softmax: True  # Mask unavailable actions before converting logits to probabilities. Options: true, false
 
 # --- Policy and critic networks ---
-hidden_dim: 128  # Hidden width of policy and critic networks using this setting
+hidden_dim: 128  # Positive integer width of the policy and critic hidden layers
 # The authors' six experiment scripts set --detach_gap 10. Their parser defaults
 # to 10000. After each interval, carry the LSTM hidden and cell values forward
 # and stop later losses from backpropagating into the preceding interval.
@@ -69,6 +69,8 @@ communication_graph_mode: "independent"  # Options: independent, shared, complet
 # draws. A restored replay batch also uses this path. Complete graphs need no noise.
 graph_reuse_mode: "original"  # Options: original, replay_noise
 
+# All active widths and head counts must be positive integers. Each head
+# projects the full input, so head counts need not divide the feature width.
 gat_hidden_dim: 32            # Per-head width of the first graph-attention message processor
 gat_num_heads: 4              # Attention heads in the first message processor (concatenated)
 gat_num_heads_out: 1          # Attention heads in the output message processor (averaged)

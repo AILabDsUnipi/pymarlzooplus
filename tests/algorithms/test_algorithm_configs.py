@@ -1025,6 +1025,44 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "hidden_dim"):
                 REGISTRIES["modules.critics"][args.critic_type]({}, args)
 
+    def test_magic_validates_only_active_graph_dimensions(self) -> None:
+        """Check message processors and optional graph encoders independently.
+
+        Returns:
+            None. Complete graphs still need both processors, but can leave
+            scheduler settings unused. The heads have independent projections.
+        """
+        for mode in ("independent", "shared", "complete"):
+            base = configured_args(
+                "magic",
+                batch_size_run=3,
+                communication_graph_mode=mode,
+                hidden_dim=7,
+                gat_hidden_dim=5,
+                gat_num_heads=3,
+                gat_num_heads_out=2,
+            )
+            agent = REGISTRIES["modules.agents"][base.agent]
+            fields = ("hidden_dim", "gat_hidden_dim", "gat_num_heads", "gat_num_heads_out")
+            if mode == "complete":
+                base.graph_encoder_output_dim = 0
+                base.graph_encoder_num_heads = None
+            else:
+                fields += ("graph_encoder_output_dim", "graph_encoder_num_heads")
+            validate_algorithm_config(base)
+            policy = agent(3, base)
+            self.assertEqual(policy.gat_encoder is None, mode == "complete")
+            self.assertEqual(policy.sub_processor2.in_features, 15)
+            for field in fields:
+                for value in (0, -1, True, 2.5):
+                    with self.subTest(mode=mode, field=field, value=value):
+                        args = copy.copy(base)
+                        setattr(args, field, value)
+                        with self.assertRaisesRegex(AssertionError, field):
+                            validate_algorithm_config(args)
+                        with self.assertRaisesRegex(AssertionError, field):
+                            agent(3, args)
+
     def test_transformer_sizes_match_the_actual_head_layout(self) -> None:
         """Check grid and registry validation against the two attention layouts.
 

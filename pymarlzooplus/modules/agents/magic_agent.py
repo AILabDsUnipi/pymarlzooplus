@@ -11,6 +11,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_magic_dimensions
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -45,8 +46,12 @@ class magicAgent(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: An active width or attention head count is invalid.
         """
         super(magicAgent, self).__init__()
+        validate_magic_dimensions(args)
         self.args = args
         self.algo_name = args.name
         self.n_agents = args.n_agents

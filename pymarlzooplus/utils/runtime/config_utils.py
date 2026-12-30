@@ -907,6 +907,29 @@ def validate_magic_graph_reuse_mode(mode: str) -> None:
     )
 
 
+def validate_magic_dimensions(args: SimpleNamespace) -> None:
+    """Check widths and head counts for the active MAGIC networks.
+
+    Args:
+        args: Policy settings, including the communication graph mode.
+
+    Returns:
+        None. Complete graphs have no scheduler or graph encoder to validate.
+
+    Raises:
+        AssertionError: A layer has an invalid width or no attention heads.
+    """
+    validate_hidden_dim(args.hidden_dim)
+    # Each head has its own projection. The first round concatenates heads
+    # and the second averages them, so neither count must divide hidden_dim.
+    fields = ("gat_hidden_dim", "gat_num_heads", "gat_num_heads_out")
+    if args.communication_graph_mode != "complete":
+        fields += ("graph_encoder_output_dim", "graph_encoder_num_heads")
+    for field in fields:
+        size = getattr(args, field)
+        _require(type(size) is int and size > 0, f"MAGIC {field} must be a positive integer")
+
+
 def validate_magic_config(args: SimpleNamespace) -> None:
     """Validate MAGIC's critic inputs, communication links and gradient boundaries.
 
@@ -917,7 +940,7 @@ def validate_magic_config(args: SimpleNamespace) -> None:
         None. All three graph choices support either rollout recovery path.
 
     Raises:
-        AssertionError: Incompatible critic, unknown mode or invalid truncation interval.
+        AssertionError: Incompatible critic, invalid dimensions, mode or truncation interval.
     """
     # MAGIC passes two feature tensors directly to the value head. Swapping in
     # a batch-based critic cannot enable a different observation layout.
@@ -930,6 +953,7 @@ def validate_magic_config(args: SimpleNamespace) -> None:
         args.communication_graph_mode in ("independent", "shared", "complete"),
         "MAGIC communication_graph_mode must be 'independent', 'shared' or 'complete'",
     )
+    validate_magic_dimensions(args)
     _require(
         type(args.detach_gap) is int and args.detach_gap >= 0,
         "MAGIC detach_gap must be a nonnegative integer (0 disables truncation)",
