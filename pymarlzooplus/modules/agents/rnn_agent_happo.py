@@ -16,7 +16,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     encode_image_inputs,
 )
 from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
-from pymarlzooplus.utils.torch_utils import init, masked_gru
+from pymarlzooplus.utils.torch_utils import init, init_gru, masked_gru
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -67,14 +67,10 @@ class happoRnnAgent(nn.Module):
         if self.is_image is False and self.use_feature_normalization is True:
             self.feature_norm = nn.LayerNorm(input_shape)
 
-        # Layers initialization
-        initialize = partial(
-            init,
-            weight_init=[nn.init.xavier_uniform_, nn.init.orthogonal_][
-                self.use_orthogonal_init_rnn
-            ],
-            gain=nn.init.calculate_gain("relu"),
+        weight_init = (
+            nn.init.orthogonal_ if self.use_orthogonal_init_rnn else nn.init.xavier_uniform_
         )
+        initialize = partial(init, weight_init=weight_init, gain=nn.init.calculate_gain("relu"))
 
         # MLP layers
         self.fc1 = nn.Sequential(
@@ -92,24 +88,15 @@ class happoRnnAgent(nn.Module):
         # RNN layer
         if self.use_rnn is True:
             self.rnn = nn.GRU(args.hidden_dim, args.hidden_dim, num_layers=1)
+            init_gru(self.rnn, weight_init)
             self.after_rnn_norm = nn.LayerNorm(args.hidden_dim)
         else:
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
-
-        if self.use_orthogonal_init_rnn is True:
-            for name, param in self.rnn.named_parameters():
-                if "bias" in name:
-                    nn.init.constant_(param, 0)
-                elif "weight" in name:
-                    nn.init.orthogonal_(param)
 
         # Initialize the action projection once, after all recurrent parameters.
         # Constructing it inside the GRU loop discarded three projections and
         # changed the random draws used by the remaining agents. Preserve the
         # existing checkpoint names for the vector and image architectures.
-        weight_init = (
-            nn.init.orthogonal_ if self.use_orthogonal_init_rnn else nn.init.xavier_uniform_
-        )
         head = init(
             nn.Linear(args.hidden_dim, args.n_actions),
             weight_init=weight_init,

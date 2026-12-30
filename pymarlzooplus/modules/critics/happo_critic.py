@@ -14,7 +14,7 @@ import torch.nn as nn
 from pymarlzooplus.utils.learning.rl_utils import recurrent_step_mask
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
 from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
-from pymarlzooplus.utils.torch_utils import init, masked_gru
+from pymarlzooplus.utils.torch_utils import init, init_gru, masked_gru
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -113,13 +113,8 @@ class happoCritic(nn.Module):
         self.hidden_states = None
         if self.use_rnn_critic is True:
             self.rnn = nn.GRU(args.hidden_dim, args.hidden_dim, num_layers=1)
+            init_gru(self.rnn, weight_init)
             self.after_rnn_norm = nn.LayerNorm(args.hidden_dim)
-            if self.use_orthogonal_init_rnn_critic is True:
-                for name, param in self.rnn.named_parameters():
-                    if "bias" in name:
-                        nn.init.constant_(param, 0)
-                    elif "weight" in name:
-                        nn.init.orthogonal_(param)
 
         # PKU-MARL/TRPO-PPO-in-MARL's Critic uses the default unit gain in
         # algorithms/utils/util.py for v_out. Only the hidden layers feed a

@@ -121,6 +121,44 @@ class TestNetworkComponents(unittest.TestCase):
             )
         )
 
+    def test_happo_grus_follow_their_own_initialization_switches(self) -> None:
+        """Check both matrices and both bias vectors in each independent GRU.
+
+        Returns:
+            None. Switching one network to Xavier must leave the other
+            orthogonal. Initializers act on whole matrices, once per weight.
+        """
+        for actor_orthogonal in (True, False):
+            with self.subTest(actor_orthogonal=actor_orthogonal):
+                with patch.object(
+                    torch.nn.init,
+                    "orthogonal_",
+                    wraps=torch.nn.init.orthogonal_,
+                ) as orthogonal, patch.object(
+                    torch.nn.init,
+                    "xavier_uniform_",
+                    wraps=torch.nn.init.xavier_uniform_,
+                ) as xavier:
+                    case = make_case(
+                        "happo",
+                        use_orthogonal_init_rnn=actor_orthogonal,
+                        use_orthogonal_init_rnn_critic=not actor_orthogonal,
+                    )
+                unit = case.learner.learners[0]
+                for gru, use_orthogonal in (
+                    (unit.mac.agent.rnn, actor_orthogonal),
+                    (unit.critic.rnn, not actor_orthogonal),
+                ):
+                    for bias in (gru.bias_ih_l0, gru.bias_hh_l0):
+                        self.assertEqual(bias.count_nonzero().item(), 0)
+                    for weight in (gru.weight_ih_l0, gru.weight_hh_l0):
+                        for initializer in (orthogonal, xavier):
+                            calls = sum(
+                                event.args[0] is weight for event in initializer.call_args_list
+                            )
+                            expected = int((initializer is orthogonal) == use_orthogonal)
+                            self.assertEqual(calls, expected)
+
     def test_happo_value_head_uses_unit_gain_and_zero_bias(self) -> None:
         """Check the scalar value projection independently of the ReLU layers.
 

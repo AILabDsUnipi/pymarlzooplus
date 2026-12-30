@@ -181,6 +181,29 @@ def init_orthogonal(module: _Module, gain: float = 0.01, activate: bool = False)
     return init(module, nn.init.orthogonal_, gain=gain)
 
 
+def init_gru(gru: nn.GRU, weight_init: Callable[..., Tensor]) -> None:
+    """Initialize recurrent weights and biases with HAPPO's RNNLayer convention.
+
+    PKU-MARL/TRPO-PPO-in-MARL applies one initializer to each complete
+    three-gate matrix. Initializing each gate separately changes the scale
+    of both Xavier and orthogonal weights. Both bias vectors start at zero.
+
+    Args:
+        gru: Newly constructed GRU whose existing parameters are initialized
+            in place on their original device before optimizer construction.
+        weight_init: In-place PyTorch initializer with default unit gain,
+            selected independently for the policy and value networks.
+
+    Returns:
+        None. Initialization preserves parameter identities and gradient flags.
+    """
+    for name, parameter in gru.named_parameters():
+        if name.startswith("weight_"):
+            weight_init(parameter)
+        elif name.startswith("bias_"):
+            nn.init.zeros_(parameter)
+
+
 @th.no_grad()
 def soft_update(
     target_parameters: Iterable[Tensor], source_parameters: Iterable[Tensor], tau: float
