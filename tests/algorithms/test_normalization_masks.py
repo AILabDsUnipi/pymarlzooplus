@@ -2,13 +2,21 @@ from __future__ import annotations
 
 import copy
 import unittest
+from itertools import product
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 from unittest import mock
 
 import numpy as np
 import torch
 
-from tests.helpers.component_helpers import AlgorithmCase, load_modules, make_case, seed_everything
+from tests.helpers.component_helpers import (
+    AlgorithmCase,
+    buffers,
+    load_modules,
+    make_case,
+    seed_everything,
+    train_case,
+)
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
@@ -245,6 +253,97 @@ class TestNormalizationMasks(unittest.TestCase):
                             self.assertEqual(case.learner.rew_ms.count, expected.count)
                         if returns:
                             self.assertEqual(case.learner.ret_ms.count, 6.0001)
+
+    def test_magic_normalization_stages_match_discounted_targets_and_losses(self) -> None:
+        """Compare all eight profiles against a three-transition calculation.
+
+        Returns:
+            None. The running transforms see three steps each. The optional
+            actor transform sees six residuals and preserves the critic loss.
+        """
+        for rewards, returns, advantages in product((False, True), repeat=3):
+            with self.subTest(rewards=rewards, returns=returns, advantages=advantages):
+                seed_everything(41)
+                case = make_case(
+                    "magic",
+                    gamma=0.5,
+                    communication_graph_mode="complete",
+                    standardise_rewards=rewards,
+                    standardise_returns=returns,
+                    standardise_advantages=advantages,
+                )
+                batch = case.batch
+                batch["filled"][0, 2:] = 0
+                batch["filled"][1, 3:] = 0
+                batch["terminated"].zero_()
+                batch["terminated"][0, 0] = 1
+                batch["terminated"][1, 1] = 1
+                mask = buffers.transition_mask(batch)
+                valid = mask.squeeze(-1).bool()
+                samples = torch.tensor([2.0, -2.0, 4.0])
+                batch["reward"].fill_(float("nan"))
+                batch["reward"][:, :-1, 0][valid] = samples
+
+                with torch.no_grad():
+                    policy, values = case.learner._policy_and_values(batch, mask)
+                    actions = batch["actions"][:, :-1][valid]
+                    taken = policy[valid].gather(-1, actions).squeeze(-1)
+                    baseline = values[valid]
+                # The two running transforms use a pseudo-count of 1e-4
+                # with mean zero and variance one. Derive their first update
+                # from raw second moments independently of the learner.
+                if rewards:
+                    mean = samples.sum() / 3.0001
+                    var = (samples.square().sum() + 0.0001) / 3.0001 - mean.square()
+                    samples = (samples - mean) / var.sqrt()
+                targets = samples.clone()
+                targets[1] += 0.5 * samples[2]
+                if returns:
+                    mean = targets.sum() / 3.0001
+                    var = (targets.square().sum() + 0.0001) / 3.0001 - mean.square()
+                    targets = (targets - mean) / var.sqrt()
+                residuals = targets[:, None] - baseline
+                actor = residuals
+                if advantages:
+                    actor = (residuals - residuals.mean()) / (residuals.std() + 1e-8)
+                expected_policy = -(actor * (taken + 1e-10).log()).sum() / 3
+                expected_value = residuals.square().sum() / 3
+
+                stats, _, _ = self._update(case, batch)
+                self.assertAlmostEqual(stats["action_loss"], expected_policy.item(), places=5)
+                self.assertAlmostEqual(stats["value_loss"], expected_value.item(), places=5)
+                self.assertAlmostEqual(stats["magic_target_return_mean"], targets.mean().item(), 5)
+                if rewards:
+                    self.assertEqual(case.learner.rew_ms.count, 3.0001)
+                if returns:
+                    self.assertEqual(case.learner.ret_ms.count, 3.0001)
+
+    def test_magic_advantage_scaling_handles_small_constant_batches(self) -> None:
+        """Check one valid agent sample and a pair of identical residuals.
+
+        Returns:
+            None. One residual stays raw. A constant pair centers to zero.
+            The critic trains on both original targets in either case.
+        """
+        for agents, expected in ((1, 2.0), (2, 0.0)):
+            with self.subTest(agents=agents):
+                case = make_case(
+                    "magic",
+                    communication_graph_mode="complete",
+                    n_agents=agents,
+                    batch_size=1,
+                    standardise_advantages=True,
+                )
+                case.batch["filled"][:, 2:] = 0
+                case.batch["reward"][:, 0] = 2.0
+                with torch.no_grad():
+                    case.learner.critic.fc1.weight.zero_()
+                    case.learner.critic.fc1.bias.zero_()
+                train_case(case)
+                stats = case.learner.logger.stats
+                self.assertEqual(stats["advantage_mean"], expected)
+                self.assertEqual(stats["value_loss"], 4.0 * agents)
+                self.assertTrue(np.isfinite(stats["loss"]))
 
     def test_maddpg_return_features_remain_separate_agents(self) -> None:
         """Check distinct per-agent targets through the real MADDPG critic update.

@@ -41,9 +41,19 @@ lr: 0.0003           # Learning rate for the main policy/learner optimizer
 optim_alpha: 0.97    # RMSprop squared-gradient decay in [0, 1). Ignored by Adam.
 optim_eps: 0.000001  # Adam/RMSprop stabilizer, finite and strictly positive in FP32
 
-# --- Returns, normalization, and target networks ---
-standardise_returns: False  # Normalize return/value targets using running mean and variance. Options: true, false
-standardise_rewards: True   # Normalize sampled rewards using running mean and variance. Options: true, false
+# --- MAGIC normalization ---
+# All three switches default to False. Equation 10 uses the discounted
+# reward sum R and the actor advantage R - V. None of the authors' six
+# experiment scripts enables --normalize_rewards. Despite its name, that
+# flag standardizes advantages only (trainer.py at 0ad3a61).
+#
+# Each option accepts True or False and acts at a different stage.
+# The two running normalizers change target units and save their moments.
+# Keep their settings fixed on resume. Advantage scaling is batch-local.
+standardise_rewards: False     # True scales team rewards before discounting using running moments.
+standardise_returns: False     # True scales the resulting targets using per-agent running moments.
+standardise_advantages: False  # True centers and scales R - V across valid actor samples.
+# To reproduce just the authors' optional flag, enable standardise_advantages alone.
 
 # --- Policy and value losses ---
 entropy_coef: 0.0      # Entropy bonus coefficient encouraging policy exploration

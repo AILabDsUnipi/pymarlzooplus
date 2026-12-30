@@ -951,6 +951,27 @@ def validate_magic_networks(args: SimpleNamespace) -> None:
     validate_magic_dimensions(args)
 
 
+def validate_magic_normalization(args: SimpleNamespace) -> None:
+    """Keep MAGIC's reward, return and advantage transformations independent.
+
+    Args:
+        args: Merged settings for the launcher or directly constructed learner.
+
+    Returns:
+        None. All eight boolean combinations are supported.
+
+    Raises:
+        AssertionError: A switch is ambiguous, including a nonempty string
+            such as "False" that would otherwise turn normalization on.
+    """
+    _require(type(args.standardise_rewards) is bool, "standardise_rewards must be a boolean")
+    _require(type(args.standardise_returns) is bool, "standardise_returns must be a boolean")
+    _require(
+        type(args.standardise_advantages) is bool,
+        "standardise_advantages must be a boolean",
+    )
+
+
 def validate_magic_config(args: SimpleNamespace) -> None:
     """Validate MAGIC's critic inputs, communication links and gradient boundaries.
 
@@ -961,7 +982,7 @@ def validate_magic_config(args: SimpleNamespace) -> None:
         None. All three graph choices support either rollout recovery path.
 
     Raises:
-        AssertionError: Invalid critic, architecture, recovery mode or truncation interval.
+        AssertionError: Invalid critic, network, normalization, recovery or truncation setting.
     """
     # MAGIC passes two feature tensors directly to the value head. Swapping in
     # a batch-based critic cannot enable a different observation layout.
@@ -971,6 +992,7 @@ def validate_magic_config(args: SimpleNamespace) -> None:
     )
     validate_magic_graph_reuse_mode(args.graph_reuse_mode)
     validate_magic_networks(args)
+    validate_magic_normalization(args)
     _require(
         type(args.detach_gap) is int and args.detach_gap >= 0,
         "MAGIC detach_gap must be a nonnegative integer (0 disables truncation)",

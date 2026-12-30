@@ -11,7 +11,10 @@ from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics import REGISTRY as critic_registry
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import load_states, save_states
-from pymarlzooplus.utils.runtime.config_utils import validate_policy_loss_weights
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_magic_normalization,
+    validate_policy_loss_weights,
+)
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -63,9 +66,10 @@ class magicLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The entropy or value regression weight is invalid.
+            AssertionError: A loss weight or normalization switch is invalid.
         """
         validate_policy_loss_weights(args)
+        validate_magic_normalization(args)
         self.args = args
         self.n_agents = args.n_agents
         self.n_actions = args.n_actions
@@ -133,8 +137,10 @@ class magicLearner:
         updates the policy, value head and shared communication layers once per
         nonempty batch. Logging follows t_env and episode_num is unused.
 
-        Reward/return statistics use real transitions only. Invalid rewards stay zero before
-        accumulating returns so centering cannot introduce fictitious rewards after a cutoff.
+        The default uses raw rewards, Monte Carlo returns and advantages.
+        Optional running moments scale rewards before discounting or returns
+        after discounting. Both exclude padding and affect both losses. Optional
+        advantage standardization affects only the policy term for this batch.
 
         Args:
             batch (EpisodeBatch): Sampled episode fields with batch, time, agent, and feature
@@ -168,6 +174,10 @@ class magicLearner:
             )
             return
 
+        # A team reward is one sample per transition. Standardizing it here
+        # changes each term in the discounted sum, including the contribution
+        # of the episode length. Return normalization instead sees the finished
+        # sum, with one feature per agent. Both use persistent running moments.
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, mask)
         mac_out, values = self._policy_and_values(batch, mask)
@@ -184,8 +194,18 @@ class magicLearner:
         # after gather or squaring cannot undo an invalid index or NaN.
         returns = returns[valid]
         values = values[valid]
+
+        # MAGIC Equation 10 weights log pi by the unscaled R - V. In the
+        # authors' trainer.py (CORE-Robotics-Lab/MAGIC at 0ad3a61), the optional
+        # --normalize_rewards flag actually standardizes this residual after
+        # computing returns. None of the six released training scripts sets it.
+        # Match the trainer's sample standard deviation over all agent-step
+        # pairs, keeping the critic target and the shared value head out of
+        # the policy gradient. This transform has no checkpoint statistics.
+        # A singleton has no sample variance. Leave it raw, and use epsilon
+        # so a constant multi-entry batch yields finite zero advantages.
         advantages = returns - values.detach()
-        if advantages.numel() > 1:
+        if self.args.standardise_advantages and advantages.numel() > 1:
             advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
         pi = mac_out[valid]

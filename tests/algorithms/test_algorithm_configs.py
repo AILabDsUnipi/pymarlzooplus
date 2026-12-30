@@ -2284,6 +2284,26 @@ class TestAlgorithmConfigs(unittest.TestCase):
         self.assertEqual(explorer.ivf_flag, [True] * args.batch_size)
         self.assertTrue(((actions >= 0) & (actions < args.n_actions)).all())
 
+    def test_magic_normalization_defaults_and_switch_types(self) -> None:
+        """Check the authors' experiment defaults and both validation paths.
+
+        Returns:
+            None. Neither the launcher nor a standalone learner accepts
+            strings, numbers or missing boolean values as normalization flags.
+        """
+        args = configured_args("magic")
+        validate_algorithm_config(args)
+        learner = REGISTRIES["learners"][args.learner]
+        for key in ("standardise_rewards", "standardise_returns", "standardise_advantages"):
+            self.assertIs(getattr(args, key), False)
+            for value in ("False", 1, 0, None):
+                with self.subTest(key=key, value=value):
+                    invalid = configured_args("magic", **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(invalid)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        learner(None, {}, Logger(), invalid)
+
     def test_magic_uses_canonical_optimizer_and_value_loss_options(self) -> None:
         """Verify magic uses canonical optimizer and value loss options.
 

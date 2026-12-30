@@ -623,7 +623,11 @@ losses, parameters and PER priorities. Mixed real rollouts include genuine zero 
 terminal rewards and nonfinite reward padding. Empty updates preserve the running state.
 MADDPG retains pooled scalar-agent reward samples and separate per-agent return features;
 mixed Q-learning uses one joint return feature. MAGIC zeroes invalid rewards before
-return accumulation. MADDPG trains its real actors and critics on IQL behavior batches;
+return accumulation. Its eight normalization combinations are checked against
+discounted targets, actor and critic losses, and valid sample counts. The
+default uses raw advantages. Optional advantage scaling uses the current batch
+only, with separate tests for a singleton and identical residuals.
+MADDPG trains its real actors and critics on IQL behavior batches;
 its controller's separate parallel-runner selection issue is outside these checks.
 CDS comparisons isolate normalization from its local-Q and attention regularizers,
 which are covered by `test_auxiliary_masks`. These tests run in every Python 3.8-3.14
