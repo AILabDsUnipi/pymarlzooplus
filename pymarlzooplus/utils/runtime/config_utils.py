@@ -320,29 +320,33 @@ def validate_ppo_advantages(args: SimpleNamespace) -> None:
 
 
 def validate_ppo_value_loss(args: SimpleNamespace) -> None:
-    """Check critic regression settings for IPPO, MAPPO and their non-shared variants.
+    """Check the regression rule and clipping thresholds of each PPO learner.
 
     Args:
         args: Merged settings, including the epsilon shared with the actor.
 
     Returns:
-        None. Clipping and Huber regression can each be enabled independently.
+        None. HAPPO always clips its value updates. The other learners expose a
+        switch for that operation. All learners can select Huber regression.
 
     Raises:
-        AssertionError: A switch is ambiguous or a threshold is nonpositive or nonfinite.
+        AssertionError: A switch is ambiguous or a threshold is not positive in FP32.
     """
-    _require(
-        type(args.use_clipped_value_loss) is bool,
-        "use_clipped_value_loss must be a boolean",
-    )
+    if args.learner != "happo_learner":
+        _require(
+            type(args.use_clipped_value_loss) is bool,
+            "use_clipped_value_loss must be a boolean",
+        )
+    # HAPPO tests identity with True. MAT-Dec and CommFormer test truthiness.
+    # A quoted boolean or integer could silently select different regressions.
     _require(type(args.use_huber_loss) is bool, "use_huber_loss must be a boolean")
     for name, value in (
         ("ppo_clip_epsilon", args.ppo_clip_epsilon),
         ("huber_delta", args.huber_delta),
     ):
         _require(
-            type(value) in (float, int) and math.isfinite(value) and value > 0,
-            f"{name} must be a finite positive number",
+            type(value) in (float, int) and is_valid_optimizer_rate(value) and value > 0,
+            f"{name} must be a finite positive number in FP32",
         )
 
 
@@ -1647,9 +1651,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
+        validate_ppo_value_loss(args)
     if args.learner == "ppo_learner":
         validate_ppo_advantages(args)
-        validate_ppo_value_loss(args)
 
     # Only these controllers provide behavior log probabilities and values.
     expected_fields = set()

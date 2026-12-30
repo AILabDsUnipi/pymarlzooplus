@@ -23,6 +23,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_ppo_epochs,
     validate_ppo_minibatches,
+    validate_ppo_value_loss,
 )
 from pymarlzooplus.utils.torch_utils import (
     clip_grad_norm,
@@ -160,11 +161,12 @@ class happoLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Critic normalization or minibatch settings are invalid.
+            AssertionError: Critic normalization, regression or minibatch settings are invalid.
             ValueError: The number of PPO optimization epochs is not a positive integer.
         """
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_minibatches(args)
+        validate_ppo_value_loss(args)
         self.args = args
         self.logger = logger
         self.current_episode = 0

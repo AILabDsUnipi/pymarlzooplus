@@ -1199,8 +1199,10 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 ("huber_delta", True),
                 ("huber_delta", 0),
                 ("huber_delta", float("nan")),
+                ("huber_delta", 1e-50),
                 ("ppo_clip_epsilon", -0.1),
                 ("ppo_clip_epsilon", float("inf")),
+                ("ppo_clip_epsilon", 1e40),
             ):
                 with self.subTest(name=name, key=key, invalid=invalid):
                     args = configured_args(name, **{key: invalid})
@@ -1209,6 +1211,37 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     scheme, groups, _, _ = make_data(args)
                     with self.assertRaisesRegex(AssertionError, key):
                         make_learner(args, scheme, groups)
+
+    def test_minibatch_ppo_value_loss_settings(self) -> None:
+        """Check the remaining PPO critics at launch and direct construction.
+
+        Returns:
+            None. HAPPO's unconditional value clipping needs no extra setting.
+            The two transformer learners allow explicit unclipped regression.
+        """
+        for name in ("happo", "mat_dec", "commformer"):
+            args = configured_args(name, use_huber_loss=False)
+            invalid = [
+                ("use_huber_loss", "False"),
+                ("use_huber_loss", 1),
+                ("huber_delta", 0.0),
+                ("huber_delta", float("nan")),
+                ("huber_delta", 1e-50),
+                ("ppo_clip_epsilon", -0.1),
+                ("ppo_clip_epsilon", 1e40),
+            ]
+            if name != "happo":
+                args.use_clipped_value_loss = False
+                invalid.append(("use_clipped_value_loss", "False"))
+            validate_algorithm_config(args)
+            scheme, groups, _, _ = make_data(args)
+            for key, value in invalid:
+                with self.subTest(algorithm=name, field=key, value=value):
+                    bad = configured_args(name, **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(bad)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(bad, scheme, groups)
 
     def test_commformer_graph_configuration(self) -> None:
         """Check the released graph schedule, objective defaults and episode split.
