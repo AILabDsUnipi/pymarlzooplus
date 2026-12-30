@@ -76,6 +76,10 @@ bandit_update_epochs: 8     # Bandit gradient updates after adding new episode r
 bandit_batch_size: 64       # Number of stored records sampled for each bandit update
 
 # --- MAVEN trajectory discriminator ---
+# Network widths and hidden layer counts must be positive integers. The output
+# layer predicts the skill and is separate from discriminator_num_layers.
+# A zero mutual-information weight removes its contribution to the joint loss
+# while preserving the classifier and diagnostics. Nonzero weights must fit FP32.
 discriminator_hidden_dim: 32         # Hidden width of the latent-skill discriminator
 discriminator_num_layers: 2          # Number of hidden layers in the latent-skill discriminator
 trajectory_encoder_hidden_dim: 32    # Recurrent width of the trajectory encoder feeding the discriminator

@@ -31,7 +31,10 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
     save_states,
 )
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
-from pymarlzooplus.utils.runtime.config_utils import validate_target_interval_episodes
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_maven_networks,
+    validate_target_interval_episodes,
+)
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
 
 if TYPE_CHECKING:
@@ -90,9 +93,11 @@ class mavenLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target copy interval is not a positive episode count.
+            AssertionError: The target interval, model dimensions, discriminator
+                depth or mutual-information coefficient are invalid.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
+        validate_maven_networks(args)
         self.args = args
         self.mac = mac
         self.target_mac = copy.deepcopy(mac)

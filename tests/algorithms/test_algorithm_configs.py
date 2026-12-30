@@ -1627,6 +1627,40 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "bandit_log_prob_mode"):
                     explorer(scheme, groups, args, args.episode_limit, Logger())
 
+    def test_maven_discriminator_depth_matches_the_saved_network_settings(self) -> None:
+        """Check exact hidden layer counts and reject invalid network dimensions.
+
+        Returns:
+            None. Zero loss weight keeps the requested classifier. Invalid values
+            fail at startup and when constructing the learner directly.
+        """
+        args = configured_args("maven", batch_size_run=1, mutual_information_loss_coef=0)
+        scheme, groups, _, _ = make_data(args)
+        for depth in (1, 3):
+            args.discriminator_num_layers = depth
+            validate_algorithm_config(args)
+            mac, learner, _ = make_learner(args, scheme, groups)
+            layers = [m for m in learner.discrim.modules() if isinstance(m, torch.nn.Linear)]
+            self.assertEqual(len(layers), depth + 1)
+            self.assertEqual(layers[-1].out_features, args.num_latent_skills)
+
+        counts = (0, -1, True, 1.5, None)
+        for key, invalid in (
+            ("hidden_dim", counts),
+            ("mixing_embed_dim", counts),
+            ("trajectory_encoder_hidden_dim", counts),
+            ("discriminator_hidden_dim", counts),
+            ("discriminator_num_layers", counts),
+            ("mutual_information_loss_coef", (True, float("inf"), 1e-50, 1e40)),
+        ):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    options = SimpleNamespace(**{**vars(args), key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(options)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        REGISTRIES["learners"][args.learner](mac, scheme, Logger(), options)
+
     def test_maven_bandit_requires_usable_history_and_updates(self) -> None:
         """Check startup and direct construction against the bandit's sampling rules.
 

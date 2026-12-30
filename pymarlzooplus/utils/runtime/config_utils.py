@@ -900,13 +900,58 @@ def validate_maven_bandit(args: SimpleNamespace) -> None:
         ("bandit_update_epochs", args.bandit_update_epochs),
     ):
         _require(type(count) is int and count > 0, f"MAVEN {key} must be a positive integer")
-    coefficient = args.bandit_entropy_coef
+    _validate_maven_weight("bandit_entropy_coef", args.bandit_entropy_coef)
+
+
+def _validate_maven_weight(key: str, coefficient: object) -> None:
+    """Check the magnitude of a loss weight multiplied into an FP32 tensor.
+
+    Args:
+        key: Configuration field to identify in the error message.
+        coefficient: Original signed scalar before conversion to tensor precision.
+
+    Returns:
+        None. Preserve the configured sign and allow explicit zero for ablations.
+
+    Raises:
+        AssertionError: A nonnumeric value, overflow or underflow would corrupt
+            the loss or silently disable it.
+    """
     _require(
         isinstance(coefficient, Real)
         and not isinstance(coefficient, bool)
         and is_valid_optimizer_rate(abs(coefficient)),
-        "MAVEN bandit_entropy_coef must be zero or a finite nonzero number in FP32",
+        f"MAVEN {key} must be zero or a finite nonzero number in FP32",
     )
+
+
+def validate_maven_networks(args: SimpleNamespace) -> None:
+    """Check the latent policy, mixer and trajectory classifier before allocation.
+
+    Args:
+        args: Merged MAVEN network settings and mutual-information weight.
+
+    Returns:
+        None. The discriminator depth counts hidden layers only. Even at zero
+        loss weight the network is built, saved and evaluated for diagnostics.
+
+    Raises:
+        AssertionError: A dimension or depth is not a positive integer or the
+            mutual-information weight is invalid in FP32.
+    """
+    # The classifier builds its first hidden layer unconditionally and then
+    # adds depth - 1 layers. Accepting zero would record the wrong architecture
+    # in the experiment settings and checkpoint metadata.
+    for key, width in (
+        ("hidden_dim", args.hidden_dim),
+        ("num_latent_skills", args.num_latent_skills),
+        ("mixing_embed_dim", args.mixing_embed_dim),
+        ("trajectory_encoder_hidden_dim", args.trajectory_encoder_hidden_dim),
+        ("discriminator_hidden_dim", args.discriminator_hidden_dim),
+        ("discriminator_num_layers", args.discriminator_num_layers),
+    ):
+        _require(type(width) is int and width > 0, f"MAVEN {key} must be a positive integer")
+    _validate_maven_weight("mutual_information_loss_coef", args.mutual_information_loss_coef)
 
 
 def validate_ices_kl_mode(mode: str) -> None:
@@ -1616,6 +1661,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     elif args.learner == "maven_learner":
         _require(args.mixer == "maven", "MAVEN requires mixer='maven'")
         validate_maven_bandit(args)
+        validate_maven_networks(args)
         _require(
             type(args.evaluate_uniform_skills) is bool,
             "MAVEN evaluate_uniform_skills must be a boolean",

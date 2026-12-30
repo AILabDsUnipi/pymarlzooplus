@@ -268,6 +268,12 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "maven"}, "bandit_batch_size", [2, False]),
             ({"--config": "maven"}, "bandit_update_epochs", [1, 0]),
             ({"--config": "maven"}, "bandit_entropy_coef", [0.0, 1e40]),
+            ({"--config": "maven"}, "hidden_dim", [8, 0]),
+            ({"--config": "maven"}, "mixing_embed_dim", [16, 0]),
+            ({"--config": "maven"}, "trajectory_encoder_hidden_dim", [8, 0]),
+            ({"--config": "maven"}, "discriminator_hidden_dim", [8, 0]),
+            ({"--config": "maven"}, "discriminator_num_layers", [1, 0]),
+            ({"--config": "maven"}, "mutual_information_loss_coef", [0, 1e40]),
             ({"--config": "eoi"}, "eoi_log_prob_mode", ["logits", "unknown"]),
             (
                 {"--config": "ices", "world_lr_decay_mode": "env_steps"},
