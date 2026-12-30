@@ -35,7 +35,7 @@ test_greedy: True  # Evaluate with the most probable legal action. False samples
 #
 # Parallel episodes count separately in batch order. With env_steps, all workers
 # use the training step count at collection start. The log shows the first weight.
-# Full resumes require replay v4 with the rollout's original coma_epsilon values.
+# Full resumes require replay v5 with the rollout's original coma_epsilon values.
 epsilon_start: 0.5              # Initial uniform mixing probability in [0, 1]
 epsilon_finish: 0.02            # Final probability in [0, epsilon_start]
 epsilon_anneal_time: 750        # Positive integer in the selected unit

@@ -358,11 +358,19 @@ when replay is disabled. Standalone evaluation and recording warn on compatible
 task changes. Tests check that input changes and UPDeT task changes still fail,
 and that equivalent PettingZoo options compare equal across API and CLI forms.
 
-Replay v4 requires the last completed periodic evaluation step and the private
+Replay v5 requires the last completed periodic evaluation step and the private
 policy and collector streams for each active pass. It also checks the training
 random state, including policy sampling for uniform and prioritized replay,
 cached Gaussian draws, and the per-worker generators used at reset.
 Model-only loads and standalone evaluation leave replay and its streams alone.
+
+Full replay also carries the pending training returns, lengths and environment
+totals and the last runner, learner and summary steps. The selected checkpoint
+starts the next save interval. `test_checkpoint_evaluation` compares the scalar
+histories and save steps of uninterrupted and restarted QMIX runs for both
+collectors. It covers warm-up, unfinished reports and simultaneous summaries
+and saves. Elapsed time is measured per invocation. Separate checks cover HAPPO
+agent IDs, EMC curiosity and invalid reporting state before W&B resumes.
 
 `test_optimizers` checks the preset defaults and performs a real update with the
 other optimizer on each learner. It also checks independently selected auxiliary

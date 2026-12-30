@@ -254,8 +254,9 @@ def run_sequential(
     excluded. The last collection triggers evaluation after all its updates and
     a summary at the actual training step, even if it exceeds the budget.
     Standalone evaluation logs the completed episode count at the checkpoint step.
-    Full replay resumes continue the previous periodic test clock and generators.
-    A fresh run or a weights-only restore evaluates after its first collection.
+    Full replay resumes continue the periodic test streams, reporting windows and
+    save intervals. Fresh runs and model-only restores start new reporting windows
+    and evaluate and save (when enabled) after their first collection.
     New numeric checkpoint directories appear only after every writer succeeds.
 
     Args:
@@ -445,6 +446,7 @@ def run_sequential(
             PeriodicEvaluation,
             preserve_training_rng,
         )
+        from pymarlzooplus.utils.runtime.training_progress import TrainingProgress
 
         def setup_evaluation(stream: EvaluationStreams) -> None:
             """Connect an independent collector to the live policy.
@@ -470,6 +472,7 @@ def run_sequential(
             )
 
         evaluation = PeriodicEvaluation(args, runner.batch_size, setup_evaluation)
+        progress = TrainingProgress(args.learner, learner)
         if args.checkpoint_path and args.save_replay_buffer:
             from pymarlzooplus.components.buffers import replay_checkpoint
 
@@ -480,6 +483,7 @@ def run_sequential(
                 ec_buffer,
                 runner=runner,
                 evaluation=evaluation,
+                progress=progress,
             )
 
         if model_path is not None and resume_wandb is not None:
@@ -488,11 +492,9 @@ def run_sequential(
             with preserve_training_rng():
                 resume_wandb()
 
-        # Training-loop counters and clocks exclude setup and checkpoint restoration.
-        # Wall time starts here even if the previous test predates this resume.
+        # Elapsed time and throughput describe only this invocation, even if the
+        # previous report or evaluation predates the restored checkpoint.
         last_progress_step = runner.t_env
-        last_log_T = 0
-        model_save_time = 0
 
         start_time = time.time()
         last_time = start_time
@@ -597,10 +599,18 @@ def run_sequential(
 
             # ------------------------ End Periodic and final evaluation ------------------------- #
 
+            # Finish reporting before taking the snapshot. When a summary and a
+            # save coincide, a restart must measure both intervals from this step.
+            episode += args.batch_size_run
+            if runner.t_env - progress.last_summary >= args.log_interval or final_collection:
+                logger.log_stat("episode", episode, runner.t_env)
+                logger.print_recent_stats()
+                progress.last_summary = runner.t_env
+
             # -------------------------------- Checkpoint saving --------------------------------- #
             if args.save_model and (
-                runner.t_env - model_save_time >= args.save_model_interval
-                or model_save_time == 0  # First episode
+                progress.last_save is None
+                or runner.t_env - progress.last_save >= args.save_model_interval
                 or final_collection
             ):
                 from pymarlzooplus.utils.learning.checkpoint_utils import checkpoint_directory
@@ -612,7 +622,7 @@ def run_sequential(
                     # Resume at the next collection with the same target-update schedule.
                     counter = os.path.join(staging, "episodes.txt")
                     with open(counter, "w", encoding="ascii") as saved:
-                        saved.write(str(episode + args.batch_size_run))
+                        saved.write(str(episode))
                     if has_explorer:
                         explorer.save_models(staging)
                     if args.save_replay_buffer:
@@ -625,19 +635,13 @@ def run_sequential(
                             ec_buffer,
                             runner=runner,
                             evaluation=evaluation,
+                            progress=progress,
                         )
                     if args.wandb["enable"]:
                         logger.save_wandb_checkpoint(staging, runner.t_env)
-                model_save_time = runner.t_env
+                progress.last_save = runner.t_env
 
             # ------------------------------ End Checkpoint saving ------------------------------- #
-
-            # Only training episodes contribute to the summary and checkpoint counter.
-            episode += args.batch_size_run
-            if runner.t_env - last_log_T >= args.log_interval or final_collection:
-                logger.log_stat("episode", episode, runner.t_env)
-                logger.print_recent_stats()
-                last_log_T = runner.t_env
 
         # ---------------------------------- End Training loop ----------------------------------- #
 

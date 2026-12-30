@@ -162,20 +162,24 @@ class TestReplayCheckpoint(unittest.TestCase):
         """Reject legacy and damaged archives without installing partial generator states.
 
         Returns:
-            None. Missing CPU or CUDA fields and malformed byte arrays cannot
-            trigger an implicit reseed or change the caller's next draws.
+            None. Missing reporting metadata, mismatched training state or
+            damaged random streams cannot change the caller's next draws.
         """
         save_replay_buffer(self.directory, self._uniform_buffer(), self.args)
         path = Path(self.directory) / "replay_buffer.npz"
         with np.load(path, allow_pickle=False) as archive:
             contents = dict(archive)
         metadata = json.loads(contents["metadata"].item())
-        self.assertEqual(metadata["schema"]["version"], 4)
+        self.assertEqual(metadata["schema"]["version"], 5)
+        self.assertIsNone(metadata["reporting"])
         self.assertIsNone(metadata["evaluation"])
         rng = metadata["rng"]
         for invalid in (
             dict(metadata, schema=dict(metadata["schema"], version=2)),
             dict(metadata, schema=dict(metadata["schema"], version=3)),
+            dict(metadata, schema=dict(metadata["schema"], version=4)),
+            {key: value for key, value in metadata.items() if key != "reporting"},
+            dict(metadata, reporting={"step": 1}),
             {key: value for key, value in metadata.items() if key != "evaluation"},
             dict(metadata, evaluation={"last_step": 1}),
             {key: value for key, value in metadata.items() if key != "rng"},
@@ -245,7 +249,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             contents = dict(archive)
         metadata = json.loads(contents["metadata"].item())
         invalid = [
-            {"schema": dict(metadata["schema"], version=4.0)},
+            {"schema": dict(metadata["schema"], version=5.0)},
             {"schema": dict(metadata["schema"], alpha=True)},
             {"maximum": True},
             {"maximum": 0.5},

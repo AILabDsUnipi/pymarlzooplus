@@ -1403,15 +1403,16 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     assert_nested_equal(self, updates, training[0])
 
     def test_parallel_evaluation_restore_precedes_wandb_and_rollout(self) -> None:
-        """Check malformed evaluation clocks, worker counts and policy streams.
+        """Check malformed reporting windows, evaluation clocks and worker streams.
 
         Returns:
             None. A damaged full checkpoint cannot reopen W&B or run an episode.
-            A valid resume measures a new interval from the saved test step.
+            A valid resume measures changed intervals from each saved clock.
         """
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "models" / "6" / "replay_buffer.npz"
-            for phase in ("save", "clock", "workers", "policy", "resume"):
+            phases = ("save", "clock", "summary", "loss", "window", "workers", "policy", "resume")
+            for phase in phases:
                 with self.subTest(phase=phase), runner_case(
                     "qmix",
                     parallel=True,
@@ -1425,8 +1426,13 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     args.results_path = root
                     args.t_max = 6 if phase == "save" else 24
                     args.test_interval = 100 if phase == "save" else 12
-                    logger = mock.Mock()
-                    tester.logger = logger
+                    if phase == "resume":
+                        args.save_model = True
+                        args.save_model_interval = 12
+                        args.runner_log_interval = 12
+                        args.learner_log_interval = 12
+                        args.log_interval = 12
+                    logger = runner.logger = tester.logger = case.learner.logger = mock.Mock()
                     self.namespace.update(
                         r_REGISTRY={args.runner: mock.Mock(side_effect=[runner, tester])},
                         mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
@@ -1446,6 +1452,13 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     self.assertEqual(len(state["ordinary"]["collection"]["workers"]), 2)
                     if phase == "clock":
                         state["last_step"] = 7
+                    elif phase == "summary":
+                        metadata["reporting"]["summary"] = True
+                    elif phase == "loss":
+                        metadata["reporting"]["learners"]["learner"] = 7
+                    elif phase == "window":
+                        # Step 6 was a final report. No pending episodes can remain.
+                        metadata["reporting"].update(returns=[1.0, 1.0], lengths=[2, 4])
                     elif phase == "workers":
                         state["ordinary"]["collection"]["workers"].pop()
                     elif phase == "policy":
@@ -1457,21 +1470,151 @@ class TestCheckpointEvaluation(unittest.TestCase):
                     if phase == "resume":
                         self.namespace["run_sequential"](args, logger, resume_wandb=resume)
                         resume.assert_called_once_with()
-                        steps = [
-                            call.args[2]
-                            for call in logger.log_stat.call_args_list
-                            if call.args[0] == "test_return_mean"
-                        ]
-                        self.assertEqual(steps, [18, 24])
+                        metrics = [call.args for call in logger.log_stat.call_args_list]
+                        for name in ("test_return_mean", "return_mean", "episode"):
+                            self.assertEqual([t for k, _, t in metrics if k == name], [18, 24])
+                        self.assertEqual([t for k, _, t in metrics if k == "loss"], [18])
+                        saves = sorted(int(p.name) for p in path.parent.parent.iterdir())
+                        self.assertEqual(saves, [6, 18, 24])
                     else:
                         with mock.patch.object(runner, "run") as collect:
-                            with self.assertRaisesRegex(ValueError, "evaluation|worker|random"):
+                            error = "evaluation|worker|random|reporting"
+                            with self.assertRaisesRegex(ValueError, error):
                                 self.namespace["run_sequential"](args, logger, resume_wandb=resume)
                             collect.assert_not_called()
                         resume.assert_not_called()
                     self.assertTrue(runner._closed)
-                    if phase != "clock":
+                    if phase in ("workers", "policy", "resume"):
                         self.assertTrue(tester._closed)
+
+    def test_full_resume_restores_all_learner_reporting_clocks(self) -> None:
+        """Check HAPPO agent identity and EMC's separate curiosity clock.
+
+        Returns:
+            None. Each learner recovers its own last step even after reordering.
+            A missing clock invalidates the entire report before any mutation.
+        """
+        from pymarlzooplus.utils.runtime.training_progress import TrainingProgress
+
+        for name in ("happo", "emc"):
+            with self.subTest(name=name), runner_case(name) as (case, runner):
+                learner = case.learner
+                if name == "happo":
+                    sources = list(learner.learners)
+                else:
+                    sources = [learner, learner.vdn_learner]
+                runner.t_env = runner.log_train_stats_t = 12
+                progress = TrainingProgress(case.args.learner, learner)
+                for index, source in enumerate(sources):
+                    source.log_stats_t = 2 * (index + 1)
+                saved = json.loads(json.dumps(progress.capture(runner)))
+                if name == "happo":
+                    learner.learners.reverse()
+                for source in sources:
+                    source.log_stats_t = -1
+                resumed = TrainingProgress(case.args.learner, learner)
+                with self.assertRaisesRegex(ValueError, "reporting"):
+                    resumed.restore(dict(saved, learners={}), runner)
+                self.assertTrue(all(source.log_stats_t == -1 for source in sources))
+                resumed.restore(saved, runner)
+                for index, source in enumerate(sources):
+                    self.assertEqual(source.log_stats_t, 2 * (index + 1))
+
+    def test_full_resume_preserves_training_reports_and_save_intervals(self) -> None:
+        """Compare every new QMIX scalar and save against uninterrupted training.
+
+        Returns:
+            None. Restart before learning, during a partially filled reporting
+            window and just after a loss report. Parallel workers finish at
+            different steps, so the step count alone cannot recover their returns.
+        """
+        for parallel, stride in ((False, 2), (True, 6)):
+            with self.subTest(parallel=parallel), tempfile.TemporaryDirectory() as root:
+                for restart in (0, stride, 3 * stride, 5 * stride):
+                    seed_everything(73 if restart else 19)
+                    with runner_case(
+                        "qmix",
+                        parallel=parallel,
+                        runner="parallel" if parallel else "episode",
+                        batch_size=4 if parallel else 2,
+                        buffer_size=8,
+                        save_model=True,
+                        save_replay_buffer=True,
+                        save_model_interval=2 * stride,
+                        log_interval=3 * stride,
+                        runner_log_interval=3 * stride,
+                        learner_log_interval=3 * stride,
+                        test_interval=3 * stride,
+                        t_max=11 * stride,
+                    ) as (case, runner):
+                        args = case.args
+                        args.results_path = str(Path(root) / str(restart))
+                        if restart:
+                            args.checkpoint_path = str(Path(root) / "0" / "models")
+                            args.load_step = restart
+                        logger = runner.logger = case.learner.logger = mock.Mock()
+                        if not parallel:
+                            step = runner.env.step
+
+                            def scored_step(
+                                actions: torch.Tensor,
+                            ) -> Tuple[float, bool, Dict[str, Any]]:
+                                """Give each two-step training episode a distinct return.
+
+                                Args:
+                                    actions: Joint action for the real fixture environment.
+
+                                Returns:
+                                    Half the completion step, the done flag and terminal
+                                    metrics including a NumPy scalar for the same score.
+                                """
+                                _, done, info = step(actions)
+                                score = runner.t_env + stride
+                                info["score"] = np.float32(score)
+                                return score / 2, done, info
+
+                            runner.env.step = scored_step
+
+                        evaluation = type(runner)(copy.deepcopy(args), logger)
+                        self.addCleanup(evaluation.close_env)
+                        self.namespace.update(
+                            r_REGISTRY={args.runner: mock.Mock(side_effect=[runner, evaluation])},
+                            mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                            le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                            buffer_REGISTRY=buffer_REGISTRY,
+                        )
+                        self.namespace["run_sequential"](args, logger)
+                        models = Path(args.results_path) / "models"
+                        saves = sorted(int(path.name) for path in models.iterdir())
+                        # Wall time belongs to this invocation. Compare metrics by name
+                        # because environment info dictionaries need no fixed key order.
+                        metrics = [call.args for call in logger.log_stat.call_args_list]
+                        history = sorted(
+                            (key, t, float(value))
+                            for key, value, t in metrics
+                            if key != "training_time_seconds"
+                        )
+                        if not restart:
+                            baseline = history
+                            checkpoints = [i * stride for i in (1, 3, 5, 7, 9, 11)]
+                            self.assertEqual(
+                                [t for key, t, _ in history if key == "episode"],
+                                [i * stride for i in (3, 6, 9, 11)],
+                            )
+                            if not parallel:
+                                self.assertIn(("return_mean", 8, 6.0), history)
+                                self.assertIn(("score_mean", 8, 6.0), history)
+                                self.assertIn(("return_std", 8, np.std([4, 6, 8])), history)
+                            self.assertEqual(
+                                [t for key, t, _ in history if key == "loss"],
+                                [i * stride for i in (2, 5, 8, 11)],
+                            )
+                        self.assertEqual(saves, [t for t in checkpoints if t > restart])
+                        self.assertEqual(history, [row for row in baseline if row[1] > restart])
+                        self.assertEqual(
+                            logger.print_recent_stats.call_count,
+                            sum(key == "episode" for key, _, _ in history),
+                        )
 
     def test_full_resume_reproduces_uninterrupted_updates(self) -> None:
         """Restart QMIX from the middle of a completed run with a different seed.
