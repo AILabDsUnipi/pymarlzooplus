@@ -653,7 +653,7 @@ register(
         "players": 4,
         "min_player_level": 3,
         "max_player_level": 3,
-        "field_size": (11, 11),
+        "field_size": (13, 13),
         "max_num_food": 3,
         "min_food_level": 3,
         "max_food_level": 3,

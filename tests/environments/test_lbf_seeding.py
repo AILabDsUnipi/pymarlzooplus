@@ -308,6 +308,44 @@ class TestLBFSeeding(unittest.TestCase):
         self.addCleanup(environment.close)
         return environment
 
+    def test_full_sight_11_and_13_boards_reach_their_advertised_corners(self) -> None:
+        """Drive a player to the last row and column of both four-player tasks.
+
+        Returns:
+            None. The registered board size, sight, legal movement and observed
+            coordinates agree. Both tasks retain their fixed level-three rules.
+        """
+        for side in (11, 13):
+            with self.subTest(side=side):
+                key = f"lbforaging:Foraging-{side}x{side}-4p-3f-coop-v2"
+                environment = _GymmaWrapper(key=key, seed=7)
+                self.addCleanup(environment.close)
+                environment.reset()
+                native = environment.original_env.unwrapped
+                self.assertEqual(native.field.shape, (side, side))
+                self.assertEqual(native.sight, side)
+                self.assertEqual([p.level for p in native.players], [3] * 4)
+                self.assertTrue(native.force_coop)
+                self.assertTrue(native._normalize_reward)
+                self.assertEqual(native.field.max(), 3)
+
+                # The last row and column are outside the food spawn region.
+                # Keep the other players on the opposite edge for a clear move.
+                edge = side - 1
+                native.players[0].position = (edge - 1, edge)
+                for column, player in enumerate(native.players[1:]):
+                    player.position = (0, column)
+                native._gen_valid_moves()
+                actions = [Action.SOUTH.value] + [Action.NONE.value] * 3
+                reward, done, _ = environment.step(actions)
+                self.assertFalse(done)
+                self.assertEqual(reward, 0.0)
+                self.assertEqual(native.players[0].position, (edge, edge))
+                # Each food contributes three entries before the observing player.
+                start = 3 * native.max_num_food
+                own = environment.get_obs_agent(0)[start : start + 3]
+                np.testing.assert_array_equal(own, [edge, edge, 3])
+
     def test_replay_checkpoint_continues_layout_sequence(self) -> None:
         """Load a real Gymma generator into a fresh environment before reset.
 
