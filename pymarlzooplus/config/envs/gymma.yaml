@@ -2,6 +2,10 @@ env: "gymma"  # Environment wrapper selected by this configuration; select other
 
 env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Override for other LBF, RWARE or MPE tasks.
+  # In both versions of RWARE and LBF, step limits stop collection but keep
+  # the final state for bootstrapping. This also applies to RWARE inactivity.
+  # Gymma corrects the terminal flags returned at these limits by external
+  # RWARE v2 and LBF v3. Collecting all food is terminal even at the LBF limit.
   time_limit: 50  # LBF allows at most 50 steps. Override for RWARE or MPE as shown below.
   render: False  # Render the environment. Options: true, false
   # Apply to per-agent rewards before logging returns or storing transitions.

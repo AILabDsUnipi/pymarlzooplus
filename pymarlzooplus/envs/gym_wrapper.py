@@ -29,19 +29,24 @@ if TYPE_CHECKING:
 
 
 class TimeLimit(GymTimeLimit):
-    """Time-limit adapter normalizing legacy Gym step results.
+    """Reconcile native Gymma endings with the rollout's collection budget.
 
     Args:
         env (Env): Underlying environment whose transition state, spaces, and rendering data
             are used by this wrapper or helper.
         max_episode_steps (Optional[int]): Maximum number of environment transitions before
             the episode is truncated. Defaults to ``None``.
+
+    Attributes:
+        _rware_v2: The installed warehouse uses a single flag for both budgets.
+        _lbf_v3: The installed foraging task combines its budget and food exhaustion.
     """
 
     def __init__(self, env: Env, max_episode_steps: Optional[int] = None) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
-        Time-limit adapter normalizing legacy Gym step results.
+        Identify the two external backends once, using the native registration
+        even when an action adapter sits between this wrapper and the simulator.
 
         Args:
             env (Env): Underlying environment whose transition state, spaces, and rendering data
@@ -56,6 +61,47 @@ class TimeLimit(GymTimeLimit):
 
         self._max_episode_steps = max_episode_steps
         self._elapsed_steps = None
+
+        spec = env.unwrapped.spec
+        self._rware_v2: bool = (
+            spec is not None
+            and spec.entry_point == "rware.warehouse:Warehouse"
+            and spec.id.endswith("-v2")
+        )
+        self._lbf_v3: bool = (
+            spec is not None
+            and spec.entry_point == "lbforaging.foraging:ForagingEnv"
+            and spec.id.endswith("-v3")
+        )
+
+    def _native_timeout(self) -> bool:
+        """Check the cause of an external RWARE or LBF terminal flag after stepping.
+
+        Returns:
+            True for a collection cutoff with a valid continuation. Both 2.0.0
+            packages set terminated=True and truncated=False at their native
+            limits. Use their actual post-step counters, which can reach a limit
+            before Gymma's cap. A coincident outer cap alone proves nothing.
+        """
+        native = self.env.unwrapped
+        if self._rware_v2:
+            # Requests are replenished after delivery. Both the step and
+            # inactivity limits pause a continuing task, just as in RWARE v1.
+            return bool(
+                (native.max_steps and native._cur_steps >= native.max_steps)
+                or (
+                    native.max_inactivity_steps
+                    and native._cur_inactive_steps >= native.max_inactivity_steps
+                )
+            )
+        # LBF removes collected food before setting its combined game-over
+        # flag. The last pickup is terminal even on the last allowed step.
+        # Match bundled LBF v2 and inspect the field only at a native ending.
+        return bool(
+            self._lbf_v3
+            and native.current_step >= native._max_episode_steps
+            and native.field.any()
+        )
 
     def timelimit_step(
         self,
@@ -76,6 +122,14 @@ class TimeLimit(GymTimeLimit):
         assert self._elapsed_steps is not None, "Cannot call env.step() before calling reset()"
         result = self.env.step(action)
         self._elapsed_steps += 1
+        # Correct only these two scalar Gymnasium APIs before combining flags.
+        # Keep the original reward, observation and diagnostics. Both runners
+        # stop on truncation but leave the replay terminal mask clear so the
+        # learner can bootstrap from that final observation.
+        if (self._rware_v2 or self._lbf_v3) and len(result) == 5:
+            observation, reward, terminated, _, info = result
+            if isinstance(terminated, (bool, np.bool_)) and terminated and self._native_timeout():
+                result = observation, reward, False, True, info
         return apply_time_limit(result, self._elapsed_steps >= self._max_episode_steps)
 
 

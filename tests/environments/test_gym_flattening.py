@@ -230,6 +230,35 @@ class TestGymFlattening(unittest.TestCase):
                     self.assertTrue(backend.closed)
         # -------------- End Native observation lifecycle checks -------------- #
 
+    def test_external_timeout_requires_a_matching_task_and_exhausted_budget(self) -> None:
+        """Isolate Gymma's interpretation of a terminal flag on the outer limit.
+
+        Returns:
+            None. Only the known external simulator and an actual native budget
+            explain a timeout. The wrapper preserves all other transition data.
+        """
+        for version, steps, expected in ((2, 1, False), (2, 2, True), (3, 2, False)):
+            with self.subTest(version=version, steps=steps):
+                backend = StructuredBackend(spaces.Discrete(3), (0, 1))
+                backend.spec = gym.envs.registration.EnvSpec(
+                    id=f"rware-test-v{version}",
+                    entry_point="rware.warehouse:Warehouse",
+                )
+                backend._cur_steps = steps
+                backend.max_steps = 2
+                backend.max_inactivity_steps = None
+                wrapper = gym_wrapper.TimeLimit(backend, max_episode_steps=1)
+                self.addCleanup(wrapper.close)
+                wrapper.reset()
+                original = (backend.observations(), [1.0, 2.0], True, False, {"marker": 7})
+                with mock.patch.object(backend, "step", return_value=original):
+                    obs, reward, done, info = wrapper.timelimit_step([0, 0])
+                self.assertTrue(done)
+                self.assertIs(obs, original[0])
+                self.assertIs(reward, original[1])
+                self.assertEqual(info, {"marker": 7, "TimeLimit.truncated": expected})
+                self.assertEqual(original[-1], {"marker": 7})
+
     def test_gymma_preserves_numpy_team_rewards_and_sums_agent_vectors(self) -> None:
         """Check both reductions through Gymma construction and its public step path.
 

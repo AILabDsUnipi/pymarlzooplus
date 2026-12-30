@@ -405,6 +405,65 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 self.assertEqual([env.sample_actions() for _ in range(100)], actions)
                 env.step(actions[0])
 
+    def test_external_gymma_budgets_keep_the_final_bootstrap_state(self) -> None:
+        """Run both installed tasks to their real native budgets with no task progress.
+
+        Returns:
+            None. No-op actions finish exactly at the expected step, with zero
+            reward, a timeout and the last joint observation available for learning.
+        """
+        cases = (
+            ("rware:rware-tiny-2ag-hard-v2", 500, 1),
+            ("lbforaging:Foraging-2s-12x12-2p-2f-coop-v3", 50, 0),
+        )
+        for key, limit, bits in cases:
+            with self.subTest(key=key):
+                environment = REGISTRY["gymma"](key=key, seed=7, msg_bits=bits)
+                self.addCleanup(environment.close)
+                environment.reset()
+                for step in range(1, limit + 1):
+                    reward, done, info = environment.step([0, 0])
+                    self.assertEqual(reward, 0.0)
+                    self.assertEqual(done, step == limit)
+                    self.assertEqual(info, {"episode_limit": step == limit})
+                self.assertTrue(environment.get_info()["TimeLimit.truncated"])
+                expected = np.concatenate(environment.get_obs())
+                self.assertTrue(np.isfinite(expected).all())
+                np.testing.assert_array_equal(environment.get_state(), expected)
+
+    def test_last_food_pickup_wins_over_the_native_foraging_limit(self) -> None:
+        """Compare a real final pickup with waiting at the same native cutoff.
+
+        Returns:
+            None. Both versions stop before the outer limit. Only the transition
+            leaving food on the board allows a bootstrap, even after a reset.
+        """
+        for version in (2, 3):
+            with self.subTest(version=version):
+                environment = REGISTRY["gymma"](
+                    key=f"lbforaging:Foraging-2s-12x12-2p-2f-coop-v{version}",
+                    seed=7,
+                    time_limit=3,
+                )
+                self.addCleanup(environment.close)
+                raw = environment.original_env.unwrapped
+                raw._max_episode_steps = 1
+                for load in (False, True):
+                    environment.reset()
+                    food_level = raw.field.max()
+                    self.assertGreater(food_level, 0)
+                    raw.field.fill(0)
+                    raw.players[0].position = (3, 2)
+                    raw.players[1].position = (3, 4)
+                    raw.field[3, 3] = food_level
+                    raw._food_spawned = raw.field.sum()
+                    raw._gen_valid_moves()
+                    reward, done, info = environment.step([5, 5] if load else [0, 0])
+                    self.assertTrue(done)
+                    self.assertEqual(info, {"episode_limit": not load})
+                    self.assertEqual(bool(raw.field.any()), not load)
+                    self.assertAlmostEqual(reward, float(load))
+
     def test_collection_limits_and_native_terminal_precedence(self) -> None:
         """Exercise real budgets, task completion, and the task-defined Overcooked horizon.
 
@@ -416,7 +475,9 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             ("boxpushing", "BoxPushing-6x6-2a-v0", {"random_init": False}),
             ("capturetarget", "CaptureTarget-6x6-1t-2a-v0", {}),
             ("gymma", "lbforaging:Foraging-2s-12x12-2p-2f-coop-v2", {}),
+            ("gymma", "lbforaging:Foraging-2s-12x12-2p-2f-coop-v3", {}),
             ("gymma", "rware:rware-tiny-2ag-hard-v1", {}),
+            ("gymma", "rware:rware-tiny-2ag-hard-v2", {}),
             ("pressureplate", "pressureplate-linear-4p-v0", {}),
         )
         report: List[Dict[str, object]] = []

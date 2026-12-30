@@ -1028,9 +1028,11 @@ These checks run in all eight Python/NumPy pixel-job configurations, alongside
 the bundled warehouse inactivity/step-budget regressions.
 
 The full environment jobs additionally run `test_real_environment_endings` with real
-Box Pushing, Capture Target, LBF v2, RWARE v1, Pressure Plate, Overcooked, and Atari
-ROMs. Bundled collection budgets report truncation; real task completion wins when
-it coincides with a cap. Overcooked's native task horizon retains terminal semantics.
+Box Pushing, Capture Target, LBF v2/v3, RWARE v1/v2, Pressure Plate, Overcooked, and
+Atari ROMs. Gymma tests run the external releases to their native 50- and 500-step
+limits. Both versions of each task preserve the bootstrap state at timeouts,
+including RWARE inactivity. A real final food pickup remains terminal even at
+the LBF limit. Overcooked's native task horizon retains terminal semantics.
 Each Gymnasium adapter must close its backend once if time-limit setup fails.
 Gymma also checks interruption during seeding, preservation of the first error
 when cleanup fails, and ownership through a successful reset/step/reset cycle.
