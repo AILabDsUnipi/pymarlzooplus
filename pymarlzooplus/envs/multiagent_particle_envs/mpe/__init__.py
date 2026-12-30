@@ -3,6 +3,8 @@ from gymnasium import register
 # Multi-agent envs
 # ----------------------------------------
 
+MPE_ENTRY_POINT = "pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env"
+
 _particles = {
     "multi_speaker_listener": "MultiSpeakerListener-v0",
     "simple_adversary": "SimpleAdversary-v0",
@@ -21,7 +23,7 @@ _particles = {
 for scenario_name, gymkey in _particles.items():
     register(
         gymkey,
-        entry_point="pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env",
+        entry_point=MPE_ENTRY_POINT,
         kwargs={"scenario_name": scenario_name},
     )
 
@@ -30,6 +32,6 @@ for scenario_name, gymkey in _particles.items():
 for N in range(2, 11, 2):
     register(
         f"DoubleSpread-{N}ag-v0",
-        entry_point="pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env",
+        entry_point=MPE_ENTRY_POINT,
         kwargs={"scenario_name": "simple_doublespread", "world_options": {"N": N}},
     )

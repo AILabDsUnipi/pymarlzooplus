@@ -1018,6 +1018,10 @@ a previous full run to finish while a subsequent correction is tested.
 
 ## MPE noise reproducibility
 
+`test_simulator_dynamics` checks that Gymma registration imports neither spread
+scenario. Every numbered SimpleSpread and DoubleSpread task constructs private
+worlds on demand and reproduces the same observations for the same seed.
+
 `tests.environments.test_mpe_seeding` exercises complete steps of the real particle-world core
 with movement noise, communication noise, and both together. Noise uses the world's
 owned generator, alongside scenario initialization. Equal world seeds and actions

@@ -37,7 +37,7 @@ class TestParticleActions(unittest.TestCase):
         """Check first import in a fresh interpreter, before any scenario is cached.
 
         Returns:
-            None. Registering Gym IDs creates no DoubleSpread worlds and leaves
+            None. Registering Gym IDs imports neither spread scenario and leaves
             NumPy's legacy stream at the exact position used by uniform replay.
         """
         result = subprocess.run(
@@ -46,8 +46,11 @@ class TestParticleActions(unittest.TestCase):
                 "-c",
                 "import sys, numpy as np\n"
                 "np.random.seed(444)\n"
+                "from pymarlzooplus.envs.gym_registration import ensure_gym_registration\n"
+                "ensure_gym_registration('mpe:SimpleSpread-3-v0')\n"
                 "import pymarlzooplus.envs.multiagent_particle_envs.mpe as mpe\n"
                 "assert np.random.random() == np.random.RandomState(444).random()\n"
+                "assert mpe.__name__ + '.scenarios.simple_spread' not in sys.modules\n"
                 "assert mpe.__name__ + '.scenarios.simple_doublespread' not in sys.modules\n",
             ],
             capture_output=True,
@@ -55,6 +58,37 @@ class TestParticleActions(unittest.TestCase):
             timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_numbered_simple_spread_builds_only_the_requested_world(self) -> None:
+        """Verify the factory arguments and seeded behavior of every team size.
+
+        Returns:
+            None. The registry holds only plain scenario settings. Two instances
+            have distinct worlds and produce identical seeded observations and
+            rewards, including after the first physics update.
+        """
+        for count in (3, 4, 5, 8):
+            task = f"SimpleSpread-{count}-v0"
+            with self.subTest(count=count):
+                first = _GymmaWrapper(key="mpe:" + task, seed=37)
+                self.addCleanup(first.close)
+                second = _GymmaWrapper(key="mpe:" + task, seed=37)
+                self.addCleanup(second.close)
+                self.assertEqual(
+                    gym.spec(task).kwargs,
+                    {
+                        "scenario_name": "simple_spread",
+                        "world_options": {"n_agents_landmarks": count},
+                    },
+                )
+                left = first.original_env.unwrapped.world
+                right = second.original_env.unwrapped.world
+                self.assertIsNot(left, right)
+                self.assertEqual(len(left.agents), count)
+                self.assertEqual(len(left.landmarks), count)
+                np.testing.assert_array_equal(first.reset()[0], second.reset()[0])
+                self.assertEqual(first.step([0] * count), second.step([0] * count))
+                np.testing.assert_array_equal(first.get_obs(), second.get_obs())
 
     def test_double_spread_owns_world_and_keeps_replay_randomness(self) -> None:
         """Create every registered team size without coupling display to sampling.
