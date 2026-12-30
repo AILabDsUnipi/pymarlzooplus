@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from gymnasium import ObservationWrapper, spaces
+from gymnasium import ActionWrapper, ObservationWrapper, spaces
 from gymnasium.spaces import flatdim
 from gymnasium.wrappers import TimeLimit as GymTimeLimit
 
@@ -14,7 +14,10 @@ from pymarlzooplus.utils.environments.episode_utils import (
     checked_time_limit,
     episode_end_info,
 )
-from pymarlzooplus.utils.environments.task_settings import validate_gymma_reward_scalarisation
+from pymarlzooplus.utils.environments.task_settings import (
+    validate_gymma_msg_bits,
+    validate_gymma_reward_scalarisation,
+)
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
@@ -162,6 +165,74 @@ class FlattenObservation(ObservationWrapper):
         return self.observation(observation), reward, done, info
 
 
+class _WarehouseMessageActions(ActionWrapper):
+    """Expose one discrete choice per robot for RWARE's command and binary message.
+
+    Args:
+        env: RWARE v1 or v2 with a native MultiDiscrete space per robot.
+        msg_bits: Validated positive number of communication bits per robot.
+
+    Attributes:
+        action_space: Discrete policy spaces used by Gymma's masks and replay.
+        message_count: Number of possible messages for each physical command.
+    """
+
+    def __init__(self, env: Env, msg_bits: int) -> None:
+        """Check the native channel and advertise the Cartesian product to PyMARL.
+
+        Args:
+            env: Gymnasium backend with local robot messages in its sensors.
+            msg_bits: Number of binary fields after the physical action.
+
+        Returns:
+            None. Owns the wrapped environment after successful setup.
+
+        Raises:
+            ValueError: The observation omits messages or the native action
+                factors differ from the requested five-command RWARE layout.
+        """
+        super().__init__(env)
+        # Direct callers can override the registered observation type. RWARE's
+        # image layers omit the local_message fields present in vector sensors.
+        if env.unwrapped.image_obs or env.unwrapped.image_dict_obs:
+            raise ValueError("env_args.msg_bits requires RWARE vector or dictionary observations")
+
+        expected = [5] + [2] * msg_bits
+        for space in env.action_space.spaces:
+            if not isinstance(space, spaces.MultiDiscrete) or space.nvec.tolist() != expected:
+                raise ValueError(f"Expected RWARE action factors {expected}, got {space}")
+
+        self.msg_bits: int = msg_bits
+        self.message_count: int = 1 << msg_bits
+        # flatdim(MultiDiscrete) sums the one-hot widths. A single categorical
+        # policy needs their product so it can select any command/message pair.
+        self.action_space = spaces.Tuple(
+            tuple(spaces.Discrete(5 * self.message_count) for _ in env.action_space.spaces)
+        )
+
+    def action(self, action: Sequence[int]) -> List[List[int]]:
+        """Decode policy indices immediately before the single native step.
+
+        Args:
+            action: One range-checked integer per robot in the simulator's order.
+
+        Returns:
+            A fresh list of [command, bit_0, ..., bit_k] rows. Bits are most
+            significant first, so index 5 with two bits becomes [1, 0, 1].
+            The controller, previous-action features and replay keep index 5.
+        """
+        # RWARE applies movement and sends the bits on the same step. It
+        # exposes them to nearby robots in their next observations. Leave
+        # delivery, visibility and rewards entirely to the native simulator.
+        # Decode only the selected rows, never a table of 5 * 2**msg_bits choices.
+        commands: List[List[int]] = []
+        for index in action:
+            command, message = divmod(index, self.message_count)
+            bits = [(message >> shift) & 1 for shift in range(self.msg_bits - 1, -1, -1)]
+            commands.append([command, *bits])
+        return commands
+
+
 class _GymmaWrapper(MultiAgentEnv):
     """PyMARL adapter padding heterogeneous observations and action spaces to common dimensions.
 
@@ -175,6 +246,8 @@ class _GymmaWrapper(MultiAgentEnv):
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
         reward_scalarisation: How to reduce per-agent rewards, either sum or mean.
+        msg_bits: Number of binary digits sent per robot per step in RWARE.
+            Zero preserves the native discrete action space.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -185,6 +258,7 @@ class _GymmaWrapper(MultiAgentEnv):
         seed: Optional[int] = 1,
         render: bool = False,
         reward_scalarisation: str = "sum",
+        msg_bits: int = 0,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -203,6 +277,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 plotting behavior. Defaults to ``False``.
             reward_scalarisation: Sum per-agent rewards by default, or use their
                 arithmetic mean. This wrapper consumes the option before gym.make.
+            msg_bits: RWARE communication width. With positive widths each
+                robot chooses one of 5 * 2**msg_bits command/message pairs.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -210,18 +286,20 @@ class _GymmaWrapper(MultiAgentEnv):
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: Invalid reward reduction, unsupported key or invalid episode budget.
+            ValueError: Unsupported task, episode budget, reward mode or message layout.
         """
 
         super().__init__(seed=seed)
 
         # Resolve defaults before registration and before opening a simulator.
         validate_gymma_reward_scalarisation(reward_scalarisation)
+        validate_gymma_msg_bits(key, msg_bits)
         self.reward_scalarisation: str = reward_scalarisation
         if "lbforaging" in key:
             time_limit = checked_time_limit(50 if time_limit is None else time_limit, maximum=50)
         elif "rware" in key:
             time_limit = checked_time_limit(500 if time_limit is None else time_limit, maximum=500)
+            kwargs["msg_bits"] = msg_bits
         elif "mpe" in key:
             time_limit = checked_time_limit(25 if time_limit is None else time_limit)
         else:
@@ -262,7 +340,10 @@ class _GymmaWrapper(MultiAgentEnv):
 
         # Wrappers
         with make_gym_env(key, **kwargs) as self.original_env:
-            self.timelimit_env = TimeLimit(self.original_env, max_episode_steps=time_limit)
+            backend = self.original_env
+            if msg_bits:
+                backend = _WarehouseMessageActions(backend, msg_bits)
+            self.timelimit_env = TimeLimit(backend, max_episode_steps=time_limit)
             self._env = FlattenObservation(self.timelimit_env)
 
             # Define the number of agents
@@ -410,14 +491,15 @@ class _GymmaWrapper(MultiAgentEnv):
         """
         if len(actions) != self.n_agents:
             raise ValueError(f"Expected {self.n_agents} actions, got {len(actions)}")
-        for agent_idx in range(self.n_agents):
-            agent_avail_actions = self.get_avail_agent_actions(agent_idx)
-            if not 0 <= actions[agent_idx] < len(agent_avail_actions):
+        # Each native Discrete space occupies the initial slots. Comparing
+        # widths avoids building a second full mask for every robot on step,
+        # especially when messages multiply the number of choices.
+        width = self.get_total_actions()
+        for agent_idx, space in enumerate(self._env.action_space.spaces):
+            if not 0 <= actions[agent_idx] < width:
                 raise ValueError(f"Invalid action index for agent {agent_idx}")
-            if not agent_avail_actions[actions[agent_idx]]:
-                # Choose the first available action
-                first_avail_action = agent_avail_actions.index(1)
-                actions[agent_idx] = first_avail_action
+            if actions[agent_idx] >= space.n:
+                actions[agent_idx] = 0
 
         return actions
 

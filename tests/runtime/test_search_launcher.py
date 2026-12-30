@@ -213,6 +213,12 @@ class TestSearchPreflight(unittest.TestCase):
         }
         cases = (
             ({"--config": "qmix"}, "t_max", [100, -1]),
+            ({"--config": "qmix"}, "env_args.msg_bits", [0, 1]),
+            (
+                {"--config": "qmix", "env_args.key": "rware:rware-tiny-2ag-hard-v1"},
+                "env_args.msg_bits",
+                [2, -1],
+            ),
             ({"--config": "qmix"}, "gamma", [0.99, 1.01]),
             ({"--config": "ia2c"}, "q_nstep", [5, 1.5]),
             ({"--config": "mappo"}, "add_value_last_step", [True, 1]),
@@ -478,14 +484,16 @@ class TestSearchPreflight(unittest.TestCase):
         """Check implicit and explicit Gymma presets and another environment.
 
         Returns:
-            None. Both Gymma routes start at sum. Explicit environment presets
+            None. Both Gymma routes start at sum with messages disabled. Other presets
             replace the entire default mapping and receive only their own options.
         """
         for selectors in ([], ["--env-config=gymma"]):
             settings = search.load_presets(["--config=qmix", *selectors])
             self.assertEqual(settings["env_args"]["reward_scalarisation"], "sum")
+            self.assertEqual(settings["env_args"]["msg_bits"], 0)
         other = search.load_presets(["--config=qmix", "--env-config=pettingzoo"])
         self.assertNotIn("reward_scalarisation", other["env_args"])
+        self.assertNotIn("msg_bits", other["env_args"])
 
     def test_pettingzoo_grid_resolves_each_setting_before_validation(self) -> None:
         """Check both launch modes with episode and parallel presets and repeated seeds.

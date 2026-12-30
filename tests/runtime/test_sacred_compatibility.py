@@ -287,8 +287,8 @@ assert module_exists('_pymarl_sacred_cached_')
 
         Returns:
             None: Both saved seeds reach the training boundary with a common hypergroup.
-            The observer must also persist Gymma's mean reduction and effective
-            CPU flags and honor custom roots.
+            The observer must persist Gymma's reward reduction, RWARE message width
+            and effective CPU flags and honor custom roots.
             When running in a checkout, the saved revision must match Git HEAD.
         """
         child = """
@@ -300,7 +300,8 @@ from pymarlzooplus import main, search
 settings = {
     "seeds": [42, 123],
     "grid-search": {
-        "--config": "qmix", "--env-config": "gymma", "env_args.key": "fixture",
+        "--config": "qmix", "--env-config": "gymma",
+        "env_args.key": "rware:rware-tiny-2ag-hard-v1", "env_args.msg_bits": 2,
         "env_args.reward_scalarisation": "mean",
         "use_cuda": True, "use_cuda_cnn_modules": True, "local_results_path": "my results",
     },
@@ -314,6 +315,7 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
     assert [call.args[1]["seed"] for call in train.call_args_list] == [42, 123]
     modes = [call.args[1]["env_args"]["reward_scalarisation"] for call in train.call_args_list]
     assert modes == ["mean", "mean"]
+    assert [call.args[1]["env_args"]["msg_bits"] for call in train.call_args_list] == [2, 2]
     assert all(not call.args[1]["use_cuda"] for call in train.call_args_list)
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -335,11 +337,13 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
                 self.assertEqual(record["status"], "COMPLETED")
                 self.assertEqual(config["hypergroup"], "hp_grp_0")
                 self.assertEqual(config["env_args"]["reward_scalarisation"], "mean")
+                self.assertEqual(config["env_args"]["msg_bits"], 2)
                 self.assertFalse(config["use_cuda"])
                 self.assertFalse(config["use_cuda_cnn_modules"])
                 root = Path(directory) / "my results"
                 self.assertEqual(Path(config["local_results_path"]), root)
-                self.assertEqual(path.parent.parent, root / "sacred" / "qmix" / "fixture")
+                task = "rware%3Arware-tiny-2ag-hard-v1"
+                self.assertEqual(path.parent.parent, root / "sacred" / "qmix" / task)
                 self.assertEqual(config["seed"], seed)
                 self.assertEqual(config["env_args"]["seed"], seed)
                 if (REPO_ROOT / ".git").exists():

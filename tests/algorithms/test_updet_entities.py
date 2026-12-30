@@ -132,6 +132,29 @@ class TestLocalEntities(unittest.TestCase):
         self.assertTrue(visible[1, -1])
         self.assertFalse(visible[1, -2])
 
+    def test_warehouse_message_bits_belong_to_robot_tokens(self) -> None:
+        """Verify both RWARE prefixes when each local sensor has two message bits.
+
+        Returns:
+            None. A message reaches the correct robot token without making a
+            missing shelf visible or exposing another observer's private row.
+        """
+        for version, prefix in ((1, 28), (2, 8)):
+            with self.subTest(version=version):
+                key = f"rware:rware-tiny-2ag-hard-v{version}"
+                width = prefix + 9 * 9
+                agent = _agent("gymma", width, 2, key=key, msg_bits=2)
+                indices = agent.tokenizer.indices[0]
+                own = prefix + 4 * 9 + 5
+                self.assertEqual(indices[0, prefix : prefix + 2].tolist(), [own, own + 1])
+                self.assertEqual(indices[1, :7].tolist(), list(range(prefix, prefix + 7)))
+                self.assertEqual(indices[2, :2].tolist(), [prefix + 7, prefix + 8])
+                x = torch.zeros(2, 1, width)
+                x[0, 0, [prefix, prefix + 5, prefix + 6]] = 1
+                _, mask = agent.tokenizer(x)
+                self.assertEqual(mask.sum(1).tolist(), [2, 1])
+                self.assertTrue(mask[0, 1])
+
     def test_warehouse_and_pressure_plate_cells(self) -> None:
         """Check relative cell order, overlapping entities and the different RWARE prefixes."""
         for version, width in ((1, 91), (2, 71)):

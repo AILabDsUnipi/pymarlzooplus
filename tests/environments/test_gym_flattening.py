@@ -258,6 +258,7 @@ class TestGymFlattening(unittest.TestCase):
                     )
             self.addCleanup(env.close)
             self.assertNotIn("reward_scalarisation", make.call_args.kwargs)
+            self.assertNotIn("msg_bits", make.call_args.kwargs)
             for reward, total, average in rewards:
                 with self.subTest(mode=mode, reward=reward):
                     env.reset()
@@ -273,6 +274,28 @@ class TestGymFlattening(unittest.TestCase):
                 with mock.patch.object(backend, "step", return_value=result):
                     with self.assertRaisesRegex(ValueError, "reward shape"):
                         env.step([0, 0])
+
+    def test_invalid_message_settings_fail_before_gym_registration(self) -> None:
+        """Validate message widths and task support before any simulator work.
+
+        Returns:
+            None. Unsupported tasks, invalid counts and overflowing widths fail early.
+        """
+        warehouse = "rware:rware-tiny-2ag-hard-v1"
+        cases = [(warehouse, value) for value in (-1, True, False, 1.5, "2", None, 61)]
+        cases.extend(
+            [
+                ("mpe:fixture-v0", 1),
+                ("lbforaging:Foraging-8x8-2p-2f-v2", 1),
+                ("rware:rware-img-tiny-2ag-hard-v2", 1),
+            ]
+        )
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
+            for key, bits in cases:
+                with self.subTest(key=key, bits=bits):
+                    with self.assertRaisesRegex(ValueError, "msg_bits"):
+                        gym_wrapper._GymmaWrapper(key, msg_bits=bits)
+            register.assert_not_called()
 
     def test_invalid_reward_scalarisation_fails_before_simulator_setup(self) -> None:
         """Check direct callers that bypass the grid and training validators.

@@ -322,6 +322,47 @@ class TestRealEnvironmentEndings(unittest.TestCase):
             self.assertEqual(baseline.agent_idx, expected.choice([0, 1]))
         self.assertEqual(np.random.random(), np.random.RandomState(41).random())
 
+    def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
+        """Check Gymma's policy indices against real RWARE v1 and v2 observations.
+
+        Returns:
+            None. Messages arrive with the physical command, change on the next
+            step, disappear outside sensor range, and survive the final truncation.
+        """
+        for version in (1, 2):
+            with self.subTest(version=version):
+                environment = REGISTRY["gymma"](
+                    key=f"rware:rware-tiny-2ag-hard-v{version}",
+                    seed=7,
+                    time_limit=3,
+                    msg_bits=2,
+                )
+                self.addCleanup(environment.close)
+                environment.reset()
+                native = environment.original_env.unwrapped
+                for index, robot in enumerate(native.agents):
+                    robot.x, robot.y = index + 1, 1
+                native._recalc_grid()
+                self.assertEqual(environment.get_total_actions(), 20)
+                # Both robots turn right with messages 01 and 10. Then they wait
+                # with 00 and 11. The sensor tail has nine cells of nine entries.
+                for actions, left, right in (([13, 14], [0, 1], [1, 0]), ([0, 3], [0, 0], [1, 1])):
+                    _, done, _ = environment.step(actions)
+                    self.assertFalse(done)
+                    observations = np.asarray(environment.get_obs())
+                    cells = observations[:, -81:].reshape(2, 9, 9)
+                    np.testing.assert_array_equal(cells[0, 5, 5:7], right)
+                    np.testing.assert_array_equal(cells[1, 3, 5:7], left)
+                    np.testing.assert_array_equal(environment.get_state(), observations.ravel())
+                native.agents[1].x = 4
+                native._recalc_grid()
+                _, done, info = environment.step([1, 2])
+                self.assertTrue(done)
+                self.assertTrue(info["episode_limit"])
+                cells = np.asarray(environment.get_obs())[:, -81:].reshape(2, 9, 9)
+                np.testing.assert_array_equal(cells[:, 4, 5:7], [[0, 1], [1, 0]])
+                self.assertFalse(np.delete(cells[:, :, 5:7], 4, axis=1).any())
+
     def test_discrete_samples_respect_masks_and_isolate_random_streams(self) -> None:
         """Check legal, repeatable samples from all five Gym-based wrappers.
 

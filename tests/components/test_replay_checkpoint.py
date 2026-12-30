@@ -436,6 +436,8 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.args.name = "eoi"
         self.args.eoi_mode = "exploration"
         self.args.env_args.update(
+            key="rware:rware-tiny-2ag-hard-v1",
+            msg_bits=1,
             reward_type="shaped",
             partial_observation=False,
             reward_scalarisation="sum",
@@ -453,6 +455,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             {"reward_type": "sparse"},
             {"partial_observation": True},
             {"reward_scalarisation": "mean"},
+            {"msg_bits": 2},
         ):
             with self.subTest(change=change), mock.patch.dict(self.args.env_args, change):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):

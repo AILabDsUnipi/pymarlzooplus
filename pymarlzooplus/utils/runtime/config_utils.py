@@ -14,7 +14,10 @@ from pymarlzooplus.components.optimizers import (
     validate_optimizer_epsilon,
     validate_rmsprop_alpha,
 )
-from pymarlzooplus.utils.environments.task_settings import validate_gymma_reward_scalarisation
+from pymarlzooplus.utils.environments.task_settings import (
+    validate_gymma_msg_bits,
+    validate_gymma_reward_scalarisation,
+)
 from pymarlzooplus.utils.runtime.path_utils import checked_load_step
 
 # These learners consume data from one behavior policy per update. MADDPG also
@@ -1979,7 +1982,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            device flag, CNN setting, Gymma reward reduction, update schedule, run mode, recording,
+            device flag, CNN setting, Gymma setting, update schedule, run mode, recording,
             checkpoint request or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
@@ -1988,6 +1991,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     validate_agent_observations(agent_id=args.obs_agent_id, last_action=args.obs_last_action)
     if args.env == "gymma":
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
+        validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"])
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
         validate_trainable_cnn_options(args.cnn_features_dim, args.cnn_microbatch_size)
         # A raw-image token's width is known before launching workers. Vector

@@ -12,6 +12,14 @@ env_args:
   # Mean also averages distinct agent rewards in LBF, RWARE and other MPE tasks.
   # Keep the mode fixed when resuming training or comparing reported returns.
   reward_scalarisation: "sum"  # Options: sum, mean
+  # RWARE v1/v2 only. Zero keeps the original five actions. A positive integer
+  # sends that many bits alongside the physical command on every step. Nearby
+  # robots see them in their next vector or dictionary observation. Meanings
+  # are learned. The simulator assigns no extra reward or timestep for sending.
+  # The policy has 5 * 2**msg_bits choices. Keep this small because each bit
+  # doubles the policy output, masks and one-hot action width. The int64 index
+  # limit is 60 bits, far beyond practical memory limits. Use 0 for other tasks.
+  msg_bits: 0
 
 test_nepisode: 100
 test_interval: 50000
@@ -19,6 +27,13 @@ log_interval: 50000
 runner_log_interval: 10000
 learner_log_interval: 10000
 t_max: 10000000
+
+# RWARE communication in both versions
+# index = physical_action * 2**msg_bits + message, most significant bit first.
+# Physical actions are 0 wait, 1 forward, 2 left, 3 right and 4 load/unload.
+# With two bits, index 5 means forward with message 01. The policy has 20
+# choices per robot. Changing msg_bits requires a new training run.
+# Add env_args.msg_bits=2 to either RWARE command below to enable this example.
 
 # RWARE version 1
 # Features follow Gymnasium's dictionary flattening order. Coordinates and carrying

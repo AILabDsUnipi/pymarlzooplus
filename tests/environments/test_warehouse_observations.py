@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import unittest
+from itertools import product
 from typing import Any, Dict, Sequence
+from unittest import mock
 
 import gymnasium as gym
 import numpy as np
@@ -136,6 +138,84 @@ class TestWarehouseObservations(unittest.TestCase):
                         if mode == ObserationType.DICT:
                             self.assert_dictionary_messages(native, observations)
 
+    def test_gymma_decodes_each_command_and_message_exactly_once(self) -> None:
+        """Check both ends of the policy index range against the native Cartesian product.
+
+        Returns:
+            None. Every slot selects its own legal action, invalid slots never reach
+            the simulator, and the original policy indices remain intact for replay.
+        """
+        for bits in (0, 1, 2, 3):
+            with self.subTest(bits=bits):
+                environment = _GymmaWrapper(
+                    "rware:rware-tiny-2ag-hard-v1",
+                    time_limit=50,
+                    seed=7,
+                    msg_bits=bits,
+                )
+                self.addCleanup(environment.close)
+                environment.reset()
+                native = environment.original_env.unwrapped
+                pairs = list(product(range(5), *([range(2)] * bits)))
+                width = len(pairs)
+                self.assertEqual(environment.get_env_info()["n_actions"], width)
+                self.assertEqual(environment.get_avail_actions(), [[1] * width] * 2)
+                with mock.patch.object(native, "step", wraps=native.step) as step:
+                    for invalid in (-1, width):
+                        with self.assertRaises(ValueError):
+                            environment.step([0, invalid])
+                    step.assert_not_called()
+                    for index, pair in enumerate(pairs):
+                        indices = np.array([[index], [width - 1 - index]], dtype=np.int64)
+                        original = indices.copy()
+                        environment.step(indices)
+                        np.testing.assert_array_equal(indices, original)
+                        delivered = step.call_args.args[0]
+                        self.assertTrue(native.action_space.contains(tuple(delivered)))
+                        expected = [pair, pairs[-1 - index]]
+                        if not bits:
+                            expected = [row[0] for row in expected]
+                        np.testing.assert_array_equal(delivered, expected)
+                    self.assertEqual(step.call_count, width)
+
+    def test_gymma_dictionary_messages_and_reset(self) -> None:
+        """Exercise the structured sensor path through the policy action adapter.
+
+        Returns:
+            None. Adjacent robots see the selected messages and reset clears them.
+        """
+        environment = _GymmaWrapper(
+            "rware:rware-tiny-2ag-hard-v1",
+            msg_bits=2,
+            observation_type=ObserationType.DICT,
+        )
+        self.addCleanup(environment.close)
+        environment.reset()
+        native = environment.original_env.unwrapped
+        for index, agent in enumerate(native.agents):
+            agent.x, agent.y = index + 1, 1
+        native._recalc_grid()
+        environment.step([13, 14])
+        np.testing.assert_array_equal([a.message for a in native.agents], [[0, 1], [1, 0]])
+        self.assert_wrapper_observations(environment)
+        environment.reset()
+        np.testing.assert_array_equal([a.message for a in native.agents], [[0, 0], [0, 0]])
+        self.assert_wrapper_observations(environment)
+
+    def test_image_modes_cannot_silently_hide_messages(self) -> None:
+        """Reject direct overrides of the default vector observation mode.
+
+        Returns:
+            None. Both image formats fail at construction because they omit the channel.
+        """
+        for mode in (ObserationType.IMAGE, ObserationType.IMAGE_DICT):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "msg_bits"):
+                _GymmaWrapper(
+                    "rware:rware-tiny-2ag-hard-v1",
+                    msg_bits=1,
+                    observation_type=mode,
+                )
+
     def test_empty_messages_match_their_dtype_even_without_gym_wrappers(self) -> None:
         """Catch invalid empty lists and float64 robot messages independently of gym.make.
 
@@ -161,7 +241,7 @@ class TestWarehouseObservations(unittest.TestCase):
         """Compare cached PyMARL vectors and state with the actual native dictionary values.
 
         Args:
-            environment: Reset or stepped wrapper with zero communication bits.
+            environment: Reset or stepped wrapper with native dictionary observations.
 
         Returns:
             None: Float32 vectors retain every structured feature and agree with agent

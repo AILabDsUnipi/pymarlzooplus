@@ -11,6 +11,8 @@ env_args:
   # Gymma sums per-agent rewards by default. "mean" averages them instead.
   # Both modes leave a scalar team reward unchanged. See envs/gymma.yaml.
   reward_scalarisation: "sum"  # Options: sum, mean
+  # RWARE only. Zero disables messages. Each extra bit doubles the action count.
+  msg_bits: 0  # Binary digits per robot per step. See envs/gymma.yaml.
 batch_size_run: 1 # Number of environments to run in parallel
 torch_num_threads: 1 # Positive PyTorch CPU thread count in the main training process.
 worker_torch_num_threads: 1 # Positive PyTorch CPU thread count per parallel environment worker.

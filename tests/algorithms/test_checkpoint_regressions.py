@@ -229,6 +229,22 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assertIn("env_args.reward_scalarisation", logs.output[0])
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
+    def test_training_rejects_a_changed_warehouse_message_width(self) -> None:
+        """Isolate the task setting check from network and replay shape checks.
+
+        Returns:
+            None. A changed channel width fails before reading a saved tensor.
+        """
+        options = dict(key="rware:rware-tiny-2ag-hard-v1", msg_bits=1)
+        args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            args.env_args["msg_bits"] = 2
+            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                with self.assertRaisesRegex(ValueError, "env_args.msg_bits"):
+                    learner.load_models(directory)
+                read.assert_not_called()
+
     def test_training_requires_the_same_task_even_without_replay(self) -> None:
         """Check each task setting independently on equal-width QMIX checkpoints.
 

@@ -1152,7 +1152,10 @@ python -m unittest tests.environments.test_warehouse_seeding -v
 `tests.environments.test_warehouse_observations` constructs registered dictionary and flattened
 tasks with Gymnasium's checker enabled. With `msg_bits=0`, dictionary sensors expose
 empty int8 arrays in zero-width Box spaces; the message key remains present and adds
-no features. Positive-width binary messages keep their existing behavior. Checks
+no features. Gymma tests enumerate every command and message for zero through
+three bits in v1, check the masks and verify the indices retained for replay.
+The full environment job also checks both versions with two bits. It verifies
+what adjacent robots receive, message replacement and loss of visibility. Checks
 cover occupied/vacant cells, actual communication, space membership and flattening,
 reset/step/reset, different sensor ranges and agent counts, and production Gymma
 observations/state through both native and external truncation. These checks run

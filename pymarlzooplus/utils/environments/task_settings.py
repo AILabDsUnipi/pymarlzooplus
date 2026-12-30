@@ -36,6 +36,34 @@ def validate_gymma_reward_scalarisation(mode: str) -> None:
         raise ValueError("env_args.reward_scalarisation must be 'sum' or 'mean'")
 
 
+def validate_gymma_msg_bits(key: str, msg_bits: int) -> None:
+    """Validate the RWARE communication channel before opening the simulator.
+
+    Args:
+        key: Gymma task ID, optionally prefixed by its registration module.
+        msg_bits: Binary digits chosen by each robot on each step. Zero
+            leaves the five physical actions unchanged and is valid for all tasks.
+
+    Returns:
+        None. Validation does not allocate the exponentially large action space.
+
+    Raises:
+        ValueError: The bit count is invalid, the action indices would overflow
+            or the task does not expose local robot messages.
+    """
+    # Gymnasium Discrete and replay indices use signed int64. Five commands
+    # times 2**60 still fits. Check before shifting, even for huge grid values.
+    if type(msg_bits) is not int or not 0 <= msg_bits <= 60:
+        raise ValueError("env_args.msg_bits must be an integer from 0 to 60")
+    if not msg_bits:
+        return
+    task = key.rsplit(":", 1)[-1] if isinstance(key, str) else ""
+    if not task.startswith("rware-"):
+        raise ValueError("Positive env_args.msg_bits requires an RWARE task")
+    if task.startswith("rware-img"):
+        raise ValueError("env_args.msg_bits requires RWARE vector or dictionary observations")
+
+
 def pettingzoo_options(
     options: BackendOptions,
     max_cycles: Optional[int],
