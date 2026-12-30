@@ -127,10 +127,10 @@ class icesExplorer:
         # can switch schedules. Logging intervals can skip many optimizer steps.
         self._world_start_t: Optional[int] = None
         self._world_last_t: Dict[str, int] = {}
-        self.world_log_stats_t: Dict[str, int] = {
-            "global": -args.learner_log_interval - 1,
-            "local": -args.learner_log_interval - 1,
-        }
+        # A checkpoint can precede both fits or fall between the first two.
+        # An untrained branch has no reporting step. A negative step based on
+        # the old interval could suppress its first report after a restart.
+        self.world_log_stats_t: Dict[str, Optional[int]] = {"global": None, "local": None}
         self.world_flag = True
 
     def _setup_optimizers(self) -> None:
@@ -391,7 +391,9 @@ class icesExplorer:
             t_env: Collection step for the optional shared schedule and branch metrics.
 
         Returns:
-            None: Update the baseline and conditional VAE once per nonempty horizon.
+            None. Update the baseline and conditional VAE once per nonempty horizon.
+            Each branch reports its first valid fit and then uses its own last
+            report step. Empty samples advance neither clock.
         """
         states = batch["state"].detach()
         actions = batch["actions"][:, :-1, :, 0].long()
@@ -406,7 +408,8 @@ class icesExplorer:
             baseline = self.world_model.baseline_net_local
             optimizer = self.world_bl_optimizer_local
             svi = self.world_svi_local
-        log_now = t_env - self.world_log_stats_t[name] >= self.args.learner_log_interval
+        last_report = self.world_log_stats_t[name]
+        log_now = last_report is None or t_env - last_report >= self.args.learner_log_interval
         totals = np.zeros(4)
         updates = 0
 
@@ -652,7 +655,8 @@ class icesExplorer:
 
         Returns:
             None. Saving before the first resumed update preserves every parameter's
-            optimizer moments without forcing a training step.
+            optimizer moments without forcing a training step. The two report
+            steps remain independent of the decay origin and latest update steps.
         """
         with pyro.get_param_store().scope(self._param_store_state):
             torch.save(
@@ -730,6 +734,62 @@ class icesExplorer:
             )
         self._pending_optimizers[branch] = pending
 
+    @staticmethod
+    def _validate_world_clocks(checkpoint: Dict[str, Any]) -> None:
+        """Check world-model timing before installing weights or optimizer states.
+
+        Args:
+            checkpoint: ICES explorer state containing the shared first update,
+                per-branch fit and report steps, and deferred Pyro optimizers.
+
+        Returns:
+            None. An unused branch has no optimizer history or update timestamp,
+            and an explicit None for its last report. Repeated fits at a single
+            environment step are valid.
+
+        Raises:
+            ValueError: Saved clocks are missing or disagree with the fitted branches.
+        """
+        required = {
+            "world_start_t",
+            "world_last_t",
+            "world_log_stats_t",
+            "world_flag",
+            "world_optimizer_global",
+            "world_optimizer_local",
+        }
+        if not isinstance(checkpoint, dict) or not required.issubset(checkpoint):
+            raise ValueError("Missing ICES world-model clocks")
+        start = checkpoint["world_start_t"]
+        updates = checkpoint["world_last_t"]
+        reports = checkpoint["world_log_stats_t"]
+        branches = {"global", "local"}
+        if (
+            type(checkpoint["world_flag"]) is not bool
+            or not isinstance(updates, dict)
+            or not branches.issuperset(updates)
+            or not isinstance(reports, dict)
+            or reports.keys() != branches
+            or (start is not None) != bool(updates)
+            or (start is not None and (type(start) is not int or start < 0))
+        ):
+            raise ValueError("Invalid ICES world-model clocks")
+
+        # The first valid fit starts decay and always logs. Later updates may
+        # outnumber reports, so neither optimizer counts nor the last log can
+        # reconstruct a missing environment timestamp when switching decay modes.
+        for branch in branches:
+            report = reports[branch]
+            if bool(checkpoint["world_optimizer_" + branch]) != (branch in updates):
+                raise ValueError(f"Inconsistent ICES {branch} world-model update clock")
+            if branch not in updates:
+                if report is not None:
+                    raise ValueError(f"Unexpected ICES {branch} world-model report")
+                continue
+            last = updates[branch]
+            if type(last) is not int or type(report) is not int or not start <= report <= last:
+                raise ValueError(f"Invalid ICES {branch} world-model reporting clock")
+
     def load_models(self, path: str) -> None:
         """Restore both world models and their alternating update schedule.
 
@@ -740,9 +800,14 @@ class icesExplorer:
             None. Baselines use current fixed settings. The global and local Pyro
             optimizers use their completed horizon counts in original mode or
             the shared warm-up origin and their last update times in env_steps mode.
-            Both consume the restored moments on first use.
+            Both consume the restored moments on first use. Untrained branches
+            still report on their first fit if the logging interval changes.
+
+        Raises:
+            ValueError: World-model update or reporting times are missing or inconsistent.
         """
         checkpoint = torch.load(f"{path}/ices_explorer.th", map_location=self.args.device)
+        self._validate_world_clocks(checkpoint)
         self.world_model.load_state_dict(checkpoint["world_model"])
         self._param_store_state = {"params": {}, "constraints": {}}
         # Keep the optional CNN device separate from the MLP/learner device.
@@ -750,20 +815,8 @@ class icesExplorer:
             if isinstance(module, (TrainableImageEncoder, TrainableImageDecoder)):
                 to_cuda(module, self.args.device_cnn_modules)
         self._setup_optimizers()
-        # Checkpoints predating env_steps have only optimizer and logging counts.
-        # Neither identifies the first training transition. Preserve original
-        # decay, or start a newly requested env_steps schedule on the next update.
-        self._world_start_t = checkpoint.get("world_start_t")
-        self._world_last_t = checkpoint.get("world_last_t", {})
-        if (
-            self.args.world_lr_decay_mode == "env_steps"
-            and self._world_start_t is None
-            and (checkpoint["world_optimizer_global"] or checkpoint["world_optimizer_local"])
-        ):
-            logging.getLogger(__name__).warning(
-                "ICES checkpoint has no world-model start time. "
-                "Starting env_steps decay at the first resumed world update."
-            )
+        self._world_start_t = checkpoint["world_start_t"]
+        self._world_last_t = checkpoint["world_last_t"]
         self._restore_world_optimizers("global", self.world_bl_optimizer_global, checkpoint)
         self._restore_world_optimizers("local", self.world_bl_optimizer_local, checkpoint)
         self.world_optimizer_global.set_state(self._pending_optimizers["global"])

@@ -401,8 +401,10 @@ through an in-memory W&B transport, warm-up, repeated updates at one step, short
 budgets, and unequal global and local optimizer histories. With a decay factor of
 one, both variational priors must learn at the configured constant rate. Configuration
 and grid tests reject invalid factors, horizons and update counts before training
-while preserving zero world-training steps. Checkpoint tests cover
-changed budgets and immediate resaves before Pyro consumes the restored moments.
+while preserving zero world-training steps. Checkpoint tests cover changed
+budgets, incomplete schedule metadata and immediate resaves before Pyro consumes
+the restored moments. Increasing the logging interval during warm-up must retain
+each world model's first report and its own subsequent reporting steps.
 
 The evaluation tests in `test_replay_storage` check compact frames, frozen features,
 object boxes and worker counts against the configured, host and simulated CUDA

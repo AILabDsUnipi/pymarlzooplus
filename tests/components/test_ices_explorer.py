@@ -932,8 +932,8 @@ class TestICESExplorer(unittest.TestCase):
         """Check the env_steps origin when switching modes at a checkpoint.
 
         Returns:
-            None. New checkpoints retain the first update time across mode changes.
-            Earlier files lack that time, so the first resumed fit starts the schedule.
+            None. Preserve the first update time across mode changes. Reject
+            missing or contradictory clocks before changing live weights.
         """
         args = config()
         scheme, groups, _, buffer = sample_data(args)
@@ -943,28 +943,69 @@ class TestICESExplorer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ices_explorer.th"
             original.save_models(directory)
-            for has_times, fraction in ((True, 0.1), (False, 1.0)):
-                with self.subTest(has_times=has_times):
-                    if not has_times:
-                        saved = torch.load(path, weights_only=True)
-                        del saved["world_start_t"], saved["world_last_t"]
-                        torch.save(saved, path)
-                    resumed = icesExplorer(scheme, groups, settings, args.episode_limit, Logger())
-                    with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+            resumed = icesExplorer(scheme, groups, settings, args.episode_limit, Logger())
+            with self.assertLogs("pymarlzooplus", level="WARNING"):
+                resumed.load_models(directory)
+            resumed.train(buffer, 60)
+            expected = settings.world_lr * 0.1
+            for optimizer in (resumed.world_optimizer_global, resumed.world_optimizer_local):
+                self.assertTrue(optimizer.optim_objs)
+                for live in optimizer.optim_objs.values():
+                    group = live.param_groups[0]
+                    self.assertEqual(group["lrd"], 1.0)
+                    self.assertAlmostEqual(group["lr"], expected, places=14)
+
+            saved = torch.load(path, weights_only=True)
+            missing = dict(saved)
+            del missing["world_start_t"], missing["world_last_t"]
+            for invalid in (
+                missing,
+                dict(saved, world_start_t=None),
+                dict(saved, world_last_t={"global": 20}),
+                dict(saved, world_log_stats_t={"global": 21, "local": 20}),
+                dict(saved, world_log_stats_t={"global": True, "local": 20}),
+            ):
+                torch.save(invalid, path)
+                with mock.patch.object(resumed.world_model, "load_state_dict") as install:
+                    with self.assertRaisesRegex(ValueError, "ICES .*world-model"):
                         resumed.load_models(directory)
-                    missing = "no world-model start time" in " ".join(logs.output)
-                    self.assertEqual(missing, not has_times)
-                    resumed.train(buffer, 60)
-                    expected = settings.world_lr * fraction
-                    for optimizer in (
-                        resumed.world_optimizer_global,
-                        resumed.world_optimizer_local,
-                    ):
-                        self.assertTrue(optimizer.optim_objs)
-                        for live in optimizer.optim_objs.values():
-                            group = live.param_groups[0]
-                            self.assertEqual(group["lrd"], 1.0)
-                            self.assertAlmostEqual(group["lr"], expected, places=14)
+                    install.assert_not_called()
+
+    def test_world_reports_after_interval_change_during_warmup(self) -> None:
+        """Resume ICES before either fit and between the first two branch updates.
+
+        Returns:
+            None. An increased interval cannot delay an untrained branch's first
+            report. A previously trained branch waits for its own next deadline.
+            An immediate resave must preserve that distinction.
+        """
+        args = config(world_train_steps=1, learner_log_interval=1, t_max=180)
+        scheme, groups, _, buffer = sample_data(args)
+        settings = config(world_train_steps=1, learner_log_interval=100, t_max=180)
+        for partial in (False, True):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory() as directory:
+                source = icesExplorer(scheme, groups, args, args.episode_limit, Logger())
+                if partial:
+                    source.train(buffer, 20)
+                source.save_models(directory)
+                logger = Logger()
+                resumed = icesExplorer(scheme, groups, settings, args.episode_limit, logger)
+                resumed.load_models(directory)
+                resumed.save_models(directory)
+                resumed.load_models(directory)
+                if not partial:
+                    resumed.train(buffer, 20)
+                # Local first fits at 30. At 120 the local branch has waited
+                # only 90 steps, while global has waited the full 100.
+                for step in (30, 40, 120, 120, 130):
+                    resumed.train(buffer, step)
+                for branch, expected in (
+                    ("global", [120] if partial else [20, 120]),
+                    ("local", [30, 130]),
+                ):
+                    for metric in ("world_lr_", "pred_loss_", "pred_bl_loss_"):
+                        steps = [t for key, _, t in logger.stats if key == metric + branch]
+                        self.assertEqual(steps, expected)
 
     def test_world_clipping_switch_survives_resume(self) -> None:
         """Toggle clipping across ICES checkpoint restores before and after Pyro steps.
