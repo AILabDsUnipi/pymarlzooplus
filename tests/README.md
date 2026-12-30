@@ -966,8 +966,12 @@ endings. The state width declared before reset must match the concatenated vecto
 even when a backend advertises a different native state size.
 Gymma action checks cover both signs of Discrete offsets, zero-based masks,
 padded slots, invalid indices and ownership of the original controller actions.
-Scalar NumPy rewards count once. Per-agent arrays must have the expected width
-and produce the same team reward as equivalent lists and tuples.
+Gymma leaves scalar rewards unchanged. Per-agent arrays must have the expected
+width and agree with equivalent lists and tuples for both `sum` and `mean`.
+The SimpleSpread integration test compares the default sum of three native
+reward copies with their mean under identical seeds and actions. Grid and
+Sacred tests check `env_args.reward_scalarisation` through startup. Changing
+it blocks training and replay resume and warns during standalone evaluation.
 These scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
 and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
 

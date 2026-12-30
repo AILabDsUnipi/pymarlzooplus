@@ -4,6 +4,14 @@ env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Override for other LBF, RWARE or MPE tasks.
   time_limit: 50  # LBF allows at most 50 steps. Override for RWARE or MPE as shown below.
   render: False  # Render the environment. Options: true, false
+  # Apply to per-agent rewards before logging returns or storing transitions.
+  # "sum" (EPyMARL default) adds all entries. "mean" divides that sum by the
+  # agent count. A scalar team reward passes through unchanged in both modes.
+  # In collaborative MPE tasks such as SimpleSpread, each agent receives the
+  # same team total. For [-6, -6, -6], sum gives -18 and mean gives -6.
+  # Mean also averages distinct agent rewards in LBF, RWARE and other MPE tasks.
+  # Keep the mode fixed when resuming training or comparing reported returns.
+  reward_scalarisation: "sum"  # Options: sum, mean
 
 test_nepisode: 100
 test_interval: 50000
@@ -37,4 +45,6 @@ t_max: 10000000
 # action = movement * number_of_messages + message. Older action indices may differ.
 # SimpleSpread includes the agent itself in its collision count, as in OpenAI MPE.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=25 env_args.key="mpe:SimpleSpeakerListener-v0"
-# key choices: mpe:SimpleSpread-3-v0, mpe:SimpleSpread-4-v0, mpe:SimpleSpread-5-v0, mpe:SimpleSpread-8-v0, mpe:SimpleSpeakerListener-v0, mpe:MultiSpeakerListener-v0
+# SimpleSpread tasks include mpe:SimpleSpread-3-v0, mpe:SimpleSpread-4-v0,
+# mpe:SimpleSpread-5-v0 and mpe:SimpleSpread-8-v0.
+# Other examples include mpe:SimpleSpeakerListener-v0 and mpe:MultiSpeakerListener-v0.

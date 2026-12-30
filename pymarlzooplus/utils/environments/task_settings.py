@@ -20,6 +20,22 @@ _EXECUTION_OPTIONS = {
 }
 
 
+def validate_gymma_reward_scalarisation(mode: str) -> None:
+    """Validate how Gymma converts a vector of rewards to a single team reward.
+
+    Args:
+        mode: The configured reduction shared by collection and evaluation.
+
+    Returns:
+        None. Validation leaves the supplied setting unchanged.
+
+    Raises:
+        ValueError: The setting is neither the sum nor the arithmetic mean.
+    """
+    if not isinstance(mode, str) or mode not in ("sum", "mean"):
+        raise ValueError("env_args.reward_scalarisation must be 'sum' or 'mean'")
+
+
 def pettingzoo_options(
     options: BackendOptions,
     max_cycles: Optional[int],

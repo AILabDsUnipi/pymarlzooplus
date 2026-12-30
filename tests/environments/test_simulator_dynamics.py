@@ -137,6 +137,32 @@ class TestParticleActions(unittest.TestCase):
             self.assertEqual(len(effects), count)
             self.assertEqual(sum(any(u) and any(c) for u, c in effects), 4 * count // 5)
 
+    def test_simple_spread_reward_scale_preserves_the_native_task(self) -> None:
+        """Compare default and mean rewards in independent, identically seeded worlds.
+
+        Returns:
+            None. Given the same actions, both runs see the same transitions.
+            The default counts all three native copies of the team reward and
+            the mean matches one copy computed from the current world.
+        """
+        task = "mpe:SimpleSpread-3-v0"
+        default = _GymmaWrapper(task, seed=29)
+        self.addCleanup(default.close)
+        average = _GymmaWrapper(task, seed=29, reward_scalarisation="mean")
+        self.addCleanup(average.close)
+        np.testing.assert_array_equal(default.reset()[0], average.reset()[0])
+        native = default.original_env.unwrapped
+        self.assertTrue(native.shared_reward)
+        for actions in ([0, 1, 2], [3, 0, 4]):
+            total, done, info = default.step(actions)
+            mean, other_done, other_info = average.step(actions)
+            team = sum(native.reward_callback(agent, native.world) for agent in native.agents)
+            self.assertNotEqual(team, 0.0)
+            self.assertAlmostEqual(total, 3 * team)
+            self.assertAlmostEqual(mean, team)
+            self.assertEqual((done, info), (other_done, other_info))
+            np.testing.assert_array_equal(default.get_obs(), average.get_obs())
+
     def test_shared_rewards_are_recomputed_after_motion(self) -> None:
         """The two copies of each pair reward must reflect the current positions."""
         wrapper = _GymmaWrapper(key="mpe:MultiSpeakerListener-v0", seed=29)

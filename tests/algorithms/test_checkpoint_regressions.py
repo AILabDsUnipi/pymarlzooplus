@@ -205,6 +205,30 @@ class TestCheckpointRegressions(unittest.TestCase):
             restored.load_models(directory)
         self.assert_state_equal(mac.agent.state_dict(), other_mac.agent.state_dict())
 
+    def test_gymma_reward_scale_is_part_of_the_training_task(self) -> None:
+        """Keep reward units consistent across restarts without a replay checkpoint.
+
+        Returns:
+            None. A reduction change fails before any model tensor is read.
+            Standalone evaluation allows the change with a task warning.
+        """
+        options = dict(key="mpe:SimpleSpread-3-v0", reward_scalarisation="sum")
+        _, mac, source, _ = rollout("qmix", env="gymma", env_args=options)
+        args, other, restored, _ = rollout("qmix", env="gymma", env_args=options.copy())
+        with tempfile.TemporaryDirectory() as directory:
+            source.save_models(directory)
+            restored.load_models(directory)
+            args.env_args["reward_scalarisation"] = "mean"
+            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                with self.assertRaisesRegex(ValueError, "env_args.reward_scalarisation"):
+                    restored.load_models(directory)
+                read.assert_not_called()
+            args.evaluate = True
+            with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                restored.load_models(directory)
+            self.assertIn("env_args.reward_scalarisation", logs.output[0])
+            self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
+
     def test_training_requires_the_same_task_even_without_replay(self) -> None:
         """Check each task setting independently on equal-width QMIX checkpoints.
 

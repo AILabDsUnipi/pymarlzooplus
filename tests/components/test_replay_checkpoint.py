@@ -435,7 +435,11 @@ class TestReplayCheckpoint(unittest.TestCase):
         """
         self.args.name = "eoi"
         self.args.eoi_mode = "exploration"
-        self.args.env_args.update(reward_type="shaped", partial_observation=False)
+        self.args.env_args.update(
+            reward_type="shaped",
+            partial_observation=False,
+            reward_scalarisation="sum",
+        )
         replay = self._uniform_buffer()
         replay.insert_episode_batch(self.batch)
         save_replay_buffer(self.directory, replay, self.args)
@@ -445,7 +449,11 @@ class TestReplayCheckpoint(unittest.TestCase):
             with self.subTest(field=field), mock.patch.object(self.args, field, value):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                     load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
-        for change in ({"reward_type": "sparse"}, {"partial_observation": True}):
+        for change in (
+            {"reward_type": "sparse"},
+            {"partial_observation": True},
+            {"reward_scalarisation": "mean"},
+        ):
             with self.subTest(change=change), mock.patch.dict(self.args.env_args, change):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                     load_replay_buffer(self.directory, self._uniform_buffer(), self.args)

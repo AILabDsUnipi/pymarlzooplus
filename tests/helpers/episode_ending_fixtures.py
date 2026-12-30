@@ -177,6 +177,7 @@ def make_wrapped_ending(
     environment._obs = None
     environment._info = None
     if kind == "gymma":
+        environment.reward_scalarisation = "sum"
         environment._env = module.FlattenObservation(time_limit)
         environment.longest_observation_space = backend.observation_space[0]
         environment.longest_action_space = backend.action_space[0]

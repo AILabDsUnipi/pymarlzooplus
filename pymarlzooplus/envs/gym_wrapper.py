@@ -15,9 +15,12 @@ from pymarlzooplus.utils.environments.episode_utils import (
     checked_time_limit,
     episode_end_info,
 )
+from pymarlzooplus.utils.environments.task_settings import validate_gymma_reward_scalarisation
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
+    from numbers import Real
+
     from gymnasium import Env
     from numpy import ndarray
 
@@ -171,8 +174,8 @@ class _GymmaWrapper(MultiAgentEnv):
             selection to the underlying environment or generator. Defaults to ``1``.
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
-        kwargs (Any): Additional named options forwarded to the wrapped implementation or
-            configuration builder.
+        reward_scalarisation: How to reduce per-agent rewards, either sum or mean.
+        **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
     def __init__(
@@ -181,6 +184,7 @@ class _GymmaWrapper(MultiAgentEnv):
         time_limit: Optional[int] = None,
         seed: Optional[int] = 1,
         render: bool = False,
+        reward_scalarisation: str = "sum",
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -197,19 +201,22 @@ class _GymmaWrapper(MultiAgentEnv):
                 selection to the underlying environment or generator. Defaults to ``1``.
             render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
                 plotting behavior. Defaults to ``False``.
-            kwargs (Any): Additional named options forwarded to the wrapped implementation or
-                configuration builder.
+            reward_scalarisation: Sum per-agent rewards by default, or use their
+                arithmetic mean. This wrapper consumes the option before gym.make.
+            **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: The key is unsupported or the episode budget is outside its valid range.
+            ValueError: Invalid reward reduction, unsupported key or invalid episode budget.
         """
 
         super().__init__(seed=seed)
 
         # Resolve defaults before registration and before opening a simulator.
+        validate_gymma_reward_scalarisation(reward_scalarisation)
+        self.reward_scalarisation: str = reward_scalarisation
         if "lbforaging" in key:
             time_limit = checked_time_limit(50 if time_limit is None else time_limit, maximum=50)
         elif "rware" in key:
@@ -288,6 +295,48 @@ class _GymmaWrapper(MultiAgentEnv):
 
         return print_info
 
+    def _team_reward(self, reward: Union[Real, Sequence[Real], ndarray]) -> float:
+        """Convert the simulator reward into the scalar stored by both runners.
+
+        EPyMARL's Gymma wrapper sums per-agent rewards by default and offers
+        their arithmetic mean. In collaborative MPE worlds the simulator has
+        already summed the scenario rewards and sent each agent a copy. With
+        N agents the default therefore returns N times that total. The mean
+        returns one copy and also averages genuinely individual rewards.
+        Equal entries alone cannot tell these cases apart, so always use the
+        configured reduction. The simulator and replay keep their usual APIs.
+
+        Args:
+            reward: A real team scalar, including a zero-dimensional NumPy
+                array, or a vector with one real value per agent in agent order.
+
+        Returns:
+            Python float in raw task units before any learner normalization.
+            Scalar rewards pass through unchanged. Input storage is never mutated.
+
+        Raises:
+            ValueError: A reward vector has the wrong length or extra axes.
+            TypeError: The reward is not real-valued.
+        """
+        if isinstance(reward, np.ndarray):
+            if reward.shape not in ((), (self.n_agents,)):
+                raise ValueError(f"Unexpected Gymma reward shape {reward.shape}")
+            reward = reward.tolist()
+        if isinstance(reward, (list, tuple)):
+            count = len(reward)
+            if not count or count != self.n_agents:
+                raise ValueError(f"Unexpected Gymma reward shape ({count},)")
+            # Match ndarray.tolist() for lists of NumPy scalars. In particular,
+            # adding two int8 rewards in their original dtype can wrap around.
+            reward = sum(
+                value.item() if isinstance(value, np.generic) else value for value in reward
+            )
+            if self.reward_scalarisation == "mean":
+                reward /= count
+        if not isinstance(reward, (int, float, np.integer, np.floating)):
+            raise TypeError(f"Expected a real Gymma reward, got {type(reward).__name__}")
+        return float(reward)
+
     def step(
         self,
         actions: Union[int, Sequence[int], ndarray],
@@ -302,10 +351,10 @@ class _GymmaWrapper(MultiAgentEnv):
 
         Returns:
             Team reward, stop flag and episode_limit metadata for truncation-only
-            endings. Scalar rewards pass through and per-agent rewards are summed.
+            endings. Only per-agent rewards use the configured sum or mean.
 
         Raises:
-            ValueError: Invalid joint action or an array reward with the wrong shape.
+            ValueError: Invalid joint action or a reward with the wrong shape.
             TypeError: The backend returned a nonnumeric reward.
         """
 
@@ -336,29 +385,14 @@ class _GymmaWrapper(MultiAgentEnv):
             for o in self._obs
         )
 
-        # A scalar team reward can be a NumPy scalar or a zero-dimensional
-        # array. Only a vector with one entry per agent represents individual
-        # rewards. Reject extra axes before reducing a multi-objective array.
-        if isinstance(reward, np.ndarray):
-            if reward.shape not in ((), (self.n_agents,)):
-                raise ValueError(f"Unexpected Gymma reward shape {reward.shape}")
-            reward = reward.tolist()
-        if isinstance(reward, (list, tuple)):
-            # Match ndarray.tolist() for lists of NumPy scalars. In particular,
-            # adding two int8 rewards in their original dtype can wrap around.
-            reward = sum(
-                value.item() if isinstance(value, np.generic) else value for value in reward
-            )
-        if not isinstance(reward, (int, float, np.integer, np.floating)):
-            raise TypeError(f"Expected a real Gymma reward, got {type(reward).__name__}")
-
+        team_reward = self._team_reward(reward)
         if isinstance(done, (list, tuple)):
             done = all(done)
             assert isinstance(done, bool), f"type(done): {type(done)}"
 
         # Truncations stop collection while preserving the learner bootstrap value.
         truncated = self._info["TimeLimit.truncated"]
-        return float(reward), bool(done), episode_end_info(done and not truncated, truncated)
+        return team_reward, bool(done), episode_end_info(done and not truncated, truncated)
 
     def filter_actions(self, actions: Union[List[int], ndarray]) -> Union[List[int], ndarray]:
         """Repair padded slots before converting policy indices to Gym actions.

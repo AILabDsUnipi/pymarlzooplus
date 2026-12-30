@@ -11,7 +11,7 @@ from gymnasium import spaces
 from numpy import ndarray
 
 from pymarlzooplus.envs import gym_wrapper
-from tests.helpers.episode_ending_fixtures import EndingBackend, make_wrapped_ending
+from tests.helpers.episode_ending_fixtures import EndingBackend
 
 
 class StructuredBackend(EndingBackend):
@@ -230,40 +230,65 @@ class TestGymFlattening(unittest.TestCase):
         # -------------- End Native observation lifecycle checks -------------- #
 
     def test_gymma_preserves_numpy_team_rewards_and_sums_agent_vectors(self) -> None:
-        """Check reward representations through Gymma's public step path.
+        """Check both reductions through Gymma construction and its public step path.
 
         Returns:
-            None. A scalar is counted once. Equivalent agent sequences and
-            arrays yield the same Python float, and unexpected axes fail.
+            None. Scalar rewards are counted once. Lists, tuples and arrays
+            agree under both modes. The native simulator sees no wrapper option.
         """
-        env = make_wrapped_ending("gymma")
-        self.addCleanup(env.close)
-        backend = env.original_env
         rewards = (
-            (np.float32(0.75), 0.75),
-            (np.int64(-3), -3.0),
-            (np.array(2.5), 2.5),
-            (np.array([2.0, -0.5], dtype=np.float32), 1.5),
-            (np.array([100, 100], dtype=np.int8), 200.0),
-            ([np.int8(100), np.int8(100)], 200.0),
-            ([2.0, -0.5], 1.5),
-            ((2.0, -0.5), 1.5),
+            (np.float32(0.75), 0.75, 0.75),
+            (np.int64(-3), -3.0, -3.0),
+            (np.array(2.5), 2.5, 2.5),
+            (np.array([2.0, -0.5], dtype=np.float32), 1.5, 0.75),
+            (np.array([100, 100], dtype=np.int8), 200.0, 100.0),
+            ([np.int8(100), np.int8(100)], 200.0, 100.0),
+            ([2.0, -0.5], 1.5, 0.75),
+            ((2.0, -0.5), 1.5, 0.75),
+            ([-6.0, -6.0], -12.0, -6.0),
         )
-        for reward, expected in rewards:
-            with self.subTest(reward=reward):
+        for mode in ("sum", "mean"):
+            backend = StructuredBackend(spaces.Discrete(3), (0, 1))
+            with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
+                with mock.patch.object(gym_wrapper.gym, "make", return_value=backend) as make:
+                    env = gym_wrapper._GymmaWrapper(
+                        "mpe:flatten-fixture-v0",
+                        reward_scalarisation=mode,
+                    )
+            self.addCleanup(env.close)
+            self.assertNotIn("reward_scalarisation", make.call_args.kwargs)
+            for reward, total, average in rewards:
+                with self.subTest(mode=mode, reward=reward):
+                    env.reset()
+                    result = (backend.observations(), reward, False, False, {})
+                    with mock.patch.object(backend, "step", return_value=result):
+                        actual, done, _ = env.step([0, 0])
+                    self.assertIs(type(actual), float)
+                    self.assertEqual(actual, total if mode == "sum" else average)
+                    self.assertFalse(done)
+            for reward in (np.ones(3), np.ones((2, 1)), [], (1.0,)):
                 env.reset()
                 result = (backend.observations(), reward, False, False, {})
                 with mock.patch.object(backend, "step", return_value=result):
-                    actual, done, _ = env.step([0, 0])
-                self.assertIs(type(actual), float)
-                self.assertEqual(actual, expected)
-                self.assertFalse(done)
-        for shape in ((3,), (2, 1)):
-            env.reset()
-            result = (backend.observations(), np.ones(shape), False, False, {})
-            with mock.patch.object(backend, "step", return_value=result):
-                with self.assertRaisesRegex(ValueError, "reward shape"):
-                    env.step([0, 0])
+                    with self.assertRaisesRegex(ValueError, "reward shape"):
+                        env.step([0, 0])
+
+    def test_invalid_reward_scalarisation_fails_before_simulator_setup(self) -> None:
+        """Check direct callers that bypass the grid and training validators.
+
+        Returns:
+            None. Invalid modes fail before Gymnasium registration or construction.
+        """
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
+            with mock.patch.object(gym_wrapper.gym, "make") as make:
+                for mode in ("average", "SUM", None, True):
+                    with self.subTest(mode=mode), self.assertRaisesRegex(
+                        ValueError,
+                        "reward_scalarisation",
+                    ):
+                        gym_wrapper._GymmaWrapper("mpe:fixture-v0", reward_scalarisation=mode)
+                make.assert_not_called()
+            register.assert_not_called()
 
     def test_gymma_maps_zero_based_actions_to_each_native_space(self) -> None:
         """Exercise different action offsets and widths through a real wrapper.

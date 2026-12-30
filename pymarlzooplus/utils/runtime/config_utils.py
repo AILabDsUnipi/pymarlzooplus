@@ -14,6 +14,7 @@ from pymarlzooplus.components.optimizers import (
     validate_optimizer_epsilon,
     validate_rmsprop_alpha,
 )
+from pymarlzooplus.utils.environments.task_settings import validate_gymma_reward_scalarisation
 from pymarlzooplus.utils.runtime.path_utils import checked_load_step
 
 # These learners consume data from one behavior policy per update. MADDPG also
@@ -1866,12 +1867,14 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            device flag, update schedule, run mode, recording, checkpoint request or W&B
-            resume is invalid.
+            device flag, Gymma reward reduction, update schedule, run mode, recording,
+            checkpoint request or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
     validate_run_settings(args)
     validate_device_flags(vars(args))
+    if args.env == "gymma":
+        validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)
     _require_optimizer_rate("weight_decay", args.weight_decay)

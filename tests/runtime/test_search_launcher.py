@@ -463,6 +463,19 @@ class TestSearchPreflight(unittest.TestCase):
             expected = {(name, depth) for name in grid["--config"] for depth in (1, 2)}
             self.assertEqual(pairs, expected)
 
+    def test_gymma_reward_scalarisation_is_scoped_to_gymma(self) -> None:
+        """Check implicit and explicit Gymma presets and another environment.
+
+        Returns:
+            None. Both Gymma routes start at sum. Explicit environment presets
+            replace the entire default mapping and receive only their own options.
+        """
+        for selectors in ([], ["--env-config=gymma"]):
+            settings = search.load_presets(["--config=qmix", *selectors])
+            self.assertEqual(settings["env_args"]["reward_scalarisation"], "sum")
+        other = search.load_presets(["--config=qmix", "--env-config=pettingzoo"])
+        self.assertNotIn("reward_scalarisation", other["env_args"])
+
     def test_pettingzoo_grid_resolves_each_setting_before_validation(self) -> None:
         """Check both launch modes with episode and parallel presets and repeated seeds.
 
@@ -536,6 +549,10 @@ class TestSearchPreflight(unittest.TestCase):
                 "adv_hypernet_layers",
             ),
             ({"--config": "qmix", "env_args": {"typo": 1}}, "env_args.typo"),
+            (
+                {"--config": "qmix", "env_args.reward_scalarisation": ["mean", "max"]},
+                "env_args.reward_scalarisation",
+            ),
             (
                 {"--config": "mappo", "--env-config": "pettingzoo", "env_args.trainable_cnn": 1},
                 "env_args.trainable_cnn",

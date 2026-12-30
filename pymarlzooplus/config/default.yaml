@@ -8,6 +8,9 @@ env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Cooperative LBF with three agents.
   time_limit: 50 # Positive integer episode limit. LBF allows at most 50 steps.
   render: False # Render the environment during interaction.
+  # Gymma sums per-agent rewards by default. "mean" averages them instead.
+  # Both modes leave a scalar team reward unchanged. See envs/gymma.yaml.
+  reward_scalarisation: "sum"  # Options: sum, mean
 batch_size_run: 1 # Number of environments to run in parallel
 torch_num_threads: 1 # Positive PyTorch CPU thread count in the main training process.
 worker_torch_num_threads: 1 # Positive PyTorch CPU thread count per parallel environment worker.
