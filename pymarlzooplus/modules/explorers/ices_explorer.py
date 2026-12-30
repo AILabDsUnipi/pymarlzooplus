@@ -31,6 +31,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
 )
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_ices_kl_mode,
+    validate_ices_world_dimensions,
     validate_ices_world_schedule,
 )
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, to_cuda
@@ -94,11 +95,12 @@ class icesExplorer:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The intrinsic KL mode or world-model schedule is invalid.
+            AssertionError: Invalid KL mode, world-model dimensions or training schedule.
             ValueError: The clipping switch or an active gradient limit is invalid.
         """
         validate_gradient_clipping(args)
         validate_ices_kl_mode(args.intrinsic_kl_mode)
+        validate_ices_world_dimensions(args)
         validate_ices_world_schedule(args)
         self._use_original_kl: bool = args.intrinsic_kl_mode == "original"
         self.args = args

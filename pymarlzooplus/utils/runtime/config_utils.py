@@ -1153,6 +1153,30 @@ def validate_ices_learner_optimizer(args: SimpleNamespace) -> None:
     validate_optimizer_epsilon(args.learner_optim_eps, "learner_optim_eps")
 
 
+def validate_ices_world_dimensions(args: SimpleNamespace) -> None:
+    """Require a state-dependent predictor with nonempty actions and latent features.
+
+    Args:
+        args: Merged ICES settings for the baseline, priors and decoder.
+
+    Returns:
+        None. Even with zero world updates, both priors still compute
+        intrinsic rewards from the global and masked joint actions.
+
+    Raises:
+        AssertionError: A width is zero, negative or not an integer.
+    """
+    # Empty embeddings erase the only action input. A zero-width Gaussian
+    # leaves the influence calculation averaging an empty axis in both KL
+    # modes. A zero hidden width leaves only the output biases.
+    for key, width in (
+        ("hidden_dim", args.hidden_dim),
+        ("world_action_embed_dim", args.world_action_embed_dim),
+        ("world_latent_dim", args.world_latent_dim),
+    ):
+        _require(type(width) is int and width > 0, f"ICES {key} must be a positive integer")
+
+
 def validate_ices_world_schedule(args: SimpleNamespace) -> None:
     """Check ICES world training before launch or direct explorer construction.
 
@@ -1929,6 +1953,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         _require(args.mixer == "qmix", "ICES requires mixer='qmix'")
         validate_ices_kl_mode(args.intrinsic_kl_mode)
         validate_ices_intrinsic_schedule(args)
+        validate_ices_world_dimensions(args)
         validate_ices_world_schedule(args)
 
     # EOI also declares mixer="qmix" when its default MAA2C learner is active.

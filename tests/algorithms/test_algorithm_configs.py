@@ -1574,6 +1574,32 @@ class TestAlgorithmConfigs(unittest.TestCase):
         with self.assertRaisesRegex(AttributeError, "test_greedy"):
             validate_algorithm_config(args)
 
+    def test_ices_world_dimensions_are_required_during_inference(self) -> None:
+        """Check model widths even when the explorer skips world optimization.
+
+        Returns:
+            None. Zero-width predictors fail before allocation in both KL
+            modes. A single latent feature and action feature remain legal.
+        """
+        for mode in ("original", "standard"):
+            base = configured_args(
+                "ices",
+                intrinsic_kl_mode=mode,
+                world_train_steps=0,
+                world_action_embed_dim=1,
+                world_latent_dim=1,
+            )
+            validate_algorithm_config(base)
+            for key in ("hidden_dim", "world_action_embed_dim", "world_latent_dim"):
+                for value in (0, -1, 1.5, True, "2", None):
+                    with self.subTest(mode=mode, key=key, value=value):
+                        args = copy.copy(base)
+                        setattr(args, key, value)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            validate_algorithm_config(args)
+                        with self.assertRaisesRegex(AssertionError, key):
+                            EXPLORERS["ices"]({}, {}, args, args.episode_limit, Logger())
+
     def test_ices_world_schedule_validation(self) -> None:
         """Check both schedules at startup and when constructing the explorer directly.
 

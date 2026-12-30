@@ -277,6 +277,8 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "ices"}, "world_grad_clip", [0.1, 1e40]),
             ({"--config": "ices"}, "world_lr_decay_factor", [1.0, 0.0]),
             ({"--config": "ices"}, "world_train_steps", [0, -1]),
+            ({"--config": "ices"}, "world_action_embed_dim", [4, False]),
+            ({"--config": "ices"}, "world_latent_dim", [16, 0]),
             ({"--config": "ices"}, "intrinsic_action_prob_start", [0.1, 0.0]),
             ({"--config": "ices"}, "intrinsic_action_prob_finish", [0.0, 0.2]),
             ({"--config": "maven"}, "bandit_log_prob_mode", ["logits", "unknown"]),
