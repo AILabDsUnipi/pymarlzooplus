@@ -157,7 +157,9 @@ CommFormer on compact replay through full and shuffled PPO updates, including
 separate model and graph episodes. `test_indexed_transformer_minibatches_match_dense_rows`
 compares action log probabilities, values and CNN gradients against explicit pixel selection
 with independent observation and state storage.
-The PPO budget tests in `test_replay_storage` check startup estimates for HAPPO,
+`test_replay_storage` passes NumPy integer counts and vector widths from simulator
+metadata through episode allocation, replay insertion and sampling.
+Its PPO budget tests check startup estimates for HAPPO,
 MAT-Dec and CommFormer. They cover dense rows, indexed pixels, frozen features,
 restored image borders, CPU and simulated CUDA placement, compressed replay and
 suggested batch sizes. HAPPO cases compare full actor passes with padded recurrent

@@ -271,12 +271,16 @@ class MultiAgentEnv(object):
         raise NotImplementedError
 
     def get_env_info(self) -> Dict[str, Any]:
-        """Collect observation/state shapes, action count, agent count, and episode limit for batch
-        setup.
+        """Report dimensions for both the rollout buffer and the networks.
+
+        Simulators can compute vector widths and counts with NumPy. EpisodeBatch
+        expands an integer width to one feature axis, while critics add optional
+        inputs to that same integer. Convert scalar integers here so both paths
+        see a Python int before either interprets the shape.
 
         Returns:
-            Dict[str, Any]: Agent/action counts, episode limit, and observation/state shapes for
-                batch allocation.
+            Dict[str, Any]: Counts, episode limit and observation/state dimensions.
+            Structured shapes and per-agent spaces retain their original layout.
         """
         env_info = {
             "state_shape": self.get_state_size(),
@@ -285,4 +289,7 @@ class MultiAgentEnv(object):
             "n_agents": self.n_agents,
             "episode_limit": self.episode_limit,
         }
-        return env_info
+        return {
+            key: int(value) if isinstance(value, np.integer) else value
+            for key, value in env_info.items()
+        }

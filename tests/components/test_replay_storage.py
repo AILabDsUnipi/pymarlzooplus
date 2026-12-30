@@ -21,6 +21,7 @@ from pymarlzooplus.components.buffers.replay_checkpoint import (
     save_replay_buffer,
 )
 from pymarlzooplus.components.buffers.replay_storage import replay_scheme
+from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
 from pymarlzooplus.utils.media.image_encoder_utils import restore_image_border
 from pymarlzooplus.utils.media.recording import save_trajectories
@@ -118,6 +119,38 @@ class TestReplayStorage(unittest.TestCase):
             buffer = ReplayBuffer(planned, self.groups, 3, 4)
         self.addCleanup(buffer.close)
         return buffer
+
+    def test_numpy_environment_widths_allocate_vector_replay(self) -> None:
+        """Pass simulator integer metadata through real rollout and replay storage.
+
+        Returns:
+            None. Scalar widths become Python integers before batch allocation.
+            The independent state and grouped observations survive a replay round trip.
+        """
+        env = MultiAgentEnv()
+        env.n_agents = np.int32(2)
+        env.episode_limit = np.uint32(3)
+        with mock.patch.multiple(
+            env,
+            get_obs_size=mock.Mock(return_value=np.int64(5)),
+            get_state_size=mock.Mock(return_value=np.int32(7)),
+            get_total_actions=mock.Mock(return_value=np.int64(3)),
+        ):
+            info = env.get_env_info()
+        for field in ("n_agents", "n_actions", "obs_shape", "state_shape", "episode_limit"):
+            self.assertIs(type(info[field]), int, field)
+        scheme, groups, preprocess = build_episode_scheme(self.args, info)
+        steps = info["episode_limit"] + 1
+        batch = EpisodeBatch(scheme, groups, 1, steps, preprocess=preprocess)
+        replay = ReplayBuffer(scheme, groups, 1, steps, preprocess=preprocess)
+        self.addCleanup(replay.close)
+        obs = torch.arange(40, dtype=torch.float32).reshape(1, 4, 2, 5)
+        state = torch.arange(28, dtype=torch.float32).reshape(1, 4, 7)
+        batch.update({"obs": obs, "state": state})
+        replay.insert_episode_batch(batch)
+        sampled = replay.sample(1)
+        torch.testing.assert_close(sampled["obs"], obs)
+        torch.testing.assert_close(sampled["state"], state)
 
     def test_padding_bootstrap_and_feature_views(self) -> None:
         """Preserve odd borders and the flattening order through slices and device moves."""
