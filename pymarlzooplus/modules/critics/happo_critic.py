@@ -89,14 +89,12 @@ class happoCritic(nn.Module):
         if self.is_image is False and self.use_feature_normalization_critic is True:
             self.feature_norm = nn.LayerNorm(self.state_dim - n_extra_feat)
 
-        # Layers initialization
-        initialize = partial(
-            init,
-            weight_init=[nn.init.xavier_uniform_, nn.init.orthogonal_][
-                self.use_orthogonal_init_rnn_critic
-            ],
-            gain=nn.init.calculate_gain("relu"),
+        weight_init = (
+            nn.init.orthogonal_
+            if self.use_orthogonal_init_rnn_critic
+            else nn.init.xavier_uniform_
         )
+        initialize = partial(init, weight_init=weight_init, gain=nn.init.calculate_gain("relu"))
 
         # MLP layers
         self.fc1 = nn.Sequential(
@@ -123,11 +121,12 @@ class happoCritic(nn.Module):
                     elif "weight" in name:
                         nn.init.orthogonal_(param)
 
-        # Output layer
-        if self.use_orthogonal_init_rnn_critic is True:
-            self.v_out = initialize(nn.Linear(args.hidden_dim, 1))
-        else:
-            self.v_out = nn.Linear(args.hidden_dim, 1)
+        # PKU-MARL/TRPO-PPO-in-MARL's Critic uses the default unit gain in
+        # algorithms/utils/util.py for v_out. Only the hidden layers feed a
+        # ReLU. Applying their gain here scales every initial value by sqrt(2)
+        # for the same weights, including those used for GAE and clipping.
+        # Both the orthogonal and Xavier variants start with zero bias.
+        self.v_out = init(nn.Linear(args.hidden_dim, 1), weight_init=weight_init)
 
     def init_hidden(self, batch_size: int) -> None:
         """Initialize recurrent state on the critic's parameter device and dtype.

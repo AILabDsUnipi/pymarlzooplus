@@ -121,6 +121,37 @@ class TestNetworkComponents(unittest.TestCase):
             )
         )
 
+    def test_happo_value_head_uses_unit_gain_and_zero_bias(self) -> None:
+        """Check the scalar value projection independently of the ReLU layers.
+
+        Returns:
+            None. Both initializers apply unit gain to the retained value
+            weight. Its zero-input prediction must start at zero.
+        """
+        for orthogonal in (True, False):
+            with self.subTest(orthogonal=orthogonal):
+                args = small_args("happo", use_orthogonal_init_rnn_critic=orthogonal)
+                name = "orthogonal_" if orthogonal else "xavier_uniform_"
+                with patch.object(
+                    torch.nn.init,
+                    name,
+                    wraps=getattr(torch.nn.init, name),
+                ) as initialize:
+                    critic = REGISTRIES["modules.critics"]["happo_critic"](
+                        {"state": {"vshape": 6}},
+                        args,
+                    )
+                head = critic.v_out
+                gains = [
+                    event.kwargs["gain"]
+                    for event in initialize.call_args_list
+                    if event.args[0] is head.weight
+                ]
+                self.assertEqual(gains, [1.0])
+                self.assertEqual(head(torch.zeros(1, args.hidden_dim)).item(), 0.0)
+                if orthogonal:
+                    self.assertAlmostEqual(head.weight.norm().item(), 1.0, places=5)
+
     def test_happo_initializes_one_trainable_action_projection(self) -> None:
         """Check action-head initialization independently of the GRU parameter count.
 

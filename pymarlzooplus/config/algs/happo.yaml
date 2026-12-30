@@ -38,7 +38,9 @@ hidden_dim: 64                          # Hidden width of policy and critic netw
 use_rnn: True                           # Use recurrence; actor and critic settings must match; feed-forward mode also requires disabling both orthogonal-init flags and removing hidden-state fields from extra_in_buffer. Options: true, false
 use_rnn_critic: True                    # Use recurrence; actor and critic settings must match; feed-forward mode also requires disabling both orthogonal-init flags and removing hidden-state fields from extra_in_buffer. Options: true, false
 use_orthogonal_init_rnn: True           # Orthogonally initialize HAPPO policy linear/recurrent layers; true requires the corresponding recurrent network. Options: true, false
-use_orthogonal_init_rnn_critic: True    # Orthogonally initialize HAPPO critic linear/recurrent layers; true requires the corresponding recurrent network. Options: true, false
+# Critic linear layers use orthogonal weights when true and Xavier uniform when false.
+# Both use zero biases, gain sqrt(2) for ReLU layers and gain 1 for the scalar value.
+use_orthogonal_init_rnn_critic: True    # True requires a recurrent critic.
 use_feature_normalization: True         # Apply layer normalization to HAPPO policy inputs. Options: true, false
 use_feature_normalization_critic: True  # Apply layer normalization to HAPPO critic inputs. Options: true, false
 
