@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections import Counter
 from enum import Enum
-from typing import Dict, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 
 Cell = Tuple[int, int]
@@ -55,3 +58,46 @@ def foraging_moves(positions: Sequence[Cell], actions: Sequence[Enum]) -> Dict[i
         if follower is not None:
             blocked.append(positions[follower])
     return {index: target for target, index in incoming.items()}
+
+
+def limit_foraging_sight(
+    vector: ndarray,
+    *,
+    max_num_food: int,
+    n_agents: int,
+    sight: int,
+) -> ndarray:
+    """Keep vector teammate records inside the observer's square sight window.
+
+    Args:
+        vector: One flat float32 LBF v3 observation. Food triples precede
+            the observer and teammates, each with a row, column and optional level.
+        max_num_food: Number of food slots including vacant ones.
+        n_agents: Number of player slots including the observer and padding.
+        sight: Maximum row and column displacement in cells, inclusive.
+
+    Returns:
+        The original vector when no record leaks beyond the radius. Otherwise
+        a copy of the same shape and dtype with visible teammates in native
+        order followed by vacant slots. No simulator state is read or changed.
+    """
+    offset = 3 * max_num_food
+    players = vector[offset:].reshape(n_agents, -1)
+    positions = players[:, :2]
+    # lbforaging 2.0.0 admits local coordinates in [0, 2 * sight]. At the
+    # upper and left borders, clipping shifts the observer away from the
+    # middle. For example, at row 0 with sight 2, local row 4 is four cells
+    # away. Subtraction cancels the shared shift, including at a corner.
+    occupied = positions[:, 0] >= 0
+    outside = (abs(positions - positions[0]) > sight).any(axis=1)
+    if not (occupied & outside).any():
+        return vector
+
+    # Preserve the food prefix exactly. Compact player records so that a gap
+    # cannot reveal the presence or ordering of an out-of-sight player.
+    visible = players[occupied & ~outside]
+    result = vector.copy()
+    slots = result[offset:].reshape(players.shape)
+    slots[: len(visible)] = visible
+    slots[len(visible) :] = (-1, -1, 0)[: players.shape[1]]
+    return result

@@ -14,7 +14,7 @@ from pymarlzooplus.utils.environments.episode_utils import (
     checked_time_limit,
     episode_end_info,
 )
-from pymarlzooplus.utils.environments.foraging import foraging_moves
+from pymarlzooplus.utils.environments.foraging import foraging_moves, limit_foraging_sight
 from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
@@ -68,6 +68,36 @@ class _ForagingV3Actions(ActionWrapper):
         ]
 
 
+class _ForagingV3Sight(ObservationWrapper):
+    """Apply the configured LBF radius to teammates on both reset and step.
+
+    Args:
+        env: Owned LBF v3 backend with partial vector observations. Grid
+            observations already use a centered crop and bypass this wrapper.
+    """
+
+    def observation(self, observation: Sequence[ndarray]) -> Tuple[ndarray, ...]:
+        """Filter each local observation before flattening and state construction.
+
+        Args:
+            observation: Native float32 player vectors in observer order.
+
+        Returns:
+            One fixed-width vector per observer. Each filter uses only that
+            observer's own records and the task dimensions.
+        """
+        native = self.env.unwrapped
+        return tuple(
+            limit_foraging_sight(
+                vector,
+                max_num_food=native.max_num_food,
+                n_agents=native.n_agents,
+                sight=native.sight,
+            )
+            for vector in observation
+        )
+
+
 class TimeLimit(GymTimeLimit):
     """Adapt native Gymma episode boundaries to the rollout's collection budget.
 
@@ -106,6 +136,9 @@ class TimeLimit(GymTimeLimit):
         )
         if foraging_v3:
             env = _ForagingV3Actions(env)
+            native = env.unwrapped
+            if not native._grid_observation and native.sight < max(native.field_size) - 1:
+                env = _ForagingV3Sight(env)
         super().__init__(env, max_episode_steps=max_episode_steps)
 
         self._max_episode_steps = max_episode_steps

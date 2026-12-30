@@ -540,6 +540,55 @@ for task in (native_id, extra_id):
                         self.assertTrue((food == limit).all())
                         self.assertGreater(limit, max(levels))
 
+    def test_foraging_v3_teammate_visibility_matches_the_v2_radius(self) -> None:
+        """Compare every observer on identical boards at edges and in the interior.
+
+        Returns:
+            None. Both vector layouts agree across versions, including at the
+            final cutoff. Food and fully visible observations are unchanged.
+        """
+        layouts = (
+            [(0, 0), (0, 4), (2, 2), (1, 0)],
+            [(1, 5), (4, 5), (3, 7), (0, 4)],
+            [(5, 1), (5, 4), (7, 3), (4, 0)],
+            [(10, 10), (10, 7), (8, 8), (9, 10)],
+            [(5, 5), (2, 5), (3, 7), (5, 4)],
+        )
+        for prefix, levels in (("2s-", True), ("2s-", False), ("4s-", True), ("", True)):
+            with self.subTest(prefix=prefix, levels=levels), ExitStack() as stack:
+                environments = []
+                for version in (2, 3):
+                    key = f"lbforaging:Foraging-{prefix}11x11-4p-3f-coop-v{version}"
+                    environment = REGISTRY["gymma"](
+                        key=key,
+                        seed=7,
+                        time_limit=len(layouts),
+                        observe_agent_levels=levels,
+                    )
+                    environments.append(stack.enter_context(closing(environment)))
+                    environment.reset()
+                for step, positions in enumerate(layouts, 1):
+                    for environment in environments:
+                        raw = environment.original_env.unwrapped
+                        raw.field.fill(0)
+                        raw.field[1, 1] = raw.field[8, 9] = 3
+                        for index, player in enumerate(raw.players):
+                            player.position = positions[index]
+                            player.level = 1 + index % 2
+                        raw._gen_valid_moves()
+                        _, done, info = environment.step([0] * 4)
+                        self.assertEqual(done, step == len(layouts))
+                        self.assertEqual(info["episode_limit"], done)
+                    bundled, external = environments
+                    np.testing.assert_array_equal(external.get_obs(), bundled.get_obs())
+                    np.testing.assert_array_equal(external.get_state(), bundled.get_state())
+                    native = external.original_env.unwrapped._make_gym_obs()
+                    for original, vector in zip(native, external.get_obs()):
+                        if not prefix:
+                            np.testing.assert_array_equal(vector, original)
+                        else:
+                            np.testing.assert_array_equal(vector[:9], original[:9])
+
     def test_foraging_v3_reset_is_independent_of_previous_occupancy(self) -> None:
         """Replay the same seed and restore the next unseeded layout into a fresh task.
 

@@ -230,6 +230,44 @@ class TestGymFlattening(unittest.TestCase):
                     self.assertTrue(backend.closed)
         # -------------- End Native observation lifecycle checks -------------- #
 
+    def test_foraging_sight_compacts_local_records_on_reset_and_step(self) -> None:
+        """Check the LBF v3 vector adapter with a clipped top-left neighborhood.
+
+        Returns:
+            None. Hidden records between visible teammates disappear without a
+            gap. Self, diagonal neighbors, food, padding and source arrays survive.
+        """
+        for width in (2, 3):
+            with self.subTest(width=width):
+                backend = EndingBackend("continuing")
+                backend.max_num_food = 2
+                backend.sight = 2
+                backend.n_agents = 5
+                adapter = gym_wrapper._ForagingV3Sight(backend)
+                self.addCleanup(adapter.close)
+                food = [1, 2, 4, -1, -1, 0]
+                own = [0, 0, 1][:width]
+                far = [4, 0, 2][:width]
+                diagonal = [2, 2, 1][:width]
+                near = [0, 1, 2][:width]
+                vacant = [-1, -1, 0][:width]
+                initial = np.asarray(food + own + far + diagonal + near + vacant, np.float32)
+                final = np.asarray(food + own + near + far + diagonal + vacant, np.float32)
+                initial.setflags(write=False)
+                final.setflags(write=False)
+                with mock.patch.object(backend, "reset", return_value=((initial,) * 5, {})):
+                    observations, _ = adapter.reset()
+                expected = food + own + diagonal + near + vacant * 2
+                np.testing.assert_array_equal(observations[0], expected)
+                self.assertEqual(observations[0].dtype, np.dtype(np.float32))
+                transition = ((final,) * 5, [0.0] * 5, False, True, {"marker": 1})
+                with mock.patch.object(backend, "step", return_value=transition):
+                    observed = adapter.step([0] * 5)
+                expected = food + own + near + diagonal + vacant * 2
+                np.testing.assert_array_equal(observed[0][0], expected)
+                self.assertEqual(observed[1:], transition[1:])
+                self.assertIs(adapter.observation(observations)[0], observations[0])
+
     def test_external_timeout_requires_a_matching_task_and_exhausted_budget(self) -> None:
         """Isolate Gymma's interpretation of a terminal flag on the outer limit.
 

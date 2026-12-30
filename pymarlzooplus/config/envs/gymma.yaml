@@ -70,6 +70,10 @@ t_max: 10000000
 # Both versions block movement into a cell whose occupant cannot leave. This
 # prevents overlaps after a collision in the released v3 simulator. Uncontested
 # swaps, cycles, and chains ending at an empty cell still move together.
+# In partial v3 vectors Gymma also enforces sight for teammates near the top
+# and left borders. With sight 2, each coordinate must be within two cells of
+# the observer, including diagonals. The released vector filter can show a
+# teammate four cells away there. Food, full views and grids are unchanged.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=50 env_args.key="lbforaging:Foraging-4s-11x11-3p-2f-coop-v3"
 # key choices: lbforaging:Foraging-4s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-8x8-3p-2f-coop-v3, lbforaging:Foraging-2s-9x9-3p-2f-coop-v3, lbforaging:Foraging-7s-20x20-5p-3f-coop-v3, lbforaging:Foraging-2s-12x12-2p-2f-coop-v3, lbforaging:Foraging-8s-25x25-8p-5f-coop-v3, lbforaging:Foraging-7s-30x30-7p-4f-coop-v3
 

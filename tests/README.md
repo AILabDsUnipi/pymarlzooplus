@@ -1048,6 +1048,10 @@ Joint movement tests cover both LBF versions. A contested cell, stationary
 player, wall or loader blocks following players. Chains ending at an empty
 cell, swaps and uncontested rotations must succeed. Loading still earns the
 normal reward when followers are blocked.
+LBF visibility checks compare the two versions on identical boards, including
+corners, edges, interior cells and the last transition. They cover player
+vectors with and without levels, full visibility, unchanged food
+records, compact padding and the centralized state.
 Gymma also checks interruption during seeding, preservation of the first error
 when cleanup fails, and ownership through a successful reset/step/reset cycle.
 The native Overcooked observation checks cover both player orders, signed feature
