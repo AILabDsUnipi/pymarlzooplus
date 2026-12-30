@@ -235,7 +235,8 @@ def validate_happo_networks(args: SimpleNamespace) -> None:
 
     Returns:
         None. Initialization and input normalization may differ between the
-        two networks. Feed-forward policies do not initialize recurrent layers.
+        two networks. The orthogonal switches also control the feed-forward
+        projections, so both choices are meaningful without a GRU.
 
     Raises:
         AssertionError: A switch is ambiguous or conflicts with the rollout layout.
@@ -256,11 +257,6 @@ def validate_happo_networks(args: SimpleNamespace) -> None:
         args.use_rnn == args.use_rnn_critic,
         "HAPPO actor and critic recurrence must match",
     )
-    if not args.use_rnn:
-        _require(
-            not args.use_orthogonal_init_rnn and not args.use_orthogonal_init_rnn_critic,
-            "Feed-forward HAPPO requires both orthogonal-init flags to be False",
-        )
 
 
 def validate_ppo_epochs(epochs: int) -> None:

@@ -290,7 +290,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("happo", {"extra_in_buffer": ["values"]}, "extra_in_buffer"),
             ("mat_dec", {"extra_in_buffer": []}, "extra_in_buffer"),
             ("happo", {"use_rnn_critic": False}, "recurrence"),
-            ("happo", {"use_rnn": False, "use_rnn_critic": False}, "orthogonal"),
+            ("happo", {"use_rnn": False, "use_rnn_critic": False}, "extra_in_buffer"),
             ("happo", {"data_chunk_length": 0}, "data_chunk_length"),
             ("happo", {"obs_last_action": True}, "obs_last_action"),
             ("happo", {"standardise_rewards": True}, "standardise_rewards"),
@@ -980,6 +980,45 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     if name == "ices":
                         with self.assertRaisesRegex(AssertionError, "use_rnn"):
                             REGISTRIES["modules.critics"]["ices_critic"](7, args)
+
+    def test_happo_feed_forward_heads_receive_base_features(self) -> None:
+        """Check the authors' direct MLP path with every initializer pairing.
+
+        Returns:
+            None. The actor and critic both skip the GRU without constructing
+            a replacement layer. History cannot affect the feed-forward logits.
+        """
+        for policy, value in product((False, True), repeat=2):
+            with self.subTest(policy_orthogonal=policy, value_orthogonal=value):
+                args = configured_args(
+                    "happo",
+                    use_rnn=False,
+                    use_rnn_critic=False,
+                    use_orthogonal_init_rnn=policy,
+                    use_orthogonal_init_rnn_critic=value,
+                    extra_in_buffer=["log_probs", "values"],
+                )
+                validate_algorithm_config(args)
+                scheme, groups, batch, _ = make_data(args, count=2)
+                _, learner, _ = make_learner(args, scheme, groups)
+                unit = learner.learners[0]
+                actor, critic = unit.mac.agent, unit.critic
+                for network in (actor, critic):
+                    self.assertNotIn("rnn", dict(network.named_children()))
+                obs = batch["obs"][:, 0, 0]
+                base = actor.fc2(actor.fc1(actor.feature_norm(obs)))
+                logits, features = actor(obs, None)
+                torch.testing.assert_close(features, base)
+                torch.testing.assert_close(logits, actor.fc3(base))
+                repeated, _ = actor(obs, torch.randn(2, 1, args.hidden_dim))
+                torch.testing.assert_close(repeated, logits)
+                state = critic.feature_norm(batch["state"][:, 0])
+                expected = critic.v_out(critic.fc2(critic.fc1(state)))
+                torch.testing.assert_close(critic(batch, t=0)[0], expected)
+                if policy:
+                    self.assertAlmostEqual(actor.fc3.weight[0].norm().item(), 0.01, places=5)
+                if value:
+                    self.assertAlmostEqual(critic.v_out.weight.norm().item(), 1.0, places=5)
 
     def test_happo_network_switches_require_booleans(self) -> None:
         """Check that actor, critic and storage agree on the recurrent layout.

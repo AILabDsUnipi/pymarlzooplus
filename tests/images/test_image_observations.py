@@ -251,6 +251,30 @@ class TestImageObservations(unittest.TestCase):
             after = mac.forward(batch, 0)
             torch.testing.assert_close(before[:, 0], after[:, 0], rtol=0, atol=0)
 
+    def test_happo_feed_forward_pixels_reach_the_action_head_directly(self) -> None:
+        """Check that the optional GRU adds no substitute layer for images.
+
+        Returns:
+            None. Logits match a direct projection of the image features and
+            gradients still reach the trainable encoder.
+        """
+        _, _, learner, batch, _ = image_rollout(
+            "happo",
+            use_rnn=False,
+            use_rnn_critic=False,
+            extra_in_buffer=["log_probs", "values"],
+        )
+        agent = learner.learners[0].mac.agent
+        pixels = batch["obs"][:, 0, 0]
+        logits, _ = agent([pixels, []], None)
+        with torch.no_grad():
+            expected = agent.fc2(torch.relu(agent.fc1(agent.cnn(pixels))))
+        torch.testing.assert_close(logits, expected)
+        logits.sum().backward()
+        gradients = [p.grad for p in agent.cnn.parameters() if p.grad is not None]
+        self.assertTrue(gradients)
+        self.assertTrue(all(torch.isfinite(grad).all() for grad in gradients))
+
     def test_happo_shares_image_rows_and_preserves_independent_states(self) -> None:
         """Check storage and order for shuffled, padded and feed-forward HAPPO batches.
 

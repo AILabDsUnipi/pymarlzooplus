@@ -997,6 +997,30 @@ class TestRunners(unittest.TestCase):
                     self.assertEqual(runner.logger.stats[prefix + "normalized_return_mean"], 1.0)
                     self.assertEqual(runner.logger.stats[prefix + "normalized_return_std"], 0.0)
 
+    def test_happo_feed_forward_update_uses_no_history_fields(self) -> None:
+        """Run an orthogonal MLP policy on two staggered parallel episodes.
+
+        Returns:
+            None. The real PPO update consumes values and log probabilities
+            without reading recurrent states or requiring a chunk length.
+        """
+        with runner_case(
+            "happo",
+            parallel=True,
+            use_rnn=False,
+            use_rnn_critic=False,
+            extra_in_buffer=["log_probs", "values"],
+            data_chunk_length=None,
+        ) as (case, runner):
+            case.batch, _ = runner.run()
+            self.assert_rollout(case.batch, [2, 4])
+            self.assertNotIn("hidden_states", case.batch.scheme)
+            self.assertNotIn("hidden_states_critic", case.batch.scheme)
+            train_case(case)
+            for unit in case.learner.learners:
+                self.assertTrue(np.isfinite(unit.logger.stats["critic_loss"]))
+                self.assertTrue(np.isfinite(unit.logger.stats["pg_loss"]))
+
     @torch.no_grad()
     def test_happo_parallel_histories_follow_the_workers_that_stepped(self) -> None:
         """Recompute the next actor and critic states in the original worker order.

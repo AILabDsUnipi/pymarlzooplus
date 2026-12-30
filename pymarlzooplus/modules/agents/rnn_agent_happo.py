@@ -85,13 +85,15 @@ class happoRnnAgent(nn.Module):
                 nn.LayerNorm(args.hidden_dim),
             )
 
-        # RNN layer
-        if self.use_rnn is True:
+        # PKU-MARL/TRPO-PPO-in-MARL's Actor passes the base features directly
+        # to its action head when recurrence is disabled. For vectors, the
+        # input projection and one hidden block above implement layer_N=1.
+        # Substituting a Linear for the GRU would add a third transformation
+        # only to the actor. The same optional GRU follows our image encoder.
+        if self.use_rnn:
             self.rnn = nn.GRU(args.hidden_dim, args.hidden_dim, num_layers=1)
             init_gru(self.rnn, weight_init)
             self.after_rnn_norm = nn.LayerNorm(args.hidden_dim)
-        else:
-            self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
 
         # Initialize the action projection once, after all recurrent parameters.
         # Constructing it inside the GRU loop discarded three projections and
@@ -119,7 +121,7 @@ class happoRnnAgent(nn.Module):
     def forward(
         self,
         inputs: Union[Tensor, Sequence[Any]],
-        hidden_states: Tensor,
+        hidden_states: Optional[Tensor],
         masks: Optional[Tensor] = None,
         boundaries: Optional[Tuple[int, ...]] = None,
     ) -> Tuple[Tensor, Tensor]:
@@ -132,8 +134,8 @@ class happoRnnAgent(nn.Module):
         Args:
             inputs (Union[Tensor, Sequence[Any]]): Input features on the model device.
                 Image-capable paths accept image tensors plus appended scalar features.
-            hidden_states (Tensor): Recurrent state at the beginning of the step or chunk. The
-                controller supplies batch/agent axes and the network uses hidden_dim features.
+            hidden_states: Initial state of shape (batch, 1, hidden_dim) for a
+                recurrent step or chunk. Feed-forward calls may pass None.
             masks (Optional[Tensor]): Validity or recurrent-boundary indicators. Zero entries
                 suppress padded transitions or reset the corresponding hidden state. Defaults to
                 ``None``.
@@ -141,9 +143,9 @@ class happoRnnAgent(nn.Module):
                 Standalone sequence calls can derive them from the masks.
 
         Returns:
-            Tuple[Tensor, Tensor]: Per-action outputs and updated recurrent hidden state. Action
-                outputs have a final n_actions axis; the hidden state has a final hidden_dim or
-                transformer embedding axis.
+            Logits with a final n_actions axis and the GRU state. Feed-forward
+            calls return the hidden_dim features in the second slot for the
+            controller interface. They never consume a previous step's features.
         """
 
         if self.is_image:
@@ -160,7 +162,8 @@ class happoRnnAgent(nn.Module):
         if self.use_rnn is True:
             # hidden_state shape: [batch_size, n_agents, hidden_dim]
             assert (
-                len(hidden_states.shape) == 3
+                hidden_states is not None
+                and len(hidden_states.shape) == 3
                 and hidden_states.shape[1] == 1
                 and hidden_states.shape[2] == self.args.hidden_dim
             ), "'hidden_states.shape': {hidden_states.shape}"
@@ -206,7 +209,6 @@ class happoRnnAgent(nn.Module):
 
             x = self.after_rnn_norm(x)
         else:
-            x = F.relu(self.rnn(x))
             h = x.clone()
         if self.is_image is False:
             q = self.fc3(x)

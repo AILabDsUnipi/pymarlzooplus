@@ -13,7 +13,9 @@ critic_type: "happo_critic"     # Critic network registered in modules/critics/R
 batch_size_run: 10                                                                 # Number of environments collecting episodes concurrently
 buffer_size: 10                                                                    # Replay capacity in episodes
 batch_size: 10                                                                     # Number of episodes sampled for each learner update
-extra_in_buffer: ["log_probs", "values", "hidden_states", "hidden_states_critic"]  # Required rollout fields; store hidden states only with recurrent actor and critic. Options: [log_probs, values, hidden_states, hidden_states_critic] (recurrent), [log_probs, values] (feed-forward)
+# Store both GRU histories in recurrent mode. In feed-forward mode set this to
+# ["log_probs", "values"] so the rollout contains only the two policy statistics.
+extra_in_buffer: ["log_probs", "values", "hidden_states", "hidden_states_critic"]
 
 # --- Prioritized replay ---
 prioritized_buffer: False  # Keep False: this on-policy algorithm does not support PER. Options: false
@@ -35,14 +37,19 @@ mask_before_softmax: True  # Mask unavailable actions before converting logits t
 
 # --- Policy and critic networks ---
 hidden_dim: 64                          # Hidden width of policy and critic networks using this setting
-use_rnn: True                           # Use recurrence; actor and critic settings must match; feed-forward mode also requires disabling both orthogonal-init flags and removing hidden-state fields from extra_in_buffer. Options: true, false
-use_rnn_critic: True                    # Use recurrence; actor and critic settings must match; feed-forward mode also requires disabling both orthogonal-init flags and removing hidden-state fields from extra_in_buffer. Options: true, false
+# Set both switches together. True (default) adds a GRU to each network and
+# trains on chunks. False sends the base features directly to the action and
+# value heads and shuffles individual transitions. Adjust extra_in_buffer above.
+# The HAPPO paper reports MLP actors for SMAC and Multi-Agent MuJoCo (Tables 1
+# and 3) and recurrent actors for MPE (Table 7). This preset stays recurrent.
+use_rnn: True                           # Actor. Options: true, false
+use_rnn_critic: True                    # Critic. Options: true, false
 # Select weights independently for the actor and critic. True uses orthogonal
-# initialization and false uses Xavier uniform for the GRU, feature layers and
-# output head. Each GRU weight includes all three gates. Biases start at zero.
+# initialization and false uses Xavier uniform for the feature layers, output
+# head and optional GRU. Each GRU weight includes all three gates. Biases start at zero.
 # Gains are sqrt(2) for ReLU features, 1 for GRUs and values, and 0.01 for logits.
-use_orthogonal_init_rnn: True           # Actor. True requires a recurrent actor.
-use_orthogonal_init_rnn_critic: True    # Critic. True requires a recurrent critic.
+use_orthogonal_init_rnn: True           # Actor in either mode. Options: true, false
+use_orthogonal_init_rnn_critic: True    # Critic in either mode. Options: true, false
 use_feature_normalization: True         # Apply layer normalization to HAPPO policy inputs. Options: true, false
 use_feature_normalization_critic: True  # Apply layer normalization to HAPPO critic inputs. Options: true, false
 
