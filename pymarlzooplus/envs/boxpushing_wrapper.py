@@ -17,6 +17,7 @@ from pymarlzooplus.utils.media.rendering_utils import display_available
 if TYPE_CHECKING:
     from gymnasium import Env
     from numpy import ndarray
+    from torch import Tensor
 
 
 class TimeLimitBP(GymTimeLimit):
@@ -213,7 +214,8 @@ class _BoxPushingWrapper(MultiAgentEnv):
         return print_info
 
     def step(
-        self, actions: Union[int, Sequence[int], ndarray]
+        self,
+        actions: Union[int, Sequence[int], ndarray, Tensor],
     ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
         """Apply joint actions and return (team_reward, done, info).
 
@@ -221,20 +223,22 @@ class _BoxPushingWrapper(MultiAgentEnv):
         converted to the cooperative scalar interface expected by PyMARL runners.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: One discrete index per agent in policy order. A trailing
+                singleton action axis is allowed.
 
         Returns:
             Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
                 reward and terminal flag in cooperative mode, or per-agent rewards/flags where
                 supported, followed by ``episode_limit`` metadata for truncation-only endings.
+
+        Raises:
+            ValueError: The joint action has the wrong size or an invalid index.
         """
 
         if self.render_bool is True:
             self.render()
 
-        # From torch.tensor to int
-        actions = [int(a) for a in actions]
+        actions = self._discrete_actions(actions)
 
         # Make the environment step
         self._obs, rewards, done, info = self._env.step(actions)

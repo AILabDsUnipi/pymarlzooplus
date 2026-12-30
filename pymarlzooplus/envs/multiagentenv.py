@@ -1,11 +1,12 @@
 from __future__ import absolute_import, annotations, division, print_function
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 if TYPE_CHECKING:
     from numpy import ndarray
+    from torch import Tensor
 
 
 class MultiAgentEnv(object):
@@ -64,6 +65,53 @@ class MultiAgentEnv(object):
                 raise ValueError(f"No actions available to agent {index}")
             actions.append(int(self._action_rng.choice(legal)))
         return actions
+
+    def _discrete_actions(
+        self,
+        actions: Union[int, Sequence[int], ndarray, Tensor],
+    ) -> List[int]:
+        """Read one policy index per agent without changing the runner's storage.
+
+        Args:
+            actions: Sequence, NumPy array or tensor shaped (agents,) or
+                (agents, 1). A single agent can also supply a scalar index.
+
+        Returns:
+            A new list of Python integers in policy order. Gymma can still
+            repair padded slots before applying native Discrete offsets.
+
+        Raises:
+            ValueError: Wrong agent count, malformed row, fractional or
+                nonnumeric index, or a slot outside the shared policy head.
+        """
+        # MAT-Dec and CommFormer retain a trailing singleton action axis.
+        # int(array([i])) is deprecated in NumPy 1.25 and fails in 2.4.
+        # NumPy arrays and tensors expose tolist() while ordinary sequences
+        # do not. Convert the whole tensor once to avoid a CUDA sync per agent
+        # and keep the simulator-only import path independent of PyTorch.
+        to_list = getattr(actions, "tolist", None)
+        rows = to_list() if callable(to_list) else actions
+        if not isinstance(rows, Sequence):
+            rows = [rows]
+        if len(rows) != self.n_agents:
+            raise ValueError(f"Expected {self.n_agents} actions, got {len(rows)}")
+
+        width = self.get_total_actions()
+        indices: List[int] = []
+        for agent, value in enumerate(rows):
+            if isinstance(value, (tuple, list)) and len(value) == 1:
+                value = value[0]
+            elif isinstance(value, np.ndarray) and value.shape in ((), (1,)):
+                value = value.item()
+            if isinstance(value, (float, np.floating)) and value.is_integer():
+                value = int(value)
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+                raise ValueError(f"Expected one integer action for agent {agent}")
+            index = int(value)
+            if not 0 <= index < width:
+                raise ValueError(f"Invalid action index for agent {agent}")
+            indices.append(index)
+        return indices
 
     def step(
         self, actions: Union[int, Sequence[int], ndarray]

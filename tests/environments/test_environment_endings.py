@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+import warnings
 from contextlib import nullcontext
 from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import numpy as np
+import torch
 from gymnasium import spaces
 
 from pymarlzooplus.envs import REGISTRY
@@ -65,6 +67,59 @@ class TestEnvironmentEndings(unittest.TestCase):
                             finally:
                                 environment.close()
                             self.assertTrue(environment.original_env.closed)
+
+    def test_discrete_wrappers_accept_scalar_and_column_actions_without_coercion(self) -> None:
+        """Exercise tensor and NumPy actions at the episode and parallel runner boundary.
+
+        Returns:
+            None. Backends receive exactly one integer per agent in the native
+            order. Failed conversions never step, and controller storage is unchanged.
+        """
+        for kind in ("gymma", "boxpushing", "capturetarget", "pressureplate", "overcooked"):
+            with self.subTest(kind=kind):
+                environment = make_wrapped_ending(kind, "continuing", limit=5)
+                self.addCleanup(environment.close)
+                backend = environment.original_env
+                # Exercise the reverse player mapping for both reset and step.
+                reverse = kind == "overcooked"
+                frames = nullcontext()
+                if reverse:
+                    frame = dict(backend.observations(), other_agent_env_idx=0)
+                    frames = mock.patch.object(backend, "observations", return_value=frame)
+                with frames, mock.patch.object(backend, "step", wraps=backend.step) as step:
+                    environment.reset()
+                    for invalid in (
+                        [0],
+                        [0, 1, 2],
+                        [-1, 0],
+                        [3, 0],
+                        [1.5, 0],
+                        [True, 1],
+                        ["1", 0],
+                        np.array([[0, 1], [1, 2]]),
+                    ):
+                        with self.assertRaises(ValueError):
+                            environment.step(invalid)
+                    step.assert_not_called()
+                    for actions in (
+                        np.array([1, 2], dtype=np.int32),
+                        np.array([[1], [2]], dtype=np.int64),
+                        torch.tensor([1, 2]),
+                        torch.tensor([[1], [2]]),
+                    ):
+                        environment.reset()
+                        original = actions.tolist()
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings(
+                                "error",
+                                message="Conversion of an array with ndim.*",
+                                category=DeprecationWarning,
+                            )
+                            environment.step(actions)
+                        step.assert_called_once_with([2, 1] if reverse else [1, 2])
+                        self.assertTrue(all(type(item) is int for item in step.call_args.args[0]))
+                        self.assertEqual(actions.tolist(), original)
+                        step.reset_mock()
 
     def test_external_cap_can_end_before_any_native_event(self) -> None:
         """Keep the observation from an externally capped transition, before native completion.

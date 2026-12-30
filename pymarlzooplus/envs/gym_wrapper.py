@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
     from gymnasium import Env
     from numpy import ndarray
+    from torch import Tensor
 
 
 class TimeLimit(GymTimeLimit):
@@ -340,7 +341,7 @@ class _GymmaWrapper(MultiAgentEnv):
 
     def step(
         self,
-        actions: Union[int, Sequence[int], ndarray],
+        actions: Union[int, Sequence[int], ndarray, Tensor],
     ) -> Tuple[float, bool, Dict[str, Any]]:
         """Map controller indices to native actions and advance one joint step.
 
@@ -348,7 +349,8 @@ class _GymmaWrapper(MultiAgentEnv):
 
         Args:
             actions: One zero-based policy index per agent, or an integer for a
-                single agent. The controller's storage remains unchanged.
+                single agent. A trailing singleton action axis is allowed.
+                The controller's storage remains unchanged.
 
         Returns:
             Team reward, stop flag and episode_limit metadata for truncation-only
@@ -362,10 +364,7 @@ class _GymmaWrapper(MultiAgentEnv):
         if self.render_bool is True:
             self.render()
 
-        if isinstance(actions, (int, np.integer)):
-            indices = [int(actions)]
-        else:
-            indices = [int(action) for action in actions]
+        indices = self._discrete_actions(actions)
         self.filter_actions(indices)
         # Masks and replay use slots 0..n-1. Apply each Discrete offset only
         # after replacing padded slots, so the fallback maps to the native start.

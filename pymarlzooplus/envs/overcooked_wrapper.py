@@ -19,6 +19,7 @@ from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer, display_av
 if TYPE_CHECKING:
     from gymnasium import Env
     from numpy import ndarray
+    from torch import Tensor
 
 
 class TimeLimitOvercooked(GymTimeLimit):
@@ -331,7 +332,8 @@ class _OvercookedWrapper(MultiAgentEnv):
         return print_info
 
     def step(
-        self, actions: Union[int, Sequence[int], ndarray]
+        self,
+        actions: Union[int, Sequence[int], ndarray, Tensor],
     ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
         """Map controller actions to environment player order and return the configured team
         reward.
@@ -340,20 +342,22 @@ class _OvercookedWrapper(MultiAgentEnv):
         rewards. Cached observations retain policy-agent-first ordering.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: One discrete index per agent in policy order. A trailing
+                singleton action axis is allowed.
 
         Returns:
             Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
                 reward and terminal flag in cooperative mode, or per-agent rewards/flags where
                 supported, followed by ``episode_limit`` metadata for truncation-only endings.
+
+        Raises:
+            ValueError: The joint action has the wrong size or an invalid index.
         """
 
         if self.render_bool is True:
             self.render()
 
-        # Fix the order of actions, 'policy_agent_idx' always corresponds to agent 0
-        actions = [int(a) for a in actions]
+        actions = self._discrete_actions(actions)
         # The observation adapter fixes policy-agent order; reverse actions here
         # when the underlying environment assigned that agent to player one.
         if self._env.agent_policy_idx == 1:

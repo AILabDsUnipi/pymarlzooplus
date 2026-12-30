@@ -333,10 +333,11 @@ class TestGymFlattening(unittest.TestCase):
             step.assert_not_called()
             env.step([0, 1])
             step.assert_called_once_with([-2, 6])
-            padded = np.array([2, 2])
-            env.step(padded)
-            step.assert_called_with([0, 5])
-            np.testing.assert_array_equal(padded, [2, 2])
+            for padded in (np.array([2, 2]), np.array([[2], [2]])):
+                original = padded.copy()
+                env.step(padded)
+                step.assert_called_with([0, 5])
+                np.testing.assert_array_equal(padded, original)
 
     def test_gymma_padding_state_and_endings_keep_the_encoding(self) -> None:
         """Carry structured inputs through the real Gymma constructor and public methods.

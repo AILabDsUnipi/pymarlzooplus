@@ -171,6 +171,7 @@ def make_wrapped_ending(
     environment._seed = seed
     environment.episode_limit = limit
     environment.n_agents = 2
+    environment.action_space = int(backend.action_space[0].n)
     environment.render_bool = False
     environment.render_capable = False
     environment.internal_print_info = None

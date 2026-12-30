@@ -970,6 +970,10 @@ broadcasting, nested limits, and native-terminal precedence in the CPU suite.
 `test_environment_endings` passes controlled transitions through all six production
 wrapper families, including every intermediate Atari substep, final player masks,
 HUD preservation, and the noncooperative PettingZoo dictionary interface.
+The five Gymnasium wrappers also receive tensor and NumPy actions shaped
+`(agents,)` and `(agents, 1)`. The checks cover Overcooked player order, integer
+indices, unchanged controller storage and rejection before a malformed action
+reaches a backend. NumPy array-to-scalar deprecations fail this regression.
 `test_gym_flattening` checks exact per-agent encodings against explicit examples for
 Discrete (including nonzero starts), multidimensional MultiDiscrete, scalar/matrix
 Boxes, MultiBinary and nested Dict/Tuple spaces. Both legacy and modern backend APIs
