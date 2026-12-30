@@ -731,6 +731,41 @@ class TestRunners(unittest.TestCase):
                 training, _ = runner.run()
                 self.assertTrue((training["noise"][:, 0, 0] == 1).all())
 
+    def test_first_training_report_is_independent_of_interval_size(self) -> None:
+        """Check sparse logging around evaluation and the first two training collections.
+
+        Returns:
+            None. Both runner types report once after the first training collection,
+            even when the interval exceeds the entire run. The next training
+            collection stays pending until the final report.
+        """
+        for parallel, stride in ((False, 2), (True, 6)):
+            with self.subTest(parallel=parallel), runner_case(
+                "qmix",
+                parallel=parallel,
+                runner_log_interval=2_000_000,
+                t_max=3 * stride,
+            ) as (_, runner):
+                runner.logger = mock.Mock()
+                runner.run(test_mode=True)
+                runner.run()
+                runner.logger.log_stat.assert_any_call(
+                    "return_mean",
+                    stride / runner.batch_size,
+                    stride,
+                )
+                self.assertFalse(runner.train_lengths)
+                runner.run()
+                self.assertEqual(sum(runner.train_lengths), stride)
+                runner.run()
+                reports = [
+                    call.args[2]
+                    for call in runner.logger.log_stat.call_args_list
+                    if call.args[0] == "return_mean"
+                ]
+                self.assertEqual(reports, [stride, 3 * stride])
+                self.assertFalse(runner.train_lengths)
+
     def test_return_per_step_weights_each_episode_equally(self) -> None:
         """Check paired episode rates in both runner types and logging windows.
 

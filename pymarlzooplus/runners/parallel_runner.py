@@ -260,7 +260,8 @@ class ParallelRunner:
         self.test_lengths: List[int] = []
         self.train_stats: Dict[str, float] = {}
         self.test_stats: Dict[str, float] = {}
-        self.log_train_stats_t = -100000
+        # Match the episode runner even for intervals longer than the run.
+        self.log_train_stats_t: Optional[int] = None
 
     @staticmethod
     def _timeout(raw: Union[int, float, str], name: str) -> float:
@@ -679,8 +680,10 @@ class ParallelRunner:
 
         Track each worker's executed transitions alongside its raw return. Only
         logging uses the per-step rates. Replay and callers retain the raw rewards.
-        Close the final training window once all workers finish, even if their
-        combined steps exceed the budget. Evaluation still waits for all test batches.
+        Report the first training batch on a fresh runner. Full replay restores
+        the previous report step. Close the final window once all workers finish,
+        even if their combined steps exceed the budget. Evaluation still waits for
+        all test batches.
 
         Args:
             test_mode: Select evaluation actions/statistics without advancing t_env.
@@ -840,7 +843,8 @@ class ParallelRunner:
             self.batch_size,
         )
         log_train = not test_mode and (
-            self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
+            self.log_train_stats_t is None
+            or self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
             or self.t_env >= self.args.t_max
         )
         if log_test or log_train:

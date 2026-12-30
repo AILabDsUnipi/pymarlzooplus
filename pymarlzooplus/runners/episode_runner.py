@@ -100,8 +100,8 @@ class EpisodeRunner:
             self.train_stats: Dict[str, float] = {}
             self.test_stats: Dict[str, float] = {}
 
-            # Log the first run
-            self.log_train_stats_t = -1000000
+            # The first collection is due even for intervals longer than the run.
+            self.log_train_stats_t: Optional[int] = None
         except BaseException:
             self.close_env()
             raise
@@ -248,7 +248,8 @@ class EpisodeRunner:
 
         Pair each return with the number of executed transitions for logging.
         The batch rewards and the return passed to the caller stay on the raw scale.
-        The episode reaching the training budget closes the last statistics window.
+        A fresh runner reports its first training episode immediately. Full replay
+        restores the last report step. Reaching the budget closes the last window.
         Evaluation still waits for the full set of test episodes at that step.
 
         Args:
@@ -362,7 +363,8 @@ class EpisodeRunner:
 
         log_test = test_mode and len(cur_returns) == self.args.test_nepisode
         log_train = not test_mode and (
-            self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
+            self.log_train_stats_t is None
+            or self.t_env - self.log_train_stats_t >= self.args.runner_log_interval
             or self.t_env >= self.args.t_max
         )
         if log_test or log_train:

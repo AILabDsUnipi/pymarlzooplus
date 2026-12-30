@@ -31,6 +31,8 @@ test_nepisode: 20
 test_interval: 2000 # Finite positive interval in environment steps between policy evaluations.
 # Logging intervals must be finite and nonnegative. Zero logs every eligible update.
 log_interval: 2000 # Steps between episode counts and console summaries.
+# Both runners report the first training collection immediately, even for long
+# intervals. A full replay resume continues the pending window from its saved step.
 runner_log_interval: 2000 # Steps between reports of completed training episodes.
 learner_log_interval: 2000 # Learner metrics keep their own schedule through the final update.
 # Use a finite nonnegative step budget. Zero starts no episodes on a fresh run.

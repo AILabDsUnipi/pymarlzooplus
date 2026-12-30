@@ -75,7 +75,7 @@ class TrainingProgress:
             "step": runner.t_env,
             "summary": self.last_summary,
             "console": self.console.copy(),
-            "runner": runner.log_train_stats_t if runner.log_train_stats_t >= 0 else None,
+            "runner": runner.log_train_stats_t,
             "learners": {
                 key: unit.log_stats_t if unit.log_stats_t >= 0 else None
                 for key, unit in self._sources.items()
@@ -141,8 +141,7 @@ class TrainingProgress:
         self.last_save = step
         self.last_summary = summary
         self.console = state["console"].copy()
-        if last is not None:
-            runner.log_train_stats_t = last
+        runner.log_train_stats_t = last
         for key, clock in clocks.items():
             if clock is not None:
                 self._sources[key].log_stats_t = clock
