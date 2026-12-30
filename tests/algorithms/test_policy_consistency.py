@@ -526,6 +526,50 @@ class TestPolicyConsistency(unittest.TestCase):
             torch.testing.assert_close(actual[valid], expected[valid])
             self.assertTrue(actual.requires_grad)
 
+    def test_magic_excludes_non_decisions_before_gather_and_value_loss(self) -> None:
+        """Corrupt only unused action indices and network outputs in a short episode.
+
+        Returns:
+            None. Live and reconstructed policies each give the same finite
+            losses, parameter updates and optimizer state as clean padding.
+        """
+        for mode in ("original", "replay_noise"):
+            with self.subTest(mode=mode):
+                cases = []
+                for poison in (False, True):
+                    seed_everything(41)
+                    case = make_case("magic", graph_reuse_mode=mode, entropy_coef=0.1)
+                    collect_actions(case)
+                    batch = case.batch
+                    batch["filled"][0, 2:] = 0
+                    mask = transition_mask(batch)
+                    policy, values = case.learner._policy_and_values(batch, mask)
+                    if poison:
+                        # The observation at t=1 is the last one in episode
+                        # zero. Its placeholder and every later slot are idle.
+                        batch["actions"][0, 1:] = case.args.n_actions
+                        policy = policy.masked_fill(mask.unsqueeze(-1) == 0, float("nan"))
+                        values = values.masked_fill(mask == 0, float("nan"))
+                    with patch.object(
+                        case.learner,
+                        "_policy_and_values",
+                        return_value=(policy, values),
+                    ):
+                        train_case(case)
+                    cases.append(case)
+
+                clean, poisoned = (case.learner for case in cases)
+                for key in ("loss", "action_loss", "value_loss", "entropy", "pi_max"):
+                    self.assertEqual(clean.logger.stats[key], poisoned.logger.stats[key])
+                for expected, actual in zip(clean.params, poisoned.params):
+                    self.assertTrue(torch.isfinite(actual).all())
+                    torch.testing.assert_close(actual, expected)
+                assert_nested_equal(
+                    self,
+                    poisoned.optimiser.state_dict(),
+                    clean.optimiser.state_dict(),
+                )
+
     def test_magic_restored_batch_rebuilds_expired_graphs(self) -> None:
         """Restore partial replay and mix it with a new collection.
 

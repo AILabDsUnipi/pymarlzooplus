@@ -129,8 +129,9 @@ class magicLearner:
 
         Losses require filled current and next observations. The final observation-only
         slot contributes no actor, critic, or entropy loss, including at a time limit.
-        The existing discounted Monte Carlo return objective is unchanged; it does not
-        add a critic bootstrap. t_env drives logging and episode_num is unused.
+        Discounted Monte Carlo returns have no critic bootstrap. The joint optimizer
+        updates the policy, value head and shared communication layers once per
+        nonempty batch. Logging follows t_env and episode_num is unused.
 
         Reward/return statistics use real transitions only. Invalid rewards stay zero before
         accumulating returns so centering cannot introduce fictitious rewards after a cutoff.
@@ -155,11 +156,11 @@ class magicLearner:
         # Ending flags remain separate from validity for target construction.
         mask = transition_mask(batch)
 
-        if self.args.standardise_rewards:
-            rewards = self.rew_ms.update_and_normalize(rewards, mask)
-
-        # No experiences to train on in this minibatch
-        if mask.sum() == 0:
+        # Find the (episode, time) pairs once for all agents and losses.
+        # This also supplies the step count without a second CUDA scalar read.
+        valid = mask.squeeze(-1).nonzero(as_tuple=True)
+        steps = valid[0].numel()
+        if steps == 0:
             self.mac.clear_rollout_outputs()
             self.logger.log_stat("Mask_Sum_Zero", 1, t_env)
             self.logger.console_logger.error(
@@ -167,6 +168,8 @@ class magicLearner:
             )
             return
 
+        if self.args.standardise_rewards:
+            rewards = self.rew_ms.update_and_normalize(rewards, mask)
         mac_out, values = self._policy_and_values(batch, mask)
 
         # Raw invalid rewards must also stay zero when only return normalization is enabled.
@@ -174,27 +177,26 @@ class magicLearner:
         if self.args.standardise_returns:
             returns = self.ret_ms.update_and_normalize(returns, mask)
 
-        # Returns broadcast from (B, T, 1) to per-agent values (B, T, N).
-        # Normalize using valid advantages only, so episode padding cannot affect
-        # the actor scale; the value regression below keeps the original returns.
+        # Keep the episode layout through recurrence and backward return
+        # accumulation. From here on, use (steps, agents) for the value and
+        # advantage terms, with a final action axis on the policy. A final
+        # observation has no required action index. Multiplication by a mask
+        # after gather or squaring cannot undo an invalid index or NaN.
+        returns = returns[valid]
+        values = values[valid]
         advantages = returns - values.detach()
-        active_advantages = advantages[mask.expand_as(advantages) > 0]
-        if active_advantages.numel() > 1:
-            advantages = (advantages - active_advantages.mean()) / (active_advantages.std() + 1e-8)
+        if advantages.numel() > 1:
+            advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
-        pi = mac_out
-        agent_mask = mask.repeat(1, 1, self.n_agents)
-        pi = pi.masked_fill(mask.unsqueeze(-1) == 0, 1.0)
-        pi_taken = th.gather(pi, dim=3, index=actions).squeeze(3)
+        pi = mac_out[valid]
+        pi_taken = pi.gather(-1, actions[valid]).squeeze(-1)
         log_pi_taken = th.log(pi_taken + 1e-10)
         entropy = -th.sum(pi * th.log(pi + 1e-10), dim=-1)
 
-        # The original MAGIC implementation sums losses over agents and divides
-        # gradients by environment steps, not by agent-time entries.
-        normalizer = mask.sum().clamp_min(1.0)
-        action_loss = -((advantages.detach() * log_pi_taken) * agent_mask).sum() / normalizer
-        value_loss = (((values - returns.detach()) ** 2) * agent_mask).sum() / normalizer
-        entropy_loss = (entropy * agent_mask).sum() / normalizer
+        # Equation 10 sums across agents and divides by environment steps.
+        action_loss = -(advantages.detach() * log_pi_taken).sum() / steps
+        value_loss = (values - returns.detach()).square().sum() / steps
+        entropy_loss = entropy.sum() / steps
         loss = action_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_loss
 
         self.optimiser.zero_grad()
@@ -209,26 +211,15 @@ class magicLearner:
         self.optimiser.step()
 
         if log_now:
-            active = agent_mask.sum().clamp_min(1.0)
             self.logger.log_stat("loss", loss.item(), t_env)
             self.logger.log_stat("action_loss", action_loss.item(), t_env)
             self.logger.log_stat("value_loss", value_loss.item(), t_env)
             self.logger.log_stat("entropy", entropy_loss.item(), t_env)
             self.logger.log_stat("agent_grad_norm", grad_norm.item(), t_env)
-            self.logger.log_stat(
-                "advantage_mean", (advantages * agent_mask).sum().item() / active.item(), t_env
-            )
-            self.logger.log_stat(
-                "value_mean", (values * agent_mask).sum().item() / active.item(), t_env
-            )
-            self.logger.log_stat(
-                "magic_target_return_mean",
-                (returns * agent_mask).sum().item() / active.item(),
-                t_env,
-            )
-            self.logger.log_stat(
-                "pi_max", (pi.max(dim=-1)[0] * agent_mask).sum().item() / active.item(), t_env
-            )
+            self.logger.log_stat("advantage_mean", advantages.mean().item(), t_env)
+            self.logger.log_stat("value_mean", values.detach().mean().item(), t_env)
+            self.logger.log_stat("magic_target_return_mean", returns.mean().item(), t_env)
+            self.logger.log_stat("pi_max", pi.detach().amax(dim=-1).mean().item(), t_env)
             self.log_stats_t = t_env
 
     def _build_returns(self, rewards: Tensor, terminated: Tensor) -> Tensor:
@@ -246,8 +237,8 @@ class magicLearner:
         Args:
             rewards (Tensor): Rewards aligned with the sampled transitions; singleton trailing
                 axes support broadcasting across agents.
-            terminated (Tensor): True-terminal indicators. Time-limit truncations retain
-                bootstrap values when the runner distinguishes them from terminals.
+            terminated (Tensor): True-terminal indicators. Time limits end
+                with zero continuation because the remaining rewards are zero.
 
         Returns:
             Tensor: Return or advantage targets aligned with valid episode transitions.
