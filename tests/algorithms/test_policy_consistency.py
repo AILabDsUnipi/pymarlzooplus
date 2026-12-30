@@ -622,6 +622,51 @@ class TestPolicyConsistency(unittest.TestCase):
                     self, first.optimizer.state_dict(), second.optimizer.state_dict()
                 )
 
+    def test_qtran_pairs_hidden_states_with_their_own_actions(self) -> None:
+        """Compare every mixer history with its controller at the matching time.
+
+        Returns:
+            None. Executed and greedy actions use current histories. Bootstrap
+            actions use the next histories from the delayed controller.
+        """
+        for mac, agent in (("basic_mac", "rnn"), ("non_shared_mac", "rnn_ns")):
+            with self.subTest(mac=mac):
+                case = make_case("qtran", mac=mac, agent=agent, obs_agent_id=False)
+                collect_actions(case)
+                batch, learner = case.batch, case.learner
+                histories = []
+                with torch.no_grad():
+                    # Make the two controllers distinguishable on identical inputs.
+                    for parameter in learner.target_mac.parameters():
+                        parameter.add_(0.1)
+                    for controller in (case.mac, learner.target_mac):
+                        controller.init_hidden(batch.batch_size)
+                        history = torch.empty(
+                            batch.batch_size,
+                            batch.max_seq_length,
+                            case.args.n_agents,
+                            case.args.hidden_dim,
+                        )
+                        for t in range(batch.max_seq_length):
+                            controller.forward(batch, t=t)
+                            history[:, t].copy_(controller.hidden_states.reshape_as(history[:, t]))
+                        histories.append(history)
+
+                with patch.object(
+                    learner.mixer, "forward", wraps=learner.mixer.forward
+                ) as live, patch.object(
+                    learner.target_mixer, "forward", wraps=learner.target_mixer.forward
+                ) as delayed:
+                    train_case(case)
+                self.assertEqual(live.call_count, 2)
+                for call in live.call_args_list:
+                    torch.testing.assert_close(call.args[1], histories[0][:, :-1])
+                    self.assertTrue(call.args[1].requires_grad)
+                delayed.assert_called_once()
+                target = delayed.call_args.kwargs["hidden_states"]
+                torch.testing.assert_close(target, histories[1][:, 1:])
+                self.assertFalse(target.requires_grad)
+
     def test_qtran_logs_masked_targets_and_values(self) -> None:
         """Use known mixer outputs to separate true TD targets from residuals and padding."""
         case = make_case("qtran")

@@ -162,12 +162,15 @@ class qtranLearner:
         for t in range(batch.max_seq_length):
             agent_outs = self.mac.forward(batch, t=t)
             mac_out.append(agent_outs)
-            mac_hidden_states.append(self.mac.hidden_states)
+            # Shared RNNs return (B*N, H), independent ones (B, N, H).
+            # Restore the agent axis *before* inserting time. Reinterpreting
+            # (B, T, N, H) as (B, N, T, H) mixes agents with other timesteps
+            # even though the resulting mixer input has the expected shape.
+            mac_hidden_states.append(
+                self.mac.hidden_states.reshape(batch.batch_size, self.args.n_agents, -1)
+            )
         mac_out = th.stack(mac_out, dim=1)  # Concat over time
         mac_hidden_states = th.stack(mac_hidden_states, dim=1)
-        mac_hidden_states = mac_hidden_states.reshape(
-            batch.batch_size, self.args.n_agents, batch.max_seq_length, -1
-        ).transpose(1, 2)  # btav
 
         # Pick the Q-Values for the actions taken by each agent
         chosen_action_qvals = th.gather(mac_out[:, :-1], dim=3, index=actions).squeeze(
@@ -182,14 +185,13 @@ class qtranLearner:
             for t in range(batch.max_seq_length):
                 target_agent_outs = self.target_mac.forward(batch, t=t)
                 target_mac_out.append(target_agent_outs)
-                target_mac_hidden_states.append(self.target_mac.hidden_states)
+                target_mac_hidden_states.append(
+                    self.target_mac.hidden_states.reshape(batch.batch_size, self.args.n_agents, -1)
+                )
 
-            # We don't need the first timesteps Q-Value estimate for calculating targets
-            target_mac_out = th.stack(target_mac_out[:], dim=1)  # Concat across time
+            # Keep t=0 until the successor slice for the target mixer below.
+            target_mac_out = th.stack(target_mac_out, dim=1)
             target_mac_hidden_states = th.stack(target_mac_hidden_states, dim=1)
-            target_mac_hidden_states = target_mac_hidden_states.reshape(
-                batch.batch_size, self.args.n_agents, batch.max_seq_length, -1
-            ).transpose(1, 2)  # btav
 
         # Mask out unavailable actions
         target_mac_out = masked_action_scores(target_mac_out, avail_actions)
