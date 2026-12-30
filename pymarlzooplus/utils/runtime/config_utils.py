@@ -1093,6 +1093,34 @@ def validate_ices_world_schedule(args: SimpleNamespace) -> None:
     )
 
 
+def validate_maser_subgoals(args: SimpleNamespace) -> None:
+    """Check MASER's goal selection and learned distance network.
+
+    Args:
+        args: Merged settings for the launcher or standalone MASER learner.
+
+    Returns:
+        None. Either individual utility or team utility alone can select goals.
+
+    Raises:
+        AssertionError: The mixture is outside the unit interval or the distance
+            encoder cannot use its configured hidden width.
+    """
+    # The per-agent score uses alpha for individual Q and 1-alpha for the
+    # team's per-agent share. Outside [0, 1] one contribution changes sign.
+    _require_unit_interval(
+        "maser_subgoal_individual_q_weight",
+        args.maser_subgoal_individual_q_weight,
+    )
+    # With no hidden units every observation produces the same output bias.
+    # All pairwise distances then vanish, including the shaping signal.
+    width = args.distance_embed_dim
+    _require(
+        type(width) is int and width > 0,
+        "MASER distance_embed_dim must be a positive integer",
+    )
+
+
 def validate_maser_losses(args: SimpleNamespace) -> None:
     """Validate MASER's shaping coefficient, loss weights and reduction rule.
 
@@ -1787,6 +1815,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_qtran_config(args)
     elif args.learner == "maser_learner":
         _require(args.mixer in ("vdn", "qmix"), "MASER mixer must be vdn or qmix")
+        validate_maser_subgoals(args)
         validate_maser_losses(args)
         validate_maser_reward_allocation(args.maser_reward_allocation)
     elif args.learner == "maven_learner":

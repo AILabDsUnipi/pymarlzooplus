@@ -59,11 +59,12 @@ hypernet_hidden_dim: 64  # Hypernetwork hidden width when hypernet_layers=2
 maser_reward_allocation: "original"  # Options: original, paper
 
 # --- MASER subgoals and intrinsic rewards ---
-distance_embed_dim: 128                 # Hidden width of the MASER observation-distance network
+distance_embed_dim: 128  # Positive integer width of the observation-distance network
 # Both team and individual targets use negative distance. Positive coefficients
 # reward proximity, zero disables shaping, and a negative sign reverses it.
 maser_intrinsic_reward_coef: 0.03       # Finite FP32 multiplier on negative distance
-maser_subgoal_individual_q_weight: 0.5  # Individual-Q weight when selecting subgoals; 1-weight uses mean joint Q
+# Subgoal score = alpha * individual Q + (1 - alpha) * joint Q / number of agents.
+maser_subgoal_individual_q_weight: 0.5  # Alpha in [0, 1], including both endpoints
 
 # --- MASER loss weights (Jeon et al., Eq. 10 and Appendix A) ---
 # Each weight must be nonnegative and representable in FP32. Multipliers are

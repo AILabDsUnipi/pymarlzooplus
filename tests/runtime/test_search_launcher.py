@@ -292,6 +292,8 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "maser"}, "maser_exploration_loss_coef", [0.1, 1e40]),
             ({"--config": "maser"}, "maser_distance_loss_coef", [0.1, 1e-50]),
             ({"--config": "maser"}, "maser_intrinsic_reward_coef", [0.0, True]),
+            ({"--config": "maser"}, "distance_embed_dim", [12, 0]),
+            ({"--config": "maser"}, "maser_subgoal_individual_q_weight", [1.0, 1.1]),
             ({"--config": "iql"}, "epsilon_finish", [0.05, -0.1]),
             ({"--config": "qplex"}, "epsilon_anneal_time", [50000, 0]),
             ({"--config": "ices"}, "evaluation_epsilon", [0.0, 1.5]),

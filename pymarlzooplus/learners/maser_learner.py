@@ -35,6 +35,7 @@ from pymarlzooplus.utils.runtime.config_utils import (
     validate_maser_double_q,
     validate_maser_losses,
     validate_maser_reward_allocation,
+    validate_maser_subgoals,
     validate_target_interval_episodes,
 )
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
@@ -88,9 +89,10 @@ class maserLearner:
             None. The runner and learner share the live controller.
 
         Raises:
-            AssertionError: The target interval, selector, allocation, loss or mixer is invalid.
+            AssertionError: Invalid target schedule, subgoal, allocation, loss or mixer setting.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
+        validate_maser_subgoals(args)
         validate_maser_losses(args)
         validate_maser_double_q(args.double_q)
         validate_maser_reward_allocation(args.maser_reward_allocation)
@@ -107,12 +109,12 @@ class maserLearner:
         # MASER Hyperparameters
         self.last_target_update_episode = 0
         self.lam: float = float(args.maser_intrinsic_reward_coef)
-        self.alpha = args.maser_subgoal_individual_q_weight
+        self.alpha: float = args.maser_subgoal_individual_q_weight
         self.loss_aggregation: str = args.maser_loss_aggregation
         self.ind: float = float(args.maser_individual_td_loss_coef)
         self.expl: float = float(args.maser_exploration_loss_coef)
         self.dis: float = float(args.maser_distance_loss_coef)
-        self.distance_embed_dim = args.distance_embed_dim
+        self.distance_embed_dim: int = args.distance_embed_dim
 
         assert args.mixer is not None
         self.mixer = build_mixer(args, allowed=("vdn", "qmix"))

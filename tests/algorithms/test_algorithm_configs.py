@@ -873,6 +873,29 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "target_action_mode"):
                         make_learner(args, scheme, groups)
 
+    def test_maser_subgoal_settings(self) -> None:
+        """Check subgoal score endpoints and the width of the distance encoder.
+
+        Returns:
+            None. Invalid settings fail before any distance network is allocated.
+        """
+        key = "maser_subgoal_individual_q_weight"
+        for alpha in (0, 0.5, 1):
+            args = configured_args("maser", batch_size_run=1, **{key: alpha})
+            validate_algorithm_config(args)
+        scheme, groups, _, _ = make_data(args)
+        for field, values in (
+            (key, (-0.1, 1.1, float("nan"), True, "0.5", None)),
+            ("distance_embed_dim", (0, -1, 1.5, True, "10", None)),
+        ):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    bad = configured_args("maser", batch_size_run=1, **{field: value})
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(bad)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        make_learner(bad, scheme, groups)
+
     def test_maser_loss_settings(self) -> None:
         """Check direct loss weights and aggregation at both MASER entry points.
 
