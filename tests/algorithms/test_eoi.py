@@ -194,10 +194,37 @@ class TestEOI(unittest.TestCase):
             make_case("eoi", eoi_mode="auxiliary_gradient")
         args = make_case("eoi", **QMIX, eoi_mode="auxiliary_gradient").args
         self.assertEqual(args.eoi_auxiliary_gradient_coef, 0.05)
-        for bad in (-1.0, math.nan, math.inf, True):
+        for bad in (-1.0, math.nan, math.inf, True, 1e-50, 1e40):
             args.eoi_auxiliary_gradient_coef = bad
             with self.assertRaisesRegex(AssertionError, "eoi_auxiliary_gradient_coef"):
                 validate_algorithm_config(args)
+
+    def test_only_active_eoi_coefficients_need_fp32_weights(self) -> None:
+        """Check both shaping learners and the independent exploration mode.
+
+        Returns:
+            None. Zero is accepted as an explicit ablation in both weighted
+            modes. Inactive coefficients never restrict exploration.
+        """
+        for options in ({}, QMIX):
+            args = make_case("eoi", eoi_mode="reward_shaping", **options).args
+            args.eoi_auxiliary_gradient_coef = 1e40
+            args.eoi_intrinsic_reward_coef = 0.0
+            validate_algorithm_config(args)
+            for bad in (1e-50, 1e40):
+                args.eoi_intrinsic_reward_coef = bad
+                with self.assertRaisesRegex(AssertionError, "eoi_intrinsic_reward_coef"):
+                    validate_algorithm_config(args)
+            args.eoi_mode = "exploration"
+            validate_algorithm_config(args)
+        args = make_case(
+            "eoi",
+            eoi_mode="auxiliary_gradient",
+            eoi_auxiliary_gradient_coef=0.0,
+            eoi_intrinsic_reward_coef=1e40,
+            **QMIX,
+        ).args
+        validate_algorithm_config(args)
 
     def test_auxiliary_values_use_behavior_live_and_target_vectors(self) -> None:
         """Calculate the scalar TD regression and the exact gradient on live Q.

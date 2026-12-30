@@ -861,17 +861,12 @@ def validate_eoi_config(args: SimpleNamespace) -> str:
             args.mac in ("basic_mac", "non_shared_mac"),
             "EOI auxiliary_gradient requires a controller that records QMIX action values",
         )
-        alpha = args.eoi_auxiliary_gradient_coef
-        _require(
-            type(alpha) in (float, int) and math.isfinite(alpha) and alpha >= 0,
-            "eoi_auxiliary_gradient_coef must be finite and nonnegative",
+        _require_nonnegative_weight(
+            "eoi_auxiliary_gradient_coef",
+            args.eoi_auxiliary_gradient_coef,
         )
     elif mode == "reward_shaping":
-        alpha = args.eoi_intrinsic_reward_coef
-        _require(
-            type(alpha) in (float, int) and math.isfinite(alpha) and alpha >= 0,
-            "eoi_intrinsic_reward_coef must be finite and nonnegative",
-        )
+        _require_nonnegative_weight("eoi_intrinsic_reward_coef", args.eoi_intrinsic_reward_coef)
     else:
         # The scalar auxiliary IVF uses the task discount and QMIX schedule.
         # Only the exploration IVF has its own discount and soft target update.

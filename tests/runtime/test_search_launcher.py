@@ -279,6 +279,7 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "maven"}, "discriminator_num_layers", [1, 0]),
             ({"--config": "maven"}, "mutual_information_loss_coef", [0, 1e40]),
             ({"--config": "eoi"}, "eoi_log_prob_mode", ["logits", "unknown"]),
+            ({"--config": "eoi"}, "eoi_intrinsic_reward_coef", [0.0, 1e40]),
             (
                 {"--config": "ices", "world_lr_decay_mode": "env_steps"},
                 "world_prediction_horizon",

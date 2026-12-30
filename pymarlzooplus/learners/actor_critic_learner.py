@@ -169,7 +169,7 @@ class actorcriticLearner:
             # reward [B,T,1] across distinct P(i | o_t^i) scores [B,T,N].
             # Keep the stored task reward intact for future updates and reporting.
             scores = self.explorer.get_intrinsic_rewards(batch)
-            rewards = rewards + self.args.eoi_intrinsic_reward_coef * scores
+            rewards = rewards + float(self.args.eoi_intrinsic_reward_coef) * scores
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, mask)
 

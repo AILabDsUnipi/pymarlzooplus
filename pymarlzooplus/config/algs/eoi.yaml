@@ -48,7 +48,7 @@ eoi_log_prob_mode: "original"  # Options: original, logits
 # MAA2C adapts the paper's MAAC reward and learns from r + alpha * p_i.
 # Our QMIX extension uses r + alpha * mean_i(p_i) before reward normalization.
 # Only the classifier is needed. The learner selects all actions.
-eoi_intrinsic_reward_coef: 0.1  # Nonnegative alpha. Set to 0 for task rewards alone.
+eoi_intrinsic_reward_coef: 0.1  # Nonnegative FP32 weight. Zero keeps only task rewards.
 
 # --- Intrinsic value function (IVF) for exploration and auxiliary_gradient ---
 ivf_lr: 0.0001  # Learning rate of the mode-specific IVF, separate from QMIX
@@ -61,7 +61,7 @@ ivf_lr: 0.0001  # Learning rate of the mode-specific IVF, separate from QMIX
 # IVF through its current Q-vector. Only team TD gradients enter the mixer.
 # Appendix B uses 0.05 for the three grid tasks and 0.02 for Battle.
 # Set alpha explicitly for a particular experiment. Zero removes the extra agent gradient.
-eoi_auxiliary_gradient_coef: 0.05  # Nonnegative alpha on the individual IVF objective
+eoi_auxiliary_gradient_coef: 0.05  # Nonnegative FP32 weight on the individual IVF objective
 
 # --- Exploration only ---
 # The authors' later SMAC version trains a separate action-value IVF. It may

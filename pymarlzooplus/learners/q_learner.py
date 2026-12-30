@@ -194,7 +194,7 @@ class qLearner:
             # per-agent bonuses into [B,T,1] to keep their scale independent
             # of team size. The paper's QMIX auxiliary gradient is a different objective.
             scores = self.explorer.get_intrinsic_rewards(batch)
-            rewards = rewards + self.args.eoi_intrinsic_reward_coef * scores.mean(
+            rewards = rewards + float(self.args.eoi_intrinsic_reward_coef) * scores.mean(
                 dim=-1,
                 keepdim=True,
             )
@@ -287,7 +287,7 @@ class qLearner:
             # Jiang and Lu (2021), Section 3.3. Minimize L_TD - alpha * sum_i Q_i^p.
             # Only the individual agent outputs enter the second term. The mixer
             # receives the team TD gradient and PER priorities use the same TD error.
-            loss = loss - self.args.eoi_auxiliary_gradient_coef * auxiliary_value
+            loss = loss - float(self.args.eoi_auxiliary_gradient_coef) * auxiliary_value
 
         # Optimise
         self.optimiser.zero_grad()
