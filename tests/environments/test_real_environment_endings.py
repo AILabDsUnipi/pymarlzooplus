@@ -589,6 +589,50 @@ for task in (native_id, extra_id):
                 restored_rng = checkpoint_rng.capture_environment_rng(restored, "gymma")
                 self.assertEqual(advanced, restored_rng)
 
+    def test_foraging_joint_movement_preserves_distinct_player_cells(self) -> None:
+        """Check blocking, free chains, swaps, rotations and simultaneous loading.
+
+        Returns:
+            None. Both simulators move only players whose targets are vacated.
+            The wrapper keeps the caller's policy indices, and blocking followers
+            does not prevent the players ahead of them from collecting food.
+        """
+        line = [(3, 1), (3, 2), (3, 3), (3, 5)]
+        edge = [(2, column) for column in range(4)]
+        square = [(1, 1), (1, 2), (2, 2), (2, 1)]
+        wait, north, south, west, east, load = range(6)
+        cases = (
+            ("contest", line, [east, east, east, west], line),
+            ("wall", edge, [west] * 4, edge),
+            ("wait", line, [east, east, wait, wait], line),
+            ("swap", line, [east, west, wait, wait], [line[1], line[0], *line[2:]]),
+            ("free", edge, [east] * 4, [(2, column) for column in range(1, 5)]),
+            ("cycle", square, [east, south, west, north], square[1:] + square[:1]),
+            ("load", line, [east, east, load, load], line),
+        )
+        for version in (2, 3):
+            key = f"lbforaging:Foraging-11x11-4p-3f-coop-v{version}"
+            with closing(REGISTRY["gymma"](key=key, seed=7)) as environment:
+                native = environment.original_env.unwrapped
+                for case, start, actions, expected in cases:
+                    with self.subTest(version=version, case=case):
+                        environment.reset()
+                        for player, position in zip(native.players, start):
+                            player.position = position
+                        native.field.fill(0)
+                        # The two loaders straddle (3, 4). Either version permits
+                        # a joint level-two pickup irrespective of the level draw.
+                        native.field[(3, 4) if case == "load" else (7, 7)] = 2
+                        native._food_spawned = 2
+                        native._gen_valid_moves()
+                        original = actions.copy()
+                        reward, done, info = environment.step(actions)
+                        self.assertEqual(actions, original)
+                        self.assertEqual([p.position for p in native.players], expected)
+                        self.assertEqual(done, case == "load")
+                        self.assertFalse(info["episode_limit"])
+                        self.assertAlmostEqual(reward, float(case == "load"))
+
     def test_foraging_v3_cooperative_food_requires_joint_loading(self) -> None:
         """Try to load the same food alone and together on native and extra layouts.
 

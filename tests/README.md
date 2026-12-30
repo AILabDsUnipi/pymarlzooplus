@@ -1044,6 +1044,10 @@ two-player layout, each solo pickup must fail and joint loading must succeed.
 For LBF v3, repeated seeds reproduce a fresh board. Checkpoint restoration
 also reproduces the next unseeded board when every previous player position
 would otherwise obstruct the next spawn.
+Joint movement tests cover both LBF versions. A contested cell, stationary
+player, wall or loader blocks following players. Chains ending at an empty
+cell, swaps and uncontested rotations must succeed. Loading still earns the
+normal reward when followers are blocked.
 Gymma also checks interruption during seeding, preservation of the first error
 when cleanup fails, and ownership through a successful reset/step/reset cycle.
 The native Overcooked observation checks cover both player orders, signed feature

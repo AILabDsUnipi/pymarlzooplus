@@ -14,6 +14,7 @@ from pymarlzooplus.utils.environments.episode_utils import (
     checked_time_limit,
     episode_end_info,
 )
+from pymarlzooplus.utils.environments.foraging import foraging_moves
 from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
@@ -26,6 +27,45 @@ if TYPE_CHECKING:
     from gymnasium import Env
     from numpy import ndarray
     from torch import Tensor
+
+
+class _ForagingV3Actions(ActionWrapper):
+    """Keep simultaneous movement collision-free in the installed LBF v3.
+
+    Args:
+        env: Owned lbforaging backend with one discrete action per player.
+    """
+
+    def action(self, action: Sequence[int]) -> List[int]:
+        """Cancel moves that would place two players in the same cell.
+
+        Args:
+            action: One native integer per player, in simulator order.
+
+        Returns:
+            Fresh native indices. Only attempted moves that cannot succeed
+            become NONE. LOAD still reaches the simulator for its normal
+            reward and penalty calculation. Replay retains policy choices.
+        """
+        # Import this optional simulator only after selecting an LBF v3 task.
+        from lbforaging.foraging.environment import Action
+
+        native = self.env.unwrapped
+        # Match the release's legality filter before resolving a joint move.
+        # A player attempting to leave the field or enter food stays in place,
+        # so the players following it must not enter its cell either.
+        choices = [
+            Action(index) if Action(index) in native._valid_actions[player] else Action.NONE
+            for player, index in zip(native.players, action)
+        ]
+        # lbforaging 2.0.0 only rejects competing proposals to the same target.
+        # If B cannot move into C, its old cell is still occupied when A tries
+        # to move into B. Resolve the whole chain before the native step.
+        moves = foraging_moves([player.position for player in native.players], choices)
+        return [
+            choice.value if index in moves or choice == Action.LOAD else Action.NONE.value
+            for index, choice in enumerate(choices)
+        ]
 
 
 class TimeLimit(GymTimeLimit):
@@ -58,21 +98,23 @@ class TimeLimit(GymTimeLimit):
         Returns:
             None: Initializes the instance in place.
         """
+        spec = env.unwrapped.spec
+        foraging_v3 = (
+            spec is not None
+            and spec.entry_point == "lbforaging.foraging:ForagingEnv"
+            and spec.id.endswith("-v3")
+        )
+        if foraging_v3:
+            env = _ForagingV3Actions(env)
         super().__init__(env, max_episode_steps=max_episode_steps)
 
         self._max_episode_steps = max_episode_steps
         self._elapsed_steps = None
-
-        spec = env.unwrapped.spec
+        self._lbf_v3: bool = foraging_v3
         self._rware_v2: bool = (
             spec is not None
             and spec.entry_point == "rware.warehouse:Warehouse"
             and spec.id.endswith("-v2")
-        )
-        self._lbf_v3: bool = (
-            spec is not None
-            and spec.entry_point == "lbforaging.foraging:ForagingEnv"
-            and spec.id.endswith("-v3")
         )
 
     def reset(

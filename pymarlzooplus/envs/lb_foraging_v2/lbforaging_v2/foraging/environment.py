@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict, namedtuple
+from collections import namedtuple
 from enum import Enum
 from itertools import product
 from typing import (
@@ -20,6 +20,8 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import Env
 from gymnasium.utils import seeding
+
+from pymarlzooplus.utils.environments.foraging import foraging_moves
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space
@@ -993,8 +995,9 @@ class ForagingEnv(Env):
     ) -> Tuple[Tuple[Any, ...], List[Any], List[Any], List[bool], Dict[str, Any]]:
         """Resolve simultaneous moves, then combine adjacent loading agents to collect food.
 
-        Moves with a shared destination fail. Loading succeeds only when combined player levels
-        meet the food level; rewards follow the configured normalization and penalty settings.
+        Block contested destinations and all moves that depend on them. Loading
+        requires enough combined strength and, for cooperative tasks, two or more
+        loading players. Preserve the configured reward normalization and penalties.
         Recompute legal actions after updating the field.
 
         Args:
@@ -1016,55 +1019,15 @@ class ForagingEnv(Env):
             for p, a in zip(self.players, actions)
         ]
 
-        # check if actions are valid
-        for i, (player, action) in enumerate(zip(self.players, actions)):
-            if action not in self._valid_actions[player]:
-                self.logger.info(
-                    "{}{} attempted invalid action {}.".format(player.name, player.position, action)
-                )
-                actions[i] = Action.NONE
-
-        loading_players = set()
-
-        # move players
-        # if two or more players try to move to the same location they all fail
-        # Collect proposed destinations before applying moves. This makes shared
-        # destination collisions independent of player iteration order.
-        collisions = defaultdict(list)
-
-        # so check for collisions
-        for player, action in zip(self.players, actions):
-            if action == Action.NONE:
-                collisions[player.position].append(player)
-            elif action == Action.NORTH:
-                collisions[(player.position[0] - 1, player.position[1])].append(player)
-            elif action == Action.SOUTH:
-                collisions[(player.position[0] + 1, player.position[1])].append(player)
-            elif action == Action.WEST:
-                collisions[(player.position[0], player.position[1] - 1)].append(player)
-            elif action == Action.EAST:
-                collisions[(player.position[0], player.position[1] + 1)].append(player)
-            elif action == Action.LOAD:
-                collisions[player.position].append(player)
-                loading_players.add(player)
-
-        # and do movements for non-colliding players
-
-        # Resolve all proposals before mutating positions. A blocked mover remains
-        # an obstacle for every agent behind it. Uncontested swaps and cycles survive.
-        moves = {
-            occupants[0]: destination
-            for destination, occupants in collisions.items()
-            if len(occupants) == 1 and occupants[0].position != destination
+        # Compute every destination from the same pre-step board. LOAD keeps
+        # its player in place for collision resolution and still participates
+        # in the native reward calculation below.
+        loading_players = {
+            player for player, action in zip(self.players, actions) if action == Action.LOAD
         }
-        blocked = {player.position for player in self.players if player not in moves}
-        while blocked:
-            stopped = [player for player, target in moves.items() if target in blocked]
-            blocked = {player.position for player in stopped}
-            for player in stopped:
-                del moves[player]
-        for player, destination in moves.items():
-            player.position = destination
+        moves = foraging_moves([player.position for player in self.players], actions)
+        for index, destination in moves.items():
+            self.players[index].position = destination
 
         # Finally, process the loadings:
         while loading_players:
