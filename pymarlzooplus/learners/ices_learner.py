@@ -11,7 +11,11 @@ import torch.nn.functional as F
 
 from pymarlzooplus.components.action_selection.selectors import masked_action_scores
 from pymarlzooplus.components.buffers.per_buffer import weight_episodes
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_actions,
+    transition_mask,
+)
 from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.critics.ices_critic import icesCritic
 from pymarlzooplus.modules.mixers.qmix_mixer import qmixMixer
@@ -179,11 +183,11 @@ class icesLearner:
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         # A filled successor distinguishes real transitions from the final observation.
         # Ending flags remain separate from validity for target construction.
         mask = transition_mask(batch)
+        actions = transition_actions(batch, mask)
         avail_actions = batch["avail_actions"]
 
         # Calculate estimated Q-Values
@@ -225,7 +229,11 @@ class icesLearner:
             rewards = rewards + self.step_penalty
 
             if self.args.q_lambda:
-                qvals = th.gather(target_mac_out, 3, batch["actions"]).squeeze(3)
+                # The correction consumes only executed actions. Keep the mixer's
+                # T+1 layout with a dummy last index. The endpoint bootstrap uses
+                # target_max_qvals above, never this last recorded-action estimate.
+                indices = F.pad(actions, (0, 0, 0, 0, 0, 1))
+                qvals = th.gather(target_mac_out, 3, indices).squeeze(3)
                 qvals = self.target_mixer(qvals, batch["state"])
 
                 targets = self.build_q_lambda_targets(

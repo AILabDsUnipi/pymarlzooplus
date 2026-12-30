@@ -12,7 +12,11 @@ from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
 )
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_actions,
+    transition_mask,
+)
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.learners.vdn_learner import vdnLearner
@@ -178,13 +182,9 @@ class emcLearner:
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
-        mask = batch["filled"][:, :-1].float() * batch["filled"][:, 1:].float()
-        # A terminal transition still contributes a loss. Its termination flag masks
-        # the following transition; a filled successor excludes observation-only slots,
-        # including a truncated row's final observation in a longer parallel batch.
-        mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
+        mask = transition_mask(batch)
+        actions = transition_actions(batch, mask)
         avail_actions = batch["avail_actions"]
         actions_onehot = batch["actions_onehot"][:, :-1]
 

@@ -8,7 +8,15 @@ from unittest import mock
 import numpy as np
 import torch
 
-from tests.helpers.component_helpers import AlgorithmCase, seed_everything
+from pymarlzooplus.components.buffers.regular_buffer import transition_actions, transition_mask
+from tests.helpers.component_helpers import (
+    AlgorithmCase,
+    assert_nested_equal,
+    make_case,
+    optimizer_snapshot,
+    seed_everything,
+    train_case,
+)
 from tests.runners.test_runners import runner_case
 
 if TYPE_CHECKING:
@@ -160,13 +168,61 @@ class TestTruncationMasks(unittest.TestCase):
                                 ],
                             )
 
+    def test_transition_actions_preserve_executed_indices(self) -> None:
+        """Check that the placeholder cannot hide an invalid executed action.
+
+        Returns:
+            None. A terminal action is still visible to validation. Only the
+            observation-only slot and later padding get safe lookup indices.
+        """
+        case = make_case("iql")
+        batch = case.batch
+        batch["filled"][0, 2:] = 0
+        batch["terminated"][0, 0] = 1
+        batch["actions"][0] = case.args.n_actions
+        actions = transition_actions(batch, transition_mask(batch))
+        self.assertTrue((actions[0, 0] == case.args.n_actions).all())
+        self.assertTrue((actions[0, 1:] == 0).all())
+        self.assertTrue((batch["actions"][0] == case.args.n_actions).all())
+
+    def test_auxiliary_updates_ignore_nontransition_actions(self) -> None:
+        """Exercise EMC curiosity and ICES Q-lambda with unindexable placeholders.
+
+        Returns:
+            None. Both the short and full episode endpoints can lack recorded
+            actions. Model parameters and optimizer histories must agree exactly
+            with a clean batch, including ICES intrinsic and EMC curiosity updates.
+        """
+        for name, options in (("emc", {}), ("ices", {"q_lambda": True})):
+            with self.subTest(algorithm=name):
+                updates = []
+                for poison in (False, True):
+                    seed_everything(61)
+                    case = make_case(name, **options)
+                    batch = case.batch
+                    batch["filled"][0, 2:] = 0
+                    batch["terminated"][0] = 0
+                    if poison:
+                        batch["actions"][0, 1:] = case.args.n_actions
+                        batch["actions"][1, -1] = -1
+                    recorded = batch["actions"].clone()
+                    if name == "ices":
+                        rewards = case.explorer.get_intrinsic_rewards(batch)
+                        self.assertTrue((rewards[0, 1:] == 0).all())
+                    train_case(case)
+                    self.assertTrue(torch.equal(recorded, batch["actions"]))
+                    self.assertTrue(case.learner.optimiser.state)
+                    updates.append(optimizer_snapshot(case))
+                assert_nested_equal(self, updates[0], updates[1])
+
     def test_padding_preserves_transition_updates_and_priorities(self) -> None:
         """Compare a collected episode with its own trimmed copy in every affected preset.
 
         Returns:
             None: Terminal/truncated TD or MAGIC losses, primary optimizer updates, and
-            supported PER priorities agree with and without trailing padding. Independent
-            normalization and auxiliary issues are isolated as documented.
+            supported PER priorities agree even with out-of-range action placeholders
+            after the last transition. Independent normalization and auxiliary issues
+            are isolated as documented.
         """
         algorithms = (
             "iql",
@@ -196,7 +252,14 @@ class TestTruncationMasks(unittest.TestCase):
                         trimmed_case = copy.deepcopy(case)
                         with torch.no_grad():
                             batch, _ = runner.run()
-                        padded = self._train(padded_case, batch[0:1, :], (0.5,))
+                        # Advanced indexing isolates the changed actions from the
+                        # clean trimmed reference. Step 2 is the final observation.
+                        short = batch[[0], :]
+                        short["actions"][:, 2] = case.args.n_actions
+                        short["actions"][:, 3:] = -1
+                        recorded = short["actions"].clone()
+                        padded = self._train(padded_case, short, (0.5,))
+                        self.assertTrue(torch.equal(recorded, short["actions"]))
                         trimmed = self._train(trimmed_case, batch[0:1, :3], (0.5,))
                         padded_stats, padded_priorities, padded_parameters = padded
                         trimmed_stats, trimmed_priorities, trimmed_parameters = trimmed

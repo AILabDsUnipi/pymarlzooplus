@@ -550,7 +550,10 @@ parallel runner. It checks exact IQL losses and PER priorities with zero Q-value
 terminal/truncated mixtures, nonzero bootstrap values, ordinary/double Q-learning,
 and unequal importance weights. Padded versus trimmed episodes must retain the same
 transition losses, finite gradients, optimizer updates, and priorities across all
-14 affected algorithm configurations (including registered QTRAN).
+14 affected algorithm configurations (including registered QTRAN). Short episodes
+have out-of-range action placeholders at the final observation and in padding.
+Separate checks compare all optimizer histories for EMC curiosity and ICES Q-lambda
+with and without those placeholders, including the full-length episode endpoint.
 The focused comparisons isolate transition losses from normalization and CDS auxiliary
 objectives. ICES retains its default multi-step TD-lambda return settings,
 MAVEN its discriminator coefficient, and MASER its shaping/auxiliary coefficients.

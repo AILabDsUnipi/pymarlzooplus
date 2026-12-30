@@ -13,7 +13,11 @@ import torch
 import torch.nn.functional as F
 from pyro.infer import SVI, Trace_ELBO
 
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_actions,
+    transition_mask,
+)
 from pymarlzooplus.components.optimizers import (
     OptimizerSettings,
     build_optimizer,
@@ -531,13 +535,17 @@ class icesExplorer:
         Returns:
             Tensor: Detached rewards shaped (batch, transitions, agents). The original
                 formula can produce negative rewards. Standard KL gives rewards in [0, 1].
+                Observation-only and padded positions are zero for either input layout.
         """
-        actions = batch["actions"][:, :-1]
-        bs, seq_len, n_agents, _ = actions.shape
-        # (bs, seq_len, s_dim) -> (bs * seq_len, s_dim)
         states = batch["state"]
+        mask = transition_mask(batch)
         if states.ndim == 6:
-            return self._image_intrinsic_rewards(states, actions, transition_mask(batch))
+            # The image path selects real rows before it embeds any action.
+            return self._image_intrinsic_rewards(states, batch["actions"][:, :-1], mask)
+        # Vector priors embed every row, including unused observation-only slots.
+        # The -1 below is reserved for hiding one focal action in the local prior.
+        actions = transition_actions(batch, mask)
+        bs, seq_len, n_agents, _ = actions.shape
         s = states[:, :-1, :].reshape(bs * seq_len, -1)
         # (bs, seq_len, n_agents, 1) -> (bs * seq_len, n_agents)
         a_all = actions.reshape(bs * seq_len, n_agents).long()
@@ -564,7 +572,8 @@ class icesExplorer:
             # leave-one-action-out Gaussians (B*T, N, Z). Reducing Z produces
             # one influence score per transition and focal agent, (B*T, N).
             score = self._kl_div(global_mu, global_sigma, local_mu, local_sigma)
-        return self._reward_from_score(score).reshape(bs, seq_len, n_agents)
+        rewards = self._reward_from_score(score).reshape(bs, seq_len, n_agents)
+        return rewards.masked_fill(mask == 0, 0.0)
 
     @torch.no_grad()
     def _image_intrinsic_rewards(self, states: Tensor, actions: Tensor, mask: Tensor) -> Tensor:

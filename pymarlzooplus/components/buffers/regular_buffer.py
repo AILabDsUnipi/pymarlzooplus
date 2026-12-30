@@ -729,3 +729,25 @@ def transition_mask(batch: Union[EpisodeBatch, Dict[str, Any]]) -> Tensor:
     mask = batch["filled"][:, :-1].float() * batch["filled"][:, 1:].float()
     mask[:, 1:] *= 1 - batch["terminated"][:, :-2].float()
     return mask
+
+
+def transition_actions(batch: EpisodeBatch, mask: Tensor) -> Tensor:
+    """Prepare executed action indices for dense gathers and embedding lookups.
+
+    An episode's last observation can sit in the middle of a parallel batch.
+    Its action and all later padding are outside the transition objective.
+    Masking the loss alone is too late because gather checks every index first.
+    Use zero as a valid lookup index only in those unused slots. Callers must
+    still mask their losses and compute any bootstrap actions separately.
+
+    Args:
+        batch: Replay data with long action indices [batch, time + 1, agents, 1].
+        mask: Binary [batch, time, 1] result of transition_mask on the same device.
+            It includes the last executed action at termination and time limits.
+
+    Returns:
+        Tensor: New [batch, time, agents, 1] indices on the original device.
+        Real actions are unchanged, so invalid executed indices still fail at
+        lookup. Neither replay data nor its mask is modified.
+    """
+    return batch["actions"][:, :-1].masked_fill(mask.unsqueeze(-1) == 0, 0)

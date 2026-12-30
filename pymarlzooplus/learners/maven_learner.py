@@ -17,6 +17,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
+    transition_actions,
     transition_mask,
 )
 from pymarlzooplus.components.optimizers import learner_optimizer
@@ -174,11 +175,11 @@ class mavenLearner:
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         # A filled successor distinguishes real transitions from the final observation.
         # Ending flags remain separate from validity for target construction.
         mask = transition_mask(batch)
+        actions = transition_actions(batch, mask)
         avail_actions = batch["avail_actions"]
         # The episode latent is fixed across all T transitions: (B, Z) -> (B, T, Z).
         # Both live and target mixers condition on this same sampled latent.

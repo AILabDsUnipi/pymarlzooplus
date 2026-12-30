@@ -17,6 +17,7 @@ from pymarlzooplus.components.buffers.per_buffer import (
 )
 from pymarlzooplus.components.buffers.regular_buffer import (
     EpisodeBatch,
+    transition_actions,
     transition_mask,
 )
 from pymarlzooplus.components.optimizers import learner_optimizer
@@ -367,12 +368,12 @@ class maserLearner:
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1].clone()
-        actions = batch["actions"][:, :-1]
         observation = batch["obs"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         # A filled successor distinguishes real transitions from the final observation.
         # Ending flags remain separate from validity for target construction.
         mask = transition_mask(batch)
+        actions = transition_actions(batch, mask)
         valid_steps = mask.squeeze(-1).bool()
         if batch.batch_size == 0 or not valid_steps.any(dim=1).all():
             raise ValueError("MASER requires at least one valid transition per episode.")

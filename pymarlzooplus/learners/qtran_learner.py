@@ -11,7 +11,11 @@ from pymarlzooplus.components.buffers.per_buffer import (
     episode_priorities,
     weight_episodes,
 )
-from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
+from pymarlzooplus.components.buffers.regular_buffer import (
+    EpisodeBatch,
+    transition_actions,
+    transition_mask,
+)
 from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.mixers.qtran_mixer import qtranMixer
 from pymarlzooplus.utils.learning import checkpoint_metadata
@@ -147,11 +151,11 @@ class qtranLearner:
         """
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
         # A filled successor distinguishes real transitions from the final observation.
         # Ending flags remain separate from validity for target construction.
         mask = transition_mask(batch)
+        actions = transition_actions(batch, mask)
         avail_actions = batch["avail_actions"]
 
         # Calculate estimated Q-Values
