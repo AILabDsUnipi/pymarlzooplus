@@ -158,7 +158,6 @@ class actorcriticLearner:
 
         # Get the relevant quantities
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"][:, :]
         mask = transition_mask(batch)
 
         # No experiences to train on in this minibatch
@@ -178,8 +177,9 @@ class actorcriticLearner:
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, mask)
 
-        mask = mask.repeat(1, 1, self.n_agents)
-        critic_mask = mask.clone()
+        # All agents share a transition mask. Explorer overrides affect
+        # only the actor below and leave this critic mask unchanged.
+        mask = mask.expand(-1, -1, self.n_agents)
 
         # Initialize the hidden states for the first timestep
         self.mac.init_hidden(batch.batch_size)
@@ -198,7 +198,7 @@ class actorcriticLearner:
             self.target_critic,
             batch,
             rewards,
-            critic_mask,
+            mask,
             collect_stats=log_now,
         )
 
@@ -208,8 +208,11 @@ class actorcriticLearner:
         if self.eoi_mode == "exploration":
             mask = mask.masked_fill(batch["eoi_override"][:, :-1, :, 0], 0.0)
         actor_count = mask.sum().clamp_min(1)
-        actions = actions[:, :-1]
-        pi[mask == 0] = 1.0
+        # An ignored decision has no required policy index. Replace its
+        # placeholder before gather, keeping the recorded joint action intact.
+        invalid = mask.unsqueeze(-1) == 0
+        actions = batch["actions"][:, :-1].masked_fill(invalid, 0)
+        pi.masked_fill_(invalid, 1.0)
         pi_taken = th.gather(pi, dim=3, index=actions).squeeze(3)
         log_pi_taken = th.log(pi_taken + 1e-10)
 

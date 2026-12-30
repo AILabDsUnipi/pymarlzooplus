@@ -33,6 +33,42 @@ class TestPolicyConsistency(unittest.TestCase):
         """Fix all sampling streams before building each pair of models."""
         seed_everything(61)
 
+    def test_a2c_excludes_unused_action_indices_before_policy_scoring(self) -> None:
+        """Check actor lookups with short rollouts and EOI exploration overrides.
+
+        Returns:
+            None. Padding cannot affect either optimizer. EOI retains the
+            override mask for the actor and trains the critic on real steps.
+        """
+        variants = (
+            ("ia2c", {}),
+            ("ia2c_ns", {}),
+            ("maa2c", {}),
+            ("maa2c_ns", {}),
+            ("eoi", {"eoi_mode": "reward_shaping"}),
+            ("eoi", {"eoi_mode": "exploration"}),
+        )
+        for name, options in variants:
+            with self.subTest(name=name, options=options):
+                updates = []
+                for poison in (False, True):
+                    seed_everything(61)
+                    case = make_case(name, **options)
+                    collect_actions(case)
+                    batch = case.batch
+                    batch["filled"][0, 2:] = 0
+                    if "eoi_override" in batch.scheme:
+                        batch["eoi_override"][1, 0, 0] = True
+                    if poison:
+                        batch["actions"][0, 1:] = -1
+                    recorded = batch["actions"].clone()
+                    train_case(case)
+                    self.assertTrue(torch.equal(recorded, batch["actions"]))
+                    self.assertTrue(case.learner.critic_optimiser.state)
+                    self.assertTrue(case.learner.agent_optimiser.state)
+                    updates.append(optimizer_snapshot(case))
+                assert_nested_equal(self, updates[0], updates[1])
+
     def test_soft_policy_controllers_evaluate_greedily_by_default(self) -> None:
         """Exercise the shipped shared, non-shared and per-agent action paths.
 
