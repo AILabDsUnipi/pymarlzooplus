@@ -11,6 +11,7 @@ import torch as th
 from pymarlzooplus.components.buffers.regular_buffer import EpisodeBatch, transition_mask
 from pymarlzooplus.components.optimizers import OptimizerSettings, build_optimizer
 from pymarlzooplus.learners.mat_learner import matLearner
+from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
     load_delayed_state,
@@ -673,9 +674,9 @@ class commformerLearner(matLearner):
             path: Directory for the checkpoint at a rollout boundary.
 
         Returns:
-            None. The same completed batch count drives warmup and hard copies.
-            Only td_target writes targets.th, including the scale that decodes
-            the lagged head. GAE retains the original checkpoint layout.
+            None. Both modes record the completed batch count and target mode
+            in edge_opt.th. Only td_target writes targets.th, including the scale
+            that decodes the lagged head.
         """
         super().save_models(path)
         # Optimizer steps cannot reconstruct progress. Edge epochs can be skipped,
@@ -683,9 +684,9 @@ class commformerLearner(matLearner):
         graph = {
             "optimizer": self.edge_optimizer.state_dict(),
             "completed_rollouts": self.completed_rollouts,
+            "critic_target_mode": self.critic_target_mode,
         }
         if self.target_critic is not None:
-            graph["critic_target_mode"] = self.critic_target_mode
             save_delayed_state(
                 path,
                 {"completed_rollouts": self.completed_rollouts},
@@ -703,8 +704,9 @@ class commformerLearner(matLearner):
         Returns:
             None. Both optimizers keep their configured rates. The next batch
             starts at PPO epoch one with the restored warmup and target copy clock.
-            Evaluation only consumes the online model. Training requires the
-            original critic target mode to avoid inventing or discarding its lag.
+            All loads require an explicit rollout count and critic target mode.
+            Evaluation uses the online policy for either valid mode. Training
+            requires the original mode to avoid inventing or discarding its lag.
 
         Raises:
             FileNotFoundError: Required metadata or a state file is missing.
@@ -712,29 +714,25 @@ class commformerLearner(matLearner):
                 or the completed rollout counters are incompatible.
             RuntimeError: Model keys or tensor shapes do not match this learner.
         """
-        super().load_models(path)
+        checkpoint_metadata.validate(path, self.args)
         graph = th.load(str(Path(path) / "edge_opt.th"), map_location=self.device)
+        if not isinstance(graph, dict) or "optimizer" not in graph:
+            raise ValueError("Missing CommFormer graph optimizer in edge_opt.th")
+        # A zero warmup still leaves the hard target copy clock active. Never
+        # restart it at zero just because the current graph is already sparse.
+        completed = graph.get("completed_rollouts")
+        if type(completed) is not int or completed < 0:
+            raise ValueError("Expected nonnegative integer completed_rollouts in edge_opt.th")
+        # The online weights have the same layout in both modes. A lost TD mode
+        # marker must fail before a GAE resume can discard the lagged critic.
+        saved_mode = graph.get("critic_target_mode")
+        if not isinstance(saved_mode, str) or saved_mode not in ("gae", "td_target"):
+            raise ValueError("Expected critic_target_mode 'gae' or 'td_target' in edge_opt.th")
         evaluating = self.args.evaluate or self.args.save_replay or self.args.save_video
-        if "completed_rollouts" not in graph:
-            # Earlier checkpoints only stored optimizer moments. Exact graph queries
-            # need no schedule. For training, require an explicit choice to skip
-            # warmup instead of silently restarting it on an already trained policy.
-            if self.critic.warmup_rollouts and not evaluating:
-                raise ValueError(
-                    "edge_opt.th lacks completed_rollouts. To continue without dense warmup, "
-                    "set communication_graph_warmup_rollouts=0."
-                )
-            completed = 0
-        else:
-            completed = graph["completed_rollouts"]
-            if type(completed) is not int or completed < 0:
-                raise ValueError("Expected nonnegative integer completed_rollouts in edge_opt.th")
-        # ---------------- Restore the delayed critic ---------------- #
-        # Checkpoints predating the optional target used GAE exclusively. A
-        # missing targets.th in an actual TD run must never reset its lag.
-        saved_mode = graph.get("critic_target_mode", "gae")
         if not evaluating and saved_mode != self.critic_target_mode:
             raise ValueError(f"CommFormer training resume requires critic_target_mode={saved_mode}")
+
+        # ---------------- Restore the delayed critic ---------------- #
         if not evaluating and self.target_critic is not None:
             counters = load_delayed_state(
                 path,
@@ -746,5 +744,6 @@ class commformerLearner(matLearner):
                 raise ValueError("targets.th and edge_opt.th disagree on completed_rollouts")
         # -------------- End Restore the delayed critic -------------- #
 
+        self._load_online_state(path)
         load_optimizer_state(self.edge_optimizer, graph["optimizer"], "edge_opt.th")
         self.completed_rollouts = completed

@@ -134,9 +134,9 @@ edge_lr: 0.0001        # Independent learning rate for the communication score m
 # 11 dense training batches (indices 0 through 10). MMM2 sets 100, equivalent to 101 here.
 # Count each nonempty PPO training batch once, regardless of parallel episodes, their
 # lengths, epochs or minibatches. Checkpoints retain the count. Zero skips dense training.
-# The removed communication_graph_warmup_steps counted environment steps. For a checkpoint
-# without a rollout count, use 0 to resume the previous no-warmup behavior. Evaluation
-# always uses exact top-k and does not need the counter.
+# All loads require completed_rollouts and critic_target_mode in edge_opt.th, even with
+# zero warmup. Training keeps the saved mode and count. Evaluation always uses exact
+# top-k with the online model and can read either saved mode without the delayed critic.
 communication_graph_warmup_rollouts: 11  # Nonnegative count. Batch 12 first samples top-k.
 
 # Optional freezing overrides warmup. It fixes the graph to exact top-k and stops edge

@@ -1357,6 +1357,9 @@ matching Adam moments. The checkpoint tests cover both vector and image policies
 and reject obsolete decoder layers. Every rollout starts at epoch one, including
 after a restore. The warmup counter in `edge_opt.th` advances once per nonempty
 training batch. Restoring it keeps the next batch on the same graph schedule.
+All loads require that count and an explicit critic target mode, even with
+zero warmup. Tests remove each field and verify that a missing mode cannot
+turn a TD checkpoint into a GAE run.
 For TD training, `targets.th` stores the delayed graph critic and its normalization
 snapshot at that same count. The target uses exact top-k edges. The default
 `target_update_interval_or_tau=0.01` interpolates once per trained batch. An

@@ -948,11 +948,11 @@ class TestCommFormerGraphs(unittest.TestCase):
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     def test_checkpoint_requires_reliable_warmup_progress(self) -> None:
-        """Prevent a silent return to dense training after restoring an older model.
+        """Require a real completed batch count for every CommFormer checkpoint.
 
         Returns:
-            None. Invalid saved counters fail. A missing counter only permits
-            inference or an explicit training schedule without a dense phase.
+            None. Evaluation and a disabled warmup can read complete checkpoints.
+            Neither may turn a missing counter into a model with zero completed batches.
         """
         source = make_case("commformer")
         collect_actions(source)
@@ -969,18 +969,49 @@ class TestCommFormerGraphs(unittest.TestCase):
                     torch.save(state, str(graph_path))
                     with self.assertRaisesRegex(ValueError, "completed_rollouts"):
                         restored.learner.load_models(path)
-            del state["completed_rollouts"]
-            torch.save(state, str(graph_path))
-            with self.assertRaisesRegex(ValueError, "communication_graph_warmup_rollouts=0"):
-                restored.learner.load_models(path)
-            for changes in (dict(evaluate=True), dict(communication_graph_warmup_rollouts=0)):
+            state["completed_rollouts"] = 1
+            missing = dict(state)
+            del missing["completed_rollouts"]
+            for changes in ({}, dict(evaluate=True), dict(communication_graph_warmup_rollouts=0)):
                 with self.subTest(options=changes):
                     restored = make_case("commformer", **changes)
+                    torch.save(state, str(graph_path))
                     restored.learner.load_models(path)
+                    self.assertEqual(restored.learner.completed_rollouts, 1)
                     torch.testing.assert_close(
                         restored.learner.critic.edges, source.learner.critic.edges
                     )
                     self.assertTrue(restored.learner.edge_optimizer.state)
+                    torch.save(missing, str(graph_path))
+                    with self.assertRaisesRegex(ValueError, "completed_rollouts"):
+                        restored.learner.load_models(path)
+                    self.assertEqual(restored.learner.completed_rollouts, 1)
+
+    def test_graph_checkpoint_always_identifies_the_critic_target_mode(self) -> None:
+        """Reject ambiguous graph state even when both learners share online weights.
+
+        Returns:
+            None. A damaged TD checkpoint cannot silently resume as GAE. Evaluation
+            can ignore a valid target choice but still requires a complete graph file.
+        """
+        with tempfile.TemporaryDirectory() as path:
+            graph_path = Path(path) / "edge_opt.th"
+            for mode in ("td_target", "gae"):
+                with self.subTest(saved_mode=mode):
+                    source = make_case("commformer", critic_target_mode=mode)
+                    source.learner.save_models(path)
+                    state = torch.load(str(graph_path), map_location="cpu")
+                    self.assertEqual(state.get("critic_target_mode"), mode)
+                    missing = dict(state)
+                    del missing["critic_target_mode"]
+                    for evaluate in (False, True):
+                        restored = make_case("commformer", evaluate=evaluate)
+                        for damaged in (missing, dict(state, critic_target_mode="unknown")):
+                            torch.save(damaged, str(graph_path))
+                            with mock.patch.object(restored.mac, "load_models") as install:
+                                with self.assertRaisesRegex(ValueError, "critic_target_mode"):
+                                    restored.learner.load_models(path)
+                                install.assert_not_called()
 
     def test_checkpoint_preserves_adam_slots_and_rejects_obsolete_layers(self) -> None:
         """Restore current weights and Adam moments for vector and image policies.

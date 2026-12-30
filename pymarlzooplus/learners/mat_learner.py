@@ -684,6 +684,24 @@ class matLearner:
             ValueError: Checkpoint metadata is invalid or conflicts with the model.
         """
         checkpoint_metadata.validate(path, self.args)
+        self._load_online_state(path)
+
+    def _load_online_state(self, path: str) -> None:
+        """Install the online policy after the learner validates its checkpoint.
+
+        Args:
+            path: Directory checked against the current model and task settings.
+
+        Returns:
+            None. MAT-Dec and CommFormer share these weights, optimizer loading
+            rules and optional value statistics. CommFormer also checks its graph
+            schedule before replacing the online policy.
+
+        Raises:
+            FileNotFoundError: A required online state file is missing.
+            RuntimeError: Model or normalization tensors do not match.
+            ValueError: Saved optimizer settings are incompatible.
+        """
         self.mac.load_models(path)
         load_states(path, {"opt.th": self.optimizer})
         normalizer_path = Path(path) / "value_normalizer.th"
