@@ -1158,6 +1158,38 @@ class TestTrainingRegressions(unittest.TestCase):
         agent.train(batch, 10, torch.ones_like(current))
         self.assertAlmostEqual(agent.logger.stats["ratio"], (2 * 1.5 + 4) / 6, places=6)
 
+    def test_happo_padding_cannot_corrupt_actor_gradients(self) -> None:
+        """Poison only the padded tail of a partially filled recurrent chunk.
+
+        Returns:
+            None. Diagnostics and the actual parameter update match a clean
+            batch, with and without the sampler's precomputed row indices.
+        """
+        _, _, learner, batch = rollout("happo", count=1, data_chunk_length=6)
+        unit = learner.learners[0]
+        targets = torch.ones(1, 4, 1)
+        sample = unit.create_mini_batch(batch, targets, targets, targets, [0], 1)
+        invalid = ~sample["mask"].reshape(-1).bool()
+        self.assertEqual(invalid.sum().item(), 2)
+        for indexed in (True, False):
+            with self.subTest(indexed=indexed):
+                clean = copy.deepcopy(unit)
+                changed = copy.deepcopy(unit)
+                altered = copy.deepcopy(sample)
+                if indexed:
+                    altered["valid_rows"] = (~invalid).nonzero(as_tuple=True)[0]
+                altered["log_probs"][invalid] = -1000.0
+                altered["advantages"][invalid] = float("nan")
+                altered["factor"][invalid] = float("inf")
+                altered["actions"][invalid] = -1
+                reference = clean.train_actor(sample, None)
+                actual = changed.train_actor(altered, None)
+                for key in reference:
+                    torch.testing.assert_close(actual[key][0], reference[key][0])
+                for first, second in zip(clean.agent_params, changed.agent_params):
+                    torch.testing.assert_close(first, second)
+                    torch.testing.assert_close(first.grad, second.grad)
+
     def test_happo_padding_does_not_change_critic_update_or_normalization(self) -> None:
         """Changing only padded targets leaves real-transition losses, moments and updates equal.
 

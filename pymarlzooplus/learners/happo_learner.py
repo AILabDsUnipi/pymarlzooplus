@@ -119,6 +119,23 @@ class _RolloutLayout:
         return self.valid_rows(self._transitions)
 
 
+def _valid_minibatch_rows(batch: Union[EpisodeBatch, Dict[str, Any]]) -> Union[slice, Tensor]:
+    """Locate actual decisions in a time-major flattened HAPPO minibatch.
+
+    Args:
+        batch: One row per chunk position with a (rows, 1, 1) binary mask.
+            The sampler also supplies row indices from the CPU rollout layout.
+
+    Returns:
+        A full slice or the valid row indices on the learner device. Both
+        losses share the selection. Only standalone calls without sampler
+        metadata need to determine the nonzero count on the learner device.
+    """
+    if isinstance(batch, dict) and "valid_rows" in batch:
+        return batch["valid_rows"]
+    return batch["mask"].reshape(-1).nonzero(as_tuple=True)[0]
+
+
 class happoLearner:
     """Sequential HAPPO policy updates coordinating an independent learner for each agent.
 
@@ -654,7 +671,9 @@ class happoAgentLearner:
         # Each local policy has one agent slot even in the full team rollout.
         pi = th.where(mask.unsqueeze(-1) == 0, 1.0, pi)
         log_pi = policy_log_probabilities(pi)
-        selected = actions[:, :, agent_id, :].unsqueeze(-1)
+        # A padding placeholder need not be a valid action index. It must
+        # never be passed to gather, even though its score is ignored below.
+        selected = actions[:, :, agent_id, :].masked_fill(mask == 0, 0).unsqueeze(-1)
         log_pi_taken = log_pi.gather(-1, selected).squeeze(-1)
         entropy = -(pi * log_pi).sum(dim=-1)
 
@@ -782,28 +801,26 @@ class happoAgentLearner:
             used in its minibatch mean.
         """
 
-        mask = batch["mask"]
-        adv_targ = batch["advantages"]
-        factor = batch["factor"]
-        old_log_pi_taken = batch["log_probs"].squeeze(3)
-
-        # Actor loss
+        # Keep every position for the recurrent pass. The final observation
+        # and padded chunk tail have no behavior action for the objective.
+        # Select real rows before exp and multiplication because even a zero
+        # loss mask cannot remove an overflow or NaN from these operations.
         log_pi_taken, entropy, pi = self.evaluate_actions(batch, during_training=True)
-        ratios = th.prod(th.exp(log_pi_taken - old_log_pi_taken.detach()), dim=-1, keepdim=True)
+        valid = _valid_minibatch_rows(batch)
+        adv_targ = batch["advantages"][valid]
+        factor = batch["factor"].detach()[valid]
+        old_log_pi_taken = batch["log_probs"].detach().squeeze(3)[valid]
+        ratios = th.prod(th.exp(log_pi_taken[valid] - old_log_pi_taken), dim=-1, keepdim=True)
         surr1 = ratios * adv_targ
         surr2 = (
             th.clamp(ratios, 1 - self.args.ppo_clip_epsilon, 1 + self.args.ppo_clip_epsilon)
             * adv_targ
         )
-        # Multiply the clipped surrogate by the accumulated teammate correction.
-        # Detaching that factor prevents this actor loss from updating earlier actors;
-        # Normalize both losses by the same count of valid transitions.
-        valid_count = mask.sum()
-        pg_loss = (
-            -(th.sum(factor.detach() * th.min(surr1, surr2), dim=-1, keepdim=True) * mask).sum()
-            / valid_count
-        )
-        entropy = (entropy * mask).sum() / valid_count
+        # The detached teammate correction cannot update earlier actors.
+        # Normalize both losses by the same number of executed decisions.
+        valid_count = batch["mask"].sum()
+        pg_loss = -(factor * th.min(surr1, surr2)).sum() / valid_count
+        entropy = entropy[valid].sum() / valid_count
         pg_loss -= self.args.entropy_coef * entropy
 
         # Optimise Actor
@@ -833,17 +850,13 @@ class happoAgentLearner:
         # Keep the precision of the old Python divisions. All diagnostic
         # reductions are detached so they cannot retain the policy graph.
         count = valid_count.double()
-        running_log["advantage_mean"].append((adv_targ.detach() * mask).sum() / count)
+        running_log["advantage_mean"].append(adv_targ.detach().sum() / count)
         running_log["pg_loss"].append(pg_loss.detach())
         running_log["agent_grad_norm"].append(grad_norm.detach())
-        running_log["pi_max"].append((pi.detach().max(dim=-1)[0] * mask).sum() / count)
+        running_log["pi_max"].append(pi.detach().amax(dim=-1)[valid].sum() / count)
         running_log["entropy"].append(entropy.detach())
 
-        # The runner can store a log probability at the final observation.
-        # Re-evaluation uses log(1) there, so that ratio can differ from one
-        # even before training. Exclude it and padding using the loss mask.
-        valid_ratios = ratios.detach().masked_fill(mask == 0, 0)
-        running_log["ratio"].append(valid_ratios.sum() / count)
+        running_log["ratio"].append(ratios.detach().sum() / count)
         running_log["ratio_weight"].append(count)
 
         return running_log
@@ -907,9 +920,7 @@ class happoAgentLearner:
         )
         # Share the selected positions across all three tensors. Indexing
         # each one by a CUDA boolean mask would rediscover the same rows.
-        valid = metadata.get("valid_rows")
-        if valid is None:
-            valid = mask.reshape(-1).nonzero(as_tuple=True)[0]
+        valid = _valid_minibatch_rows(batch)
         values = critic_returns[0][valid]
         old_values = old_values[valid]
         returns = returns[valid]
