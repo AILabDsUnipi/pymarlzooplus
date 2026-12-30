@@ -11,7 +11,10 @@ from torch.distributions import Categorical
 
 from pymarlzooplus.components.action_selection.selectors import masked_policy_logits
 from pymarlzooplus.utils.media.image_encoder_utils import encode_image_inputs
-from pymarlzooplus.utils.runtime.config_utils import validate_commformer_ppo_graph_mode
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_commformer_ppo_graph_mode,
+    validate_transformer_dimensions,
+)
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
@@ -51,12 +54,13 @@ class commformerAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The requested PPO graph mode is unsupported.
+            AssertionError: Invalid PPO graph mode or transformer dimensions.
         """
 
         super().__init__()
 
         validate_commformer_ppo_graph_mode(args.ppo_graph_mode)
+        validate_transformer_dimensions(args, split_heads=True)
         self.ppo_graph_mode: str = args.ppo_graph_mode
         self.args = args
         self.n_agent = args.n_agents

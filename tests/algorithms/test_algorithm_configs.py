@@ -981,6 +981,59 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, "use_rnn"):
                             REGISTRIES["modules.critics"]["ices_critic"](7, args)
 
+    def test_transformer_sizes_match_the_actual_head_layout(self) -> None:
+        """Check grid and registry validation against the two attention layouts.
+
+        Returns:
+            None. MAT-Dec and CommFormer divide their embedding across heads.
+            UPDeT runs a three-head forward pass with seven features per head.
+        """
+        for name in ("mat_dec", "commformer", "updet"):
+            base = configured_args(
+                name,
+                batch_size_run=1 if name == "updet" else 3,
+                transformer_embed_dim=8,
+                transformer_num_heads=2,
+            )
+            validate_algorithm_config(base)
+            agent = REGISTRIES["modules.agents"][base.agent]
+            invalid = [
+                ("transformer_embed_dim", 1),
+                ("transformer_embed_dim", 2.5),
+                ("transformer_num_heads", 0),
+                ("transformer_num_heads", True),
+                ("transformer_num_blocks", 0),
+                ("transformer_num_blocks", -1),
+                ("transformer_num_blocks", 1.5),
+            ]
+            if name != "updet":
+                invalid.append(("transformer_num_heads", 3))
+            for field, value in invalid:
+                with self.subTest(name=name, field=field, value=value):
+                    args = copy.copy(base)
+                    setattr(args, field, value)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+                    with self.assertRaisesRegex(AssertionError, field):
+                        agent(3, args)
+                    if name != "updet":
+                        with self.assertRaisesRegex(AssertionError, field):
+                            REGISTRIES["modules.critics"][args.critic_type]({}, args)
+
+        args = configured_args(
+            "updet",
+            batch_size_run=1,
+            transformer_embed_dim=7,
+            transformer_num_heads=3,
+        )
+        validate_algorithm_config(args)
+        policy = REGISTRIES["modules.agents"][args.agent](3, args)
+        inputs = torch.randn(2, 1, 3)
+        output, memory = policy(inputs, policy.init_hidden().expand(2, 1, -1))
+        self.assertEqual(output.shape, (2, args.n_actions))
+        self.assertEqual(memory.shape, (2, 1, 7))
+        self.assertTrue(torch.isfinite(output).all())
+
     def test_happo_feed_forward_heads_receive_base_features(self) -> None:
         """Check the authors' direct MLP path with every initializer pairing.
 

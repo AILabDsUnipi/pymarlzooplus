@@ -34,9 +34,10 @@ use_decentralized_actor: True  # Options: true, false
 share_actor: False             # Share the decentralized actor head across agents. Options: true, false
 
 # --- Transformer architecture ---
-transformer_embed_dim: 64  # Transformer embedding width for policy and critic networks
-transformer_num_heads: 1   # Number of attention heads in each transformer block
-transformer_num_blocks: 1  # Number of stacked transformer blocks
+# Attention splits the embedding evenly across heads. The width must divide by the head count.
+transformer_embed_dim: 64  # Integer width of at least 2 for layer normalization.
+transformer_num_heads: 1   # Positive number of attention heads per block.
+transformer_num_blocks: 1  # Positive number of stacked transformer blocks.
 
 # --- Optimization ---
 lr: 0.0005                # Encoder, decoder and value head. The graph has its own edge_lr below.

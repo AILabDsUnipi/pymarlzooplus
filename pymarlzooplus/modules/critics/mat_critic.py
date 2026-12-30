@@ -13,6 +13,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     select_frame_steps,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_transformer_dimensions
 from pymarlzooplus.utils.torch_utils import init_orthogonal
 
 if TYPE_CHECKING:
@@ -56,8 +57,12 @@ class matCritic(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The configured transformer dimensions are invalid.
         """
         super(matCritic, self).__init__()
+        validate_transformer_dimensions(args, split_heads=True)
 
         self.args = args
         self.n_actions = args.n_actions

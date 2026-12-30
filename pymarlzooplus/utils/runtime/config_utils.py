@@ -227,6 +227,41 @@ def validate_rnn_mode(use_rnn: bool, *, required: Optional[bool] = None) -> None
         _require(use_rnn is required, f"This architecture requires use_rnn={required}")
 
 
+def validate_transformer_dimensions(args: SimpleNamespace, *, split_heads: bool) -> None:
+    """Validate attention dimensions before constructing the policy or critic.
+
+    Args:
+        args: Merged settings for MAT-Dec, CommFormer or UPDeT.
+        split_heads: MAT-Dec and CommFormer divide the embedding across
+            attention heads. UPDeT projects a full embedding for each head.
+
+    Returns:
+        None. Width and head count may be coprime for UPDeT.
+
+    Raises:
+        AssertionError: A dimension is invalid or a head split loses features.
+    """
+    # LayerNorm over a single feature subtracts the feature from itself.
+    # The normalized token then depends only on the learned bias. A zero
+    # block count similarly removes all token interactions through range(0).
+    width = args.transformer_embed_dim
+    _require(
+        type(width) is int and width >= 2,
+        "transformer_embed_dim must be an integer of at least 2 for LayerNorm",
+    )
+    heads = args.transformer_num_heads
+    for key, count in (
+        ("transformer_num_heads", heads),
+        ("transformer_num_blocks", args.transformer_num_blocks),
+    ):
+        _require(type(count) is int and count > 0, f"{key} must be a positive integer")
+    if split_heads:
+        _require(
+            width % heads == 0,
+            "transformer_embed_dim must be divisible by transformer_num_heads",
+        )
+
+
 def validate_happo_networks(args: SimpleNamespace) -> None:
     """Keep HAPPO's actor, critic and rollout storage on one recurrence mode.
 
@@ -1743,6 +1778,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             message += " Use ppo_epochs to optimize the same rollout more than once."
         raise ValueError(message)
     if args.name == "updet":
+        validate_transformer_dimensions(args, split_heads=False)
         _require(not args.obs_individual_obs, "UPDeT requires obs_individual_obs=False")
         _require(not args.obs_agent_id, "UPDeT requires obs_agent_id=False")
         _require(not args.obs_last_action, "UPDeT requires obs_last_action=False")
@@ -1781,6 +1817,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_rnn_mode(args.use_rnn)
     if args.learner == "happo_learner":
         validate_happo_networks(args)
+    if args.learner in ("mat_learner", "commformer_learner"):
+        validate_transformer_dimensions(args, split_heads=True)
     if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_value_loss(args)

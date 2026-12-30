@@ -13,6 +13,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder,
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_commformer_graph,
     validate_critic_observations,
+    validate_transformer_dimensions,
 )
 from pymarlzooplus.utils.torch_utils import gumbel_softmax_topk, init_orthogonal
 
@@ -50,12 +51,13 @@ class commformerCritic(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: An obsolete observation override or invalid graph
-                density or schedule was supplied.
+            AssertionError: Invalid observation override, graph density,
+                graph schedule or transformer dimensions.
         """
         super().__init__()
         validate_critic_observations(args)
         validate_commformer_graph(args)
+        validate_transformer_dimensions(args, split_heads=True)
         self.args = args
         self.n_actions = args.n_actions
         self.n_agents = args.n_agents

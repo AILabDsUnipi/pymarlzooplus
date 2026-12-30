@@ -36,9 +36,10 @@ obs_individual_obs: False  # Keep False: the UPDeT controller explicitly rejects
 # Here, actions such as LOAD in LBF and INTERACT in Overcooked have no target index.
 # A fixed head predicts one Q-value per environment action from the self token.
 # Visible entities influence that token through attention without adding actions.
-transformer_embed_dim: 32  # Transformer token and recurrent-state embedding width
-transformer_num_heads: 4   # Number of attention heads in each transformer block
-transformer_num_blocks: 2  # Number of stacked transformer blocks
+# Each head uses the full token width, so it need not divide evenly by the head count.
+transformer_embed_dim: 32  # Integer width of at least 2 for layer normalization.
+transformer_num_heads: 4   # Positive number of attention heads per block.
+transformer_num_blocks: 2  # Positive number of stacked transformer blocks.
 
 # --- Returns, normalization, and target networks ---
 double_q: True                      # Select target actions with the online network and evaluate them with the target network. Options: true, false

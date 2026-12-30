@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from pymarlzooplus.utils.media.image_encoder_utils import TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_transformer_dimensions
 from pymarlzooplus.utils.updet.updet_images_utils import VISUAL_ENTITIES
 from pymarlzooplus.utils.updet.updet_layouts_utils import vector_layouts
 from pymarlzooplus.utils.updet.updet_tokens_utils import ObservationTokens, VectorTokens
@@ -41,8 +42,13 @@ class updetAgent(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The configured transformer dimensions are invalid.
+            ValueError: A known scenario and the observed feature dimensions disagree.
         """
         super(updetAgent, self).__init__()
+        validate_transformer_dimensions(args, split_heads=False)
         self.args = args
 
         # Use CNN to encode image observations
