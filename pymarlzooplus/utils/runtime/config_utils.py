@@ -110,6 +110,28 @@ def validate_image_encoder_options(env_args: Dict[str, Any]) -> None:
             raise ValueError("env_args.image_encoder_batch_size must be a positive integer")
 
 
+def validate_trainable_cnn_options(features_dim: int, microbatch_size: int) -> None:
+    """Validate the image projection and frame limit before allocating a CNN.
+
+    Args:
+        features_dim: Number of learned features produced for each input frame.
+        microbatch_size: Maximum frames per encoder pass. Zero disables splitting.
+
+    Returns:
+        None. Neither value is rounded or converted from a boolean.
+
+    Raises:
+        ValueError: A width is empty or negative, the frame limit is negative,
+            or either parameter is not an integer.
+    """
+    # A zero-output Linear can silently remove every pixel feature while a
+    # policy still has other inputs, for example agent IDs or previous actions.
+    if type(features_dim) is not int or features_dim < 1:
+        raise ValueError("cnn_features_dim must be a positive integer")
+    if type(microbatch_size) is not int or microbatch_size < 0:
+        raise ValueError("cnn_microbatch_size must be a nonnegative integer")
+
+
 def resolve_image_encoding(
     env_args: Dict[str, Any],
     batch_size_run: int,
@@ -1867,7 +1889,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            device flag, Gymma reward reduction, update schedule, run mode, recording,
+            device flag, CNN setting, Gymma reward reduction, update schedule, run mode, recording,
             checkpoint request or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
@@ -1875,6 +1897,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     validate_device_flags(vars(args))
     if args.env == "gymma":
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
+    elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
+        validate_trainable_cnn_options(args.cnn_features_dim, args.cnn_microbatch_size)
     optimizer_spec(args.optimizer)
     _require_optimizer_rate("lr", args.lr)
     _require_optimizer_rate("weight_decay", args.weight_decay)

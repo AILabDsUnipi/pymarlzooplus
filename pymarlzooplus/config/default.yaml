@@ -169,7 +169,7 @@ replay_compression: "auto"     # auto compresses off-policy pixels. Options: aut
 # With raw images, ICES world models and CDS observation predictors also use this
 # limit for reward inference and training. Zero gives these paths 32 agent frames.
 # ICES keeps whole joint states together. CDS processes individual agent transitions.
-cnn_microbatch_size: 0
+cnn_microbatch_size: 0  # Nonnegative integer frame limit. Zero uses the defaults above.
 
 # --- RL hyperparameters ---
 gamma: 0.99  # Discount in [0, 1]. Zero uses immediate rewards and one keeps future rewards.
@@ -208,7 +208,7 @@ prioritized_buffer: False  # Use prioritized replay; true requires a learner wit
 
 # --- Agent parameters ---
 agent: "rnn" # Default rnn agent; choose a compatible algorithm/controller/agent combination. Options: rnn, rnn_ns, mlp_mat, rnn_happo, rnn_emc, rnn_cds, rnn_maven, commformer_agent, magic_agent, updet
-cnn_features_dim: 128 # Size of the dense layer after flattening CNN features. Only applicable with image observations and trainable CNN.
+cnn_features_dim: 128  # Positive integer number of features per frame for a trainable CNN.
 obs_agent_id: True # Include the agent's one_hot id in the observation. Options: true, false
 obs_last_action: True # Include the agent's last action (one_hot) in the observation. Options: true, false
 has_explorer: False  # Enable the auxiliary explorer; must match explorer and the algorithm. Options: true, false

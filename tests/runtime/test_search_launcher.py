@@ -561,6 +561,24 @@ class TestSearchPreflight(unittest.TestCase):
                 {
                     "--config": "qmix",
                     "--env-config": "pettingzoo",
+                    "env_args.trainable_cnn": True,
+                    "cnn_features_dim": [8, 0],
+                },
+                "cnn_features_dim",
+            ),
+            (
+                {
+                    "--config": "qmix",
+                    "--env-config": "pettingzoo",
+                    "env_args.trainable_cnn": True,
+                    "cnn_microbatch_size": [0, -1],
+                },
+                "cnn_microbatch_size",
+            ),
+            (
+                {
+                    "--config": "qmix",
+                    "--env-config": "pettingzoo",
                     "env_args.centralized_image_encoding": 0,
                 },
                 "env_args.centralized_image_encoding",

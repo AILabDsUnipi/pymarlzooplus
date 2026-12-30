@@ -706,8 +706,11 @@ and CLIP weights to check finite float32 features, minibatch consistency, agent
 ordering, and preservation of the input pixels. These checks require public model
 downloads; their weights are not replaced with test doubles.
 
-`tests.images.test_image_encoder_layouts` runs in the core suite and encoder jobs. Its
-controlled tensors reproduce the former SlimSAM `.view()` failure for transposed,
+`tests.images.test_image_encoder_layouts` runs in the core suite and encoder jobs.
+It checks trainable CNN settings before allocation and verifies that a one-feature
+projection preserves pixel differences and gradients. Grid preflight rejects
+empty projections and negative frame limits when the trainable CNN is selected.
+Controlled tensors reproduce the former SlimSAM `.view()` failure for transposed,
 channels-last, and sliced embeddings. Exact NumPy references verify that `.reshape()`
 preserves feature values and agent order for singleton and larger batches, including
 local environment encoding and centralized parent-runner encoding. The real SlimSAM

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from typing import Dict, List
+from unittest import mock
 
 import numpy as np
 import torch
 from numpy import ndarray
 from torch import Tensor, nn
 
-from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
+from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder, TrainableImageEncoder
 
 
 def process_images(images: ndarray, return_tensors: str) -> Dict[str, Tensor]:
@@ -76,6 +78,61 @@ class StridedEmbeddingModel(nn.Module):
             embeddings = embeddings[:, :, ::2, :]
         self.outputs.append(embeddings)
         return embeddings
+
+
+class TestTrainableEncoderSettings(unittest.TestCase):
+    """Verify direct trainable encoder construction without loading simulator assets."""
+
+    def test_invalid_settings_fail_before_allocating_layers(self) -> None:
+        """Check the same integer constraints used by training and search.
+
+        Returns:
+            None. Zero is valid only for the frame limit, and no rejected
+            setting reaches a convolution or needs a configured GPU.
+        """
+        defaults = {"cnn_features_dim": 8, "cnn_microbatch_size": 0}
+        with mock.patch.object(nn, "Conv2d") as convolution:
+            for key, invalid in (
+                ("cnn_features_dim", (0, -1, True, False, 2.0, "4", None)),
+                ("cnn_microbatch_size", (-1, True, False, 2.0, "4", None)),
+            ):
+                for value in invalid:
+                    args = SimpleNamespace(**{**defaults, key: value})
+                    with self.subTest(key=key, value=value), self.assertRaisesRegex(
+                        ValueError,
+                        key,
+                    ):
+                        TrainableImageEncoder(((3, 40, 44), 0), args)
+            convolution.assert_not_called()
+
+    def test_single_feature_projection_retains_image_signal(self) -> None:
+        """Confirm that the smallest valid projection still responds to pixels.
+
+        Returns:
+            None. A white frame produces a larger feature than a black frame
+            and backpropagation reaches the convolution through the projection.
+        """
+        args = SimpleNamespace(
+            cnn_features_dim=1,
+            cnn_microbatch_size=0,
+            device="cpu",
+            device_cnn_modules="cpu",
+        )
+        encoder = TrainableImageEncoder(((3, 40, 44), 0), args)
+        # Keep every ReLU on its positive branch for the white frame.
+        with torch.no_grad():
+            for parameter in encoder.parameters():
+                parameter.fill_(0.01)
+        frames = torch.zeros((2, 3, 40, 44), dtype=torch.uint8)
+        frames[1].fill_(255)
+        features = encoder(frames)
+        self.assertEqual(tuple(features.shape), (2, 1))
+        difference = features[1, 0] - features[0, 0]
+        self.assertGreater(difference.item(), 0)
+        difference.backward()
+        gradient = encoder.cnn[0].weight.grad
+        self.assertTrue(torch.isfinite(gradient).all().item())
+        self.assertGreater(gradient.abs().sum().item(), 0)
 
 
 class TestSamEmbeddingLayouts(unittest.TestCase):

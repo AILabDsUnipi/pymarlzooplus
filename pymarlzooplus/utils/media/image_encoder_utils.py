@@ -9,7 +9,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from pymarlzooplus.utils.runtime.config_utils import validate_image_encoder_options
+from pymarlzooplus.utils.runtime.config_utils import (
+    validate_image_encoder_options,
+    validate_trainable_cnn_options,
+)
 from pymarlzooplus.utils.torch_utils import to_cuda
 
 if TYPE_CHECKING:
@@ -496,7 +499,8 @@ class TrainableImageEncoder(nn.Module):
     ) -> None:
         """Construct a Nature-style CNN and projection to cnn_features_dim.
 
-        A dummy forward pass determines the flattened width. CNN parameters may reside on a
+        Validate the projection before allocating convolution weights or running
+        a dummy frame to determine the flattened width. The CNN may run on a
         separate configured device from the rest of the learner.
 
         Args:
@@ -508,15 +512,19 @@ class TrainableImageEncoder(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The feature count or microbatch limit is invalid.
+            AssertionError: The input has neither one nor three channels.
         """
         super(TrainableImageEncoder, self).__init__()
         self.args = args
 
-        self.features_dim = args.cnn_features_dim
+        self.features_dim: int = args.cnn_features_dim
+        self.microbatch: int = vars(args).get("cnn_microbatch_size", 0)
+        validate_trainable_cnn_options(self.features_dim, self.microbatch)
         self.image_size = tuple(input_shape[0][-2:])
-        self.microbatch = vars(args).get("cnn_microbatch_size", 0)
-        if type(self.microbatch) is not int or self.microbatch < 0:
-            raise ValueError("cnn_microbatch_size must be a nonnegative integer")
+
         # CNN computation may use a different device from the policy. forward moves
         # features back to the learner device while retaining the autograd path.
         self.device_cnn_modules = torch.device(args.device_cnn_modules)
