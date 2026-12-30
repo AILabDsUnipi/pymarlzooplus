@@ -981,6 +981,33 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(AssertionError, "use_rnn"):
                             REGISTRIES["modules.critics"]["ices_critic"](7, args)
 
+    def test_happo_network_switches_require_booleans(self) -> None:
+        """Check that actor, critic and storage agree on the recurrent layout.
+
+        Returns:
+            None. Equal but non-boolean choices fail before model construction.
+        """
+        args = configured_args("happo")
+        scheme, groups, _, _ = make_data(args)
+        for key in (
+            "use_rnn",
+            "use_rnn_critic",
+            "use_orthogonal_init_rnn",
+            "use_orthogonal_init_rnn_critic",
+            "use_feature_normalization",
+            "use_feature_normalization_critic",
+        ):
+            for value in (1, "False", None):
+                with self.subTest(key=key, value=value):
+                    bad = configured_args("happo", **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(bad)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(bad, scheme, groups)
+        args.use_rnn = args.use_rnn_critic = "False"
+        with self.assertRaisesRegex(AssertionError, "use_rnn"):
+            validate_algorithm_config(args)
+
     def test_required_learner_settings_cannot_be_omitted(self) -> None:
         """Distinguish a missing setting from an explicit invalid override.
 

@@ -12,6 +12,7 @@ import torch as th
 import torch.nn as nn
 
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames, TrainableImageEncoder
+from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
 from pymarlzooplus.utils.torch_utils import init, masked_gru
 
 if TYPE_CHECKING:
@@ -47,8 +48,12 @@ class happoCritic(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The actor and critic settings are ambiguous or inconsistent.
         """
         super(happoCritic, self).__init__()
+        validate_happo_networks(args)
 
         self.args = args
         self.algo_name = args.name
@@ -61,11 +66,6 @@ class happoCritic(nn.Module):
         self.use_orthogonal_init_rnn_critic = args.use_orthogonal_init_rnn_critic
         self.use_feature_normalization_critic = args.use_feature_normalization_critic
         self.cnn_features_dim = args.cnn_features_dim
-
-        assert not (self.use_rnn_critic is False and self.use_orthogonal_init_rnn_critic is True), (
-            f"'self.use_rnn_critic' is {self.use_rnn_critic} "
-            f"but 'self.use_orthogonal_init_rnn_critic' is {self.use_orthogonal_init_rnn_critic} !"
-        )
 
         input_shape, n_extra_feat = self._get_input_shape(scheme)
         self.output_type = "v"

@@ -21,6 +21,7 @@ from pymarlzooplus.utils.learning.learner_utils import reduce_minibatch_stats
 from pymarlzooplus.utils.learning.rl_utils import gae_returns, standardize_advantages
 from pymarlzooplus.utils.media.image_encoder_utils import IndexedFrames
 from pymarlzooplus.utils.runtime.config_utils import (
+    validate_happo_networks,
     validate_ppo_epochs,
     validate_ppo_minibatches,
     validate_ppo_value_loss,
@@ -161,9 +162,10 @@ class happoLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Critic normalization, regression or minibatch settings are invalid.
+            AssertionError: Network, regression, normalization or minibatch settings are invalid.
             ValueError: The number of PPO optimization epochs is not a positive integer.
         """
+        validate_happo_networks(args)
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_minibatches(args)
         validate_ppo_value_loss(args)
@@ -473,7 +475,6 @@ class happoAgentLearner:
         assert self.args.standardise_returns is False
         assert self.args.standardise_rewards is False
         assert self.args.obs_last_action is False
-        assert self.args.use_rnn == self.args.use_rnn_critic
 
         # Edit mac
         self.mac = mac

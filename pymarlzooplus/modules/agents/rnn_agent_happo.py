@@ -15,6 +15,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
+from pymarlzooplus.utils.runtime.config_utils import validate_happo_networks
 from pymarlzooplus.utils.torch_utils import init, masked_gru
 
 if TYPE_CHECKING:
@@ -44,8 +45,12 @@ class happoRnnAgent(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The actor and critic settings are ambiguous or inconsistent.
         """
         super(happoRnnAgent, self).__init__()
+        validate_happo_networks(args)
         self.args = args
         self.algo_name = args.name
         self.use_rnn = args.use_rnn
@@ -58,11 +63,6 @@ class happoRnnAgent(nn.Module):
             self.cnn = TrainableImageEncoder(input_shape, args)
             input_shape = self.cnn.features_dim + input_shape[1]
             self.is_image = True
-
-        assert not (self.use_rnn is False and self.use_orthogonal_init_rnn is True), (
-            f"'self.use_rnn' is {self.use_rnn} "
-            f"but 'self.use_orthogonal_init_rnn' is {self.use_orthogonal_init_rnn} !"
-        )
 
         if self.is_image is False and self.use_feature_normalization is True:
             self.feature_norm = nn.LayerNorm(input_shape)

@@ -227,6 +227,42 @@ def validate_rnn_mode(use_rnn: bool, *, required: Optional[bool] = None) -> None
         _require(use_rnn is required, f"This architecture requires use_rnn={required}")
 
 
+def validate_happo_networks(args: SimpleNamespace) -> None:
+    """Keep HAPPO's actor, critic and rollout storage on one recurrence mode.
+
+    Args:
+        args: Merged settings for the independent HAPPO policies and critics.
+
+    Returns:
+        None. Initialization and input normalization may differ between the
+        two networks. Feed-forward policies do not initialize recurrent layers.
+
+    Raises:
+        AssertionError: A switch is ambiguous or conflicts with the rollout layout.
+    """
+    # Even equality between two identical strings or between 1 and True can
+    # pass a mode comparison. The rollout schema uses boolean identity while
+    # chunk sampling tests truthiness, so validate the types first.
+    validate_rnn_mode(args.use_rnn)
+    for key, value in (
+        ("use_rnn_critic", args.use_rnn_critic),
+        ("use_orthogonal_init_rnn", args.use_orthogonal_init_rnn),
+        ("use_orthogonal_init_rnn_critic", args.use_orthogonal_init_rnn_critic),
+        ("use_feature_normalization", args.use_feature_normalization),
+        ("use_feature_normalization_critic", args.use_feature_normalization_critic),
+    ):
+        _require(type(value) is bool, f"HAPPO {key} must be a boolean")
+    _require(
+        args.use_rnn == args.use_rnn_critic,
+        "HAPPO actor and critic recurrence must match",
+    )
+    if not args.use_rnn:
+        _require(
+            not args.use_orthogonal_init_rnn and not args.use_orthogonal_init_rnn_critic,
+            "Feed-forward HAPPO requires both orthogonal-init flags to be False",
+        )
+
+
 def validate_ppo_epochs(epochs: int) -> None:
     """Check that the policy update loop will execute at least once.
 
@@ -1672,6 +1708,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
 
     if args.agent in ("rnn", "rnn_ns"):
         validate_rnn_mode(args.use_rnn)
+    if args.learner == "happo_learner":
+        validate_happo_networks(args)
     if args.learner in PPO_LEARNERS:
         validate_ppo_epochs(args.ppo_epochs)
         validate_ppo_value_loss(args)
@@ -1704,17 +1742,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             ),
             "HAPPO requires happo_mac, rnn_happo, and happo_critic",
         )
-        _require(
-            args.use_rnn == args.use_rnn_critic,
-            "HAPPO actor and critic recurrence must match",
-        )
         if args.use_rnn:
             expected_fields.update(("hidden_states", "hidden_states_critic"))
-        else:
-            _require(
-                not args.use_orthogonal_init_rnn and not args.use_orthogonal_init_rnn_critic,
-                "Feed-forward HAPPO requires both orthogonal-init flags to be False",
-            )
     elif args.learner == "mat_learner":
         _require(
             (args.mac, args.agent, args.critic_type) == (
