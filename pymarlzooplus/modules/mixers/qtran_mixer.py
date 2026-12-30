@@ -7,6 +7,8 @@ import numpy as np
 import torch as th
 import torch.nn as nn
 
+from pymarlzooplus.utils.runtime.config_utils import validate_qtran_mixer
+
 if TYPE_CHECKING:
     from torch import Tensor
 
@@ -32,8 +34,12 @@ class qtranMixer(nn.Module):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            AssertionError: The requested architecture, depth or width is invalid.
         """
         super(qtranMixer, self).__init__()
+        validate_qtran_mixer(args)
 
         self.args = args
 
@@ -48,15 +54,13 @@ class qtranMixer(nn.Module):
         if self.arch == "coma_critic":
             # Q takes [state, u] as input
             q_input_size = self.state_dim + (self.n_agents * self.n_actions)
-        elif self.arch == "qtran_paper":
+        else:
             # Each controller supplies hidden_dim features per agent. Concatenating
             # the one-hot action fixes the encoder width, and summing the encoded
             # vectors over agents preserves it. A second configurable RNN width
             # could make the first linear layer disagree with the actual histories.
             encoding_size = args.hidden_dim + self.n_actions
             q_input_size = self.state_dim + encoding_size
-        else:
-            raise Exception("{} is not a valid QTran architecture".format(self.arch))
 
         if self.args.network_size == "small":
             self.Q = nn.Sequential(
@@ -75,7 +79,7 @@ class qtranMixer(nn.Module):
                 nn.ReLU(),
                 nn.Linear(self.embed_dim, 1),
             )
-        elif self.args.network_size == "big":
+        else:
             self.Q = nn.Sequential(
                 nn.Linear(q_input_size, self.embed_dim),
                 nn.ReLU(),
@@ -95,8 +99,6 @@ class qtranMixer(nn.Module):
                 nn.ReLU(),
                 nn.Linear(self.embed_dim, 1),
             )
-        else:
-            assert False
 
         # The state-and-joint-action critic never reads controller histories.
         if self.arch == "qtran_paper":

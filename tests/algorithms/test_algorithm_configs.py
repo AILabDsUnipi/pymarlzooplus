@@ -940,6 +940,33 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(AttributeError, field):
                     validate_algorithm_config(args)
 
+    def test_qtran_architecture_validation(self) -> None:
+        """Check the registry-only QTRAN configuration before allocating a mixer.
+
+        Returns:
+            None. Both depth and encoding choices remain valid for QTRAN-base.
+        """
+        from tests.helpers.component_helpers import small_args
+
+        args = small_args("qtran")
+        scheme, groups, _, _ = make_data(args)
+        for arch in ("qtran_paper", "coma_critic"):
+            for size in ("small", "big"):
+                validate_algorithm_config(small_args("qtran", qtran_arch=arch, network_size=size))
+        for key, values in (
+            ("mixer", (None, "qtran_alt", "qmix")),
+            ("qtran_arch", ("unknown", None)),
+            ("network_size", ("large", None)),
+            ("mixing_embed_dim", (0, True, 2.5)),
+        ):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    bad = small_args("qtran", **{key: value})
+                    with self.assertRaisesRegex(AssertionError, key):
+                        validate_algorithm_config(bad)
+                    with self.assertRaisesRegex(AssertionError, key):
+                        make_learner(bad, scheme, groups)
+
     def test_double_q_selectors(self) -> None:
         """Check action-selection modes in the launcher and registry.
 

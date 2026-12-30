@@ -1219,6 +1219,53 @@ def validate_qmix_config(args: SimpleNamespace) -> None:
         )
 
 
+def validate_qtran_mixer(args: SimpleNamespace) -> None:
+    """Check QTRAN's two joint-action encodings and their network dimensions.
+
+    Args:
+        args: Settings for a QTRAN joint value and state baseline.
+
+    Returns:
+        None. Both architectures use the mixer width. Only the history encoder
+        also needs the agent width.
+
+    Raises:
+        AttributeError: A required setting is missing.
+        AssertionError: The architecture, depth or an active width is unsupported.
+    """
+    _require(
+        args.qtran_arch in ("qtran_paper", "coma_critic"),
+        "QTRAN qtran_arch must be qtran_paper or coma_critic",
+    )
+    _require(args.network_size in ("small", "big"), "QTRAN network_size must be small or big")
+    _require(
+        type(args.mixing_embed_dim) is int and args.mixing_embed_dim > 0,
+        "QTRAN mixing_embed_dim must be a positive integer",
+    )
+    if args.qtran_arch == "qtran_paper":
+        _require(
+            type(args.hidden_dim) is int and args.hidden_dim > 0,
+            "QTRAN hidden_dim must be a positive integer",
+        )
+
+
+def validate_qtran_config(args: SimpleNamespace) -> None:
+    """Reject unsupported QTRAN objectives before allocating the mixer.
+
+    Args:
+        args: Settings supplied through the launcher or the learner registry.
+
+    Returns:
+        None. Both supported joint-action encodings implement QTRAN-base.
+
+    Raises:
+        AttributeError: A required setting is missing.
+        AssertionError: The learner cannot implement the requested mixer.
+    """
+    _require(args.mixer == "qtran_base", "QTRAN requires mixer='qtran_base'")
+    validate_qtran_mixer(args)
+
+
 def validate_simple_advantage_depth(depth: int) -> None:
     """Check Qatten's non-attention advantage network before constructing its layers.
 
@@ -1710,6 +1757,8 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.mixer in (None, "vdn", "qmix"),
             "q_learner mixer must be null, vdn, or qmix",
         )
+    elif args.learner == "qtran_learner":
+        validate_qtran_config(args)
     elif args.learner == "maser_learner":
         _require(args.mixer in ("vdn", "qmix"), "MASER mixer must be vdn or qmix")
         validate_maser_losses(args)

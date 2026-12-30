@@ -246,6 +246,22 @@ class TestMixers(unittest.TestCase):
             self.assertGreaterEqual(entropy.item(), -1e-6)
             self.assertLessEqual(entropy.item(), math.log(args.n_agents) + 1e-6)
 
+    def test_qtran_mixer_validates_dimensions_before_construction(self) -> None:
+        """Exercise the standalone mixer without launcher or learner validation.
+
+        Returns:
+            None. Invalid network options fail even in optimized interpreters.
+        """
+        for key, value in (
+            ("qtran_arch", "unsupported"),
+            ("network_size", "unsupported"),
+            ("hidden_dim", 0),
+            ("mixing_embed_dim", False),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(AssertionError, key):
+                    qtran.qtranMixer(small_args("qtran", **{key: value}))
+
     def test_qtran_architectures_separate_joint_actions_from_state_values(self) -> None:
         """Check both mixer depths with a non-default controller width.
 

@@ -25,6 +25,7 @@ from pymarlzooplus.utils.learning.checkpoint_utils import (
 from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_double_q,
+    validate_qtran_config,
     validate_target_interval_episodes,
 )
 from pymarlzooplus.utils.torch_utils import clip_grad_norm, preserve_optimizer_bindings, to_cuda
@@ -85,10 +86,11 @@ class qtranLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: The target copy interval or Double Q setting is invalid.
+            AssertionError: The target copy interval, Double Q setting or mixer is invalid.
         """
         validate_target_interval_episodes(args.target_update_interval_episodes)
         validate_double_q(args)
+        validate_qtran_config(args)
         self.args = args
         self.mac = mac
         self.logger = logger
@@ -97,12 +99,7 @@ class qtranLearner:
 
         self.last_target_update_episode = 0
 
-        self.mixer = None
-        if args.mixer == "qtran_base":
-            self.mixer = qtranMixer(args)
-        elif args.mixer == "qtran_alt":
-            raise Exception("Not implemented here!")
-
+        self.mixer = qtranMixer(args)
         self.params += list(self.mixer.parameters())
         self.target_mixer = copy.deepcopy(self.mixer)
 
@@ -202,118 +199,112 @@ class qtranLearner:
         # Best joint-action computed by regular agents
         max_actions_qvals, max_actions_current = mac_out_maxs[:, :].max(dim=3, keepdim=True)
 
-        if self.args.mixer == "qtran_base":
-            # -- TD Loss --
-            # Joint-action Q-Value estimates
-            joint_qs, vs = self.mixer(batch[:, :-1], mac_hidden_states[:, :-1])
+        # -------------------------------- TD loss -------------------------------- #
+        # Joint-action Q-Value estimates
+        joint_qs, vs = self.mixer(batch[:, :-1], mac_hidden_states[:, :-1])
 
-            # Need to argmax across the target agents' actions to compute target joint-action Q-Values
-            if self.args.double_q:
-                max_actions_current_ = th.zeros(
-                    size=(
-                        batch.batch_size,
-                        batch.max_seq_length,
-                        self.args.n_agents,
-                        self.args.n_actions,
-                    ),
-                    device=batch.device,
-                )
-                max_actions_current_onehot = max_actions_current_.scatter(
-                    3, max_actions_current[:, :], 1
-                )
-                max_actions_onehot = max_actions_current_onehot
-            else:
-                max_actions = th.zeros(
-                    size=(
-                        batch.batch_size,
-                        batch.max_seq_length,
-                        self.args.n_agents,
-                        self.args.n_actions,
-                    ),
-                    device=batch.device,
-                )
-                max_actions_onehot = max_actions.scatter(3, target_max_actions[:, :], 1)
-            with th.no_grad():
-                target_joint_qs, target_vs = self.target_mixer(
-                    batch[:, 1:],
-                    hidden_states=target_mac_hidden_states[:, 1:],
-                    actions=max_actions_onehot[:, 1:],
-                )
-
-            # Td loss targets
-            td_targets = one_step_returns(
-                rewards.reshape(-1, 1),
-                mask.reshape(-1, 1),
-                target_joint_qs,
-                self.args.gamma,
-                terminated=terminated.reshape(-1, 1),
+        # Double Q selects online. Both modes evaluate with the target mixer.
+        if self.args.double_q:
+            max_actions_current_ = th.zeros(
+                size=(
+                    batch.batch_size,
+                    batch.max_seq_length,
+                    self.args.n_agents,
+                    self.args.n_actions,
+                ),
+                device=batch.device,
             )
-            # Bootstrap targets supervise the live network without receiving gradients
-            # from this regression loss. Target synchronization happens separately.
-            td_error = joint_qs - td_targets.detach()
-            masked_td_error = td_error * mask.reshape(-1, 1)
-            td_loss = (
-                weight_episodes(
-                    (masked_td_error**2).reshape(batch.batch_size, -1, 1), per_weights
-                ).sum()
-                / mask.sum()
+            max_actions_current_onehot = max_actions_current_.scatter(
+                3, max_actions_current[:, :], 1
             )
-            # -- TD Loss --
-
-            # -- Opt Loss --
-            # Argmax across the current agents' actions
-            if not self.args.double_q:  # Already computed if we're doing double Q-Learning
-                max_actions_current_ = th.zeros(
-                    size=(
-                        batch.batch_size,
-                        batch.max_seq_length,
-                        self.args.n_agents,
-                        self.args.n_actions,
-                    ),
-                    device=batch.device,
-                )
-                max_actions_current_onehot = max_actions_current_.scatter(
-                    3, max_actions_current[:, :], 1
-                )
-            max_joint_qs, _ = self.mixer(
-                batch[:, :-1], mac_hidden_states[:, :-1], actions=max_actions_current_onehot[:, :-1]
-            )  # Don't use the target network and target agent max actions as per author's email
-
-            # max_actions_qvals = th.gather(mac_out[:, :-1], dim=3, index=max_actions_current[:,:-1])
-            # At the decentralized greedy joint action, enforce sum_i Q_i - Q_joint
-            # + V = 0. Each term is (B*T, 1); detaching Q_joint confines this
-            # constraint to the individual utilities and the state-value correction.
-            opt_error = (
-                max_actions_qvals[:, :-1].sum(dim=2).reshape(-1, 1) - max_joint_qs.detach() + vs
+            max_actions_onehot = max_actions_current_onehot
+        else:
+            max_actions = th.zeros(
+                size=(
+                    batch.batch_size,
+                    batch.max_seq_length,
+                    self.args.n_agents,
+                    self.args.n_actions,
+                ),
+                device=batch.device,
             )
-            masked_opt_error = opt_error * mask.reshape(-1, 1)
-            opt_loss = (
-                weight_episodes(
-                    (masked_opt_error**2).reshape(batch.batch_size, -1, 1), per_weights
-                ).sum()
-                / mask.sum()
+            max_actions_onehot = max_actions.scatter(3, target_max_actions[:, :], 1)
+        with th.no_grad():
+            target_joint_qs, target_vs = self.target_mixer(
+                batch[:, 1:],
+                hidden_states=target_mac_hidden_states[:, 1:],
+                actions=max_actions_onehot[:, 1:],
             )
-            # -- Opt Loss --
 
-            # -- Nopt Loss --
-            # target_joint_qs, _ = self.target_mixer(batch[:, :-1])
-            nopt_values = (
-                chosen_action_qvals.sum(dim=2).reshape(-1, 1) - joint_qs.detach() + vs
-            )  # Don't use target networks here either
-            # Other joint actions require sum_i Q_i - Q_joint + V >= 0. Clamping
-            # above zero penalizes only violations of this inequality.
-            nopt_error = nopt_values.clamp(max=0)
-            masked_nopt_error = nopt_error * mask.reshape(-1, 1)
-            nopt_loss = (
-                weight_episodes(
-                    (masked_nopt_error**2).reshape(batch.batch_size, -1, 1), per_weights
-                ).sum()
-                / mask.sum()
+        # Td loss targets
+        td_targets = one_step_returns(
+            rewards.reshape(-1, 1),
+            mask.reshape(-1, 1),
+            target_joint_qs,
+            self.args.gamma,
+            terminated=terminated.reshape(-1, 1),
+        )
+        # Bootstrap targets supervise the live network without receiving gradients
+        # from this regression loss. Target synchronization happens separately.
+        td_error = joint_qs - td_targets.detach()
+        masked_td_error = td_error * mask.reshape(-1, 1)
+        td_loss = (
+            weight_episodes(
+                (masked_td_error**2).reshape(batch.batch_size, -1, 1), per_weights
+            ).sum()
+            / mask.sum()
+        )
+        # ------------------------------ End TD loss ------------------------------ #
+
+        # ---------------------------- Optimality loss ---------------------------- #
+        # Argmax across the current agents' actions
+        if not self.args.double_q:  # Already computed if we're doing double Q-Learning
+            max_actions_current_ = th.zeros(
+                size=(
+                    batch.batch_size,
+                    batch.max_seq_length,
+                    self.args.n_agents,
+                    self.args.n_actions,
+                ),
+                device=batch.device,
             )
-            # -- Nopt loss --
+            max_actions_current_onehot = max_actions_current_.scatter(
+                3, max_actions_current[:, :], 1
+            )
+        max_joint_qs, _ = self.mixer(
+            batch[:, :-1], mac_hidden_states[:, :-1], actions=max_actions_current_onehot[:, :-1]
+        )  # Don't use the target network and target agent max actions as per author's email
 
-        elif self.args.mixer == "qtran_alt":
-            raise Exception("Not supported yet.")
+        # At the decentralized greedy joint action, enforce sum_i Q_i - Q_joint
+        # + V = 0. Each term is (B*T, 1); detaching Q_joint confines this
+        # constraint to the individual utilities and the state-value correction.
+        opt_error = (
+            max_actions_qvals[:, :-1].sum(dim=2).reshape(-1, 1) - max_joint_qs.detach() + vs
+        )
+        masked_opt_error = opt_error * mask.reshape(-1, 1)
+        opt_loss = (
+            weight_episodes(
+                (masked_opt_error**2).reshape(batch.batch_size, -1, 1), per_weights
+            ).sum()
+            / mask.sum()
+        )
+        # -------------------------- End optimality loss -------------------------- #
+
+        # -------------------------- Non-optimality loss -------------------------- #
+        nopt_values = (
+            chosen_action_qvals.sum(dim=2).reshape(-1, 1) - joint_qs.detach() + vs
+        )  # Don't use target networks here either
+        # Other joint actions require sum_i Q_i - Q_joint + V >= 0. Clamping
+        # above zero penalizes only violations of this inequality.
+        nopt_error = nopt_values.clamp(max=0)
+        masked_nopt_error = nopt_error * mask.reshape(-1, 1)
+        nopt_loss = (
+            weight_episodes(
+                (masked_nopt_error**2).reshape(batch.batch_size, -1, 1), per_weights
+            ).sum()
+            / mask.sum()
+        )
+        # ------------------------ End non-optimality loss ------------------------ #
 
         loss = td_loss + self.args.opt_loss * opt_loss + self.args.nopt_min_loss * nopt_loss
 
