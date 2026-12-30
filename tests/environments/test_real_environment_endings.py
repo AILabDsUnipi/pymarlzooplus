@@ -540,6 +540,55 @@ for task in (native_id, extra_id):
                         self.assertTrue((food == limit).all())
                         self.assertGreater(limit, max(levels))
 
+    def test_foraging_v3_reset_is_independent_of_previous_occupancy(self) -> None:
+        """Replay the same seed and restore the next unseeded layout into a fresh task.
+
+        Returns:
+            None. Player positions, levels, food, observations and state reproduce
+            without replacing player objects or rewinding the private reset stream.
+        """
+        for sight in (2, 4):
+            with self.subTest(sight=sight), ExitStack() as stack:
+                key = f"lbforaging:Foraging-{sight}s-11x11-3p-2f-coop-v3"
+                source = stack.enter_context(closing(REGISTRY["gymma"](key=key, seed=7)))
+                restored = stack.enter_context(closing(REGISTRY["gymma"](key=key, seed=19)))
+                initial_obs, initial_state = source.reset()
+                native = source.original_env.unwrapped
+                players = tuple(native.players)
+                initial = [(p.position, p.level) for p in players]
+                field = native.field.copy()
+                first_rng = checkpoint_rng.capture_environment_rng(source, "gymma")
+                repeated_obs, repeated_state = source.reset(seed=7)
+                for previous, current in zip(players, native.players):
+                    self.assertIs(previous, current)
+                self.assertEqual([(p.position, p.level) for p in players], initial)
+                np.testing.assert_array_equal(native.field, field)
+                np.testing.assert_array_equal(repeated_obs, initial_obs)
+                np.testing.assert_array_equal(repeated_state, initial_state)
+                self.assertEqual(checkpoint_rng.capture_environment_rng(source, "gymma"), first_rng)
+
+                # The restored task has never spawned anyone. Make the source's
+                # previous positions collide with its next draws to expose even
+                # a reset fix that only applies to explicit seeds.
+                saved = json.loads(json.dumps(first_rng))
+                checkpoint_rng.restore_environment_rng(restored, "gymma", saved)
+                expected_obs, expected_state = restored.reset()
+                fresh = restored.original_env.unwrapped
+                for old, new in zip(players, fresh.players):
+                    old.position = new.position
+                actual_obs, actual_state = source.reset()
+                self.assertEqual(
+                    [(p.position, p.level) for p in players],
+                    [(p.position, p.level) for p in fresh.players],
+                )
+                np.testing.assert_array_equal(native.field, fresh.field)
+                np.testing.assert_array_equal(actual_obs, expected_obs)
+                np.testing.assert_array_equal(actual_state, expected_state)
+                advanced = checkpoint_rng.capture_environment_rng(source, "gymma")
+                self.assertNotEqual(advanced["generator"], first_rng["generator"])
+                restored_rng = checkpoint_rng.capture_environment_rng(restored, "gymma")
+                self.assertEqual(advanced, restored_rng)
+
     def test_foraging_v3_cooperative_food_requires_joint_loading(self) -> None:
         """Try to load the same food alone and together on native and extra layouts.
 

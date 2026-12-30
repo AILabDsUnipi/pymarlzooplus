@@ -65,6 +65,8 @@ t_max: 10000000
 # Other tasks sample each food level from 1 through that limit. The players
 # loading together must reach the food's level. These rules also apply when
 # lbforaging was imported before Gymma.
+# Gymma clears old player positions before v3 resets, matching v2. Repeating
+# a seed reproduces the initial layout. Unseeded resets advance the same stream.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=50 env_args.key="lbforaging:Foraging-4s-11x11-3p-2f-coop-v3"
 # key choices: lbforaging:Foraging-4s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-8x8-3p-2f-coop-v3, lbforaging:Foraging-2s-9x9-3p-2f-coop-v3, lbforaging:Foraging-7s-20x20-5p-3f-coop-v3, lbforaging:Foraging-2s-12x12-2p-2f-coop-v3, lbforaging:Foraging-8s-25x25-8p-5f-coop-v3, lbforaging:Foraging-7s-30x30-7p-4f-coop-v3
 

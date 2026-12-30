@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 class TimeLimit(GymTimeLimit):
-    """Reconcile native Gymma endings with the rollout's collection budget.
+    """Adapt native Gymma episode boundaries to the rollout's collection budget.
 
     Args:
         env (Env): Underlying environment whose transition state, spaces, and rendering data
@@ -39,7 +39,8 @@ class TimeLimit(GymTimeLimit):
 
     Attributes:
         _rware_v2: The installed warehouse uses a single flag for both budgets.
-        _lbf_v3: The installed foraging task combines its budget and food exhaustion.
+        _lbf_v3: The installed foraging task reuses players at reset and combines
+            its budget and food exhaustion at the end of each episode.
     """
 
     def __init__(self, env: Env, max_episode_steps: Optional[int] = None) -> None:
@@ -73,6 +74,33 @@ class TimeLimit(GymTimeLimit):
             and spec.entry_point == "lbforaging.foraging:ForagingEnv"
             and spec.id.endswith("-v3")
         )
+
+    def reset(
+        self,
+        *,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """Start a new budget and prevent old LBF v3 positions from blocking spawns.
+
+        Args:
+            seed: Optional Gymnasium seed. None continues the simulator's stream.
+            options: Optional native reset settings, forwarded without modification.
+
+        Returns:
+            The simulator's initial observations and diagnostics. The same player
+            objects and any attached controllers survive the reset.
+        """
+        if self._lbf_v3:
+            # lbforaging 2.0.0 clears food but checks all player positions in
+            # _is_empty_location before placing even the first player. Replaying
+            # the same seed then rejects the previous first spawn and consumes
+            # different random draws. Clear occupancy before every spawn, just
+            # as in bundled v2. An unseeded reset after checkpoint restoration
+            # must depend only on the restored generator, never the old board.
+            for player in self.env.unwrapped.players:
+                player.position = None
+        return super().reset(seed=seed, options=options)
 
     def _native_timeout(self) -> bool:
         """Check the cause of an external RWARE or LBF terminal flag after stepping.

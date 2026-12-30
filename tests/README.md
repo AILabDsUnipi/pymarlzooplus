@@ -1041,6 +1041,9 @@ Fresh processes check both LBF import orders, preservation of native registratio
 and the caller's warning policy. The 47 LBF v3 layouts are reset and checked for
 board size, visibility, team, food count and levels. On a native and a custom
 two-player layout, each solo pickup must fail and joint loading must succeed.
+For LBF v3, repeated seeds reproduce a fresh board. Checkpoint restoration
+also reproduces the next unseeded board when every previous player position
+would otherwise obstruct the next spawn.
 Gymma also checks interruption during seeding, preservation of the first error
 when cleanup fails, and ownership through a successful reset/step/reset cycle.
 The native Overcooked observation checks cover both player orders, signed feature
