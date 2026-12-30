@@ -151,6 +151,52 @@ class TestComaCritic(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "target_update_unit=critic_updates"):
                         other.learner.load_models(root)
 
+    def test_coma_keeps_only_required_successor_actions(self) -> None:
+        """Check action lookups in short terminal and truncated episodes.
+
+        Returns:
+            None. Every critic schedule and both estimators ignore unused
+            indices. Only an enabled cutoff contributes its recorded action
+            value to the target, and the original replay data stays intact.
+        """
+        for name, mode, bootstrap in product(
+            ("coma", "coma_ns"),
+            ("sequential", "pymarl_sequential", "batch"),
+            (False, True),
+        ):
+            with self.subTest(name=name, mode=mode, bootstrap=bootstrap):
+                seed_everything()
+                case = make_case(
+                    name,
+                    critic_update_mode=mode,
+                    target_update_unit="learner_updates" if mode == "batch" else "critic_updates",
+                    return_estimator="nstep" if mode == "batch" else "td_lambda",
+                    q_nstep=1,
+                    add_value_last_step=bootstrap,
+                    standardise_rewards=False,
+                    standardise_returns=False,
+                    gamma=0.5,
+                )
+                collect_actions(case)
+                batch = case.batch
+                batch["filled"][:, 2:] = 0
+                batch["terminated"].zero_()
+                batch["terminated"][0, 0] = 1
+                batch["reward"][:, 0] = 1.0
+                batch["actions"][:, 1:] = -1
+                if bootstrap:
+                    batch["actions"][1, 1] = 1
+                recorded = batch["actions"].clone()
+                targets = torch.zeros_like(batch["avail_actions"], dtype=torch.float)
+                targets[:, 1, :, 1] = 6.0
+                with patch.object(case.learner.target_critic, "forward", return_value=targets):
+                    train_case(case)
+                # Terminal target = 1. The cutoff adds 0.5 * 6 when enabled.
+                stats = case.learner.logger.stats
+                self.assertEqual(stats["target_mean"], 2.5 if bootstrap else 1.0)
+                self.assertTrue(torch.equal(recorded, batch["actions"]))
+                self.assertTrue(torch.isfinite(torch.tensor(stats["coma_loss"])))
+
     def test_empty_batch_does_not_advance_training(self) -> None:
         """Pass only final observations to the default learner.
 

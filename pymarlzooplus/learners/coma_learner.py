@@ -164,8 +164,19 @@ class comaLearner:
             return
 
         rewards = batch["reward"][:, :-1]
-        actions = batch["actions"]
         terminated = batch["terminated"][:, :-1].float()
+
+        # A recorded action can serve the actor at t and the target critic
+        # for t-1. The runners also choose a final joint action at a cutoff.
+        # Keep that action only when the estimator bootstraps there, even for
+        # a short episode ending before the batch's final column. Padded
+        # indices must be replaced before gather, without mutating replay.
+        valid = mask.bool()
+        needed = th.cat((valid, th.zeros_like(valid[:, :1])), dim=1)
+        uses_successor = self.args.return_estimator == "td_lambda" or self.args.q_nstep > 0
+        if self.args.add_value_last_step and self.args.gamma != 0.0 and uses_successor:
+            needed[:, 1:] |= valid & ~terminated.bool()
+        actions = batch["actions"].masked_fill(~needed.unsqueeze(-1), 0)
 
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, mask)
