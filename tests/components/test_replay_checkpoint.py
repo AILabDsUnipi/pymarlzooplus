@@ -170,10 +170,14 @@ class TestReplayCheckpoint(unittest.TestCase):
         with np.load(path, allow_pickle=False) as archive:
             contents = dict(archive)
         metadata = json.loads(contents["metadata"].item())
-        self.assertEqual(metadata["schema"]["version"], 3)
+        self.assertEqual(metadata["schema"]["version"], 4)
+        self.assertIsNone(metadata["evaluation"])
         rng = metadata["rng"]
         for invalid in (
             dict(metadata, schema=dict(metadata["schema"], version=2)),
+            dict(metadata, schema=dict(metadata["schema"], version=3)),
+            {key: value for key, value in metadata.items() if key != "evaluation"},
+            dict(metadata, evaluation={"last_step": 1}),
             {key: value for key, value in metadata.items() if key != "rng"},
             dict(metadata, rng={key: value for key, value in rng.items() if key != "cuda"}),
             dict(metadata, rng=dict(rng, cpu="AAAA")),
@@ -241,7 +245,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             contents = dict(archive)
         metadata = json.loads(contents["metadata"].item())
         invalid = [
-            {"schema": dict(metadata["schema"], version=3.0)},
+            {"schema": dict(metadata["schema"], version=4.0)},
             {"schema": dict(metadata["schema"], alpha=True)},
             {"maximum": True},
             {"maximum": 0.5},

@@ -254,6 +254,8 @@ def run_sequential(
     excluded. The last collection triggers evaluation after all its updates and
     a summary at the actual training step, even if it exceeds the budget.
     Standalone evaluation logs the completed episode count at the checkpoint step.
+    Full replay resumes continue the previous periodic test clock and generators.
+    A fresh run or a weights-only restore evaluates after its first collection.
     New numeric checkpoint directories appear only after every writer succeeds.
 
     Args:
@@ -436,33 +438,49 @@ def run_sequential(
             if args.learner == "coma_learner":
                 mac.coma_exploration.episodes = episode
 
-            if args.save_replay_buffer:
-                from pymarlzooplus.components.buffers import replay_checkpoint
-
-                replay_checkpoint.load_replay_buffer(
-                    model_path,
-                    buffer,
-                    args,
-                    ec_buffer,
-                    runner=runner,
-                )
-
         # ----------------- End Checkpoint loading and evaluation-only execution ----------------- #
 
         from pymarlzooplus.utils.runtime.evaluation import (
             EvaluationStreams,
-            evaluation_batch_count,
-            evaluation_passes,
+            PeriodicEvaluation,
             preserve_training_rng,
         )
 
-        # A separate runner per pass isolates environment-local randomness as
-        # well as process-wide generators. All passes share the current policy.
-        evaluations = [
-            EvaluationStreams(args, uniform_skills=uniform)
-            for uniform in evaluation_passes(args)
-        ]
-        n_test_runs = evaluation_batch_count(args.test_nepisode, runner.batch_size)
+        def setup_evaluation(stream: EvaluationStreams) -> None:
+            """Connect an independent collector to the live policy.
+
+            Args:
+                stream: Pass whose random generators are active during setup.
+
+            Returns:
+                None. The cleanup stack owns the runner even if setup or
+                checkpoint restoration fails after workers have started.
+            """
+            options = {}
+            if args.runner == "parallel" and args.env == "pettingzoo":
+                options["shared_encoder"] = runner.image_encoder
+            stream.runner = r_REGISTRY[args.runner](args=stream.args, logger=logger, **options)
+            evaluation_cleanup.callback(stream.close)
+            stream.runner.setup(
+                scheme=scheme,
+                groups=groups,
+                preprocess=preprocess,
+                mac=mac,
+                explorer=explorer,
+            )
+
+        evaluation = PeriodicEvaluation(args, runner.batch_size, setup_evaluation)
+        if args.checkpoint_path and args.save_replay_buffer:
+            from pymarlzooplus.components.buffers import replay_checkpoint
+
+            replay_checkpoint.load_replay_buffer(
+                model_path,
+                buffer,
+                args,
+                ec_buffer,
+                runner=runner,
+                evaluation=evaluation,
+            )
 
         if model_path is not None and resume_wandb is not None:
             # Replay and MAVEN can restore process-wide RNGs. SDK startup must not
@@ -471,7 +489,8 @@ def run_sequential(
                 resume_wandb()
 
         # Training-loop counters and clocks exclude setup and checkpoint restoration.
-        last_test_T = -args.test_interval - 1
+        # Wall time starts here even if the previous test predates this resume.
+        last_progress_step = runner.t_env
         last_log_T = 0
         model_save_time = 0
 
@@ -564,44 +583,17 @@ def run_sequential(
 
             # -------------------------- Periodic and final evaluation --------------------------- #
             # Evaluate the updated policy without advancing the training interaction count.
-            if (runner.t_env - last_test_T) / args.test_interval >= 1.0 or final_collection:
+            if evaluation.due(runner.t_env) or final_collection:
                 logger.console_logger.info("t_env: {} / {}".format(runner.t_env, args.t_max))
                 logger.console_logger.info(
                     "Estimated time left: {}. Time passed: {}".format(
-                        time_left(last_time, last_test_T, runner.t_env, args.t_max),
+                        time_left(last_time, last_progress_step, runner.t_env, args.t_max),
                         time_str(time.time() - start_time),
                     )
                 )
                 last_time = time.time()
-                last_test_T = runner.t_env
-                for evaluation in evaluations:
-                    with evaluation.activate():
-                        if evaluation.runner is None:
-                            options = {}
-                            if args.runner == "parallel" and args.env == "pettingzoo":
-                                options["shared_encoder"] = runner.image_encoder
-                            evaluation.runner = r_REGISTRY[args.runner](
-                                args=evaluation.args,
-                                logger=logger,
-                                **options,
-                            )
-                            # Setup can fail after workers have already started.
-                            evaluation_cleanup.callback(evaluation.close)
-                            evaluation.runner.setup(
-                                scheme=scheme,
-                                groups=groups,
-                                preprocess=preprocess,
-                                mac=mac,
-                                explorer=explorer,
-                            )
-                        evaluation.runner.t_env = runner.t_env
-                        for _ in range(n_test_runs):
-                            if evaluation.uniform_skills:
-                                evaluation.runner.run(test_mode=True, uniform_skills=True)
-                            else:
-                                evaluation.runner.run(test_mode=True)
-                        # Release this pass's rollout before the next allocation.
-                        evaluation.runner.batch = None
+                last_progress_step = runner.t_env
+                evaluation.run(runner.t_env)
 
             # ------------------------ End Periodic and final evaluation ------------------------- #
 
@@ -632,6 +624,7 @@ def run_sequential(
                             args,
                             ec_buffer,
                             runner=runner,
+                            evaluation=evaluation,
                         )
                     if args.wandb["enable"]:
                         logger.save_wandb_checkpoint(staging, runner.t_env)

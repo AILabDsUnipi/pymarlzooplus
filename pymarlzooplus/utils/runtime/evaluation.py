@@ -5,10 +5,12 @@ import logging
 import random
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 import torch as th
+
+from pymarlzooplus.utils.runtime import checkpoint_rng
 
 if TYPE_CHECKING:
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
@@ -120,7 +122,8 @@ class EvaluationStreams:
 
     Attributes:
         args: Evaluation runner settings with a private environment configuration.
-        runner: Lazily created collector reused only for this pass.
+        runner: Collector created on the first evaluation or full restoration.
+        root_seed: Original seed used to reproduce simulator construction.
         uniform_skills: Whether to sample skills uniformly in this runner.
     """
 
@@ -137,12 +140,28 @@ class EvaluationStreams:
         """
         self.uniform_skills: bool = uniform_skills
         self.runner: Optional[Union[EpisodeRunner, ParallelRunner]] = None
-        # Preserve stream 1 exactly. Extra resets or skill draws on stream 2
-        # must not shift subsequent learned-skill scores or training actions.
-        root = np.random.SeedSequence([args.env_args["seed"], 2 if uniform_skills else 1])
-        env_seed, policy_seed = map(int, root.generate_state(2))
         self.args: SimpleNamespace = copy.copy(args)
         self.args.env_args = copy.deepcopy(args.env_args)
+        self.seed_for_setup(args.env_args["seed"])
+
+    def seed_for_setup(self, root_seed: int) -> None:
+        """Reproduce the initial environment and policy streams for construction.
+
+        A simulator may draw fixed parameters from the global generators in
+        its constructor. Recreate those draws even if the resume command used
+        another seed. After setup the saved states take over for the next test.
+
+        Args:
+            root_seed: Resolved experiment seed before deriving per-pass seeds.
+
+        Returns:
+            None. Prepare private generator states without advancing training.
+        """
+        self.root_seed: int = int(root_seed)
+        # Preserve stream 1 exactly. Extra resets or skill draws on stream 2
+        # must not shift subsequent learned-skill scores or training actions.
+        root = np.random.SeedSequence([self.root_seed, 2 if self.uniform_skills else 1])
+        env_seed, policy_seed = map(int, root.generate_state(2))
         self.args.seed = self.args.env_args["seed"] = env_seed
         self._policy_seed: int = policy_seed
         self._python = random.Random(policy_seed).getstate()
@@ -187,3 +206,154 @@ class EvaluationStreams:
             self._cpu = th.get_rng_state()
             if use_cuda:
                 self._cuda = th.cuda.get_rng_state_all()
+
+
+class PeriodicEvaluation:
+    """Track the last completed test and the random streams for each active pass.
+
+    Args:
+        args: Resolved training configuration, including the current test interval.
+        batch_size: Number of episodes collected by each runner call.
+        setup: Create and register an evaluation runner for cleanup, then attach
+            the live policy. Called under the corresponding pass's private streams.
+
+    Attributes:
+        last_step: Training step of the last completed evaluation, or None before
+            the first collection. This clock is shared by all evaluation passes.
+    """
+
+    def __init__(
+        self,
+        args: SimpleNamespace,
+        batch_size: int,
+        setup: Callable[[EvaluationStreams], None],
+    ) -> None:
+        """Prepare pass-specific streams without starting any simulator.
+
+        Args:
+            args: Resolved training settings.
+            batch_size: Number of parallel episodes per call.
+            setup: Populate the supplied stream's runner and register its cleanup.
+
+        Returns:
+            None. A fresh run opens its runners on the first evaluation.
+
+        Raises:
+            ValueError: The episode count or batch size is invalid.
+        """
+        self.last_step: Optional[int] = None
+        self._interval: float = args.test_interval
+        self._batches: int = evaluation_batch_count(args.test_nepisode, batch_size)
+        self._setup: Callable[[EvaluationStreams], None] = setup
+        self._passes: Dict[str, EvaluationStreams] = {
+            "uniform" if uniform else "ordinary": EvaluationStreams(args, uniform_skills=uniform)
+            for uniform in evaluation_passes(args)
+        }
+
+    def due(self, step: int) -> bool:
+        """Check the periodic clock independently of the final collection.
+
+        Args:
+            step: Current training interaction count.
+
+        Returns:
+            True on the first collection or once the current interval has
+            elapsed since the previous test, including across a full resume.
+        """
+        return self.last_step is None or step - self.last_step >= self._interval
+
+    def run(self, step: int) -> None:
+        """Evaluate the updated policy once for each configured pass.
+
+        Args:
+            step: Training interaction count used to timestamp all results.
+
+        Returns:
+            None. Advance the clock only after all passes complete. Release
+            their batches and restore training generators on every exit.
+        """
+        for stream in self._passes.values():
+            with stream.activate():
+                if stream.runner is None:
+                    self._setup(stream)
+                runner = stream.runner
+                runner.t_env = step
+                try:
+                    for _ in range(self._batches):
+                        if stream.uniform_skills:
+                            runner.run(test_mode=True, uniform_skills=True)
+                        else:
+                            runner.run(test_mode=True)
+                finally:
+                    runner.batch = None
+        self.last_step = step
+
+    def capture(self) -> Dict[str, Any]:
+        """Save the clock and private policy and collector state between rollouts.
+
+        Returns:
+            JSON-compatible state. Each active pass includes the seed used to
+            construct its simulator and the next draws of all supported generators.
+            The optional uniform pass can be newly enabled and still awaiting a test.
+
+        Raises:
+            RuntimeError: No ordinary evaluation has completed yet.
+        """
+        if self.last_step is None or self._passes["ordinary"].runner is None:
+            raise RuntimeError("Cannot checkpoint before the first periodic evaluation")
+        state: Dict[str, Any] = {"last_step": self.last_step, "uniform": None}
+        for name, stream in self._passes.items():
+            if stream.runner is None:
+                continue
+            # The process generators normally belong to training at save time.
+            # Temporarily select this pass, including its initialized CUDA devices.
+            with stream.activate():
+                state[name] = {
+                    "root_seed": stream.root_seed,
+                    "collection": stream.runner.capture_rng(),
+                    "policy": checkpoint_rng.capture_process_rng(),
+                }
+        return state
+
+    def restore(self, state: Dict[str, Any], step: int) -> None:
+        """Restore evaluation before resuming logging or collecting any training data.
+
+        Args:
+            state: Evaluation metadata captured alongside the replay ring.
+            step: Selected training checkpoint step. The previous test can
+                precede the save by several collections.
+
+        Returns:
+            None. Reopen saved active runners now so their worker counts and
+            simulator state are verified before training resumes. Newly enabled
+            uniform evaluation starts independently at the next scheduled test.
+
+        Raises:
+            ValueError: The clock or an active pass's saved state is malformed.
+        """
+        if not isinstance(state, dict) or set(state) != {"last_step", "ordinary", "uniform"}:
+            raise ValueError("Missing or invalid periodic evaluation state")
+        last = state["last_step"]
+        if type(last) is not int or not 0 < last <= step:
+            raise ValueError("Invalid last periodic evaluation step")
+        for name, stream in self._passes.items():
+            saved = state[name]
+            if name == "uniform" and saved is None:
+                continue
+            if (
+                not isinstance(saved, dict)
+                or set(saved) != {"root_seed", "collection", "policy"}
+                or type(saved["root_seed"]) is not int
+                or not 0 <= saved["root_seed"] < 2**32
+            ):
+                raise ValueError(f"Invalid {name} evaluation state")
+            stream.seed_for_setup(saved["root_seed"])
+            with stream.activate():
+                # Construction and setup can consume random draws. Install the
+                # checkpoint only afterwards, with the parent policy restored
+                # last. Leaving this scope stores its next draw and puts the
+                # training generators back, including on a failed restore.
+                self._setup(stream)
+                stream.runner.restore_rng(saved["collection"])
+                checkpoint_rng.restore_process_rng(saved["policy"])
+        self.last_step = last

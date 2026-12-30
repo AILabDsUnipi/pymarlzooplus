@@ -27,6 +27,8 @@ evaluation_epsilon: 0.0                              # Random-action probability
 # True keeps that pass and adds the same number of episodes with uniformly sampled
 # skills (test_uni_*). This doubles periodic and checkpoint evaluation episodes.
 # Periodic evaluation then keeps a separate environment or worker group for each pass.
+# Full replay resumes restore the learned and uniform passes independently.
+# Enabling a previously inactive pass starts it at the next scheduled test.
 # Both passes draw one shared skill per episode and use the same evaluation_epsilon.
 # Training always uses the learned policy. Uniform recordings go under uniform_skills/.
 evaluate_uniform_skills: False  # Options: false, true

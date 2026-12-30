@@ -1285,6 +1285,194 @@ class TestCheckpointEvaluation(unittest.TestCase):
                 {"id": "abc", "project": "marl", "entity": "team", "t_env": 2},
             )
 
+    def test_full_resume_continues_periodic_evaluation(self) -> None:
+        """Compare evaluation draws and clocks at two different restart boundaries.
+
+        Returns:
+            None. A restart from 4 must wait until 8. Its first save at 6 must
+            still carry the state from 2. Compare that second restart with
+            uninterrupted QMIX and both MAVEN passes, including the final test.
+        """
+        for name in ("qmix", "maven"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                histories = []
+                training = []
+                for restart in (0, 4, 6):
+                    seed_everything(73 if restart else 19)
+                    with runner_case(
+                        name,
+                        evaluation_epsilon=1.0,
+                        evaluate_uniform_skills=name == "maven",
+                        bandit_update_epochs=1,
+                        bandit_batch_size=2,
+                        batch_size=2,
+                        buffer_size=5,
+                        test_interval=6,
+                        t_max=16,
+                        save_model=restart != 6,
+                        save_model_interval=2,
+                        save_replay_buffer=True,
+                    ) as (case, runner):
+                        args = case.args
+                        args.results_path = str(Path(root) / str(restart))
+                        if restart:
+                            previous = 0 if restart == 4 else 4
+                            args.checkpoint_path = str(Path(root) / str(previous) / "models")
+                            args.load_step = restart
+                            args.env_args["seed"] = 37
+                        history = []
+
+                        def create(args: SimpleNamespace, logger: mock.Mock) -> EpisodeRunner:
+                            """Instrument real evaluation runners with independent reset draws.
+
+                            Args:
+                                args: Live training options or one evaluation pass's copy.
+                                logger: Shared logger for this invocation.
+
+                            Returns:
+                                The training fixture or a separate evaluation runner.
+                            """
+                            if args is case.args:
+                                return runner
+                            test = type(runner)(args, logger)
+                            test.env.np_random = np.random.default_rng(args.seed)
+                            collect = test.run
+                            # Construction can also depend on global generators.
+                            setup_draws = (
+                                random.random(),
+                                float(np.random.random()),
+                                torch.rand(1),
+                            )
+
+                            def record(
+                                test_mode: bool,
+                                uniform_skills: bool = False,
+                            ) -> Tuple[EpisodeBatch, List[float]]:
+                                """Sample all evaluation streams before running the policy.
+
+                                Args:
+                                    test_mode: Must select evaluation.
+                                    uniform_skills: Whether MAVEN uses uniform sampling.
+
+                                Returns:
+                                    The original rollout batch and returns.
+                                """
+                                self.assertTrue(test_mode)
+                                draws = (
+                                    random.random(),
+                                    float(np.random.random()),
+                                    torch.rand(3),
+                                    float(test.env.np_random.random()),
+                                )
+                                batch, returns = collect(test_mode, uniform_skills=uniform_skills)
+                                history.append(
+                                    (
+                                        test.t_env,
+                                        uniform_skills,
+                                        test.env.seed,
+                                        setup_draws,
+                                        draws,
+                                        batch["actions"].clone(),
+                                    ),
+                                )
+                                return batch, returns
+
+                            test.run = record
+                            return test
+
+                        self.namespace.update(
+                            r_REGISTRY={args.runner: create},
+                            mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                            le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                            explorer_REGISTRY={
+                                args.explorer: mock.Mock(return_value=case.explorer),
+                            },
+                            buffer_REGISTRY=buffer_REGISTRY,
+                        )
+                        self.namespace["run_sequential"](args, mock.Mock())
+                        histories.append(history)
+                        training.append((optimizer_snapshot(case), torch.get_rng_state()))
+
+                modes = (False, True) if name == "maven" else (False,)
+                self.assertEqual(
+                    [(item[0], item[1]) for item in histories[0]],
+                    [(step, mode) for step in (2, 8, 14, 16) for mode in modes],
+                )
+                for resumed, updates in zip(histories[1:], training[1:]):
+                    assert_nested_equal(self, resumed, histories[0][len(modes) :])
+                    assert_nested_equal(self, updates, training[0])
+
+    def test_parallel_evaluation_restore_precedes_wandb_and_rollout(self) -> None:
+        """Check malformed evaluation clocks, worker counts and policy streams.
+
+        Returns:
+            None. A damaged full checkpoint cannot reopen W&B or run an episode.
+            A valid resume measures a new interval from the saved test step.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "models" / "6" / "replay_buffer.npz"
+            for phase in ("save", "clock", "workers", "policy", "resume"):
+                with self.subTest(phase=phase), runner_case(
+                    "qmix",
+                    parallel=True,
+                    runner="parallel",
+                    batch_size=2,
+                    buffer_size=4,
+                    save_model=phase == "save",
+                    save_replay_buffer=True,
+                ) as (case, runner), runner_case("qmix", parallel=True) as (_, tester):
+                    args = case.args
+                    args.results_path = root
+                    args.t_max = 6 if phase == "save" else 24
+                    args.test_interval = 100 if phase == "save" else 12
+                    logger = mock.Mock()
+                    tester.logger = logger
+                    self.namespace.update(
+                        r_REGISTRY={args.runner: mock.Mock(side_effect=[runner, tester])},
+                        mac_REGISTRY={args.mac: mock.Mock(return_value=case.mac)},
+                        le_REGISTRY={args.learner: mock.Mock(return_value=case.learner)},
+                        buffer_REGISTRY=buffer_REGISTRY,
+                    )
+                    if phase == "save":
+                        self.namespace["run_sequential"](args, logger)
+                        with np.load(path, allow_pickle=False) as archive:
+                            original = dict(archive)
+                        continue
+
+                    args.checkpoint_path = str(path.parent.parent)
+                    metadata = json.loads(original["metadata"].item())
+                    state = metadata["evaluation"]
+                    self.assertEqual(state["last_step"], 6)
+                    self.assertEqual(len(state["ordinary"]["collection"]["workers"]), 2)
+                    if phase == "clock":
+                        state["last_step"] = 7
+                    elif phase == "workers":
+                        state["ordinary"]["collection"]["workers"].pop()
+                    elif phase == "policy":
+                        del state["ordinary"]["policy"]["cpu"]
+                    contents = dict(original, metadata=np.asarray(json.dumps(metadata)))
+                    np.savez(path, **contents)
+
+                    resume = mock.Mock()
+                    if phase == "resume":
+                        self.namespace["run_sequential"](args, logger, resume_wandb=resume)
+                        resume.assert_called_once_with()
+                        steps = [
+                            call.args[2]
+                            for call in logger.log_stat.call_args_list
+                            if call.args[0] == "test_return_mean"
+                        ]
+                        self.assertEqual(steps, [18, 24])
+                    else:
+                        with mock.patch.object(runner, "run") as collect:
+                            with self.assertRaisesRegex(ValueError, "evaluation|worker|random"):
+                                self.namespace["run_sequential"](args, logger, resume_wandb=resume)
+                            collect.assert_not_called()
+                        resume.assert_not_called()
+                    self.assertTrue(runner._closed)
+                    if phase != "clock":
+                        self.assertTrue(tester._closed)
+
     def test_full_resume_reproduces_uninterrupted_updates(self) -> None:
         """Restart QMIX from the middle of a completed run with a different seed.
 

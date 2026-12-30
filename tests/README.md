@@ -97,6 +97,9 @@ Periodic evaluation tests check that Python, NumPy and PyTorch random streams re
 after both normal and interrupted evaluation. `test_checkpoint_evaluation` compares
 sparse and frequent testing for QMIX, MADDPG and MAGIC. The training actions,
 learned parameters and optimizer states must match exactly across schedules.
+The full replay test restarts QMIX and MAVEN between evaluations, saves again
+before the next test and restarts a second time. Evaluation steps, policy draws,
+environment draws, actions and optimizer state must match uninterrupted training.
 
 MAVEN's `evaluate_uniform_skills` tests compare ordinary evaluation with and without
 the extra pass. Both runners draw one skill per episode and reuse it for all agents
@@ -355,9 +358,10 @@ when replay is disabled. Standalone evaluation and recording warn on compatible
 task changes. Tests check that input changes and UPDeT task changes still fail,
 and that equivalent PettingZoo options compare equal across API and CLI forms.
 
-Replay v3 checks the full
-training random state, including policy sampling for uniform and prioritized
-replay, cached Gaussian draws, and the per-worker generators used at reset.
+Replay v4 requires the last completed periodic evaluation step and the private
+policy and collector streams for each active pass. It also checks the training
+random state, including policy sampling for uniform and prioritized replay,
+cached Gaussian draws, and the per-worker generators used at reset.
 Model-only loads and standalone evaluation leave replay and its streams alone.
 
 `test_optimizers` checks the preset defaults and performs a real update with the

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pymarlzooplus.components.buffers.emc_buffer import EpisodicMemoryBuffer
     from pymarlzooplus.runners.episode_runner import EpisodeRunner
     from pymarlzooplus.runners.parallel_runner import ParallelRunner
+    from pymarlzooplus.utils.runtime.evaluation import PeriodicEvaluation
 
 Buffer = Union[ReplayBuffer, PrioritizedReplayBuffer]
 _FILENAME = "replay_buffer.npz"
@@ -76,7 +77,7 @@ def _schema(buffer: Buffer, args: SimpleNamespace, fields: Dict[str, Tensor]) ->
         transition even when two configurations have identical tensor shapes.
     """
     schema = {
-        "version": 3,
+        "version": 4,
         "algorithm": args.name,
         "learner": args.learner,
         "eoi_mode": args.eoi_mode if args.name == "eoi" else None,
@@ -177,6 +178,7 @@ def save_replay_buffer(
     memory: Optional[EpisodicMemoryBuffer] = None,
     *,
     runner: Optional[Union[EpisodeRunner, ParallelRunner]] = None,
+    evaluation: Optional[PeriodicEvaluation] = None,
 ) -> None:
     """Atomically add replay to a model checkpoint after the learning updates.
 
@@ -188,11 +190,19 @@ def save_replay_buffer(
             separately so a checkpoint cannot advance the learner's refresh schedule.
         runner: Training collector between episodes. Standalone buffer snapshots
             omit the collector and can only be loaded without a runner.
+        evaluation: Periodic test clock and streams paired with the collector.
+            Standalone buffer snapshots omit both.
 
     Returns:
         None. Writes a pickle-free NPZ with only occupied slots. Streaming avoids
         allocating a second copy of the entire replay buffer on either device.
+
+    Raises:
+        ValueError: Only one of the training and evaluation collectors was supplied.
+        RuntimeError: The first periodic evaluation has not completed.
     """
+    if (runner is None) != (evaluation is None):
+        raise ValueError("Full replay saves require both training and periodic evaluation state")
     fields = _storage(buffer, memory)
     size = buffer.episodes_in_buffer
     memory_size = memory.ec_buffer.curr_capacity if memory is not None else 0
@@ -204,6 +214,7 @@ def save_replay_buffer(
         "memory_size": memory_size,
         "records": list(buffer.stored_fields),
         "collection": runner.capture_rng() if runner is not None else None,
+        "evaluation": evaluation.capture() if evaluation is not None else None,
         "rng": checkpoint_rng.capture_process_rng(),
     }
     if memory is not None:
@@ -262,6 +273,7 @@ def load_replay_buffer(
     memory: Optional[EpisodicMemoryBuffer] = None,
     *,
     runner: Optional[Union[EpisodeRunner, ParallelRunner]] = None,
+    evaluation: Optional[PeriodicEvaluation] = None,
 ) -> bool:
     """Restore a training checkpoint into fresh replay before the first collection.
 
@@ -273,14 +285,17 @@ def load_replay_buffer(
             pending writes without publishing newly inserted keys early.
         runner: Fresh training collector matching the saved runner type and
             worker count. Omit only when restoring a standalone buffer.
+        evaluation: Periodic test clock and passes. Required with a training
+            runner so full resumes cannot silently restart their evaluations.
 
     Returns:
-        True after restoring replay, the collector and all training streams. Restored
-        transitions have no live rollout indices, even in reused storage.
+        True after restoring replay and the training and evaluation streams.
+        Restored transitions have no live rollout indices, even in reused storage.
 
     Raises:
         FileNotFoundError: Replay was requested without a replay_buffer.npz checkpoint.
-        ValueError: Incompatible configuration, invalid cursor or malformed storage.
+        ValueError: Incompatible configuration, invalid cursor, malformed storage
+            or missing training or evaluation state.
             If loading fails the caller must discard the partially filled buffer.
     """
     path = Path(directory) / _FILENAME
@@ -297,7 +312,10 @@ def load_replay_buffer(
         if (
             "rng" not in metadata
             or "collection" not in metadata
+            or "evaluation" not in metadata
+            or (runner is None) != (evaluation is None)
             or (metadata["collection"] is None) != (runner is None)
+            or (metadata["evaluation"] is None) != (evaluation is None)
         ):
             raise ValueError(f"Missing or incompatible replay random state in {path}")
         if metadata.get("on_policy") is not (args.learner in ON_POLICY_LEARNERS):
@@ -405,5 +423,6 @@ def load_replay_buffer(
     # random draws. Install the authoritative parent state after all of them.
     if runner is not None:
         runner.restore_rng(metadata["collection"])
+        evaluation.restore(metadata["evaluation"], runner.t_env)
     checkpoint_rng.restore_process_rng(metadata["rng"])
     return True

@@ -22,7 +22,10 @@ worker_shutdown_timeout: 5 # Shared shutdown grace period (seconds), before forc
 # Sacred and W&B record the original request as requested_test_nepisode and the effective
 # count as test_nepisode (rounded down to whole batches, with at least one batch).
 test_nepisode: 20
-# Intervals use training environment steps. The first collection triggers evaluation.
+# A fresh run or model-only resume evaluates after the first collection.
+# A full replay resume counts from the last completed evaluation, even when
+# the checkpoint was saved later. Changing test_interval applies the new
+# interval to that same step. No missed evaluations are replayed.
 # The last collection reports any remaining training episodes, evaluates the updated
 # policy and prints a summary. Each runs once even when its interval is also due.
 test_interval: 2000 # Finite positive interval in environment steps between policy evaluations.
@@ -48,10 +51,15 @@ use_tensorboard: False # Record local scalars at their environment steps, indepe
 save_model: False # Save the models to disk. Options: true, false
 save_model_interval: 50000 # Finite, nonnegative steps. Zero saves every collection.
 # All loads require model metadata v3. Training also requires episodes.txt.
-# True restores replay v3, Python, NumPy, PyTorch CPU and initialized CUDA streams,
-# plus supported environment generators. Use the same runner and worker count.
+# True requires replay v4. It restores the last periodic evaluation step and
+# separate training and evaluation random states for Python, NumPy, PyTorch
+# CPU, initialized CUDA devices and supported environment or worker generators.
+# Saved evaluation seeds reproduce runner setup even if the new run seed differs.
+# Use the same runner and worker count. Each active evaluation pass restores
+# its own collector before the first resumed training collection.
 # Keep devices and software unchanged for reproducible draws across a restart.
-# False starts with empty replay and fresh streams. Evaluation never restores replay.
+# False starts with empty replay and fresh streams. Standalone evaluation
+# and recording never load replay or change the training evaluation schedule.
 # Older checkpoint formats are rejected.
 save_replay_buffer: False # Save replay_buffer.npz with the model and restore it on resume.
 # Training, evaluation and recording require checkpoint_metadata.json in the selected step.
