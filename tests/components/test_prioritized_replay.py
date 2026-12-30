@@ -175,7 +175,6 @@ def config(name: str, **overrides: Any) -> SimpleNamespace:
             mixer="qtran_base",
             network_size="small",
             qtran_arch="qtran_paper",
-            rnn_hidden_dim=8,
             optimizer="rmsprop",
             optim_alpha=0.99,
             optim_eps=0.00001,

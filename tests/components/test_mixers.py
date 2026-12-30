@@ -246,13 +246,28 @@ class TestMixers(unittest.TestCase):
             self.assertGreaterEqual(entropy.item(), -1e-6)
             self.assertLessEqual(entropy.item(), math.log(args.n_agents) + 1e-6)
 
-    def test_qtran_architectures_separate_joint_actions_from_state_values(self):
+    def test_qtran_architectures_separate_joint_actions_from_state_values(self) -> None:
+        """Check both mixer depths with a non-default controller width.
+
+        Returns:
+            None. Both critics use actions and preserve a state-only baseline.
+            Only the paper architecture encodes per-agent histories.
+        """
         for architecture in ("qtran_paper", "coma_critic"):
             for size in ("small", "big"):
                 with self.subTest(architecture=architecture, size=size):
-                    case = make_case("qtran", qtran_arch=architecture, network_size=size)
+                    case = make_case(
+                        "qtran",
+                        qtran_arch=architecture,
+                        network_size=size,
+                        hidden_dim=11,
+                    )
                     mixer = case.learner.mixer
-                    hidden = torch.randn(2, 5, 2, 8, requires_grad=True)
+                    self.assertEqual(
+                        hasattr(mixer, "action_encoding"),
+                        architecture == "qtran_paper",
+                    )
+                    hidden = torch.randn(2, 5, 2, case.args.hidden_dim, requires_grad=True)
                     actions = case.batch["actions_onehot"].clone().requires_grad_()
                     q, value = mixer(case.batch, hidden, actions)
                     changed_q, changed_value = mixer(case.batch, hidden, actions.roll(1, -1))
