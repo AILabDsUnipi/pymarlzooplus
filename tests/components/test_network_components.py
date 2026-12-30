@@ -2,6 +2,7 @@
 
 import copy
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -119,6 +120,41 @@ class TestNetworkComponents(unittest.TestCase):
                 for p in agent.agents[1].parameters()
             )
         )
+
+    def test_happo_initializes_one_trainable_action_projection(self) -> None:
+        """Check action-head initialization independently of the GRU parameter count.
+
+        Returns:
+            None. Each initializer receives the retained action weight exactly
+            once at the output gain, and an actor update changes the logits.
+        """
+        for orthogonal in (True, False):
+            with self.subTest(orthogonal=orthogonal):
+                args = small_args("happo", use_orthogonal_init_rnn=orthogonal)
+                name = "orthogonal_" if orthogonal else "xavier_uniform_"
+                with patch.object(
+                    torch.nn.init,
+                    name,
+                    wraps=getattr(torch.nn.init, name),
+                ) as initialize:
+                    agent = REGISTRIES["modules.agents"]["rnn_happo"](3, args)
+                heads = [
+                    event.args[0]
+                    for event in initialize.call_args_list
+                    if event.kwargs.get("gain") == 0.01
+                ]
+                self.assertEqual(len(heads), 1)
+                self.assertIs(heads[0], agent.fc3.weight)
+                inputs = torch.tensor([[1.0, 0.0, -1.0]])
+                hidden = agent.init_hidden().unsqueeze(0)
+                masks = torch.ones(1, 1)
+                before, _ = agent(inputs, hidden, masks)
+                optimizer = torch.optim.SGD(agent.fc3.parameters(), lr=0.1)
+                (-before.log_softmax(dim=-1)[0, 0]).backward()
+                self.assertTrue(torch.isfinite(agent.fc3.weight.grad).all())
+                optimizer.step()
+                after, _ = agent(inputs, hidden, masks)
+                self.assertGreater(after[0, 0].item(), before[0, 0].item())
 
     def test_recurrent_and_feed_forward_agents_use_hidden_state_as_configured(self):
         for recurrent in (False, True):

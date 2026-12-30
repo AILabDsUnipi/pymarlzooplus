@@ -96,26 +96,29 @@ class happoRnnAgent(nn.Module):
         else:
             self.rnn = nn.Linear(args.hidden_dim, args.hidden_dim)
 
-        # Output layer
         if self.use_orthogonal_init_rnn is True:
-            initialize = partial(init, weight_init=nn.init.orthogonal_, gain=0.01)
-
             for name, param in self.rnn.named_parameters():
                 if "bias" in name:
                     nn.init.constant_(param, 0)
                 elif "weight" in name:
                     nn.init.orthogonal_(param)
-                if self.is_image is False:
-                    self.fc3 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
-                else:
-                    self.fc2 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
-        else:
-            initialize = partial(init, weight_init=nn.init.xavier_uniform_, gain=0.01)
 
-            if self.is_image is False:
-                self.fc3 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
-            else:
-                self.fc2 = initialize(nn.Linear(args.hidden_dim, args.n_actions))
+        # Initialize the action projection once, after all recurrent parameters.
+        # Constructing it inside the GRU loop discarded three projections and
+        # changed the random draws used by the remaining agents. Preserve the
+        # existing checkpoint names for the vector and image architectures.
+        weight_init = (
+            nn.init.orthogonal_ if self.use_orthogonal_init_rnn else nn.init.xavier_uniform_
+        )
+        head = init(
+            nn.Linear(args.hidden_dim, args.n_actions),
+            weight_init=weight_init,
+            gain=0.01,
+        )
+        if self.is_image:
+            self.fc2 = head
+        else:
+            self.fc3 = head
 
     def init_hidden(self) -> Tensor:
         """Return zero recurrent state on the same device and dtype as the network parameters.
