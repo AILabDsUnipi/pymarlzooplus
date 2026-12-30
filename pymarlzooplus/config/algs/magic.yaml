@@ -64,6 +64,23 @@ value_loss_coef: 0.01  # Coefficient multiplying the value-function regression l
 # Keep this mode fixed when resuming a checkpoint. It changes the network.
 communication_graph_mode: "independent"  # Options: independent, shared, complete
 
+# --- MAGIC message layers ---
+# Each switch independently enables a learned hidden_dim-to-hidden_dim linear
+# layer. False passes the features through unchanged with no extra parameters.
+# Both default to True as in Section 4.1 of the paper. Keep both switches
+# fixed when loading a checkpoint, including for standalone evaluation.
+#
+# The authors' launch scripts at CORE-Robotics-Lab/MAGIC 0ad3a61 use these
+# combinations. These settings describe the message layers and graph only.
+# Experiment               message_encoder  message_decoder  communication_graph_mode
+# Predator-Prey Medium     False            False            independent
+# Predator-Prey Hard       False            True             shared
+# Traffic Junction         False            True             complete
+# Google Research Football True             True             shared
+# True/False is also supported for an encoder-only ablation.
+message_encoder: True  # Project LSTM features before scheduling and the first message round.
+message_decoder: True  # Project final messages before both the policy and value heads.
+
 # Separately, choose how learning recovers the rollout policy and values.
 # Both paths apply detach_gap at the same steps and preserve the rollout links.
 # "original" (default) retains the rollout policy and value outputs with gradients until

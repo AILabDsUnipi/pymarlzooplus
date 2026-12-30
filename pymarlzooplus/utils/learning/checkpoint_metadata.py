@@ -117,6 +117,12 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
         # The training options detach_gap and graph_reuse_mode leave the
         # model architecture unchanged.
         fields["communication_graph_mode"] = args.communication_graph_mode
+        # Both maps have the same weight shape. In particular, swapping an
+        # encoder-only model for a decoder-only one preserves parameter count
+        # but changes which activations and optimizer moments the weights see.
+        # Require both keys even for complete graphs and evaluation-only loads.
+        fields["message_encoder"] = args.message_encoder
+        fields["message_decoder"] = args.message_decoder
         if args.communication_graph_mode != "complete":
             fields["graph_encoder_output_dim"] = args.graph_encoder_output_dim
             fields["graph_encoder_num_heads"] = args.graph_encoder_num_heads

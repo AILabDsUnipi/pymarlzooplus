@@ -930,6 +930,27 @@ def validate_magic_dimensions(args: SimpleNamespace) -> None:
         _require(type(size) is int and size > 0, f"MAGIC {field} must be a positive integer")
 
 
+def validate_magic_networks(args: SimpleNamespace) -> None:
+    """Validate the MAGIC architecture before creating agent parameters.
+
+    Args:
+        args: Policy options shared by the launcher, controller and agent.
+
+    Returns:
+        None. Each message projection is optional in every graph mode.
+
+    Raises:
+        AssertionError: Invalid graph mode, message switch or network dimension.
+    """
+    _require(
+        args.communication_graph_mode in ("independent", "shared", "complete"),
+        "MAGIC communication_graph_mode must be 'independent', 'shared' or 'complete'",
+    )
+    _require(type(args.message_encoder) is bool, "MAGIC message_encoder must be a boolean")
+    _require(type(args.message_decoder) is bool, "MAGIC message_decoder must be a boolean")
+    validate_magic_dimensions(args)
+
+
 def validate_magic_config(args: SimpleNamespace) -> None:
     """Validate MAGIC's critic inputs, communication links and gradient boundaries.
 
@@ -940,7 +961,7 @@ def validate_magic_config(args: SimpleNamespace) -> None:
         None. All three graph choices support either rollout recovery path.
 
     Raises:
-        AssertionError: Incompatible critic, invalid dimensions, mode or truncation interval.
+        AssertionError: Invalid critic, architecture, recovery mode or truncation interval.
     """
     # MAGIC passes two feature tensors directly to the value head. Swapping in
     # a batch-based critic cannot enable a different observation layout.
@@ -949,11 +970,7 @@ def validate_magic_config(args: SimpleNamespace) -> None:
         "MAGIC requires critic_type='magic_critic' for recurrent and communicated features",
     )
     validate_magic_graph_reuse_mode(args.graph_reuse_mode)
-    _require(
-        args.communication_graph_mode in ("independent", "shared", "complete"),
-        "MAGIC communication_graph_mode must be 'independent', 'shared' or 'complete'",
-    )
-    validate_magic_dimensions(args)
+    validate_magic_networks(args)
     _require(
         type(args.detach_gap) is int and args.detach_gap >= 0,
         "MAGIC detach_gap must be a nonnegative integer (0 disables truncation)",

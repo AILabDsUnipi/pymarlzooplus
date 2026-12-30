@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from itertools import product
+from pathlib import Path
 from typing import Tuple
 from unittest.mock import patch
 
@@ -333,6 +335,54 @@ class TestPolicyConsistency(unittest.TestCase):
                         active = gradient.abs().sum(dim=(0, 2, 3)).nonzero().flatten()
                         self.assertEqual(active.tolist(), list(range(start, t + 1)))
 
+    def test_magic_message_layers_follow_the_configured_path(self) -> None:
+        """Check scheduler inputs, message processing and gradients for all four pairs.
+
+        Returns:
+            None. Forced open edges make the two-round reference independent
+            of random scheduler scores. Disabled layers own no parameters.
+        """
+        for encode, decode in product((False, True), repeat=2):
+            with self.subTest(encode=encode, decode=decode):
+                case = make_case("magic", message_encoder=encode, message_decoder=decode)
+                agent = case.mac.agent
+                n = case.args.n_agents
+                hidden = torch.randn(n, case.args.hidden_dim, requires_grad=True)
+                draws = torch.zeros(2, n, n, 2)
+                draws[..., 1] = 100
+                for layer, active in (
+                    (agent.message_encoder, encode),
+                    (agent.message_decoder, decode),
+                ):
+                    if active:
+                        self.assertIsInstance(layer, torch.nn.Linear)
+                    else:
+                        self.assertFalse(list(layer.parameters()))
+
+                with patch.object(
+                    agent.gat_encoder,
+                    "forward",
+                    wraps=agent.gat_encoder.forward,
+                ) as scheduler:
+                    actual = agent._communicate(hidden, draws)
+                with torch.no_grad():
+                    initial = agent.message_encoder(hidden) if encode else hidden
+                    torch.testing.assert_close(scheduler.call_args.args[0], initial)
+                    edges = torch.ones(n, n)
+                    first = torch.nn.functional.elu(agent.sub_processor1(initial, edges))
+                    final = agent.sub_processor2(first, edges)
+                    expected = agent.message_decoder(final) if decode else final
+                    torch.testing.assert_close(actual, expected)
+
+                actual.square().sum().backward()
+                for tensor in (
+                    hidden,
+                    *agent.message_encoder.parameters(),
+                    *agent.message_decoder.parameters(),
+                ):
+                    self.assertTrue(torch.isfinite(tensor.grad).all())
+                    self.assertGreater(torch.count_nonzero(tensor.grad).item(), 0)
+
     def test_magic_processors_receive_the_configured_graphs(self) -> None:
         """Check the actual adjacencies consumed by both attention processors.
 
@@ -391,6 +441,8 @@ class TestPolicyConsistency(unittest.TestCase):
         defaults = make_case("magic").args
         self.assertEqual(defaults.graph_reuse_mode, "original")
         self.assertEqual(defaults.communication_graph_mode, "independent")
+        self.assertIs(defaults.message_encoder, True)
+        self.assertIs(defaults.message_decoder, True)
         self.assertEqual(defaults.detach_gap, 10)
         for mode in ("independent", "shared", "complete"):
             with self.subTest(mode=mode):
@@ -566,6 +618,58 @@ class TestPolicyConsistency(unittest.TestCase):
                         case.learner.optimiser.state_dict(),
                     )
 
+    def test_magic_message_layers_are_required_checkpoint_settings(self) -> None:
+        """Train a decoder-only policy and enforce the projection layout on restore.
+
+        Returns:
+            None. Replay can recover the same weights and optimizer moments.
+            An encoder-only policy of equal size and old metadata both fail
+            before any checkpoint parameters are applied.
+        """
+        settings = dict(communication_graph_mode="complete", message_encoder=False)
+        with tempfile.TemporaryDirectory() as path:
+            case = make_case("magic", **settings)
+            weight = case.mac.agent.message_decoder.weight
+            initial = weight.detach().clone()
+            collect_actions(case)
+            train_case(case)
+            self.assertTrue(torch.isfinite(weight).all())
+            self.assertFalse(torch.equal(initial, weight))
+            case.learner.save_models(path)
+
+            resumed = make_case("magic", graph_reuse_mode="replay_noise", **settings)
+            resumed.learner.load_models(path)
+            assert_nested_equal(self, resumed.mac.agent.state_dict(), case.mac.agent.state_dict())
+            assert_nested_equal(
+                self,
+                resumed.learner.optimiser.state_dict(),
+                case.learner.optimiser.state_dict(),
+            )
+
+            for encode, decode, key in (
+                (True, True, "message_encoder"),
+                (False, False, "message_decoder"),
+                (True, False, "message_encoder"),
+            ):
+                other = make_case(
+                    "magic",
+                    communication_graph_mode="complete",
+                    message_encoder=encode,
+                    message_decoder=decode,
+                    evaluate=True,
+                )
+                with self.assertRaisesRegex(ValueError, key):
+                    other.learner.load_models(path)
+
+            metadata = Path(path) / "checkpoint_metadata.json"
+            saved = json.loads(metadata.read_text(encoding="utf-8"))
+            for key in ("message_encoder", "message_decoder"):
+                incomplete = saved.copy()
+                del incomplete[key]
+                metadata.write_text(json.dumps(incomplete), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, key):
+                    resumed.learner.load_models(path)
+
     def test_magic_rejects_unknown_mode_without_launcher(self) -> None:
         """Check the controller's validation for direct registry construction.
 
@@ -575,6 +679,8 @@ class TestPolicyConsistency(unittest.TestCase):
         for key, value in (
             ("graph_reuse_mode", "unknown"),
             ("communication_graph_mode", "unknown"),
+            ("message_encoder", "False"),
+            ("message_decoder", 1),
             ("detach_gap", -1),
             ("detach_gap", False),
         ):

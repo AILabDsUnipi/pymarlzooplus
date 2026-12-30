@@ -478,6 +478,10 @@ both processors' adjacency matrices for independent, shared and complete graphs.
 The tests compare live rollout outputs with reconstruction from saved Gumbel draws,
 including partial replay recovery, optimizer updates and graph-mode compatibility
 on resume. Complete graphs use no scheduler parameters or random graph draws.
+The four message encoder and decoder combinations are checked against the
+two-round calculation, including scheduler inputs and gradients. Restoring a
+decoder-only run requires both projection settings, even when another layout
+has the same number of parameters.
 
 `test_algorithm_configs` checks that policy presets require `soft_policies` and
 that both COMA variants validate their exploration settings before collection.

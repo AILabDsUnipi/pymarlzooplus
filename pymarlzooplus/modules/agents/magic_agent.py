@@ -11,7 +11,7 @@ from pymarlzooplus.utils.media.image_encoder_utils import (
     TrainableImageEncoder,
     encode_image_inputs,
 )
-from pymarlzooplus.utils.runtime.config_utils import validate_magic_dimensions
+from pymarlzooplus.utils.runtime.config_utils import validate_magic_networks
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -23,6 +23,8 @@ class magicAgent(nn.Module):
 
     The communication graph chooses which edges are present in each round.
     Each round has its own message processor even when both use the same edges.
+    The optional message encoder and decoder project the features entering
+    and leaving these rounds. The recurrent state itself stays unchanged.
     The controller independently chooses how to recover outputs for learning.
 
     Args:
@@ -35,8 +37,8 @@ class magicAgent(nn.Module):
     def __init__(self, input_shape: Union[int, Tuple[Any, ...]], args: SimpleNamespace) -> None:
         """Construct the layers and configuration for this network.
 
-        Construct only the schedulers used by the selected graph mode so the
-        optimizer and checkpoint contain exactly the active network parameters.
+        Only active schedulers and message projections contribute parameters
+        to the optimizer and checkpoint. Bypassed projections are identities.
 
         Args:
             input_shape (Union[int, Tuple[Any, ...]]): Flat feature width, or image dimensions
@@ -48,10 +50,10 @@ class magicAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: An active width or attention head count is invalid.
+            AssertionError: A graph mode, message switch or network dimension is invalid.
         """
         super(magicAgent, self).__init__()
-        validate_magic_dimensions(args)
+        validate_magic_networks(args)
         self.args = args
         self.algo_name = args.name
         self.n_agents = args.n_agents
@@ -111,8 +113,21 @@ class magicAgent(nn.Module):
             self.sub_scheduler_mlp1 = self._build_scheduler(gat_encoder_out_dim)
             if self.communication_graph_mode == "independent":
                 self.sub_scheduler_mlp2 = self._build_scheduler(gat_encoder_out_dim)
-        self.message_encoder = nn.Linear(self.hidden_dim, self.hidden_dim)
-        self.message_decoder = nn.Linear(self.hidden_dim, self.hidden_dim)
+
+        # Section 4.1 of MAGIC maps the LSTM state to a round-zero message
+        # and maps the last round's output back to a feature for both heads.
+        # The authors' magic.py at 0ad3a61 gates each map independently.
+        # Predator-Prey Hard and Football both reuse one graph, for example,
+        # yet only Football projects the initial message. The GAT encoder
+        # above scores links and remains active even with message_encoder off.
+        # Identity keeps gradients to the preceding layer without adding
+        # weights, changing hidden_dim or consuming initialization draws.
+        self.message_encoder: Module = (
+            nn.Linear(self.hidden_dim, self.hidden_dim) if args.message_encoder else nn.Identity()
+        )
+        self.message_decoder: Module = (
+            nn.Linear(self.hidden_dim, self.hidden_dim) if args.message_decoder else nn.Identity()
+        )
 
         self.action_head = nn.Linear(2 * self.hidden_dim, self.n_actions)
         # The authors' default comm_init="uniform" leaves nn.Linear's initialization
@@ -210,8 +225,10 @@ class magicAgent(nn.Module):
     def _communicate(self, hidden_state: Tensor, graph_noise: Optional[Tensor]) -> Tensor:
         """Run both communication rounds for one environment.
 
-        Following the authors' MAGIC.forward, independent schedulers score
-        the same initial message encoding with separate MLPs and Gumbel draws.
+        The first processor and any learned scheduler receive the same
+        round-zero messages, either projected or raw LSTM features. Following
+        the authors' MAGIC.forward, independent schedulers score those initial
+        messages with separate MLPs and Gumbel draws.
         In shared mode the exact first adjacency enters both processors. Keeping
         its straight-through derivative lets both rounds train one scheduler.
         Complete mode skips scheduling. Both attention processors still learn
@@ -222,7 +239,9 @@ class magicAgent(nn.Module):
             graph_noise: Draws shaped (schedulers, agents, agents, 2), or None.
 
         Returns:
-            Tensor: Differentiable messages shaped (agents, hidden).
+            Tensor: Differentiable final messages shaped (agents, hidden),
+            optionally decoded before concatenation with the original LSTM
+            features in the action and value heads.
 
         Raises:
             ValueError: A learned scheduler has no saved Gumbel draws.

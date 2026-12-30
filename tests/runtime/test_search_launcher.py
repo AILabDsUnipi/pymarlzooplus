@@ -234,6 +234,8 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "magic"}, "value_loss_coef", [0.01, -1.0]),
             ({"--config": "magic"}, "gat_num_heads_out", [2, 0]),
             ({"--config": "magic"}, "graph_encoder_output_dim", [7, 0]),
+            ({"--config": "magic"}, "message_encoder", [False, 1]),
+            ({"--config": "magic"}, "message_decoder", [True, 0]),
             ({"--config": "commformer"}, "value_loss_coef", [1.0, 1e40]),
             ({"--config": "eoi", "eoi_mode": "exploration"}, "ivf_gamma", [1, 1.01]),
             ({"--config": "qmix"}, "load_step", [0, 50]),
