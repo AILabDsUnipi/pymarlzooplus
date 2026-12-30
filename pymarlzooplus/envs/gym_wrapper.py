@@ -289,30 +289,39 @@ class _GymmaWrapper(MultiAgentEnv):
         return print_info
 
     def step(
-        self, actions: Union[int, Sequence[int], ndarray]
-    ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
-        """Apply joint actions and return (team_reward, done, info).
+        self,
+        actions: Union[int, Sequence[int], ndarray],
+    ) -> Tuple[float, bool, Dict[str, Any]]:
+        """Map controller indices to native actions and advance one joint step.
 
-        Refresh cached observations for subsequent get_obs/get_state calls. Rewards are
-        converted to the cooperative scalar interface expected by PyMARL runners.
+        Refresh the cached padded observations for get_obs and get_state.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: One zero-based policy index per agent, or an integer for a
+                single agent. The controller's storage remains unchanged.
 
         Returns:
-            Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
-                reward and terminal flag in cooperative mode, or per-agent rewards/flags where
-                supported, followed by ``episode_limit`` metadata for truncation-only endings.
+            Team reward, stop flag and episode_limit metadata for truncation-only endings.
+
+        Raises:
+            ValueError: Action count or index is outside the common controller space.
         """
 
         if self.render_bool is True:
             self.render()
 
-        actions = [int(a) for a in actions]
-        actions = self.filter_actions(actions)
-
-        self._obs, reward, done, self._info = self._env.step(actions)
+        if isinstance(actions, (int, np.integer)):
+            indices = [int(actions)]
+        else:
+            indices = [int(action) for action in actions]
+        self.filter_actions(indices)
+        # Masks and replay use slots 0..n-1. Apply each Discrete offset only
+        # after replacing padded slots, so the fallback maps to the native start.
+        native = [
+            index + int(space.start)
+            for index, space in zip(indices, self._env.action_space.spaces)
+        ]
+        self._obs, reward, done, self._info = self._env.step(native)
         # Pad observations to a shared width so one controller can batch agents
         # with different native observation dimensions.
         self._obs = tuple(
@@ -337,25 +346,26 @@ class _GymmaWrapper(MultiAgentEnv):
         truncated = self._info["TimeLimit.truncated"]
         return float(reward), bool(done), episode_end_info(done and not truncated, truncated)
 
-    def filter_actions(
-        self, actions: Union[int, Sequence[int], ndarray]
-    ) -> Union[int, Sequence[int], ndarray]:
-        """Replace each unavailable action with that agent's first available action, mutating the
-        supplied collection.
-
-        A shared controller emits indices in the common action space; agents with smaller native
-        spaces need this fallback before the environment step.
+    def filter_actions(self, actions: Union[List[int], ndarray]) -> Union[List[int], ndarray]:
+        """Repair padded slots before converting policy indices to Gym actions.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: Mutable zero-based indices in agent order.
 
         Returns:
-            Union[int, Sequence[int], ndarray]: Replace each unavailable action with that
-                agent's first available action, mutating the supplied collection.
+            The same collection with unavailable slots replaced in place by
+            each affected agent's first available index.
+
+        Raises:
+            ValueError: Missing or extra actions, or an index outside the
+                shared controller width. Negative indices cannot wrap around.
         """
+        if len(actions) != self.n_agents:
+            raise ValueError(f"Expected {self.n_agents} actions, got {len(actions)}")
         for agent_idx in range(self.n_agents):
             agent_avail_actions = self.get_avail_agent_actions(agent_idx)
+            if not 0 <= actions[agent_idx] < len(agent_avail_actions):
+                raise ValueError(f"Invalid action index for agent {agent_idx}")
             if not agent_avail_actions[actions[agent_idx]]:
                 # Choose the first available action
                 first_avail_action = agent_avail_actions.index(1)

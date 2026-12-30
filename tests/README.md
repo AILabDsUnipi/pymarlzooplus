@@ -964,7 +964,9 @@ native inputs or spaces. Production Gymma reset/step/reset checks cover heteroge
 padding, centralized state, agent accessors, action dimensions and terminal/truncated
 endings. The state width declared before reset must match the concatenated vectors
 even when a backend advertises a different native state size.
-The 90 scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
+Gymma action checks cover both signs of Discrete offsets, zero-based masks,
+padded slots, invalid indices and ownership of the original controller actions.
+These scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
 and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
 
 ```bash

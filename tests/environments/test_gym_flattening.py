@@ -229,6 +229,36 @@ class TestGymFlattening(unittest.TestCase):
                     self.assertTrue(backend.closed)
         # -------------- End Native observation lifecycle checks -------------- #
 
+    def test_gymma_maps_zero_based_actions_to_each_native_space(self) -> None:
+        """Exercise different action offsets and widths through a real wrapper.
+
+        Returns:
+            None. A padded slot maps to the first native action, malformed
+            actions never reach the backend, and replay indices stay unchanged.
+        """
+        backend = StructuredBackend(spaces.Discrete(3), (0, 1))
+        backend.action_space = spaces.Tuple(
+            (spaces.Discrete(3, start=-2), spaces.Discrete(2, start=5)),
+        )
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration"):
+            with mock.patch.object(gym_wrapper.gym, "make", return_value=backend):
+                env = gym_wrapper._GymmaWrapper("mpe:flatten-fixture-v0", time_limit=3)
+        self.addCleanup(env.close)
+        env.reset()
+        self.assertEqual(env.get_avail_actions(), [[1, 1, 1], [1, 1, 0]])
+        result = (backend.observations(), [0.5, 0.5], False, False, {})
+        with mock.patch.object(backend, "step", return_value=result) as step:
+            for invalid in ([-1, 0], [0, 3], [0], [0, 1, 2]):
+                with self.assertRaises(ValueError):
+                    env.step(invalid)
+            step.assert_not_called()
+            env.step([0, 1])
+            step.assert_called_once_with([-2, 6])
+            padded = np.array([2, 2])
+            env.step(padded)
+            step.assert_called_with([0, 5])
+            np.testing.assert_array_equal(padded, [2, 2])
+
     def test_gymma_padding_state_and_endings_keep_the_encoding(self) -> None:
         """Carry structured inputs through the real Gymma constructor and public methods.
 
