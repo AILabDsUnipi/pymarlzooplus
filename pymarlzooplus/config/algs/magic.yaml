@@ -62,7 +62,7 @@ value_loss_coef: 0.01  # Coefficient multiplying the value-function regression l
 # --- MAGIC graph communication ---
 # Choose how the two message-passing rounds connect agents at a single step.
 # "independent" learns two schedulers and samples each graph separately
-# (Predator-Prey Medium). Both use the same encoding of the initial messages.
+# (Predator-Prey Medium). Choose the second scheduler's input below.
 # "shared" samples once and reuses the first graph in both rounds
 # (Predator-Prey Hard and Google Research Football).
 # "complete" connects all agents including themselves in both rounds, with
@@ -73,6 +73,17 @@ value_loss_coef: 0.01  # Coefficient multiplying the value-function regression l
 # These settings match the graph choices in CORE-Robotics-Lab/MAGIC at 0ad3a61.
 # Keep this mode fixed when resuming a checkpoint. It changes the network.
 communication_graph_mode: "independent"  # Options: independent, shared, complete
+
+# Only independent graphs have a second scheduler. Shared and complete
+# graphs ignore this setting. Both independent variants use two Gumbel draws.
+# "initial_encoding" (default) matches CORE-Robotics-Lab/MAGIC at 0ad3a61,
+# Equation 4 and Algorithm 1. Both schedulers see the same graph encoding
+# of the initial messages, but learn separate rules for choosing links.
+# "first_round_messages" follows the alternative description in Section 4.1.
+# The second scheduler sees the first processor's output after ELU, so its
+# links can respond to the messages received in round one.
+# Keep this setting fixed when loading an independent-graph checkpoint.
+second_scheduler_input: "initial_encoding"
 
 # --- MAGIC message layers ---
 # Each switch independently enables a learned hidden_dim-to-hidden_dim linear

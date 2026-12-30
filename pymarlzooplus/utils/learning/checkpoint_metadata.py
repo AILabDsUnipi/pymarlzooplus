@@ -117,6 +117,11 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
         # The training options detach_gap and graph_reuse_mode leave the
         # model architecture unchanged.
         fields["communication_graph_mode"] = args.communication_graph_mode
+        if args.communication_graph_mode == "independent":
+            # Equal widths can hide a change from the initial graph encoding
+            # to messages aggregated under the first sampled adjacency. The
+            # same weights then score different pairs of agent features.
+            fields["second_scheduler_input"] = args.second_scheduler_input
         # Both maps have the same weight shape. In particular, swapping an
         # encoder-only model for a decoder-only one preserves parameter count
         # but changes which activations and optimizer moments the weights see.

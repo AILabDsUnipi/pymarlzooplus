@@ -299,6 +299,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             ("commformer", {"ppo_graph_mode": "unknown"}, "ppo_graph_mode"),
             ("magic", {"graph_reuse_mode": "unknown"}, "graph_reuse_mode"),
             ("magic", {"communication_graph_mode": "unknown"}, "communication_graph_mode"),
+            ("magic", {"second_scheduler_input": "unknown"}, "second_scheduler_input"),
             ("magic", {"message_encoder": "False"}, "message_encoder"),
             ("magic", {"message_decoder": None}, "message_decoder"),
             ("magic", {"detach_gap": -1}, "detach_gap"),

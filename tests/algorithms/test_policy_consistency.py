@@ -467,6 +467,80 @@ class TestPolicyConsistency(unittest.TestCase):
                 self.assertEqual(adj1.requires_grad, count > 0)
                 self.assertEqual(adj2.requires_grad, count > 0)
 
+    def test_magic_second_scheduler_responds_only_to_its_configured_input(self) -> None:
+        """Switch the first graph while fixing the second scheduler's noise.
+
+        Returns:
+            None. Only the first-round variant changes its second graph and
+            backpropagates that decision through the first processor and links.
+        """
+        for source in ("initial_encoding", "first_round_messages"):
+            with self.subTest(source=source):
+                agent = make_case(
+                    "magic",
+                    second_scheduler_input=source,
+                    hidden_dim=2,
+                    message_encoder=False,
+                    gat_hidden_dim=1,
+                    gat_num_heads=2,
+                    graph_encoder_output_dim=4,
+                ).mac.agent
+                first, second = agent.sub_processor1, agent.sub_processor2
+                scheduler = agent.sub_scheduler_mlp2
+                initial = source == "initial_encoding"
+                self.assertEqual(scheduler[0].in_features, 8 if initial else 4)
+                with torch.no_grad():
+                    # The initial graph encoding is a fixed positive vector.
+                    # The first processor copies the selected sender's two
+                    # coordinates through separate heads and applies ELU.
+                    agent.gat_encoder.W.zero_()
+                    agent.gat_encoder.bias.fill_(0.25)
+                    first.W.copy_(torch.eye(2))
+                    first.a_i.zero_()
+                    first.a_j.zero_()
+                    first.bias.zero_()
+                    for layer in (agent.sub_scheduler_mlp1, scheduler):
+                        for parameter in layer.parameters():
+                            parameter.zero_()
+                    # The link logit equals the receiver's first coordinate.
+                    # Offset the intermediate values to keep both ReLUs active.
+                    scheduler[0].weight[0, 0] = 1
+                    scheduler[0].bias[0] = 2
+                    scheduler[2].weight[0, 0] = 1
+                    scheduler[4].weight[1, 0] = 1
+                    scheduler[4].bias[1] = -2
+
+                hidden = torch.tensor([[2.0, 0.0], [-2.0, 0.0]])
+                for edges in (torch.eye(2), 1 - torch.eye(2)):
+                    noise = torch.zeros(2, 2, 2, 2)
+                    noise[0, :, :, 1] = 2 * edges - 1
+                    first_call = patch.object(first, "forward", wraps=first.forward)
+                    second_call = patch.object(second, "forward", wraps=second.forward)
+                    scoring = patch.object(scheduler, "forward", wraps=scheduler.forward)
+                    with first_call as one, second_call as two, scoring as score:
+                        agent._communicate(hidden, noise)
+                    adj1, adj2 = one.call_args.args[1], two.call_args.args[1]
+                    torch.testing.assert_close(adj1, edges)
+                    messages = torch.nn.functional.elu(edges @ hidden)
+                    torch.testing.assert_close(two.call_args.args[0], messages)
+                    features = torch.full((2, 4), 0.25) if initial else messages
+                    receiver = score.call_args.args[0][:, 0, : features.size(1)]
+                    torch.testing.assert_close(receiver, features)
+                    expected = (features[:, :1] > 0).float().expand_as(adj2)
+                    torch.testing.assert_close(adj2, expected)
+
+                    gradients = torch.autograd.grad(
+                        adj2.sum(),
+                        (adj1, first.W),
+                        allow_unused=True,
+                    )
+                    for gradient in gradients:
+                        if initial:
+                            self.assertIsNone(gradient)
+                        else:
+                            self.assertTrue(torch.isfinite(gradient).all())
+                            self.assertGreater(torch.count_nonzero(gradient).item(), 0)
+
     def test_magic_modes_match_actions_gradients_and_updates(self) -> None:
         """Compare retained and reconstructed graphs under identical random draws.
 
@@ -477,23 +551,30 @@ class TestPolicyConsistency(unittest.TestCase):
         defaults = make_case("magic").args
         self.assertEqual(defaults.graph_reuse_mode, "original")
         self.assertEqual(defaults.communication_graph_mode, "independent")
+        self.assertEqual(defaults.second_scheduler_input, "initial_encoding")
         self.assertIs(defaults.message_encoder, True)
         self.assertIs(defaults.message_decoder, True)
         self.assertEqual(defaults.detach_gap, 10)
-        for mode in ("independent", "shared", "complete"):
-            with self.subTest(mode=mode):
-                self._compare_magic_updates(mode)
+        for mode, source in (
+            ("independent", "initial_encoding"),
+            ("independent", "first_round_messages"),
+            ("shared", "initial_encoding"),
+            ("complete", "initial_encoding"),
+        ):
+            with self.subTest(mode=mode, source=source):
+                self._compare_magic_updates(mode, source)
 
-    def _compare_magic_updates(self, mode: str) -> None:
+    def _compare_magic_updates(self, mode: str, source: str) -> None:
         """Train identical policies with live and reconstructed recurrent segments.
 
         Args:
             mode: Communication pattern to hold fixed for both policies.
+            source: Feature source for the second independent scheduler.
 
         Returns:
             None. Compare sampled actions, forward counts, gradients and parameters.
         """
-        options = dict(communication_graph_mode=mode, detach_gap=2)
+        options = dict(communication_graph_mode=mode, second_scheduler_input=source, detach_gap=2)
         seed_everything(61)
         original = make_case("magic", **options)
         seed_everything(61)
@@ -698,6 +779,53 @@ class TestPolicyConsistency(unittest.TestCase):
                         case.learner.optimiser.state_dict(),
                     )
 
+    def test_magic_checkpoint_distinguishes_scheduler_inputs_at_equal_widths(self) -> None:
+        """Enforce input semantics only when a second scheduler exists.
+
+        Returns:
+            None. Equal-sized but incompatible independent schedulers are
+            rejected before loading. A changed inactive setting is harmless.
+        """
+        for mode in ("independent", "shared", "complete"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as path:
+                options = dict(
+                    communication_graph_mode=mode,
+                    graph_encoder_output_dim=8,
+                    gat_num_heads=2,
+                    gat_hidden_dim=4,
+                )
+                source = make_case(
+                    "magic",
+                    second_scheduler_input="first_round_messages",
+                    **options,
+                )
+                source.learner.save_models(path)
+                metadata = Path(path) / "checkpoint_metadata.json"
+                saved = json.loads(metadata.read_text(encoding="utf-8"))
+                other = make_case("magic", **options)
+                if mode != "independent":
+                    self.assertNotIn("second_scheduler_input", saved)
+                    other.learner.load_models(path)
+                    continue
+                self.assertEqual(saved["second_scheduler_input"], "first_round_messages")
+                with self.assertRaisesRegex(ValueError, "second_scheduler_input"):
+                    other.learner.load_models(path)
+                matching = make_case(
+                    "magic",
+                    second_scheduler_input="first_round_messages",
+                    **options,
+                )
+                matching.learner.load_models(path)
+                assert_nested_equal(
+                    self,
+                    matching.mac.agent.state_dict(),
+                    source.mac.agent.state_dict(),
+                )
+                del saved["second_scheduler_input"]
+                metadata.write_text(json.dumps(saved), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "second_scheduler_input"):
+                    other.learner.load_models(path)
+
     def test_magic_message_layers_are_required_checkpoint_settings(self) -> None:
         """Train a decoder-only policy and enforce the projection layout on restore.
 
@@ -759,6 +887,7 @@ class TestPolicyConsistency(unittest.TestCase):
         for key, value in (
             ("graph_reuse_mode", "unknown"),
             ("communication_graph_mode", "unknown"),
+            ("second_scheduler_input", "unknown"),
             ("message_encoder", "False"),
             ("message_decoder", 1),
             ("detach_gap", -1),

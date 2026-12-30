@@ -50,7 +50,7 @@ class magicAgent(nn.Module):
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: A graph mode, message switch or network dimension is invalid.
+            AssertionError: Invalid graph mode, scheduler input, message switch or dimension.
         """
         super(magicAgent, self).__init__()
         validate_magic_networks(args)
@@ -60,6 +60,7 @@ class magicAgent(nn.Module):
         self.n_actions = args.n_actions
         self.hidden_dim = args.hidden_dim
         self.communication_graph_mode: str = args.communication_graph_mode
+        self.second_scheduler_input: Optional[str] = None
         self.input_shape = input_shape
 
         # Use CNN to encode image observations
@@ -112,7 +113,16 @@ class magicAgent(nn.Module):
             )
             self.sub_scheduler_mlp1 = self._build_scheduler(gat_encoder_out_dim)
             if self.communication_graph_mode == "independent":
-                self.sub_scheduler_mlp2 = self._build_scheduler(gat_encoder_out_dim)
+                self.second_scheduler_input = args.second_scheduler_input
+                # The graph encoder averages its heads, while the first
+                # processor concatenates its heads. _build_scheduler takes
+                # the width of one agent and pairs receiver and sender itself.
+                second_width = (
+                    gat_encoder_out_dim
+                    if self.second_scheduler_input == "initial_encoding"
+                    else gat_hidden_dim * gat_num_heads
+                )
+                self.sub_scheduler_mlp2 = self._build_scheduler(second_width)
 
         # Section 4.1 of MAGIC maps the LSTM state to a round-zero message
         # and maps the last round's output back to a feature for both heads.
@@ -225,10 +235,10 @@ class magicAgent(nn.Module):
     def _communicate(self, hidden_state: Tensor, graph_noise: Optional[Tensor]) -> Tensor:
         """Run both communication rounds for one environment.
 
-        The first processor and any learned scheduler receive the same
-        round-zero messages, either projected or raw LSTM features. Following
-        the authors' MAGIC.forward, independent schedulers score those initial
-        messages with separate MLPs and Gumbel draws.
+        The first processor and graph encoder receive the same round-zero
+        messages, either projected or raw LSTM features. Independent graphs
+        use separate MLPs and Gumbel draws. The second MLP sees either the
+        shared initial encoding or the first round's aggregated messages.
         In shared mode the exact first adjacency enters both processors. Keeping
         its straight-through derivative lets both rounds train one scheduler.
         Complete mode skips scheduling. Both attention processors still learn
@@ -253,7 +263,7 @@ class magicAgent(nn.Module):
 
         complete = self._complete_graph(agent_mask)
         if self.communication_graph_mode == "complete":
-            adj1 = adj2 = complete
+            adj1 = complete
         else:
             if graph_noise is None:
                 raise ValueError("MAGIC learned communication graphs require magic_noise")
@@ -264,17 +274,32 @@ class magicAgent(nn.Module):
                 agent_mask,
                 graph_noise[0],
             )
-            if self.communication_graph_mode == "shared":
-                adj2 = adj1
-            else:
-                adj2 = self._sub_scheduler(
-                    self.sub_scheduler_mlp2,
-                    encoded_state,
-                    agent_mask,
-                    graph_noise[1],
-                )
 
         comm = F.elu(self.sub_processor1(comm, adj1))
+        if self.communication_graph_mode == "independent":
+            # MAGIC's descriptions differ here. Equation 4 and Algorithm 1
+            # specify all graphs from the initial messages. In the released
+            # magic.py at 0ad3a61, encoded_state2 = encoded_state1 even though
+            # processor one has already run. Its output affects processor
+            # two, but cannot influence the second graph in this default mode.
+            #
+            # Section 4.1 instead sends m^(1) to BOTH the next scheduler and
+            # processor. Feed that post-ELU tensor directly into the pairwise
+            # MLP. A second graph encoder would mix the agents again. Keeping
+            # m^(1) attached lets the second link decisions train processor
+            # one and the first scheduler via its straight-through adjacency.
+            # Both modes replay exactly the same two stored noise tensors.
+            second_input = (
+                encoded_state if self.second_scheduler_input == "initial_encoding" else comm
+            )
+            adj2 = self._sub_scheduler(
+                self.sub_scheduler_mlp2,
+                second_input,
+                agent_mask,
+                graph_noise[1],
+            )
+        else:
+            adj2 = adj1
         comm = self.sub_processor2(comm, adj2)
         comm = comm * agent_mask
         return self.message_decoder(comm)
@@ -286,7 +311,8 @@ class magicAgent(nn.Module):
 
         Args:
             scheduler: Network scoring each ordered pair of agents.
-            hidden_state: Encoded agent features of shape (N, features).
+            hidden_state: Per-agent graph encodings or first-round messages
+                shaped (N, features), with one row per receiver or sender.
             agent_mask: Active-agent flags shaped (N, 1).
             noise: Stored standard Gumbel samples of shape (N, N, 2).
 

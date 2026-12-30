@@ -938,14 +938,20 @@ def validate_magic_networks(args: SimpleNamespace) -> None:
 
     Returns:
         None. Each message projection is optional in every graph mode.
+        Only independent graphs consume a second scheduler input.
 
     Raises:
-        AssertionError: Invalid graph mode, message switch or network dimension.
+        AssertionError: Invalid graph mode, scheduler input, message switch or dimensions.
     """
     _require(
         args.communication_graph_mode in ("independent", "shared", "complete"),
         "MAGIC communication_graph_mode must be 'independent', 'shared' or 'complete'",
     )
+    if args.communication_graph_mode == "independent":
+        _require(
+            args.second_scheduler_input in ("initial_encoding", "first_round_messages"),
+            "MAGIC second_scheduler_input must be 'initial_encoding' or 'first_round_messages'",
+        )
     _require(type(args.message_encoder) is bool, "MAGIC message_encoder must be a boolean")
     _require(type(args.message_decoder) is bool, "MAGIC message_decoder must be a boolean")
     validate_magic_dimensions(args)

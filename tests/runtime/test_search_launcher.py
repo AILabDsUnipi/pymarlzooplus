@@ -236,6 +236,7 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "magic"}, "graph_encoder_output_dim", [7, 0]),
             ({"--config": "magic"}, "message_encoder", [False, 1]),
             ({"--config": "magic"}, "message_decoder", [True, 0]),
+            ({"--config": "magic"}, "second_scheduler_input", ["first_round_messages", "bad"]),
             ({"--config": "magic"}, "standardise_advantages", [True, 0]),
             ({"--config": "magic"}, "standardise_rewards", [False, 1]),
             ({"--config": "magic"}, "standardise_returns", [False, 1]),

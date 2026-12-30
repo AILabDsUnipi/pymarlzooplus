@@ -478,6 +478,9 @@ both processors' adjacency matrices for independent, shared and complete graphs.
 The tests compare live rollout outputs with reconstruction from saved Gumbel draws,
 including partial replay recovery, optimizer updates and graph-mode compatibility
 on resume. Complete graphs use no scheduler parameters or random graph draws.
+For independent graphs, a controlled change to the first adjacency tests whether
+the second decision depends on the first round's messages. Tests also trace
+the corresponding gradient and reject incompatible settings at equal widths.
 The four message encoder and decoder combinations are checked against the
 two-round calculation, including scheduler inputs and gradients. Restoring a
 decoder-only run requires both projection settings, even when another layout
