@@ -202,6 +202,36 @@ class TestWarehouseObservations(unittest.TestCase):
         np.testing.assert_array_equal([a.message for a in native.agents], [[0, 0], [0, 0]])
         self.assert_wrapper_observations(environment)
 
+    def test_image_dictionary_carrying_category_tracks_pickup_and_drop(self) -> None:
+        """Compare v1 image features with the declared binary carrying category.
+
+        Returns:
+            None. Empty and loaded states use opposite one-hot vectors in
+            native and Gymma observations without shifting heading or highway.
+        """
+        env = _GymmaWrapper(
+            "rware:rware-small-2ag-v1",
+            observation_type=ObserationType.IMAGE_DICT,
+            seed=7,
+        )
+        self.addCleanup(env.close)
+        env.reset()
+        raw = env.original_env.unwrapped
+        robot, other = raw.agents
+        robot.x, robot.y = 1, 1
+        other.x, other.y = 0, 0
+        raw._recalc_grid()
+        category = spaces.MultiDiscrete([2])
+        for action, loaded in ((Action.NOOP, 0), (Action.TOGGLE_LOAD, 1), (Action.TOGGLE_LOAD, 0)):
+            env.step([action.value, Action.NOOP.value])
+            self.assertEqual(int(robot.carrying_shelf is not None), loaded)
+            features = raw._make_obs(robot)["features"]
+            expected = np.concatenate(
+                (np.eye(4)[robot.dir.value], [0], spaces.flatten(category, [loaded])),
+            )
+            np.testing.assert_array_equal(features, expected)
+            np.testing.assert_array_equal(env.get_obs_agent(0)[:7], expected)
+
     def test_image_modes_cannot_silently_hide_messages(self) -> None:
         """Reject direct overrides of the default vector observation mode.
 

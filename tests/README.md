@@ -1185,6 +1185,7 @@ tasks with Gymnasium's checker enabled. With `msg_bits=0`, dictionary sensors ex
 empty int8 arrays in zero-width Box spaces; the message key remains present and adds
 no features. Gymma tests enumerate every command and message for zero through
 three bits in v1, check the masks and verify the indices retained for replay.
+Image-dictionary features follow the v1 carrying category through pickup and drop.
 The full environment job also checks both versions with two bits. It verifies
 what adjacent robots receive, message replacement and loss of visibility. Checks
 cover occupied/vacant cells, actual communication, space membership and flattening,

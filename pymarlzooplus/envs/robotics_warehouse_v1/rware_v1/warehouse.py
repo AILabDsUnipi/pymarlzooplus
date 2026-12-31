@@ -969,9 +969,11 @@ class Warehouse(gym.Env):
             direction = np.zeros(4)
             direction[agent.dir.value] = 1.0
             feature_obs.write(direction)
-            feature_obs.write(
-                [int(self._is_highway(agent.x, agent.y)), int(agent.carrying_shelf is not None)]
-            )
+            # The bundled v1 space allocates two categorical carrying slots,
+            # just like its vector sensors. Writing a single v2-style flag
+            # left the second slot zero and encoded a loaded robot as empty.
+            carrying = int(agent.carrying_shelf is not None)
+            feature_obs.write([int(self._is_highway(agent.x, agent.y)), 1 - carrying, carrying])
             return {
                 "image": image_obs,
                 "features": feature_obs.vector,

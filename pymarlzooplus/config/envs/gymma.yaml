@@ -68,7 +68,8 @@ t_max: 10000000
 
 # RWARE version 1
 # Features follow Gymnasium's dictionary flattening order. Coordinates and carrying
-# status are categorical.
+# status are categorical. The v1 image dictionary also uses two carrying
+# features, [1, 0] for empty and [0, 1] for loaded. V2 uses a single flag.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=500 env_args.key="rware:rware-tiny-2ag-hard-v1"
 # key choices: rware:rware-small-4ag-hard-v1, rware:rware-tiny-4ag-hard-v1, rware:rware-tiny-2ag-hard-v1
 
