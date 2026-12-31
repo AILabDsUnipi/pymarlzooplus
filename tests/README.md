@@ -1193,7 +1193,9 @@ observations/state through both native and external truncation. The external
 RWARE v2 dictionary tests compare normalized and integer positions against
 native flat vectors, with messages enabled and disabled. On a rectangular
 map, local and global images must align heading and load with robot occupancy
-for all four headings, both image formats and both versions. The v1 checks run
+for all four headings, both image formats and both versions. Full-map tests
+check cache reuse and invalidation across turns, resets, layer order changes
+and spatial or channel padding. The v1 checks run
 alongside the seeding tests in every Python/NumPy pixel and full environment job:
 
 ```bash

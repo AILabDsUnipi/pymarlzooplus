@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from numbers import Integral
 from typing import TYPE_CHECKING, FrozenSet, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
         Shelf,
         Warehouse,
     )
+    from pymarlzooplus.envs.rware_v2 import ImageWarehouse
 
     WarehouseBackend = Union[Warehouse, ExternalWarehouse]
     Robot = Union[Agent, ExternalAgent]
@@ -177,7 +179,7 @@ def warehouse_agent_image(warehouse: WarehouseBackend, agent: Robot) -> np.ndarr
 
 
 def warehouse_global_image(
-    warehouse: WarehouseBackend,
+    warehouse: Union[Warehouse, ImageWarehouse],
     layers: Sequence[Enum],
     recompute: bool,
     pad_to_shape: Optional[Tuple[int, ...]],
@@ -188,16 +190,45 @@ def warehouse_global_image(
         warehouse: Simulator owning the snapshot.
         layers: Ordered native layer identifiers.
         recompute: Force an update of the stored snapshot.
-        pad_to_shape: Optional target for the channel and spatial dimensions.
+        pad_to_shape: Target spatial shape, optionally prefixed by a channel count.
 
     Returns:
-        The cached float32 image, refreshed on the first or a forced request.
+        The float32 snapshot for this grid, ordered layers and padded shape.
+
+    Raises:
+        ValueError: The target has invalid dimensions or is smaller than the image.
     """
-    if recompute or warehouse.global_image is None:
-        image = _warehouse_layers(warehouse, layers)
-        if pad_to_shape is not None:
-            padding = [target - size for target, size in zip(pad_to_shape, image.shape)]
-            assert all(amount >= 0 for amount in padding)
-            image = np.pad(image, [(n // 2, n - n // 2) for n in padding])
-        warehouse.global_image = image
-    return warehouse.global_image
+    requested = tuple(layers)
+    shape = (len(requested), *warehouse.grid_size)
+    target = shape
+    if pad_to_shape is not None:
+        if len(pad_to_shape) not in (2, 3) or any(
+            isinstance(n, bool) or not isinstance(n, Integral) for n in pad_to_shape
+        ):
+            raise ValueError("pad_to_shape requires two or three integer dimensions")
+        # Two dimensions describe just the spatial plane. Preserve callers
+        # that also reserve channels for a fixed-size network input.
+        target = tuple(int(n) for n in pad_to_shape)
+        if len(target) == 2:
+            target = (shape[0], *target)
+        if any(size < need for size, need in zip(target, shape)):
+            raise ValueError(f"pad_to_shape {target} cannot contain warehouse image {shape}")
+
+    # _recalc_grid clears the image on reset and step. Between transitions
+    # two queries can ask for different layer orders with identical shapes.
+    cached = warehouse.global_image
+    if (
+        not recompute
+        and cached is not None
+        and cached.shape == target
+        and warehouse.global_image_layers == requested
+    ):
+        return cached
+
+    image = _warehouse_layers(warehouse, requested)
+    if target != shape:
+        padding = [size - need for size, need in zip(target, shape)]
+        image = np.pad(image, [(n // 2, n - n // 2) for n in padding])
+    warehouse.global_image_layers = requested
+    warehouse.global_image = image
+    return image

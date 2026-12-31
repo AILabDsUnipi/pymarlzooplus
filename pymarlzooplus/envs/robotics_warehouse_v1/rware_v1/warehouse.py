@@ -624,7 +624,8 @@ class Warehouse(gym.Env):
             if observation_type == ObserationType.FLATTENED:
                 self.observation_space = self._use_fast_obs()
 
-        self.global_image = None
+        self.global_image: Optional[ndarray] = None
+        self.global_image_layers: Tuple[Enum, ...] = ()
         self.renderer = None
 
     def _make_layout_from_params(
@@ -1098,11 +1099,12 @@ class Warehouse(gym.Env):
         return obs
 
     def _recalc_grid(self) -> None:
-        """Rebuild agent and shelf occupancy layers from current entity coordinates.
+        """Rebuild occupancy and invalidate the previous full-map snapshot.
 
         Returns:
-            None: No value is returned.
+            None. The next image reflects the new episode or joint transition.
         """
+        self.global_image = None
         self.grid[:] = 0
         for s in self.shelfs:
             self.grid[_LAYER_SHELFS, s.y, s.x] = s.id
@@ -1400,10 +1402,15 @@ class Warehouse(gym.Env):
         Args:
             image_layers: Ordered channels to render.
             recompute: Refresh the stored image even if a snapshot exists.
-            pad_to_shape: Optional target dimensions for centered zero padding.
+            pad_to_shape: Target (rows, columns) or (channels, rows, columns)
+                for centered zero padding. Odd padding adds the extra cell last.
 
         Returns:
-            Float32 array indexed by layer, row and column.
+            Float32 array indexed by layer, row and column. The same request
+            can reuse the snapshot until the next reset or step.
+
+        Raises:
+            ValueError: The requested shape is invalid or would crop the grid.
         """
         return warehouse_global_image(self, image_layers, recompute, pad_to_shape)
 

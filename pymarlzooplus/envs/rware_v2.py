@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
@@ -60,7 +61,21 @@ class ImageWarehouse(Warehouse):
         *args: Native Warehouse layout and robot settings.
         **kwargs: Native image or image-dictionary options. The external
             simulator still owns movement, rewards and non-image features.
+
+    Attributes:
+        global_image_layers: Channel order of the current full-map snapshot.
     """
+
+    global_image_layers: Tuple[Enum, ...] = ()
+
+    def _recalc_grid(self) -> None:
+        """Invalidate the previous snapshot on every reset and joint step.
+
+        Returns:
+            None. The native simulator updates occupancy before observation.
+        """
+        super()._recalc_grid()
+        self.global_image = None
 
     def _make_img_obs(self, agent: Agent) -> ndarray:
         """Crop the warehouse layers around one robot after updating the grid.
@@ -85,9 +100,14 @@ class ImageWarehouse(Warehouse):
         Args:
             image_layers: Ordered channels to render.
             recompute: Refresh the stored image even if a snapshot exists.
-            pad_to_shape: Optional target dimensions for centered zero padding.
+            pad_to_shape: Target (rows, columns) or (channels, rows, columns)
+                for centered zero padding. Odd padding adds the extra cell last.
 
         Returns:
-            Float32 array indexed by layer, row and column.
+            Float32 array indexed by layer, row and column. The same request
+            can reuse the snapshot until the next reset or step.
+
+        Raises:
+            ValueError: The requested shape is invalid or would crop the grid.
         """
         return warehouse_global_image(self, image_layers, recompute, pad_to_shape)

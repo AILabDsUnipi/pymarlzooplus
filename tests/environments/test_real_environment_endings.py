@@ -472,6 +472,49 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 env.reset()
                 self.assertEqual(len(env.original_env.unwrapped.request_queue), 31)
 
+    def test_rware_global_image_cache_tracks_grid_channels_and_padding(self) -> None:
+        """Check reuse on a single board and invalidation on steps and resets.
+
+        Returns:
+            None. Spatial and full-shape targets pad the requested axes only.
+            Reordered channels, a new episode or a turn always refresh the map.
+        """
+        import rware.warehouse as external
+
+        from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import warehouse as bundled
+
+        for version, module, kind in (
+            (1, bundled, bundled.ObserationType.IMAGE),
+            (2, external, external.ObservationType.IMAGE),
+        ):
+            key = f"rware:rware-small-2ag-v{version}"
+            env = REGISTRY["gymma"](key=key, seed=7, observation_type=kind)
+            with self.subTest(version=version), closing(env):
+                env.reset()
+                raw = env.original_env.unwrapped
+                layers = (module.ImageLayer.AGENT_DIRECTION, module.ImageLayer.GOALS)
+                initial = raw.get_global_image(layers)
+                self.assertIs(raw.get_global_image(layers), initial)
+                reverse = raw.get_global_image(layers[::-1])
+                np.testing.assert_array_equal(reverse, initial[::-1])
+                spatial = raw.get_global_image(layers, pad_to_shape=(23, 14))
+                np.testing.assert_array_equal(spatial, np.pad(initial, ((0, 0), (1, 2), (2, 2))))
+                full = raw.get_global_image(layers, pad_to_shape=(5, 23, 14))
+                np.testing.assert_array_equal(full, np.pad(initial, ((1, 2), (1, 2), (2, 2))))
+                for target in ((19, 10), (1, 20, 10), (23,), (23, 14.5)):
+                    with self.assertRaisesRegex(ValueError, "pad_to_shape"):
+                        raw.get_global_image(layers, pad_to_shape=target)
+                self.assertIs(raw.get_global_image(layers, pad_to_shape=(5, 23, 14)), full)
+                before = raw.get_global_image(layers)
+                env.step([3, 0])
+                turned = raw.get_global_image(layers)
+                self.assertFalse(np.array_equal(before[0], turned[0]))
+                np.testing.assert_array_equal(turned[1], initial[1])
+                env.reset(seed=7)
+                restored = raw.get_global_image(layers)
+                np.testing.assert_array_equal(restored, initial)
+                self.assertIsNot(raw.get_global_image(layers, recompute=True), restored)
+
     def test_rware_image_layers_align_on_rectangular_maps(self) -> None:
         """Check local crops, rotations and full-map channels at a tall-map edge.
 
