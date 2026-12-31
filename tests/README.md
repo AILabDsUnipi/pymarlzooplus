@@ -1119,6 +1119,11 @@ MultiSpeakerListener keeps the original bonus cutoff near 0.4153 by default.
 With `env_args.mpe_multi_speaker_listener_linear_cutoff=True`, the +10 bonus
 applies strictly below 1.5 times the combined radii (0.1725 with the bundled
 sizes). Tests check both members across changes in listener position.
+ClimbingSpread counts an agent on a landmark below twice the larger radius
+(0.30 by default). With `env_args.mpe_climbing_spread_require_overlap=True`,
+the distance must be strictly below the sum of both radii (0.20). Tests
+check joint and lone-agent payoffs, both boundaries, changes to landmark
+size and the priority of overlapping goals.
 Model and replay tests verify that old runs match the disabled settings and
 training cannot switch reward formulas at resume.
 

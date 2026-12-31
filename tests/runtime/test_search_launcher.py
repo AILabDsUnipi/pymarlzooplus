@@ -231,6 +231,11 @@ class TestSearchPreflight(unittest.TestCase):
                 [True, 1],
             ),
             (
+                {"--config": "qmix", "env_args.mpe_climbing_spread_require_overlap": True},
+                "env_args.key",
+                ["mpe:ClimbingSpread-v0", "mpe:SimpleSpread-v0"],
+            ),
+            (
                 {"--config": "qmix", "env_args.mpe_spread_exclude_self_collisions": True},
                 "env_args.key",
                 ["mpe:SimpleSpread-4-v0", "mpe:DoubleSpread-4ag-v0"],
@@ -554,6 +559,7 @@ class TestSearchPreflight(unittest.TestCase):
             self.assertIs(settings["env_args"]["mpe_spread_exclude_self_collisions"], False)
             self.assertIs(settings["env_args"]["mpe_world_comm_food_proximity"], False)
             self.assertIs(settings["env_args"]["mpe_multi_speaker_listener_linear_cutoff"], False)
+            self.assertIs(settings["env_args"]["mpe_climbing_spread_require_overlap"], False)
             self.assertEqual(settings["env_args"]["msg_bits"], 0)
             self.assertEqual(settings["env_args"]["lbf_action_mask"], "all")
             self.assertEqual(settings["env_args"]["lbf_food_placement"], "native")
@@ -564,6 +570,7 @@ class TestSearchPreflight(unittest.TestCase):
         self.assertNotIn("mpe_spread_exclude_self_collisions", other["env_args"])
         self.assertNotIn("mpe_world_comm_food_proximity", other["env_args"])
         self.assertNotIn("mpe_multi_speaker_listener_linear_cutoff", other["env_args"])
+        self.assertNotIn("mpe_climbing_spread_require_overlap", other["env_args"])
         self.assertNotIn("msg_bits", other["env_args"])
         self.assertNotIn("lbf_action_mask", other["env_args"])
         self.assertNotIn("lbf_food_placement", other["env_args"])

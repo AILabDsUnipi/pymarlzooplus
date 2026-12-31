@@ -95,6 +95,7 @@ def mpe_reward_options(
     exclude_self_collisions: bool,
     food_proximity: bool,
     linear_cutoff: bool = False,
+    require_overlap: bool = False,
 ) -> Dict[str, bool]:
     """Validate opt-ins and forward only the enabled scenario's reward option.
 
@@ -103,6 +104,7 @@ def mpe_reward_options(
         exclude_self_collisions: Omit SimpleSpread's own-agent collision penalty.
         food_proximity: Subtract the nearest food distance term in SimpleWorldComm.
         linear_cutoff: Apply the MultiSpeakerListener goal radius in distance units.
+        require_overlap: Use the sum of radii for ClimbingSpread occupancy.
 
     Returns:
         Keyword arguments for the selected scenario. With all defaults this
@@ -116,6 +118,7 @@ def mpe_reward_options(
         ("mpe_spread_exclude_self_collisions", exclude_self_collisions, "simple_spread"),
         ("mpe_world_comm_food_proximity", food_proximity, "simple_world_comm"),
         ("mpe_multi_speaker_listener_linear_cutoff", linear_cutoff, "multi_speaker_listener"),
+        ("mpe_climbing_spread_require_overlap", require_overlap, "climbing_spread"),
     ):
         if type(value) is not bool:
             raise ValueError(f"env_args.{name} must be a boolean")
@@ -495,6 +498,7 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
             "mpe_spread_exclude_self_collisions",
             "mpe_world_comm_food_proximity",
             "mpe_multi_speaker_listener_linear_cutoff",
+            "mpe_climbing_spread_require_overlap",
         ):
             if settings.get(field) is False:
                 del settings[field]

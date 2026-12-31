@@ -626,6 +626,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
         bonus = "mpe_multi_speaker_listener_linear_cutoff"
+        overlap = "mpe_climbing_spread_require_overlap"
         args.env_args.update(key="mpe:MultiSpeakerListener-v0", **{bonus: True})
         validate_algorithm_config(args)
         args.env_args["key"] = "mpe:SimpleSpeakerListener-v0"
@@ -639,6 +640,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args.env_args["key"] = "mpe:ClimbingSpread-v0"
         with self.assertRaisesRegex(ValueError, spread):
             validate_algorithm_config(args)
+        with mock.patch.dict(args.env_args, {spread: False, overlap: True}):
+            validate_algorithm_config(args)
+            args.env_args["scenario_name"] = "simple_spread"
+            with self.assertRaisesRegex(ValueError, overlap):
+                validate_algorithm_config(args)
         args.env_args["scenario_name"] = "simple_spread"
         validate_algorithm_config(args)
         args.env_args["scenario_name"] = "simple_world_comm"
@@ -648,7 +654,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             validate_algorithm_config(args)
         args.allow_mpe_combined_reward = True
         validate_algorithm_config(args)
-        for field in (spread, food, bonus):
+        for field in (spread, food, bonus, overlap):
             for value in (0, 1, "True", None):
                 with self.subTest(field=field, value=value):
                     with mock.patch.dict(args.env_args, {field: value}):

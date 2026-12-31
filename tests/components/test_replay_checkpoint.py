@@ -483,6 +483,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("mpe:SimpleSpread-v0", "mpe_spread_exclude_self_collisions"),
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
+            ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
         ):
             with self.subTest(key=key):
                 self.args.env_args = {"key": key}

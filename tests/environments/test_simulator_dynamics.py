@@ -471,7 +471,11 @@ class TestParticleActions(unittest.TestCase):
 
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
-        for scenario, flag in (("simple_spread", spread), ("simple_world_comm", food)):
+        for scenario, flag in (
+            ("simple_spread", spread),
+            ("simple_world_comm", food),
+            ("climbing_spread", "mpe_climbing_spread_require_overlap"),
+        ):
             with self.subTest(scenario=scenario), closing(
                 make_env(scenario, **{flag: True})
             ) as direct, closing(
@@ -528,6 +532,73 @@ class TestParticleActions(unittest.TestCase):
             self.assertAlmostEqual(mean, team)
             self.assertEqual((done, info), (other_done, other_info))
             np.testing.assert_array_equal(default.get_obs(), average.get_obs())
+
+    def test_climbing_spread_occupancy_uses_the_selected_strict_radius(self) -> None:
+        """Check joint payoffs and lone-agent penalties at both occupancy boundaries.
+
+        Returns:
+            None. Equality is outside the chosen radius. The two agents use
+            the same rule on every landmark, including after a reset.
+            The independent benchmark still counts distances below 0.1.
+        """
+        key = "mpe:ClimbingSpread-v0"
+        for enabled, radius in ((False, 0.30), (True, 0.20)):
+            options = {"mpe_climbing_spread_require_overlap": True} if enabled else {}
+            with self.subTest(enabled=enabled), closing(
+                _GymmaWrapper(key, seed=13, benchmark=True, **options)
+            ) as env:
+                native = env.original_env.unwrapped
+                world = native.world
+                left, right = world.agents
+                for index, (joint, alone) in enumerate(((5, 0), (7, -5), (11, -6))):
+                    env.reset()
+                    for landmark in world.landmarks:
+                        landmark.state.p_pos[:] = (0, 0.9)
+                    world.landmarks[index].state.p_pos[:] = 0
+                    middle = (0, 0) if enabled else (joint, joint)
+                    for x, y, expected in (
+                        (0.05, 0.10, (joint, joint)),
+                        (0.10, 0.10, (joint, joint)),
+                        (0.25, 0.25, middle),
+                        (0.15, np.nextafter(radius, 0.0), (joint, joint)),
+                        (0.15, radius, (alone, 0)),
+                        (radius, 0.15, (0, alone)),
+                        (0.30, 0.30, (0, 0)),
+                    ):
+                        left.state.p_pos[:] = (-x, 0)
+                        right.state.p_pos[:] = (y, 0)
+                        total, _, _ = env.step([0, 0])
+                        scores = tuple(native.reward_callback(a, world) for a in world.agents)
+                        self.assertEqual(scores, expected)
+                        count = native.info_callback(left, world)[-1]
+                        self.assertEqual(count, int(min(x, y) < 0.10))
+                        # MPE shares the summed payoff and Gymma sums both copies.
+                        self.assertEqual(total, 2 * sum(expected))
+
+    def test_climbing_spread_uses_current_sizes_and_keeps_landmark_priority(self) -> None:
+        """Check the selected rule when two landmarks compete for the same agent.
+
+        Returns:
+            None. Growing a landmark can bring both agents inside its radius.
+            When both goals qualify, the eleven-point goal still takes priority.
+        """
+        key = "mpe:ClimbingSpread-v0"
+        with closing(_GymmaWrapper(key, seed=29, mpe_climbing_spread_require_overlap=True)) as env:
+            env.reset()
+            native = env.original_env.unwrapped
+            world = native.world
+            for agent in world.agents:
+                agent.state.p_pos[:] = 0
+            world.landmarks[0].state.p_pos[:] = (0, 0.9)
+            world.landmarks[1].state.p_pos[:] = 0
+            world.landmarks[2].state.p_pos[:] = (0.25, 0)
+            self.assertEqual(env.step([0, 0])[0], 28)
+            world.landmarks[2].size = 0.12
+            self.assertEqual(env.step([0, 0])[0], 44)
+            # Only the first agent remains on the eleven-point landmark.
+            # It gets -6 even though both still occupy the seven-point one.
+            world.agents[1].state.p_pos[:] = (-0.10, 0)
+            self.assertEqual(env.step([0, 0])[0], 2)
 
     def test_mpe_speaker_bonus_cutoff_is_independent_of_squared_distance_cost(self) -> None:
         """Check listener and speaker rewards across the two bonus boundaries.

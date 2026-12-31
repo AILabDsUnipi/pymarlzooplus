@@ -14,7 +14,24 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Two-agent coordination with unequal landmark coordination payoffs."""
+    """Two-agent coordination with unequal landmark payoffs.
+
+    Args:
+        mpe_climbing_spread_require_overlap: Require the agent and landmark
+            disks to overlap to earn a payoff or incur a lone-agent penalty.
+    """
+
+    def __init__(self, *, mpe_climbing_spread_require_overlap: bool = False) -> None:
+        """Select the occupancy rule for this scenario across episode resets.
+
+        Args:
+            mpe_climbing_spread_require_overlap: Use the sum of the radii.
+                False keeps the larger entity's diameter as the cutoff.
+
+        Returns:
+            None. The rule affects rewards only.
+        """
+        self.require_overlap: bool = mpe_climbing_spread_require_overlap
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -72,8 +89,8 @@ class Scenario(BaseScenario):
             landmark.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             landmark.state.p_vel = np.zeros(world.dim_p)
 
-    def benchmark_data(self, agent: Agent, world: World) -> Tuple[int, int, int, int]:
-        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+    def benchmark_data(self, agent: Agent, world: World) -> Tuple[float, int, float, int]:
+        """Report the original spread diagnostics independently of coordination rewards.
 
         Args:
             agent (Agent): Particle agent whose position, velocity, action, and communication
@@ -82,8 +99,9 @@ class Scenario(BaseScenario):
                 constants, and communication channels.
 
         Returns:
-            Tuple[int, int, int, int]: task-specific reward, distance, or collision diagnostics
-                for evaluation.
+            Spread score, collision count, sum of nearest-agent distances and
+            number of landmarks with an agent closer than 0.1. This benchmark
+            uses its own fixed distance in both reward modes.
         """
         rew = 0
         collisions = 0
@@ -105,56 +123,46 @@ class Scenario(BaseScenario):
         return rew, collisions, min_dists, occupied_landmarks
 
     @staticmethod
-    def is_collision(obj1: Entity, obj2: Entity) -> bool:
-        """Return whether the entities' center distance is smaller than the sum of their radii.
+    def is_collision(obj1: Entity, obj2: Entity, *, require_overlap: bool = False) -> bool:
+        """Check the strict center-distance cutoff for two entities.
 
         Args:
-            obj1 (Entity): Particle-world entities whose center distance and radii determine
-                collision.
-            obj2 (Entity): Particle-world entities whose center distance and radii determine
-                collision.
+            obj1: First entity with a position and radius.
+            obj2: Second entity with a position and radius.
+            require_overlap: Compare with the sum of the radii. By default
+                the historical cutoff is twice the larger radius.
 
         Returns:
-            bool: whether the entities' center distance is smaller than the sum of their radii.
+            True strictly inside the selected distance. With the bundled
+            agent and landmark sizes this means below 0.30 or 0.20 respectively
+            for the historical and overlap rules.
         """
         delta_pos = obj1.state.p_pos - obj2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
-        dist_min = 2 * max(obj1.size, obj2.size)
-        return True if dist < dist_min else False
+        cutoff = obj1.size + obj2.size if require_overlap else 2 * max(obj1.size, obj2.size)
+        return bool(dist < cutoff)
 
     def reward(self, agent: Agent, world: World) -> float:
-        """Apply the selected landmark's joint-occupancy payoff or unilateral-occupancy penalty.
+        """Score the highest-priority landmark occupied by this agent.
 
         Args:
-            agent (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            agent: Agent whose individual payoff is requested.
+            world: The two agents and three landmarks at the current step.
 
         Returns:
-            float: Scenario reward computed from the current particle positions, goals,
-                communication, and collision rules.
+            The joint payoff if the teammate occupies the same landmark,
+            the lone-agent payoff otherwise, or zero outside all landmarks.
         """
-        rew = 0
-        other_agent = [a for a in world.agents if a is not agent][0]
-
-        if self.is_collision(agent, world.landmarks[2]):
-            if self.is_collision(world.landmarks[2], other_agent):
-                rew += 11
-            else:
-                rew -= 6
-        elif self.is_collision(agent, world.landmarks[1]):
-            if self.is_collision(world.landmarks[1], other_agent):
-                rew += 7
-            else:
-                rew -= 5
-        elif self.is_collision(agent, world.landmarks[0]):
-            if self.is_collision(world.landmarks[0], other_agent):
-                rew += 5
-            else:
-                rew -= 0
-
-        return rew
+        other = next(a for a in world.agents if a is not agent)
+        # Preserve the original priority even when a lower-value landmark
+        # would give a joint payoff and the first one gives a penalty.
+        for index, joint, alone in ((2, 11, -6), (1, 7, -5), (0, 5, 0)):
+            landmark = world.landmarks[index]
+            if self.is_collision(agent, landmark, require_overlap=self.require_overlap):
+                if self.is_collision(other, landmark, require_overlap=self.require_overlap):
+                    return joint
+                return alone
+        return 0
 
     @staticmethod
     def observation(agent: Agent, world: World) -> ndarray:

@@ -29,6 +29,11 @@ env_args:
   # (distance < 0.41533 approximately). True uses 1.5 times the sum of radii
   # (distance < 0.1725). The base reward stays minus the squared distance.
   mpe_multi_speaker_listener_linear_cutoff: False
+  # ClimbingSpread only. By default an agent occupies a landmark at a center
+  # distance below twice the larger radius (0.30). True requires a distance
+  # below the sum of the radii (0.20). Both joint payoffs and lone-agent
+  # penalties use this rule. The separate benchmark count still uses 0.10.
+  mpe_climbing_spread_require_overlap: False
   # RWARE v1/v2 only. Zero keeps the original five actions. A positive integer
   # sends that many bits alongside the physical command on every step. Nearby
   # robots see them in their next vector or dictionary observation. Meanings
@@ -175,12 +180,13 @@ t_max: 10000000
 
 # MPE
 # Use env_args.key to select a registered task. Keep the reward settings
-# fixed when resuming. Older runs used False for all three corrections.
+# fixed when resuming. A missing option in an older run means False.
 # To enable one correction for training, include its settings after "with".
 #   env_args.key=mpe:SimpleSpread-3-v0 env_args.mpe_spread_exclude_self_collisions=True
 #   env_args.key=mpe:SimpleWorldComm-v0 env_args.mpe_world_comm_food_proximity=True \
 #     allow_mpe_combined_reward=True
 #   env_args.key=mpe:MultiSpeakerListener-v0 env_args.mpe_multi_speaker_listener_linear_cutoff=True
+#   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_require_overlap=True
 # SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag and SimpleWorldComm
 # have opposing roles. Both "sum" and "mean" train all agents on one reward.
 # Gains on one side can cancel losses on the other. To train or resume,

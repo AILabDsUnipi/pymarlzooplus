@@ -521,6 +521,8 @@ class _GymmaWrapper(MultiAgentEnv):
         mpe_world_comm_food_proximity: Reward prey for approaching food in SimpleWorldComm.
         mpe_multi_speaker_listener_linear_cutoff: Apply the goal bonus within
             1.5 times the combined listener and target radii.
+        mpe_climbing_spread_require_overlap: Require agent and landmark
+            disks to overlap for ClimbingSpread rewards.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -539,6 +541,7 @@ class _GymmaWrapper(MultiAgentEnv):
         mpe_spread_exclude_self_collisions: bool = False,
         mpe_world_comm_food_proximity: bool = False,
         mpe_multi_speaker_listener_linear_cutoff: bool = False,
+        mpe_climbing_spread_require_overlap: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -571,6 +574,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 in SimpleWorldComm. Defaults to False.
             mpe_multi_speaker_listener_linear_cutoff: Compare distance with the
                 pair's goal radius in MultiSpeakerListener. Defaults to False.
+            mpe_climbing_spread_require_overlap: Use the sum of the radii
+                for ClimbingSpread occupancy. Defaults to False.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -597,6 +602,7 @@ class _GymmaWrapper(MultiAgentEnv):
                 mpe_spread_exclude_self_collisions,
                 mpe_world_comm_food_proximity,
                 mpe_multi_speaker_listener_linear_cutoff,
+                mpe_climbing_spread_require_overlap,
             )
         )
         validate_gymma_msg_bits(key, msg_bits, kwargs)
