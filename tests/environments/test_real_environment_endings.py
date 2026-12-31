@@ -1133,6 +1133,48 @@ for task in (native_id, extra_id):
                         else:
                             np.testing.assert_array_equal(vector[:9], original[:9])
 
+    def test_foraging_vector_bounds_follow_rectangular_board_axes(self) -> None:
+        """Check both record types against the physical board at full sight.
+
+        Returns:
+            None. Wide and tall boards admit the last row and column in
+            either level mode. The square registration and timeout survive.
+        """
+        import gymnasium as gym
+
+        for version in (2, 3):
+            task = f"Foraging-11x11-3p-2f-coop-v{version}"
+            for shape in ((5, 9), (9, 5)):
+                for levels in (False, True):
+                    options = dict(
+                        key="lbforaging:" + task,
+                        field_size=shape,
+                        observe_agent_levels=levels,
+                        lbf_food_placement="exact",
+                        time_limit=1,
+                    )
+                    with self.subTest(version=version, shape=shape, levels=levels):
+                        with closing(REGISTRY["gymma"](**options)) as env:
+                            obs, state = env.reset(seed=0)
+                            raw = env.original_env.unwrapped
+                            box = raw.observation_space[0]
+                            corner = (shape[0] - 1, shape[1] - 1)
+                            high = box.high
+                            foods = high[:6].reshape(2, 3)
+                            np.testing.assert_array_equal(foods[:, :2], [corner] * 2)
+                            players = high[6:].reshape(3, -1)
+                            np.testing.assert_array_equal(players[:, :2], [corner] * 3)
+                            np.testing.assert_array_equal(state, np.concatenate(obs))
+                            food = np.argwhere(raw.field)
+                            for row, player in zip(obs, raw.players):
+                                self.assertTrue(box.contains(row))
+                                np.testing.assert_array_equal(row[:6].reshape(2, 3)[:, :2], food)
+                                np.testing.assert_array_equal(row[6:8], player.position)
+                            end = env.step([0] * 3)
+                            self.assertEqual(end, (0.0, True, {"episode_limit": True}))
+                            np.testing.assert_array_equal(env.get_obs(), obs)
+                            self.assertEqual(gym.spec(task).kwargs["field_size"], (11, 11))
+
     def test_foraging_v3_grid_does_not_change_the_vector_registration(self) -> None:
         """Open both layouts at once and check their native and flattened spaces.
 

@@ -151,6 +151,9 @@ t_max: 10000000
 # and left borders. With sight 2, each coordinate must be within two cells of
 # the observer, including diagonals. The released vector filter can show a
 # teammate four cells away there. Food and full views are unchanged.
+# For direct field_size=(rows, columns) overrides, both versions use the
+# same (row, column) order for food and player vectors. Gymma corrects
+# the released space bounds on rectangular boards. Values stay unchanged.
 # Direct Gymma callers requesting grid_observation=True keep the simulator's
 # player, food and access layers. For v3 Gymma fixes their declared shape to
 # (3, 2*sight+1, 2*sight+1) before flattening. The default tasks stay vectors.

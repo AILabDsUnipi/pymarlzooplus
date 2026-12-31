@@ -5,11 +5,35 @@ from typing import TYPE_CHECKING, Tuple
 from lbforaging.foraging import ForagingEnv
 
 from pymarlzooplus.envs.gym_registration import LBF_V3_ENTRY, ensure_grid_registration
-from pymarlzooplus.utils.environments.foraging import foraging_grid_space
+from pymarlzooplus.utils.environments.foraging import foraging_grid_space, foraging_vector_space
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Box
     from numpy import ndarray
+
+
+class RectangularForagingEnv(ForagingEnv):
+    """Correct v3 vector bounds before the native simulator checks each row.
+
+    Args:
+        *args: Native ForagingEnv arguments.
+        **kwargs: Simulator settings for a rectangular board in vector mode.
+            The parent retains its observation encoder, reset and step rules.
+    """
+
+    def _get_observation_space(self) -> Box:
+        """Use the actual order of both food and player coordinates.
+
+        Returns:
+            One float32 vector space with distinct row and column limits.
+        """
+        return foraging_vector_space(
+            self.field_size,
+            self.max_num_food,
+            self._observe_agent_levels,
+            self.max_player_level,
+            self.max_food_level,
+        )
 
 
 class GridForagingEnv(ForagingEnv):

@@ -151,6 +151,44 @@ def limit_foraging_sight(
     return result
 
 
+def foraging_vector_space(
+    field_size: Sequence[int],
+    max_num_food: int,
+    observe_agent_levels: bool,
+    player_limits: ndarray,
+    food_limits: Optional[ndarray],
+) -> Box:
+    """Bound each LBF vector record in the order emitted by both simulators.
+
+    Args:
+        field_size: Board dimensions in rows and columns, including the border.
+        max_num_food: Number of reserved food triples, including empty slots.
+        observe_agent_levels: Include each visible player's strength when true.
+        player_limits: Upper level bound for every player before permutation.
+        food_limits: Explicit upper bounds, or None for strength derived at reset.
+
+    Returns:
+        A flat float32 Box for one observer. Empty coordinates are -1. The
+        bounds also cover partial views where local coordinates can be smaller.
+    """
+    import numpy as np
+    from gymnasium.spaces import Box
+
+    # np.nonzero(field) and Player.position both emit (row, column).
+    # The released Box uses (width, height) instead. Square maps hide
+    # the swap, but on a 5x9 board column 8 would exceed its bound of 4.
+    rows, columns = field_size
+    position = [rows - 1, columns - 1]
+    food = max(food_limits) if food_limits is not None else sum(sorted(player_limits)[:3])
+    low = [-1, -1, 0] * max_num_food
+    high = [*position, food] * max_num_food
+    player_low = [-1, -1, 0] if observe_agent_levels else [-1, -1]
+    player_high = [*position, max(player_limits)] if observe_agent_levels else position
+    low.extend(player_low * len(player_limits))
+    high.extend(player_high * len(player_limits))
+    return Box(np.asarray(low, dtype=np.float32), np.asarray(high, dtype=np.float32))
+
+
 def foraging_grid_space(
     sight: int,
     observe_agent_levels: bool,

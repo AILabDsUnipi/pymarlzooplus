@@ -11,6 +11,7 @@ from gymnasium.wrappers import TimeLimit as GymTimeLimit
 from pymarlzooplus.envs.gym_registration import (
     LBF_V3_ENTRY,
     LBF_V3_GRID_ENTRY,
+    LBF_V3_RECT_ENTRY,
     RWARE_V2_DICT_ENTRY,
     RWARE_V2_ENTRY,
     RWARE_V2_IMAGE_ENTRY,
@@ -225,7 +226,7 @@ class TimeLimit(GymTimeLimit):
         spec = env.unwrapped.spec
         foraging_v3 = (
             spec is not None
-            and spec.entry_point in (LBF_V3_ENTRY, LBF_V3_GRID_ENTRY)
+            and spec.entry_point in (LBF_V3_ENTRY, LBF_V3_GRID_ENTRY, LBF_V3_RECT_ENTRY)
             and spec.id.endswith("-v3")
         )
         if joint_loading and not (

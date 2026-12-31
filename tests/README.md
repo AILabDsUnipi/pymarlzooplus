@@ -1072,6 +1072,8 @@ under the released rule. Joint mode counts loaders per target and still
 requires enough combined strength. Tests check multiple foods, invalid
 commands, penalties, player scores, masks and both endings at the cap.
 Training and replay restores reject a change of loading rule.
+Rectangular LBF vector tests compare each food and observer position with
+the native board on 5x9 and 9x5 layouts, with and without player levels.
 LBF visibility checks compare the two versions on identical boards, including
 corners, edges, interior cells and the last transition. They cover player
 vectors with and without levels, full visibility, unchanged food records,

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 LBF_V3_ENTRY = "lbforaging.foraging:ForagingEnv"
 LBF_V3_GRID_ENTRY = "pymarlzooplus.envs.lbf_registration:GridForagingEnv"
+LBF_V3_RECT_ENTRY = "pymarlzooplus.envs.lbf_registration:RectangularForagingEnv"
 RWARE_V2_ENTRY = "rware.warehouse:Warehouse"
 RWARE_V2_DICT_ENTRY = "pymarlzooplus.envs.rware_v2:DictionaryWarehouse"
 RWARE_V2_IMAGE_ENTRY = "pymarlzooplus.envs.rware_v2:ImageWarehouse"
@@ -127,8 +128,14 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
         # The same registered ID can concurrently serve a normal vector task.
         spec = gym.spec(key.split(":", 1)[1]) if isinstance(task, str) else task
         grid = kwargs.get("grid_observation", spec.kwargs.get("grid_observation", False))
-        if spec.entry_point == LBF_V3_ENTRY and grid:
-            task = replace(spec, entry_point=LBF_V3_GRID_ENTRY)
+        if spec.entry_point == LBF_V3_ENTRY:
+            size = kwargs.get("field_size", spec.kwargs.get("field_size"))
+            if grid:
+                task = replace(spec, entry_point=LBF_V3_GRID_ENTRY)
+            elif size is not None and size[0] != size[1]:
+                # The native vector check runs inside reset and step, before
+                # an observation wrapper can correct its reversed bounds.
+                task = replace(spec, entry_point=LBF_V3_RECT_ENTRY)
     elif key.startswith("rware:") and key.endswith("-v2"):
         # Load the optional package only for its own tasks. Apply the same
         # bounds as bundled v1 to difficulty-derived queues, per instance.

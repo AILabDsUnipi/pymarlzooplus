@@ -21,7 +21,11 @@ import numpy as np
 from gymnasium import Env
 from gymnasium.utils import seeding
 
-from pymarlzooplus.utils.environments.foraging import foraging_grid_space, foraging_moves
+from pymarlzooplus.utils.environments.foraging import (
+    foraging_grid_space,
+    foraging_moves,
+    foraging_vector_space,
+)
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Space
@@ -336,6 +340,7 @@ class ForagingEnv(Env):
         Returns:
             A float32 Box. Grids retain both spatial axes. Vectors contain
             food triples followed by player coordinates and optional levels.
+            Both record types use row before column, even on rectangular maps.
         """
         if self._grid_observation:
             return foraging_grid_space(
@@ -345,30 +350,13 @@ class ForagingEnv(Env):
                 self.max_food_level,
             )
 
-        player_levels = sorted(self.max_player_level)
-        max_food_level = (
-            max(self.max_food_level) if self.max_food_level is not None else sum(player_levels[:3])
+        return foraging_vector_space(
+            self.field_size,
+            self.max_num_food,
+            self._observe_agent_levels,
+            self.max_player_level,
+            self.max_food_level,
         )
-        field_x = self.field.shape[1]
-        field_y = self.field.shape[0]
-
-        max_num_food = self.max_num_food
-
-        if self._observe_agent_levels:
-            min_obs = [-1, -1, 0] * max_num_food + [-1, -1, 0] * len(self.players)
-            max_obs = [field_x - 1, field_y - 1, max_food_level] * max_num_food + [
-                field_x - 1,
-                field_y - 1,
-                max(self.max_player_level),
-            ] * len(self.players)
-        else:
-            min_obs = [-1, -1, 0] * max_num_food + [-1, -1] * len(self.players)
-            max_obs = [field_x - 1, field_y - 1, max_food_level] * max_num_food + [
-                field_x - 1,
-                field_y - 1,
-            ] * len(self.players)
-
-        return gym.spaces.Box(np.array(min_obs), np.array(max_obs), dtype=np.float32)
 
     @classmethod
     def from_obs(cls, obs: Any) -> ForagingEnv:
