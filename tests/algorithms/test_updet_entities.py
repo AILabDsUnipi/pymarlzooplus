@@ -132,6 +132,152 @@ class TestLocalEntities(unittest.TestCase):
         self.assertTrue(visible[1, -1])
         self.assertFalse(visible[1, -2])
 
+    def test_equal_width_grid_and_vector_use_different_self_fields(self) -> None:
+        """Distinguish a 3x3 LBF grid from three foods and six player triples.
+
+        Returns:
+            None. A walkable empty cell remains visible. Zero boundary cells
+            are hidden and the observer occurs only in the first token.
+        """
+        for version in (2, 3):
+            with self.subTest(version=version):
+                key = f"lbforaging:Foraging-1s-11x11-6p-3f-coop-v{version}"
+                named = key.replace("Foraging-", "Foraging-grid-")
+                vector = _agent("gymma", 27, 6, key=key)
+                grid = _agent("gymma", 27, 6, key=key, grid_observation=True)
+                registered = _agent("gymma", 27, 6, key=named)
+                override = _agent("gymma", 27, 6, key=named, grid_observation=False)
+                self.assertEqual(vector.tokenizer.indices[0, 0].tolist(), [9, 10, 11])
+                torch.testing.assert_close(override.tokenizer.indices, vector.tokenizer.indices)
+                torch.testing.assert_close(registered.tokenizer.indices, grid.tokenizer.indices)
+                self.assertEqual(grid.tokenizer.indices[0, 0].tolist(), [4, 13, 22])
+                self.assertEqual(grid.tokenizer.offsets[0, 1].tolist(), [-1, -1])
+                self.assertEqual(grid.tokenizer.offsets[0, 8].tolist(), [1, 1])
+                x = torch.zeros(6, 1, 27)
+                x[0, 0, [4, 9, 26]] = 1
+                _, valid = grid.tokenizer(x)
+                self.assertEqual(valid[0].nonzero().flatten().tolist(), [0, 1, 8])
+                self.assertEqual(valid[1].sum().item(), 1)
+                with self.assertRaisesRegex(ValueError, "spatial width"):
+                    _agent("gymma", 27, 6, key=named, sight=2)
+
+    def test_warehouse_image_features_belong_only_to_self(self) -> None:
+        """Gather overlapping channels in the local, possibly rotated image.
+
+        Returns:
+            None. The feature prefix follows Gymnasium's sorted dictionary
+            order. Every other token uses only its own cell's channel values.
+        """
+        for version, features in ((1, 7), (2, 6)):
+            for mode, prefix in (("img", 0), ("imgdict-Nd", features)):
+                with self.subTest(version=version, mode=mode):
+                    key = f"rware:rware-{mode}-tiny-2ag-hard-v{version}"
+                    width = prefix + 45
+                    agent = _agent("gymma", width, 2, key=key)
+                    tokens = agent.tokenizer
+                    centers = [prefix + 9 * i + 4 for i in range(5)]
+                    self.assertEqual(tokens.indices[0, 0].tolist(), centers + list(range(prefix)))
+                    last = [prefix + 9 * i + 8 for i in range(5)]
+                    self.assertEqual(tokens.indices[0, -1].tolist(), last + [width] * prefix)
+                    x = torch.zeros(2, 1, width)
+                    x[0, 0, last[:3]] = 1
+                    _, visible = tokens(x)
+                    self.assertEqual(visible[0].nonzero().flatten().tolist(), [0, 8])
+                    if prefix:
+                        before, _ = tokens(x)
+                        x[0, 0, prefix - 1] = 1
+                        after, _ = tokens(x)
+                        self.assertFalse(torch.equal(before[0, 0], after[0, 0]))
+                        torch.testing.assert_close(before[:, 1:], after[:, 1:])
+
+    def test_large_spatial_views_keep_every_cell_with_bounded_attention(self) -> None:
+        """Verify centered patch offsets, their zero padding and the attention bound.
+
+        Returns:
+            None. Every local value enters exactly once, including far corners.
+            The learned projection distinguishes positions inside each patch.
+        """
+        for side in (7, 9, 11, 39):
+            with self.subTest(side=side):
+                width = 3 * side**2
+                key = "lbforaging:Foraging-grid-19x19-2p-3f-coop-v3"
+                agent = _agent("gymma", width, 2, key=key, sight=side // 2)
+                tokens = agent.tokenizer
+                self.assertLessEqual(tokens.slots, 49)
+                indices = tokens.indices[0]
+                actual = indices[indices != width].sort().values
+                torch.testing.assert_close(actual, torch.arange(width))
+                middle = side**2 // 2
+                area = indices.size(1) // 3
+                self.assertEqual(indices[0, area // 2].item(), middle)
+                if side == 11:
+                    self.assertEqual(tokens.offsets[0, 1].tolist(), [-6, -6])
+                    self.assertEqual(indices[1, :9].tolist(), [width] * 8 + [0])
+                    self.assertEqual(indices[-1, 0].item(), side**2 - 1)
+
+                x = torch.zeros(2, 1, width)
+                x[0, 0, [0, middle, width - 1]] = 1
+                _, valid = tokens(x)
+                self.assertEqual(valid[0].nonzero().flatten().tolist(), [0, 1, tokens.slots - 1])
+                self.assertEqual(valid[1].sum().item(), 1)
+
+    def test_spatial_learner_updates_keep_observers_independent(self) -> None:
+        """Train UPDeT on flattened sensor views through its normal rollout schema.
+
+        Returns:
+            None. A local change affects that agent's action values and memory,
+            and a learner update changes the projection with finite gradients.
+        """
+        for key, width in (
+            ("lbforaging:Foraging-grid-5s-11x11-2p-2f-coop-v3", 363),
+            ("rware:rware-img-tiny-2ag-hard-v1", 45),
+            ("rware:rware-imgdict-tiny-2ag-hard-v2", 51),
+        ):
+            with self.subTest(key=key):
+                args = small_args(
+                    "updet",
+                    env="gymma",
+                    env_args={"key": key},
+                    n_agents=2,
+                    unit_dim=width,
+                    state_shape=2 * width,
+                    episode_limit=2,
+                )
+                info = {"obs_shape": width, "state_shape": 2 * width, "n_actions": args.n_actions}
+                scheme, groups, prep = build_episode_scheme(args, info)
+                batch = buffers.EpisodeBatch(scheme, groups, 2, 3, preprocess=prep)
+                views = torch.zeros_like(batch["obs"])
+                views[..., -1] = 1
+                batch.update(
+                    {
+                        "obs": views,
+                        "state": views.flatten(2),
+                        "actions": torch.zeros_like(batch["actions"]),
+                        "avail_actions": torch.ones_like(batch["avail_actions"]),
+                        "reward": torch.randn_like(batch["reward"]),
+                        "terminated": torch.zeros_like(batch["terminated"]),
+                    }
+                )
+                mac, learner, _ = make_learner(args, batch.scheme, groups)
+                agent = mac.agent
+                x = views[0, 0].unsqueeze(1)
+                hidden = agent.init_hidden().expand(2, 1, -1)
+                with torch.no_grad():
+                    before, memory = agent(x, hidden)
+                    changed = x.clone()
+                    changed[1, 0, -1] = 0
+                    after, updated = agent(changed, hidden)
+                for first, second in ((before, after), (memory, updated)):
+                    torch.testing.assert_close(first[0], second[0], rtol=0, atol=0)
+                    self.assertFalse(torch.equal(first[1], second[1]))
+
+                weight = agent.tokenizer.project.weight
+                old = weight.detach().clone()
+                learner.train(batch, 10, 0)
+                self.assertTrue(torch.isfinite(weight.grad).all())
+                self.assertTrue(torch.isfinite(weight).all())
+                self.assertFalse(torch.equal(old, weight))
+
     def test_warehouse_sensor_radius_follows_registration_and_override(self) -> None:
         """Check larger RWARE grids and the precedence of a direct sensor override.
 

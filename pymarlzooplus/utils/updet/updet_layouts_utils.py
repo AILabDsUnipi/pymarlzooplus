@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from enum import Enum
 from types import SimpleNamespace
 from typing import List, NamedTuple, Tuple
 
@@ -11,7 +12,7 @@ class Entity(NamedTuple):
 
     Attributes:
         kind: Semantic type shared by interchangeable entities.
-        fields: Local feature indices in the order consumed by the projection.
+        fields: Ordered local indices. The row width itself selects constant zero.
         visibility: Presence rule evaluated before adding spatial information.
         offset: Relative (column, row) for a cell in a local sensor grid.
     """
@@ -79,6 +80,67 @@ def _warehouse(width: int, radius: int, bits: int) -> Layout:
         if offset != (0, 0):
             result.append(Entity("robot", _span(base, 5 + bits), "present", offset))
         result.append(Entity("shelf", _span(base + 5 + bits, 2), "present", offset))
+    return result
+
+
+def _spatial(width: int, side: int, channels: int, prefix: int = 0) -> Layout:
+    """Tokenize a flattened channel-first crop in its observer's coordinate frame.
+
+    Args:
+        width: Actual Gymma row length after flattening the native space.
+        side: Odd number of rows and columns around the observer.
+        channels: Number of planes, in the simulator's order.
+        prefix: Leading robot features from RWARE's image dictionary, if any.
+
+    Returns:
+        The central patch as self, then surrounding patches in row-major order.
+        Offsets are (column, row) in cells relative to the observer. RWARE
+        may already have rotated the crop, so no heading transform is applied.
+
+    Raises:
+        ValueError: The configured crop does not match the flattened observation.
+    """
+    if side < 1 or side % 2 == 0 or channels < 1 or width != prefix + channels * side**2:
+        raise ValueError(
+            f"Invalid spatial width {width} for {prefix} features and "
+            f"{channels} layers of {side}x{side} cells"
+        )
+
+    # A token per cell gives a fourth-power attention cost in the side
+    # length. Use the smallest odd patch side that fits at most 7x7 tokens.
+    # Odd sizes put the observer at the exact center of its patch. For a
+    # 3x3 through 7x7 view this is simply one token per cell. Larger crops
+    # keep every value in a distinct projection column, without averaging.
+    patch = (side + 6) // 7
+    if patch % 2 == 0:
+        patch += 1
+    radius = side // 2
+    half = patch // 2
+    reach = (radius + half) // patch
+    centers = range(-reach * patch, reach * patch + 1, patch)
+    result: Layout = []
+    for dy in centers:
+        for dx in centers:
+            # Compile the gather once. VectorTokens appends a constant zero
+            # at index width. Use it for partial edge patches so every patch
+            # has identical channel and within-patch positions on the device.
+            fields = tuple(
+                prefix + layer * side**2 + row * side + col
+                if 0 <= row < side and 0 <= col < side
+                else width
+                for layer in range(channels)
+                for row in range(radius + dy - half, radius + dy + half + 1)
+                for col in range(radius + dx - half, radius + dx + half + 1)
+            )
+            if dx == dy == 0:
+                # The center can also contain a shelf. Keep all layers and
+                # append the private features after the shared spatial fields.
+                result.insert(0, Entity("self", fields + _span(0, prefix)))
+            else:
+                # Accessible empty cells carry a nonzero access flag. Only
+                # patches with no observed signal at all are masked out.
+                kind = "cell" if patch == 1 else "patch"
+                result.append(Entity(kind, fields, "nonempty", (dx, dy)))
     return result
 
 
@@ -295,7 +357,18 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
     options = args.env_args
     if args.env == "gymma":
         family, task = options["key"].split(":", 1)
-        if family == "lbforaging":
+        sight = re.search(r"-(\d+)s-", task)
+        grid = options.get("grid_observation", task.startswith("Foraging-grid-"))
+        if family == "lbforaging" and grid:
+            # Player, food and accessibility planes can have exactly the
+            # same width as food/player triples. Select by mode before width.
+            side = math.isqrt(width // 3)
+            if "sight" in options:
+                side = 2 * options["sight"] + 1
+            elif sight:
+                side = 2 * int(sight.group(1)) + 1
+            layout = _spatial(width, side, 3)
+        elif family == "lbforaging":
             match = re.search(r"-(\d+)f-", task)
             if not match:
                 raise ValueError(f"Missing food count in {task}")
@@ -306,9 +379,23 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
             # applies explicit overrides after the registered defaults. A
             # fixed radius of one would silently fold the extra sensor cells
             # into the variable-width self record and shift every local offset.
-            sight = re.search(r"-(\d+)s-", task)
             radius = options.get("sensor_range", int(sight.group(1)) if sight else 1)
-            layout = _warehouse(width, radius, options.get("msg_bits", 0))
+            # The two simulators use distinct enums for the same formats.
+            # Inspect names without importing either optional dependency.
+            kind = options.get("observation_type")
+            if isinstance(kind, Enum):
+                kind = kind.name
+            if kind is None and task.startswith("rware-img"):
+                kind = "IMAGE_DICT" if task.startswith("rware-imgdict-") else "IMAGE"
+            if kind in ("IMAGE", "IMAGE_DICT"):
+                # Gymnasium sorts Dict keys, so features precede the image.
+                # V1 has two carrying categories, v2 has a single flag.
+                prefix = (7 if task.endswith("-v1") else 6) if kind == "IMAGE_DICT" else 0
+                layers = options.get("image_observation_layers")
+                channels = len(layers) if layers is not None else 5
+                layout = _spatial(width, 2 * radius + 1, channels, prefix)
+            else:
+                layout = _warehouse(width, radius, options.get("msg_bits", 0))
         elif family == "mpe":
             name = task.split("-")[0]
             layouts = [_particles(name, agents, i) for i in range(agents)]

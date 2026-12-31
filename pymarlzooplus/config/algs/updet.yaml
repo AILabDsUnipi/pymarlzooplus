@@ -27,6 +27,14 @@ epsilon_anneal_time: 50000                           # Environment steps over wh
 evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
 
 # --- Observations ---
+# Gymma keeps a flat replay row. UPDeT reads LBF grids and RWARE images as
+# spatial layers using the task ID or explicit simulator observation mode.
+# The center is self, including any RWARE image-dictionary features. Cells
+# retain all channels and relative positions in the observer's own view.
+# Up to 7x7, each cell has its own token. On larger crops the smallest odd
+# square patches that fit a 7x7 token grid bound the attention cost. Every
+# value retains its own position in the patch before projection. All-zero
+# surroundings are masked. The action head and private memory are unchanged.
 # RWARE vector tasks use the registered sensor radius (e.g. -2s- means 5x5).
 # A direct sensor_range override takes precedence, just as in Gymnasium.
 obs_agent_id: False  # Unsupported by this architecture. Options: false
