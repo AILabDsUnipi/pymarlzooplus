@@ -1159,6 +1159,15 @@ extra Python 3.12/NumPy 2 job) and the full environment jobs, saving `lbf-seedin
 python -m unittest tests.environments.test_lbf_seeding -v
 ```
 
+## Spatial Gymma observations
+
+The real environment tests compare LBF grid and RWARE image IDs with direct
+simulator options in both versions. Clean Sacred processes train UPDeT on
+an LBF grid and an RWARE image dictionary, then verify finite losses and
+the task identity saved alongside replay. The UPDeT CPU tests also cover
+equal-width grids and vectors, spatial offsets, edge padding, the 49-token
+limit, observer isolation and gradient updates to the learned projection.
+
 ## Warehouse v1 reproducibility
 
 `tests.environments.test_warehouse_seeding` checks the real bundled Warehouse v1 simulator and

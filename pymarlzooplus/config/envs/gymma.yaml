@@ -49,6 +49,20 @@ runner_log_interval: 10000
 learner_log_interval: 10000
 t_max: 10000000
 
+# Spatial observations in Gymma
+# Use the task key to select a grid or image, including in parallel workers.
+# For LBF v2/v3 insert "grid-" after "Foraging-". The three planes contain
+# players, food and accessible cells. For RWARE v1/v2 insert "img-" after
+# "rware-" for the local layers or "imgdict-" to include robot features.
+# Add "Nd-" after either image prefix for a fixed north-up view. Otherwise
+# the view rotates with the robot. Both image formats require msg_bits=0.
+# Gymma stores flat rows. UPDeT groups their spatial channels automatically.
+# Examples for --config=updet --env-config=gymma with
+#   env_args.key="lbforaging:Foraging-grid-2s-11x11-3p-2f-coop-v2"
+#   env_args.key="lbforaging:Foraging-grid-1s-11x11-6p-3f-coop-v3"
+#   env_args.key="rware:rware-img-tiny-2ag-hard-v1" env_args.time_limit=500
+#   env_args.key="rware:rware-imgdict-Nd-tiny-2ag-hard-v2" env_args.time_limit=500
+
 # RWARE communication in both versions
 # index = physical_action * 2**msg_bits + message, most significant bit first.
 # Physical actions are 0 wait, 1 forward, 2 left, 3 right and 4 load/unload.
@@ -107,7 +121,7 @@ t_max: 10000000
 # teammate four cells away there. Food and full views are unchanged.
 # Direct Gymma callers requesting grid_observation=True keep the simulator's
 # player, food and access layers. For v3 Gymma fixes their declared shape to
-# (3, 2*sight+1, 2*sight+1) before flattening. Registered tasks stay vectors.
+# (3, 2*sight+1, 2*sight+1) before flattening. The default tasks stay vectors.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=50 env_args.key="lbforaging:Foraging-4s-11x11-3p-2f-coop-v3"
 # key choices: lbforaging:Foraging-4s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-8x8-3p-2f-coop-v3, lbforaging:Foraging-2s-9x9-3p-2f-coop-v3, lbforaging:Foraging-7s-20x20-5p-3f-coop-v3, lbforaging:Foraging-2s-12x12-2p-2f-coop-v3, lbforaging:Foraging-8s-25x25-8p-5f-coop-v3, lbforaging:Foraging-7s-30x30-7p-4f-coop-v3
 

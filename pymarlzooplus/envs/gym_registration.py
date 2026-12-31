@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from importlib import import_module
@@ -17,6 +18,63 @@ LBF_V3_GRID_ENTRY = "pymarlzooplus.envs.lbf_registration:GridForagingEnv"
 RWARE_V2_ENTRY = "rware.warehouse:Warehouse"
 RWARE_V2_DICT_ENTRY = "pymarlzooplus.envs.rware_v2:DictionaryWarehouse"
 RWARE_V2_IMAGE_ENTRY = "pymarlzooplus.envs.rware_v2:ImageWarehouse"
+
+
+def _spatial_task(key: str) -> Union[str, EnvSpec]:
+    """Resolve optional LBF and RWARE names inside each Gymma worker.
+
+    Args:
+        key: Module-prefixed task after selecting the bundled or external backend.
+
+    Returns:
+        The original key for regular or already registered tasks. Otherwise
+        a per-instance Gymnasium specification derived from the corresponding
+        vector task. Explicit gym.make arguments still override these defaults.
+
+    Raises:
+        ValueError: A grid name requests a sight radius outside the board.
+        gymnasium.error.Error: The underlying vector task is unknown.
+    """
+    import gymnasium as gym
+
+    module, _, name = key.partition(":")
+    if name.startswith("Foraging-grid-"):
+        if name in gym.registry:
+            return key
+        # The v3 grid catalog includes more sight radii than its vector
+        # catalog. Prefer an exact vector counterpart (including our extra
+        # maps and bundled v2), then use the full-view task's level rules.
+        base = name.replace("Foraging-grid-", "Foraging-", 1)
+        options: Dict[str, Any] = {"grid_observation": True}
+        sight = re.fullmatch(r"Foraging-(\d+)s-((\d+)x\d+-.+)", base)
+        if sight and base not in gym.registry:
+            radius = int(sight.group(1))
+            if not 1 <= radius <= int(sight.group(3)):
+                raise ValueError(f"Invalid grid sight radius in {name}")
+            options["sight"] = radius
+            base = "Foraging-" + sight.group(2)
+    elif name.startswith(("rware-img-", "rware-imgdict-")):
+        # Importing the selected package registers the ordinary vector IDs.
+        # Its bulk image catalog is optional and is process-local, so a
+        # parent's registration alone would not reach a spawned worker.
+        backend = import_module(module + ".warehouse")
+        if name in gym.registry:
+            return key
+        kind = backend.ObserationType if name.endswith("-v1") else backend.ObservationType
+        _, mode, suffix = name.split("-", 2)
+        directional = not suffix.startswith("Nd-")
+        base = "rware-" + (suffix if directional else suffix[3:])
+        options = {
+            "observation_type": kind.IMAGE_DICT if mode == "imgdict" else kind.IMAGE,
+            "image_observation_directional": directional,
+        }
+    else:
+        return key
+
+    # Preserve the spatial ID for diagnostics without changing the registered
+    # vector task or installing thousands of unrelated names on every worker.
+    spec = gym.spec(base)
+    return replace(spec, id=name, kwargs={**spec.kwargs, **options})
 
 
 @contextmanager
@@ -41,12 +99,12 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
     """
     import gymnasium as gym
 
-    task: Union[str, EnvSpec] = key
+    task = _spatial_task(key)
     if key.startswith("lbforaging:") and key.endswith("-v3"):
         # LBF 2.0.0 fails while constructing the grid Box, before an
         # ObservationWrapper could run. Override only this instance's factory.
         # The same registered ID can concurrently serve a normal vector task.
-        spec = gym.spec(key.split(":", 1)[1])
+        spec = gym.spec(key.split(":", 1)[1]) if isinstance(task, str) else task
         grid = kwargs.get("grid_observation", spec.kwargs.get("grid_observation", False))
         if spec.entry_point == LBF_V3_ENTRY and grid:
             task = replace(spec, entry_point=LBF_V3_GRID_ENTRY)
@@ -56,7 +114,7 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
         # Hard single-robot tasks otherwise have zero requests. On tiny easy
         # maps 16-19 robots request at least as many shelves as exist.
         rware = import_module("rware")
-        spec = gym.spec(key.split(":", 1)[1])
+        spec = gym.spec(key.split(":", 1)[1]) if isinstance(task, str) else task
         settings = {**spec.kwargs, **kwargs}
         if spec.entry_point == RWARE_V2_ENTRY:
             # Repair observations at their source before Gymnasium checks

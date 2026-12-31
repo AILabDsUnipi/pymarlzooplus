@@ -5,6 +5,7 @@ import os
 import random
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -514,6 +515,127 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 restored = raw.get_global_image(layers)
                 np.testing.assert_array_equal(restored, initial)
                 self.assertIsNot(raw.get_global_image(layers, recompute=True), restored)
+
+    def test_updet_spatial_tasks_train_and_save_through_sacred(self) -> None:
+        """Exercise spatial IDs in clean processes with the installed simulators.
+
+        Returns:
+            None. Each CLI run builds the policy, trains from replay, evaluates
+            and saves checkpoints under the spatial task's original identity.
+        """
+        for key in (
+            "lbforaging:Foraging-grid-1s-11x11-6p-3f-coop-v3",
+            "rware:rware-imgdict-Nd-tiny-2ag-hard-v2",
+        ):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pymarlzooplus.main",
+                        "--config=updet",
+                        "--env-config=gymma",
+                        "with",
+                        f"env_args.key={key}",
+                        "env_args.time_limit=3",
+                        "seed=19",
+                        "t_max=6",
+                        "batch_size=1",
+                        "buffer_size=4",
+                        "test_nepisode=1",
+                        "test_interval=3",
+                        "learner_log_interval=1",
+                        "use_cuda=False",
+                        "use_cuda_cnn_modules=False",
+                        "save_model=True",
+                        "save_replay_buffer=True",
+                        f"local_results_path={directory}",
+                    ],
+                    capture_output=True,
+                    encoding="utf-8",
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8", "OMP_NUM_THREADS": "1"},
+                    timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                root = Path(directory)
+                (record,) = root.rglob("run.json")
+                self.assertEqual(json.loads(record.read_bytes())["status"], "COMPLETED")
+                metrics = json.loads((record.parent / "metrics.json").read_bytes())
+                self.assertGreaterEqual(len(metrics["loss"]["values"]), 2)
+                self.assertTrue(np.isfinite(metrics["loss"]["values"]).all())
+                checkpoints = list(root.rglob("checkpoint_metadata.json"))
+                self.assertTrue(checkpoints)
+                for path in checkpoints:
+                    metadata = json.loads(path.read_bytes())
+                    self.assertEqual(metadata["env_args"]["key"], key)
+                    self.assertTrue((path.parent / "replay_buffer.npz").is_file())
+
+    def test_spatial_gymma_keys_match_direct_simulator_options(self) -> None:
+        """Open LBF grids and RWARE images without bulk optional registration.
+
+        Returns:
+            None. Spatial IDs and direct options yield identical seeded rows
+            through reset and a joint step. Opening the alias never changes
+            the vector registration or installs a global Gymnasium alias.
+        """
+        import gymnasium as gym
+        from rware.warehouse import ObservationType
+
+        from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import ObserationType
+
+        cases = [
+            (
+                "lbforaging:Foraging-grid-2s-11x11-3p-2f-coop-v2",
+                "lbforaging:Foraging-2s-11x11-3p-2f-coop-v2",
+                {"grid_observation": True},
+                75,
+            ),
+            (
+                "lbforaging:Foraging-grid-1s-11x11-6p-3f-coop-v3",
+                "lbforaging:Foraging-11x11-6p-3f-coop-v3",
+                {"grid_observation": True, "sight": 1},
+                27,
+            ),
+        ]
+        for version, kinds, extra in ((1, ObserationType, 7), (2, ObservationType, 6)):
+            for mode, kind, width in (
+                ("img", kinds.IMAGE, 45),
+                ("imgdict", kinds.IMAGE_DICT, 45 + extra),
+            ):
+                for suffix in ("", "-Nd"):
+                    options = {
+                        "observation_type": kind,
+                        "image_observation_directional": not suffix,
+                    }
+                    cases.append(
+                        (
+                            f"rware:rware-{mode}{suffix}-tiny-2ag-hard-v{version}",
+                            f"rware:rware-tiny-2ag-hard-v{version}",
+                            options,
+                            width,
+                        ),
+                    )
+
+        for key, base, settings, expected in cases:
+            with self.subTest(key=key), ExitStack() as stack:
+                name = key.split(":")[1]
+                prior = gym.registry.get(name)
+                named = stack.enter_context(closing(REGISTRY["gymma"](key=key, seed=7)))
+                original = gym.spec(base.split(":")[1])
+                direct = REGISTRY["gymma"](key=base, seed=7, **settings)
+                stack.enter_context(closing(direct))
+                self.assertEqual(named.original_env.unwrapped.spec.id, name)
+                self.assertEqual(named.get_obs_size(), expected)
+                named.reset()
+                direct.reset()
+                np.testing.assert_array_equal(named.get_obs(), direct.get_obs())
+                actions = [3 if key.startswith("rware:") else 0] * named.n_agents
+                self.assertEqual(named.step(actions), direct.step(actions))
+                np.testing.assert_array_equal(named.get_obs(), direct.get_obs())
+                self.assertIs(gym.registry.get(name), prior)
+                self.assertIs(gym.spec(base.split(":")[1]), original)
+                self.assertFalse(original.kwargs.get("grid_observation", False))
+                self.assertNotIn("observation_type", original.kwargs)
 
     def test_rware_image_layers_align_on_rectangular_maps(self) -> None:
         """Check local crops, rotations and full-map channels at a tall-map edge.
