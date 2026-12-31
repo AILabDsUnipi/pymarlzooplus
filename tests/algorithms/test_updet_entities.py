@@ -74,6 +74,39 @@ class TestLocalEntities(unittest.TestCase):
                 self.assertFalse(torch.equal(q[0], q3[0]))
                 self.assertFalse(torch.equal(memory[0], h3[0]))
 
+    def test_foraging_food_override_preserves_player_and_food_fields(self) -> None:
+        """Decode the configured food capacity before inferring player widths.
+
+        Returns:
+            None. Both directions of a silent width collision preserve the
+            observer, teammate visibility and vacant food slots. Reducing a
+            5x5 task to two foods also gives a valid four-player layout.
+        """
+        for version in (2, 3):
+            key = f"lbforaging:Foraging-2s-11x11-3p-2f-coop-v{version}"
+            for foods, levels in ((1, True), (3, False)):
+                with self.subTest(version=version, foods=foods):
+                    options = dict(key=key, max_num_food=foods, observe_agent_levels=levels)
+                    size = 3 if levels else 2
+                    start = 3 * foods
+                    width = start + 3 * size
+                    agent = _agent("gymma", width, 3, **options)
+                    indices = agent.tokenizer.indices[0]
+                    self.assertEqual(indices[0, :size].tolist(), list(range(start, start + size)))
+                    self.assertEqual(indices[3:].flatten().tolist(), list(range(start)))
+                    self.assertEqual(sorted(indices[indices < width].tolist()), list(range(width)))
+
+                    # Only self, the first teammate and the first food are visible.
+                    row = [0, 1, 2] + [-1, -1, 0] * (foods - 1)
+                    row += [2, 2, 1][:size] + [1, 2, 2][:size] + [-1, -1, 0][:size]
+                    x = torch.tensor(row, dtype=torch.float32).repeat(3, 1, 1)
+                    _, valid = agent.tokenizer(x)
+                    self.assertEqual(valid[0].nonzero().flatten().tolist(), [0, 1, 3])
+
+            key = f"lbforaging:Foraging-5x5-4p-3f-coop-v{version}"
+            agent = _agent("gymma", 18, 4, key=key, max_num_food=2, lbf_food_placement="exact")
+            self.assertEqual(agent.tokenizer.indices[0, 0].tolist(), [6, 7, 8])
+
     def test_invalid_keys_are_excluded_at_every_depth(self) -> None:
         """Removing masked tokens must match running the full padded sequence."""
         agent = _agent("gymma", 12, 2, key="lbforaging:Foraging-2s-12x12-2p-2f-coop-v3")

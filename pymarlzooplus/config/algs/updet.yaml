@@ -35,6 +35,9 @@ evaluation_epsilon: 0.0                              # Random-action probability
 # square patches that fit a 7x7 token grid bound the attention cost. Every
 # value retains its own position in the patch before projection. All-zero
 # surroundings are masked. The action head and private memory are unchanged.
+# LBF vectors reserve three fields per food slot before the player records.
+# A direct max_num_food override takes precedence over the task ID. Missing
+# and collected foods stay masked without shifting the observer's token.
 # RWARE vector tasks use the registered sensor radius (e.g. -2s- means 5x5).
 # A direct sensor_range override takes precedence, just as in Gymnasium.
 obs_agent_id: False  # Unsupported by this architecture. Options: false

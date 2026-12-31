@@ -38,11 +38,15 @@ def _foraging(width: int, agents: int, foods: int) -> Layout:
     Args:
         width: Local vector width, including unused observation slots.
         agents: Player capacity.
-        foods: Food capacity recorded in the scenario ID.
+        foods: Number of food slots reserved by the simulator, including
+            slots for unplaced, collected and out-of-sight items.
 
     Returns:
         Self first, then other players and foods. Both coordinates of an absent
         record are -1. Player levels are optional in the simulator.
+
+    Raises:
+        ValueError: The remaining fields cannot encode one record per player.
     """
     start = foods * 3
     size, remainder = divmod(width - start, agents)
@@ -370,10 +374,20 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
                 side = 2 * int(sight.group(1)) + 1
             layout = _spatial(width, side, 3)
         elif family == "lbforaging":
-            match = re.search(r"-(\d+)f-", task)
-            if not match:
-                raise ValueError(f"Missing food count in {task}")
-            layout = _foraging(width, agents, int(match.group(1)))
+            # Gymnasium applies explicit kwargs after the task's registered
+            # defaults. The simulator always writes three fields per food
+            # slot, even on an incomplete native draw. Using the ID alone
+            # can silently move self into a teammate's slot. A width of 12
+            # fits one food and three player triples just as well as two
+            # foods and three player pairs without levels.
+            if "max_num_food" in options:
+                foods = options["max_num_food"]
+            else:
+                match = re.search(r"-(\d+)f-", task)
+                if not match:
+                    raise ValueError(f"Missing food count in {task}")
+                foods = int(match.group(1))
+            layout = _foraging(width, agents, foods)
         elif family == "rware":
             # Both versions' extended registrations encode the sensor radius
             # in the task ID (e.g. rware-2s-tiny-8h-2ag-easy-v2). Gymnasium

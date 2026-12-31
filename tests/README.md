@@ -1173,6 +1173,9 @@ an LBF grid and an RWARE image dictionary, then verify finite losses and
 the task identity saved alongside replay. The UPDeT CPU tests also cover
 equal-width grids and vectors, spatial offsets, edge padding, the 49-token
 limit, observer isolation and gradient updates to the learned projection.
+LBF vector tests override the number of food slots in both directions and
+check the observer's fields and visibility masks even when an incorrect
+food count would give another valid layout of the same width.
 
 ## Warehouse v1 reproducibility
 
