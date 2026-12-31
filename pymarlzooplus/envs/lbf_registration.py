@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Tuple
 
 from lbforaging.foraging import ForagingEnv
 
@@ -9,6 +9,7 @@ from pymarlzooplus.utils.environments.foraging import foraging_grid_space
 
 if TYPE_CHECKING:
     from gymnasium.spaces import Box
+    from numpy import ndarray
 
 
 class GridForagingEnv(ForagingEnv):
@@ -17,7 +18,7 @@ class GridForagingEnv(ForagingEnv):
     Args:
         *args: Native ForagingEnv player, food and board settings.
         **kwargs: Native task options with grid_observation enabled. The
-            simulator retains ownership of spawning, observations and rewards.
+            simulator retains ownership of spawning, grid values and rewards.
     """
 
     def _get_observation_space(self) -> Box:
@@ -33,6 +34,15 @@ class GridForagingEnv(ForagingEnv):
             self.max_player_level,
             self.max_food_level,
         )
+
+    def _make_gym_obs(self) -> Tuple[ndarray, ...]:
+        """Detach overlapping local crops from the simulator's shared board.
+
+        Returns:
+            One contiguous float32 array per player in native channel order.
+            Editing one observation cannot alter any other player's input.
+        """
+        return tuple(view.copy() for view in super()._make_gym_obs())
 
 
 # Gymma imports this module only for LBF v3. Importing ForagingEnv above

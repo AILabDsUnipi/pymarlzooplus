@@ -161,7 +161,7 @@ def warehouse_agent_image(warehouse: WarehouseBackend, agent: Robot) -> np.ndarr
         agent: Observer with Cartesian coordinates (x, y) and a native heading.
 
     Returns:
-        Float32 channels of shape (layers, 2 * radius + 1, 2 * radius + 1).
+        Owned float32 channels of shape (layers, 2 * radius + 1, 2 * radius + 1).
         Out-of-map cells are zero. Rotation preserves absolute heading codes.
     """
     radius = warehouse.sensor_range
@@ -175,7 +175,10 @@ def warehouse_agent_image(warehouse: WarehouseBackend, agent: Robot) -> np.ndarr
         turns = {"UP": 0, "RIGHT": 1, "DOWN": 2, "LEFT": 3}[agent.dir.name]
         if turns:
             view = np.rot90(view, k=turns, axes=(1, 2))
-    return view
+    # Neighboring crops overlap the same full-map storage. Copy only the
+    # final crop, after rotation, to isolate observers and eliminate negative
+    # strides that prevent direct conversion of a rotated view to a tensor.
+    return view.copy()
 
 
 def warehouse_global_image(

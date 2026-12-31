@@ -570,6 +570,45 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                     self.assertEqual(metadata["env_args"]["key"], key)
                     self.assertTrue((path.parent / "replay_buffer.npz").is_file())
 
+    def test_overlapping_spatial_observations_are_independent(self) -> None:
+        """Mutate a returned crop before Gymma's flattening and padding steps.
+
+        Returns:
+            None. LBF players share a board and adjacent robots see common
+            cells, but callers own their arrays, including after a rotation.
+        """
+        for version in (2, 3):
+            key = f"lbforaging:Foraging-grid-11x11-3p-2f-coop-v{version}"
+            with self.subTest(key=key), closing(REGISTRY["gymma"](key=key, seed=7)) as env:
+                backend = env.original_env
+                initial, _ = backend.reset(seed=7)
+                updated = backend.step([0, 0, 0])[0]
+                for views in (initial, updated):
+                    first, second = views[:2]
+                    expected = second.copy()
+                    first.fill(-1)
+                    np.testing.assert_array_equal(second, expected)
+                    self.assertFalse(np.shares_memory(first, second))
+
+        for version in (1, 2):
+            for mode in ("img", "imgdict"):
+                key = f"rware:rware-{mode}-tiny-2ag-hard-v{version}"
+                with self.subTest(key=key), closing(REGISTRY["gymma"](key=key, seed=7)) as env:
+                    backend = env.original_env
+                    backend.reset(seed=7)
+                    native = backend.unwrapped
+                    for index, robot in enumerate(native.agents):
+                        robot.x, robot.y = index + 1, 1
+                    native._recalc_grid()
+                    for _ in range(4):
+                        views = backend.step([3, 0])[0]
+                        first, second = views if mode == "img" else [v["image"] for v in views]
+                        self.assertTrue(first.flags.c_contiguous)
+                        self.assertFalse(np.shares_memory(first, native.global_layers))
+                        expected = second.copy()
+                        first.fill(-1)
+                        np.testing.assert_array_equal(second, expected)
+
     def test_spatial_gymma_keys_match_direct_simulator_options(self) -> None:
         """Open LBF grids and RWARE images without bulk optional registration.
 

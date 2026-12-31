@@ -898,11 +898,11 @@ class ForagingEnv(Env):
         if self._grid_observation:
             layers = make_global_grid_arrays()
             agents_bounds = [get_agent_grid_bounds(*player.position) for player in self.players]
+            # Multiple players' crops can overlap. Copy only the local view
+            # so in-place preprocessing by one caller cannot change another.
             nobs = tuple(
-                [
-                    layers[:, start_x:end_x, start_y:end_y]
-                    for start_x, end_x, start_y, end_y in agents_bounds
-                ]
+                layers[:, start_x:end_x, start_y:end_y].copy()
+                for start_x, end_x, start_y, end_y in agents_bounds
             )
         else:
             nobs = tuple([make_obs_array(obs) for obs in observations])
