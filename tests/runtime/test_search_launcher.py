@@ -225,6 +225,20 @@ class TestSearchPreflight(unittest.TestCase):
                 [True, False],
             ),
             ({"--config": "qmix"}, "env_args.msg_bits", [0, 1]),
+            (
+                {"--config": "qmix", "env_args.mpe_spread_exclude_self_collisions": True},
+                "env_args.key",
+                ["mpe:SimpleSpread-4-v0", "mpe:DoubleSpread-4ag-v0"],
+            ),
+            (
+                {
+                    "--config": "qmix",
+                    "env_args.key": "mpe:SimpleWorldComm-v0",
+                    "allow_mpe_combined_reward": True,
+                },
+                "env_args.mpe_world_comm_food_proximity",
+                [True, 1],
+            ),
             ({"--config": "qmix"}, "env_args.lbf_action_mask", ["native", "invalid"]),
             ({"--config": "qmix"}, "env_args.lbf_food_placement", ["exact", "invalid"]),
             ({"--config": "qmix"}, "env_args.lbf_v3_loading", ["native", "joint"]),
@@ -526,11 +540,14 @@ class TestSearchPreflight(unittest.TestCase):
         Returns:
             None. Both Gymma routes sum rewards, disable messages, keep new
             requests off goals, offer all LBF actions and accept the native food
-            count and loading rules. Other presets receive only their own options.
+            count and loading rules. Both MPE corrections are opt-in. Other
+            presets receive only their own options.
         """
         for selectors in ([], ["--env-config=gymma"]):
             settings = search.load_presets(["--config=qmix", *selectors])
             self.assertEqual(settings["env_args"]["reward_scalarisation"], "sum")
+            self.assertIs(settings["env_args"]["mpe_spread_exclude_self_collisions"], False)
+            self.assertIs(settings["env_args"]["mpe_world_comm_food_proximity"], False)
             self.assertEqual(settings["env_args"]["msg_bits"], 0)
             self.assertEqual(settings["env_args"]["lbf_action_mask"], "all")
             self.assertEqual(settings["env_args"]["lbf_food_placement"], "native")
@@ -538,6 +555,8 @@ class TestSearchPreflight(unittest.TestCase):
             self.assertEqual(settings["env_args"]["rware_request_replacement"], "off_goal")
         other = search.load_presets(["--config=qmix", "--env-config=pettingzoo"])
         self.assertNotIn("reward_scalarisation", other["env_args"])
+        self.assertNotIn("mpe_spread_exclude_self_collisions", other["env_args"])
+        self.assertNotIn("mpe_world_comm_food_proximity", other["env_args"])
         self.assertNotIn("msg_bits", other["env_args"])
         self.assertNotIn("lbf_action_mask", other["env_args"])
         self.assertNotIn("lbf_food_placement", other["env_args"])

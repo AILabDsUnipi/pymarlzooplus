@@ -230,6 +230,41 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assertIn("env_args.reward_scalarisation", logs.output[0])
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
+    def test_mpe_reward_changes_require_a_new_training_run(self) -> None:
+        """Check model compatibility with pre-option and corrected objectives.
+
+        Returns:
+            None. Disabled options match historical checkpoints. Changing
+            either rule in either direction stops training before reading
+            tensors. Standalone evaluation reports the change.
+        """
+        defaults = dict(
+            mpe_spread_exclude_self_collisions=False,
+            mpe_world_comm_food_proximity=False,
+        )
+        for key, field in (
+            ("mpe:SimpleSpread-3-v0", "mpe_spread_exclude_self_collisions"),
+            ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
+        ):
+            settings = dict(key=key, reward_scalarisation="sum")
+            args, _, learner, _ = rollout("qmix", env="gymma", env_args=settings)
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                learner.save_models(directory)
+                args.env_args.update(defaults)
+                learner.load_models(directory)
+                for enabled in (True, False):
+                    args.env_args[field] = enabled
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, f"env_args.{field}"):
+                            learner.load_models(directory)
+                        read.assert_not_called()
+                    with mock.patch.object(args, "evaluate", True):
+                        with self.assertLogs("pymarlzooplus", level="WARNING") as logs:
+                            learner.load_models(directory)
+                        self.assertIn(f"env_args.{field}", logs.output[0])
+                    learner.save_models(directory)
+                    learner.load_models(directory)
+
     def test_training_rejects_a_changed_lbf_action_mask(self) -> None:
         """Protect the policy support, starting-board distribution and pickup rule.
 

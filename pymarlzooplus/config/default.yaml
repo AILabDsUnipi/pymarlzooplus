@@ -14,6 +14,10 @@ env_args:
   # Gymma sums per-agent rewards by default. "mean" averages them instead.
   # Both modes leave a scalar team reward unchanged. See envs/gymma.yaml.
   reward_scalarisation: "sum"  # Options: sum, mean
+  # SimpleSpread only. Exclude each agent from its own collision count.
+  mpe_spread_exclude_self_collisions: False
+  # SimpleWorldComm only. Reward prey for approaching the nearest food.
+  mpe_world_comm_food_proximity: False
   # RWARE only. Zero disables messages. Each extra bit doubles the action count.
   msg_bits: 0  # Binary digits per robot per step. See envs/gymma.yaml.
   # RWARE v1/v2. Exclude parked shelves or allow the released replacement rule.

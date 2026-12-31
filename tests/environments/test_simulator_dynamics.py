@@ -335,6 +335,126 @@ class TestParticleActions(unittest.TestCase):
                     expected = sum(rewards) if mode == "sum" else sum(rewards) / env.n_agents
                     self.assertAlmostEqual(reward, expected)
 
+    def test_mpe_spread_self_collision_rule_preserves_real_contacts(self) -> None:
+        """Check exact coverage, overlapping agents and both reward reductions.
+
+        Returns:
+            None. Opting in removes only the agent's own collision. Two
+            distinct agents at the same position still each pay one point
+            and benchmark counts agree with the individual scores.
+        """
+        for enabled in (False, True):
+            for mode in ("sum", "mean"):
+                options = {"mpe_spread_exclude_self_collisions": True} if enabled else {}
+                with self.subTest(enabled=enabled, mode=mode), closing(
+                    _GymmaWrapper(
+                        "mpe:SimpleSpread-3-v0",
+                        seed=29,
+                        reward_scalarisation=mode,
+                        benchmark=True,
+                        **options,
+                    )
+                ) as env:
+                    env.reset()
+                    native = env.original_env.unwrapped
+                    scale = 3 if mode == "sum" else 1
+                    for overlap in (False, True):
+                        positions = (-0.7, -0.7 if overlap else 0.0, 0.7)
+                        for i, x in enumerate(positions):
+                            native.agents[i].state.p_pos[:] = (x, 0)
+                            native.world.landmarks[i].state.p_pos[:] = (x, 0)
+                        score, _, _ = env.step([0] * 3)
+                        counts = [int(not enabled) + int(overlap and i < 2) for i in range(3)]
+                        self.assertEqual(score, -scale * sum(counts))
+                        for agent, count in zip(native.agents, counts):
+                            self.assertEqual(native.reward_callback(agent, native.world), -count)
+                            metrics = native.info_callback(agent, native.world)
+                            self.assertEqual(metrics, (-count, count, 0, 3))
+
+    def test_mpe_world_comm_food_proximity_changes_only_the_distance_term(self) -> None:
+        """Isolate food distance, contact, capture and boundary contributions.
+
+        Returns:
+            None. Only the nearest-food coefficient changes sign. Predator
+            scores and seeded observations remain identical across modes.
+        """
+        key = "mpe:SimpleWorldComm-v0"
+        with closing(_GymmaWrapper(key, seed=41)) as legacy, closing(
+            _GymmaWrapper(key, seed=41, mpe_world_comm_food_proximity=True)
+        ) as corrected:
+            np.testing.assert_array_equal(legacy.reset()[0], corrected.reset()[0])
+            for distance, capture, other_reward in (
+                (0.0, False, 2.0),
+                (0.2, False, 0.0),
+                (0.8, False, 0.0),
+                (0.2, True, -5.0),
+                (0.95, False, -1.0),
+            ):
+                predators = []
+                for env, sign in ((legacy, 1), (corrected, -1)):
+                    native = env.original_env.unwrapped
+                    world = native.world
+                    prey = world.agents[-1]
+                    for agent in world.agents[:-1]:
+                        agent.state.p_pos[:] = (-0.8, -0.8)
+                    prey.state.p_pos[:] = (distance, 0)
+                    if capture:
+                        world.agents[0].state.p_pos[:] = prey.state.p_pos
+                    world.food[0].state.p_pos[:] = (-0.9, 0.9)
+                    world.food[1].state.p_pos[:] = (0, 0)
+                    self.assertAlmostEqual(
+                        native.reward_callback(prey, world),
+                        other_reward + sign * 0.05 * distance,
+                    )
+                    predators.append(native.reward_callback(world.agents[0], world))
+                self.assertEqual(predators[0], predators[1])
+            for env in (legacy, corrected):
+                env.step([0] * env.n_agents)
+            np.testing.assert_array_equal(legacy.get_obs(), corrected.get_obs())
+
+    def test_mpe_reward_options_use_the_effective_scenario(self) -> None:
+        """Exercise the standalone factory and Gymma with explicit scenario overrides.
+
+        Returns:
+            None. Direct and registered scenarios agree. Invalid types,
+            conflicting choices and options for other tasks fail before startup.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        spread = "mpe_spread_exclude_self_collisions"
+        food = "mpe_world_comm_food_proximity"
+        for scenario, flag in (("simple_spread", spread), ("simple_world_comm", food)):
+            with self.subTest(scenario=scenario), closing(
+                make_env(scenario, **{flag: True})
+            ) as direct, closing(
+                _GymmaWrapper(
+                    "mpe:SimpleReference-v0",
+                    seed=17,
+                    scenario_name=scenario,
+                    **{flag: True},
+                )
+            ) as wrapped:
+                direct.reset(seed=17)
+                wrapped.reset()
+                actions = [0] * direct.n
+                self.assertAlmostEqual(sum(direct.step(actions)[1]), wrapped.step(actions)[0])
+            for invalid in ("False", 1, None):
+                with self.assertRaisesRegex(ValueError, flag):
+                    make_env(scenario, **{flag: invalid})
+        with self.assertRaisesRegex(ValueError, spread):
+            make_env("simple_world_comm", **{spread: True})
+        with patch("pymarlzooplus.envs.gym_wrapper.ensure_gym_registration") as register:
+            for key, options, field in (
+                ("mpe:SimpleSpread-v0", {food: True}, food),
+                ("mpe:DoubleSpread-2ag-v0", {spread: True}, spread),
+                ("mpe:SimpleSpread-v0", {spread: True, "scenario_name": "simple_push"}, spread),
+                ("mpe:SimpleWorldComm-v0", {food: 1}, food),
+                ("rware:rware-tiny-2ag-v1", {food: True}, food),
+            ):
+                with self.subTest(key=key, field=field), self.assertRaisesRegex(ValueError, field):
+                    _GymmaWrapper(key, **options)
+            register.assert_not_called()
+
     def test_simple_spread_reward_scale_preserves_the_native_task(self) -> None:
         """Compare default and mean rewards in independent, identically seeded worlds.
 

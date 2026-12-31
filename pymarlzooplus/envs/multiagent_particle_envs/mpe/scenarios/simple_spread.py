@@ -12,7 +12,23 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Cooperative landmark coverage with collision penalties."""
+    """Cooperative landmark coverage with collision penalties.
+
+    Args:
+        mpe_spread_exclude_self_collisions: Count only contacts between distinct
+            agents. The original task includes each agent in its own count.
+    """
+
+    def __init__(self, *, mpe_spread_exclude_self_collisions: bool = False) -> None:
+        """Select the collision rule shared by rewards and benchmark diagnostics.
+
+        Args:
+            mpe_spread_exclude_self_collisions: Omit the self penalty when True.
+
+        Returns:
+            None. The rule stays fixed across resets of this scenario.
+        """
+        self.exclude_self_collisions: bool = mpe_spread_exclude_self_collisions
 
     def make_world(self, n_agents_landmarks: int = 3) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -74,8 +90,8 @@ class Scenario(BaseScenario):
             landmark.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             landmark.state.p_vel = np.zeros(world.dim_p)
 
-    def benchmark_data(self, agent: Agent, world: World) -> Tuple[int, int, int, int]:
-        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+    def benchmark_data(self, agent: Agent, world: World) -> Tuple[float, int, float, int]:
+        """Measure coverage using the same collision rule as the agent reward.
 
         Args:
             agent (Agent): Particle agent whose position, velocity, action, and communication
@@ -84,8 +100,8 @@ class Scenario(BaseScenario):
                 constants, and communication channels.
 
         Returns:
-            Tuple[int, int, int, int]: task-specific reward, distance, or collision diagnostics
-                for evaluation.
+            Individual reward, penalized contacts, total minimum landmark
+            distance and number of occupied landmarks.
         """
         rew = 0
         collisions = 0
@@ -101,7 +117,7 @@ class Scenario(BaseScenario):
                 occupied_landmarks += 1
         if agent.collide:
             for a in world.agents:
-                if self.is_collision(a, agent):
+                if self._penalized_contact(a, agent):
                     rew -= 1
                     collisions += 1
         return rew, collisions, min_dists, occupied_landmarks
@@ -124,6 +140,21 @@ class Scenario(BaseScenario):
         dist_min = agent1.size + agent2.size
         return True if dist < dist_min else False
 
+    def _penalized_contact(self, other: Agent, agent: Agent) -> bool:
+        """Apply the selected self-contact rule before testing the physical distance.
+
+        Args:
+            other: Candidate contact, possibly the agent being scored.
+            agent: Agent whose collision penalty is being computed.
+
+        Returns:
+            True for a chargeable collision. Identity distinguishes self from
+            a different agent occupying exactly the same position.
+        """
+        if self.exclude_self_collisions and other is agent:
+            return False
+        return self.is_collision(other, agent)
+
     def reward(self, agent: Agent, world: World) -> float:
         """Reward landmark coverage through nearest-agent distances and penalize collisions.
 
@@ -134,10 +165,9 @@ class Scenario(BaseScenario):
                 constants, and communication channels.
 
         Returns:
-            float: Scenario reward computed from the current particle positions, goals,
-                communication, and collision rules.
+            Negative total minimum landmark distance minus one per penalized
+            contact, including self unless explicitly excluded.
         """
-        # Agents are rewarded based on minimum agent distance to each landmark, penalized for collisions
         rew = 0
         for l in world.landmarks:
             dists = [
@@ -146,7 +176,7 @@ class Scenario(BaseScenario):
             rew -= min(dists)
         if agent.collide:
             for a in world.agents:
-                if self.is_collision(a, agent):
+                if self._penalized_contact(a, agent):
                     rew -= 1
         return rew
 

@@ -12,7 +12,24 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Predator/prey pursuit with leader communication, food, and visibility-limiting forests."""
+    """Predator/prey pursuit with communication, food and visibility-limiting forests.
+
+    Args:
+        mpe_world_comm_food_proximity: Give prey a higher score nearer food.
+            The original distance term increases with distance.
+    """
+
+    def __init__(self, *, mpe_world_comm_food_proximity: bool = False) -> None:
+        """Set the distance coefficient independently for this scenario.
+
+        Args:
+            mpe_world_comm_food_proximity: Subtract the nearest food distance
+                term when True. False preserves the historical positive sign.
+
+        Returns:
+            None. The chosen rule applies to every prey agent across resets.
+        """
+        self.food_distance_weight: float = -0.05 if mpe_world_comm_food_proximity else 0.05
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -258,7 +275,7 @@ class Scenario(BaseScenario):
         else:
             return False
 
-    def agent_reward(self, agent: Agent, world: World) -> int:
+    def agent_reward(self, agent: Agent, world: World) -> float:
         """Combine prey collision/boundary penalties with food-contact and distance terms.
 
         Args:
@@ -268,9 +285,9 @@ class Scenario(BaseScenario):
                 constants, and communication channels.
 
         Returns:
-            int: Combine prey collision/boundary penalties with food-contact and distance terms.
+            Prey reward including capture, boundary and food-contact terms.
+            Only the nearest-food distance term changes sign with the opt-in.
         """
-        # Agents are rewarded based on minimum agent distance to each landmark
         rew = 0
         shape = False
         adversaries = self.adversaries(world)
@@ -305,7 +322,7 @@ class Scenario(BaseScenario):
         for food in world.food:
             if self.is_collision(agent, food):
                 rew += 2
-        rew += 0.05 * min(
+        rew += self.food_distance_weight * min(
             [
                 np.sqrt(np.sum(np.square(food.state.p_pos - agent.state.p_pos)))
                 for food in world.food

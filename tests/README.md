@@ -1105,6 +1105,15 @@ Checkpoint evaluation and recording remain available without this flag.
 `test_simulator_dynamics` checks the sum and mean against the native agent
 rewards through the direct environment API on all five registered tasks.
 
+SimpleSpread counts self-collisions by default. With
+`env_args.mpe_spread_exclude_self_collisions=True`, two distinct agents
+at the same position still collide and benchmark counts follow the reward.
+With `env_args.mpe_world_comm_food_proximity=True`, SimpleWorldComm subtracts
+0.05 times the distance to the nearest food from the prey reward. The default
+adds it. Tests isolate the distance term from capture, food and boundary events.
+Model and replay tests verify that old runs match the disabled settings and
+training cannot switch either reward formula at resume.
+
 `tests.environments.test_mpe_seeding` exercises complete steps of the real particle-world core
 with movement noise, communication noise, and both together. Noise uses the world's
 owned generator, alongside scenario initialization. Equal world seeds and actions

@@ -30,6 +30,8 @@ from pymarlzooplus.utils.environments.foraging import (
     validate_food_capacity,
 )
 from pymarlzooplus.utils.environments.task_settings import (
+    mpe_reward_options,
+    mpe_reward_scenario,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -515,6 +517,8 @@ class _GymmaWrapper(MultiAgentEnv):
             once on a shortfall. "exact" accepts only the full food count.
         lbf_v3_loading: "native" uses the released v3 strength check. "joint"
             additionally requires at least two loaders on the same food.
+        mpe_spread_exclude_self_collisions: Count only other agents in SimpleSpread.
+        mpe_world_comm_food_proximity: Reward prey for approaching food in SimpleWorldComm.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -530,6 +534,8 @@ class _GymmaWrapper(MultiAgentEnv):
         rware_request_replacement: str = "off_goal",
         lbf_food_placement: str = "native",
         lbf_v3_loading: str = "native",
+        mpe_spread_exclude_self_collisions: bool = False,
+        mpe_world_comm_food_proximity: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -556,6 +562,10 @@ class _GymmaWrapper(MultiAgentEnv):
                 in RWARE v1 and v2. Initial request sampling stays native.
             lbf_food_placement: How LBF v2/v3 handles incomplete food placement.
             lbf_v3_loading: Loading rule for cooperative LBF v3 tasks.
+            mpe_spread_exclude_self_collisions: Exclude self from SimpleSpread
+                collision penalties and benchmark counts. Defaults to False.
+            mpe_world_comm_food_proximity: Reverse the prey food-distance term
+                in SimpleWorldComm. Defaults to False.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -570,6 +580,13 @@ class _GymmaWrapper(MultiAgentEnv):
 
         # Resolve defaults before registration and before opening a simulator.
         validate_gymma_reward_scalarisation(reward_scalarisation)
+        kwargs.update(
+            mpe_reward_options(
+                mpe_reward_scenario(key, kwargs),
+                mpe_spread_exclude_self_collisions,
+                mpe_world_comm_food_proximity,
+            )
+        )
         validate_gymma_msg_bits(key, msg_bits, kwargs)
         validate_lbf_action_mask(key, lbf_action_mask)
         validate_lbf_food_placement(key, lbf_food_placement, kwargs)

@@ -615,6 +615,39 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args.env_args.update(key="mpe:SimplePush-v0", scenario_name="simple_reference")
         validate_algorithm_config(args)
 
+    def test_mpe_reward_rules_require_the_matching_scenario_and_explicit_booleans(self) -> None:
+        """Validate aliases, overrides and independent training consent.
+
+        Returns:
+            None. Only the matching reward option is accepted. Proximity
+            shaping alone never authorizes a combined objective.
+        """
+        args = configured_args("qmix", env="gymma", batch_size_run=1)
+        spread = "mpe_spread_exclude_self_collisions"
+        food = "mpe_world_comm_food_proximity"
+        args.env_args[spread] = True
+        for name in ("SimpleSpread", "SimpleSpread-v0", "SimpleSpread-3", "SimpleSpread-8-v0"):
+            args.env_args["key"] = f"mpe:{name}"
+            validate_algorithm_config(args)
+        args.env_args["key"] = "mpe:ClimbingSpread-v0"
+        with self.assertRaisesRegex(ValueError, spread):
+            validate_algorithm_config(args)
+        args.env_args["scenario_name"] = "simple_spread"
+        validate_algorithm_config(args)
+        args.env_args["scenario_name"] = "simple_world_comm"
+        args.env_args[spread] = False
+        args.env_args[food] = True
+        with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward=True"):
+            validate_algorithm_config(args)
+        args.allow_mpe_combined_reward = True
+        validate_algorithm_config(args)
+        for field in (spread, food):
+            for value in (0, 1, "True", None):
+                with self.subTest(field=field, value=value):
+                    with mock.patch.dict(args.env_args, {field: value}):
+                        with self.assertRaisesRegex(ValueError, field):
+                            validate_algorithm_config(args)
+
     def test_run_modes_require_explicit_flags_and_inputs(self) -> None:
         """Check the same execution and output contracts during grid validation.
 

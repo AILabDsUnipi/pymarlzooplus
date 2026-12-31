@@ -470,6 +470,34 @@ class TestReplayCheckpoint(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                     load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
 
+    def test_replay_retains_the_selected_mpe_reward_rule(self) -> None:
+        """Keep old replay usable while preventing silent changes to stored rewards.
+
+        Returns:
+            None. A missing option means the original formula. Loading either
+            formula into the other mode fails before inserting any episode.
+        """
+        replay = self._uniform_buffer()
+        replay.insert_episode_batch(self.batch)
+        for key, field in (
+            ("mpe:SimpleSpread-v0", "mpe_spread_exclude_self_collisions"),
+            ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
+        ):
+            with self.subTest(key=key):
+                self.args.env_args = {"key": key}
+                save_replay_buffer(self.directory, replay, self.args)
+                for enabled in (False, True):
+                    self.args.env_args[field] = enabled
+                    target = self._uniform_buffer()
+                    self.assertTrue(load_replay_buffer(self.directory, target, self.args))
+                    self.assertEqual(target.episodes_in_buffer, replay.episodes_in_buffer)
+                    self.args.env_args[field] = not enabled
+                    rejected = self._uniform_buffer()
+                    with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                        load_replay_buffer(self.directory, rejected, self.args)
+                    self.assertEqual(rejected.episodes_in_buffer, 0)
+                    save_replay_buffer(self.directory, replay, self.args)
+
     def test_replay_rejects_a_changed_lbf_action_mask(self) -> None:
         """Keep stored actions and initial states consistent with future episodes.
 

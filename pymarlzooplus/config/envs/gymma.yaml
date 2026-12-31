@@ -16,6 +16,14 @@ env_args:
   # Mean also averages distinct agent rewards in LBF, RWARE and other MPE tasks.
   # Keep the mode fixed when resuming training or comparing reported returns.
   reward_scalarisation: "sum"  # Options: sum, mean
+  # SimpleSpread only, including numbered teams. By default each agent
+  # counts itself as a collision. True removes that one-point penalty from
+  # each individual reward and its benchmark count. Other collisions still count.
+  mpe_spread_exclude_self_collisions: False
+  # SimpleWorldComm only. The prey reward adds 0.05 * nearest food distance
+  # by default. True subtracts it instead. Contact still earns 2 per food.
+  # Training also requires the separate top-level allow_mpe_combined_reward flag.
+  mpe_world_comm_food_proximity: False
   # RWARE v1/v2 only. Zero keeps the original five actions. A positive integer
   # sends that many bits alongside the physical command on every step. Nearby
   # robots see them in their next vector or dictionary observation. Meanings
@@ -161,6 +169,10 @@ t_max: 10000000
 # key choices: lbforaging:Foraging-4s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-8x8-3p-2f-coop-v3, lbforaging:Foraging-2s-9x9-3p-2f-coop-v3, lbforaging:Foraging-7s-20x20-5p-3f-coop-v3, lbforaging:Foraging-2s-12x12-2p-2f-coop-v3, lbforaging:Foraging-8s-25x25-8p-5f-coop-v3, lbforaging:Foraging-7s-30x30-7p-4f-coop-v3
 
 # MPE
+# Keep the reward settings fixed when resuming. Older runs used False for both.
+# To enable one correction, include the matching settings after "with".
+#   env_args.key=mpe:SimpleSpread-3-v0 env_args.mpe_spread_exclude_self_collisions=True
+#   env_args.key=mpe:SimpleWorldComm-v0 env_args.mpe_world_comm_food_proximity=True
 # SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag and SimpleWorldComm
 # have opposing roles. Both "sum" and "mean" train all agents on one reward.
 # Gains on one side can cancel losses on the other. To train or resume,

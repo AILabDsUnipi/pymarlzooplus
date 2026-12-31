@@ -35,31 +35,82 @@ _EXECUTION_OPTIONS = {
 }
 
 
-def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
-    """Identify a bundled MPE task whose agents have conflicting objectives.
+def mpe_reward_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
+    """Resolve the particle scenario used by Gymma's reward checks.
 
     Args:
-        env_args: Gymma settings with a module-prefixed key and any explicit
-            scenario_name passed to the particle factory through Gymnasium.
+        key: Gymma task ID, optionally including the full registration module.
+        options: Simulator arguments that may override the registered scenario.
 
     Returns:
-        True when reducing all agents' rewards would combine opposing sides.
-        Cooperative roles can also earn different individual rewards.
+        The scenario module name for a reward-sensitive ID or an explicit
+        factory override. Unrelated registrations return None.
     """
-    key = env_args["key"]
     if not isinstance(key, str) or "mpe" not in key:
-        return False
-    if "scenario_name" in env_args:
+        return None
+    if "scenario_name" in options:
         # Explicit factory arguments override the registration. The loader
         # uses the final path component, including for unregistered scenarios.
-        scenario = Path(env_args["scenario_name"]).name
-        return scenario in MPE_OPPOSING_SCENARIOS or scenario == "sparse_predator_prey"
+        return Path(options["scenario_name"]).name
 
     # Gymma accepts both short and qualified module prefixes. Gymnasium
     # resolves an unversioned name to its latest registered version.
     task = key.split(":", 2)[1] if ":" in key else key
-    ids = MPE_OPPOSING_SCENARIOS.values()
-    return task in ids or f"{task}-v0" in ids
+    if re.fullmatch(r"SimpleSpread(?:-[0-9]+)?(?:-v0)?", task):
+        return "simple_spread"
+    for scenario, registered in MPE_OPPOSING_SCENARIOS.items():
+        if task == registered or f"{task}-v0" == registered:
+            return scenario
+    return None
+
+
+def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
+    """Identify particle tasks where one reward combines opposing objectives.
+
+    Args:
+        env_args: Gymma settings including the key and any scenario override.
+
+    Returns:
+        True when the effective scenario contains opposing sides.
+    """
+    scenario = mpe_reward_scenario(env_args["key"], env_args)
+    return scenario in MPE_OPPOSING_SCENARIOS or scenario == "sparse_predator_prey"
+
+
+def mpe_reward_options(
+    scenario: Optional[str],
+    exclude_self_collisions: bool,
+    food_proximity: bool,
+) -> Dict[str, bool]:
+    """Validate opt-ins and forward only the enabled scenario's reward option.
+
+    Args:
+        scenario: Effective particle module name, or None for unrelated tasks.
+        exclude_self_collisions: Omit SimpleSpread's own-agent collision penalty.
+        food_proximity: Subtract the nearest food distance term in SimpleWorldComm.
+
+    Returns:
+        Keyword arguments for the selected scenario. With both defaults this
+        is empty, so other Gymnasium backends receive no particle options.
+
+    Raises:
+        ValueError: A choice is not a boolean or does not apply to this task.
+    """
+    enabled = {}
+    for name, value, required in (
+        ("mpe_spread_exclude_self_collisions", exclude_self_collisions, "simple_spread"),
+        ("mpe_world_comm_food_proximity", food_proximity, "simple_world_comm"),
+    ):
+        if type(value) is not bool:
+            raise ValueError(f"env_args.{name} must be a boolean")
+        if value:
+            if scenario != required:
+                raise ValueError(
+                    f"env_args.{name}=True requires {required}. "
+                    "Check env_args.key and any scenario_name override."
+                )
+            enabled[name] = True
+    return enabled
 
 
 def validate_gymma_reward_scalarisation(mode: str) -> None:
@@ -421,6 +472,12 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     settings = {key: value for key, value in env_args.items() if key not in _EXECUTION_OPTIONS}
     key = settings.get("key")
     if env == "gymma" and isinstance(key, str):
+        # Older model and replay files predate the opt-ins. False preserves
+        # those exact rewards. Keep True in both identities to prevent mixing
+        # transitions or resuming training across reward changes.
+        for field in ("mpe_spread_exclude_self_collisions", "mpe_world_comm_food_proximity"):
+            if settings.get(field) is False:
+                del settings[field]
         if key.startswith("rware:"):
             settings.update(warehouse_observation_options(key.split(":", 1)[1], settings))
             # Only vectors and dictionaries expose absolute robot positions.
