@@ -37,8 +37,8 @@ class TestParticleActions(unittest.TestCase):
         """Check first import in a fresh interpreter, before any scenario is cached.
 
         Returns:
-            None. Registering Gym IDs imports neither spread scenario and leaves
-            NumPy's legacy stream at the exact position used by uniform replay.
+            None. Registration leaves both spread scenarios unloaded and preserves
+            NumPy's replay stream. A headless step needs no rendering backend.
         """
         result = subprocess.run(
             [
@@ -51,13 +51,20 @@ class TestParticleActions(unittest.TestCase):
                 "import pymarlzooplus.envs.multiagent_particle_envs.mpe as mpe\n"
                 "assert np.random.random() == np.random.RandomState(444).random()\n"
                 "assert mpe.__name__ + '.scenarios.simple_spread' not in sys.modules\n"
-                "assert mpe.__name__ + '.scenarios.simple_doublespread' not in sys.modules\n",
+                "assert mpe.__name__ + '.scenarios.simple_doublespread' not in sys.modules\n"
+                "from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env\n"
+                "from contextlib import closing\n"
+                "with closing(make_env('simple')) as env:\n"
+                "    env.reset(seed=17)\n"
+                "    env.step([0])\n"
+                "assert mpe.__name__ + '.rendering' not in sys.modules\n",
             ],
             capture_output=True,
             text=True,
             timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Cannot import 'Viewer'", result.stdout)
 
     def test_numbered_simple_spread_builds_only_the_requested_world(self) -> None:
         """Verify the factory arguments and seeded behavior of every team size.
@@ -118,6 +125,62 @@ class TestParticleActions(unittest.TestCase):
             second.step([0] * count)
             np.testing.assert_array_equal(first.get_obs(), second.get_obs())
         self.assertEqual(np.random.random(), np.random.RandomState(93).random())
+
+    def test_silent_particle_needs_no_message_space(self) -> None:
+        """Step the bundled single-agent scenario with no communication channels.
+
+        Returns:
+            None. All five movement commands are available and only the four
+            directions move the particle. Communication stays empty.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(make_env("simple")) as env:
+            self.assertEqual(env.action_space, gym.spaces.Tuple((gym.spaces.Discrete(5),)))
+            moves = set()
+            for index in range(5):
+                initial, _ = env.reset(seed=19)
+                obs, rewards, _, _, _ = env.step([index])
+                self.assertTrue(env.observation_space.contains(obs))
+                self.assertTrue(np.isfinite(rewards).all())
+                self.assertEqual(env.agents[0].state.c.size, 0)
+                self.assertEqual(np.array_equal(initial[0], obs[0]), index == 0)
+                moves.add(tuple(env.agents[0].action.u))
+            self.assertEqual(len(moves), 5)
+
+    def test_invalid_joint_action_preserves_particle_controls_and_state(self) -> None:
+        """Reject missing, extra and invalid indices before changing any agent.
+
+        Returns:
+            None. A bad follower action leaves even the leader's movement and
+            message unchanged. The next valid step matches an untouched world.
+        """
+        key = "mpe:SimpleWorldComm-v0"
+        with closing(_GymmaWrapper(key, seed=13)) as env, closing(
+            _GymmaWrapper(key, seed=13)
+        ) as reference:
+            env.reset()
+            reference.reset()
+            native = env.original_env.unwrapped
+            other = reference.original_env.unwrapped
+            first = (19, 1, 2, 3, 4, 1)
+            native.step(first)
+            other.step(first)
+            for actions in (np.array(0), [0] * 5, [0] * 7, [0] * 5 + [5], [0] * 5 + [-1]):
+                with self.subTest(actions=actions):
+                    with self.assertRaisesRegex(ValueError, "action"):
+                        native.step(actions)
+                    for agent, original in zip(native.agents, other.agents):
+                        np.testing.assert_array_equal(agent.action.u, original.action.u)
+                        np.testing.assert_array_equal(agent.action.c, original.action.c)
+                        np.testing.assert_array_equal(agent.state.p_pos, original.state.p_pos)
+                        np.testing.assert_array_equal(agent.state.p_vel, original.state.p_vel)
+
+            actual = native.step(np.zeros(native.n, dtype=np.int64))
+            expected = other.step([0] * other.n)
+            for obs, target in zip(actual[0], expected[0]):
+                np.testing.assert_array_equal(obs, target)
+            self.assertEqual(actual[1:], expected[1:])
 
     def test_cartesian_movement_and_messages(self) -> None:
         """Every joint index has a distinct effect with exactly one message."""

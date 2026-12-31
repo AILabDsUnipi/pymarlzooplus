@@ -23,17 +23,7 @@ if TYPE_CHECKING:
     from numpy import ndarray
 
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, World
-
-
-try:
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.rendering import Viewer
-except Exception as e:
-    print(
-        "\n#####################################################################################"
-        f"\nCannot import 'Viewer' from 'multiagent_particle_envs.mpe.rendering' due to the following error: \n\n{e}"
-        "\n\nProbably this is a problem of 'pyglet', so rendering will not work."
-        "\n#####################################################################################\n"
-    )
 
 
 # environment for all agents in the multiagent world
@@ -60,6 +50,7 @@ class MultiAgentEnv(gym.Env):
             termination for the selected agent. Defaults to ``None``.
         shared_viewer (bool): Whether every agent shares one rendering camera. Defaults to
             ``True``.
+        post_step_callback: Optional scenario update after physics and before rewards.
     """
 
     metadata = {"render.modes": ["human", "rgb_array"]}
@@ -75,14 +66,10 @@ class MultiAgentEnv(gym.Env):
         shared_viewer: bool = True,
         post_step_callback: Optional[Callable[[World], None]] = None,
     ) -> None:
-        """Initialize the state and configuration for this object.
+        """Copy the particle world and build one action space per policy agent.
 
-        Gymnasium environment delegating rewards, observations, resets, and optional termination
-        to a scenario.
-
-        The world owns physical state. This adapter maps discrete policy actions into
-        physical/communication controls and collects per-agent results after one shared world
-        step.
+        Silent agents need only movement commands, even when the world has
+        no communication channels. Viewer creation is deferred until render.
 
         Args:
             world (World): Particle-world state containing agents, landmarks, dynamics
@@ -144,14 +131,17 @@ class MultiAgentEnv(gym.Env):
                 )
             if agent.movable:
                 total_action_space.append(u_action_space)
-            # communication action space
-            if self.discrete_action_space:
-                c_action_space = spaces.Discrete(world.dim_c)
-            else:
-                c_action_space = spaces.Box(
-                    low=0.0, high=1.0, shape=(world.dim_c,), dtype=np.float32
-                )
+            # Silent worlds can have dim_c=0, which is not a categorical space.
             if not agent.silent:
+                if self.discrete_action_space:
+                    c_action_space = spaces.Discrete(world.dim_c)
+                else:
+                    c_action_space = spaces.Box(
+                        low=0.0,
+                        high=1.0,
+                        shape=(world.dim_c,),
+                        dtype=np.float32,
+                    )
                 total_action_space.append(c_action_space)
             # total action space
             if len(total_action_space) > 1:
@@ -175,10 +165,7 @@ class MultiAgentEnv(gym.Env):
         self.render_geoms = None
         self.render_geoms_xform = None
         self.shared_viewer = shared_viewer
-        if self.shared_viewer:
-            self.viewers: Optional[List[Viewer], List[None]] = [None]
-        else:
-            self.viewers: Optional[List[Viewer], List[None]] = [None] * self.n
+        self.viewers: List[Optional[Viewer]] = [None] * (1 if shared_viewer else self.n)
         self._reset_render()
 
     def seed(self, seed: Optional[int]) -> None:
@@ -196,24 +183,35 @@ class MultiAgentEnv(gym.Env):
             self.world.seed(seed)
 
     def step(
-        self, action_n: list
+        self,
+        action_n: Union[Sequence[Union[int, ndarray]], ndarray],
     ) -> Tuple[List[ndarray], List[float], List[bool], List[bool], Dict[str, Any]]:
-        """Convert discrete action indices to world controls, advance physics, and collect scenario
-        outputs.
-
-        Shared-reward scenarios repeat the sum of agent rewards for each agent. Return
-        observations, rewards, termination flags, false truncation placeholders, and per-agent
-        information.
+        """Validate one joint action and advance the particle world by one step.
 
         Args:
-            action_n (list): One discrete or continuous action per particle agent, in
-                world-agent order.
+            action_n: One index per policy agent in world order. An agent that
+                can both move and speak uses one joint movement/message index.
 
         Returns:
-            Tuple[List[ndarray], List[float], List[bool], List[bool], Dict[str, Any]]: Agent
-                observations, rewards, terminal flags, truncation flags, and scenario
-                diagnostics, in that order.
+            Per-agent observations, rewards, terminal flags, false truncation
+            flags and scenario diagnostics. Shared-reward worlds repeat the
+            sum of the native agent rewards for each policy agent.
+
+        Raises:
+            ValueError: The number of actions or a per-agent index is invalid.
+                Rejected commands leave all controls and the world unchanged.
         """
+        # Agents can have different action counts. Check the last agent's
+        # command before overwriting even the first agent's movement or speech.
+        if not isinstance(action_n, Sequence) and not (
+            isinstance(action_n, np.ndarray) and action_n.ndim > 0
+        ):
+            raise ValueError(f"Expected a sequence of {self.n} particle actions")
+        if len(action_n) != self.n:
+            raise ValueError(f"Expected {self.n} particle actions, got {len(action_n)}")
+        for i, space in enumerate(self.action_space.spaces):
+            if not space.contains(action_n[i]):
+                raise ValueError(f"Invalid particle action {action_n[i]} for agent {i} ({space})")
 
         obs_n = []
         reward_n = []
@@ -361,14 +359,13 @@ class MultiAgentEnv(gym.Env):
         action_space: Space,
         time: Optional[int] = None,
     ) -> None:
-        """Decode physical and communication action components and store them on the agent.
+        """Store one agent's controls after step has validated the full joint action.
 
         Discrete directions become signed force components scaled by acceleration; communication
         signals use the remaining action components.
 
         Args:
-            action (Union[int, ndarray, Sequence[float]]): Discrete index or continuous action
-                vector supplied by the policy adapter.
+            action: Validated discrete index or continuous control vector.
             agent (Agent): Particle agent whose position, velocity, action, and communication
                 state are inspected or updated.
             action_space (Space): Gymnasium space defining the accepted observation or action
@@ -386,8 +383,6 @@ class MultiAgentEnv(gym.Env):
         # Decode a joint index into one movement and one message. Single-component
         # policies keep their original ordering (including the no-movement action).
         if isinstance(action_space, spaces.Discrete):
-            if not action_space.contains(action):
-                raise ValueError(f"Invalid particle action {action} for {action_space}")
             if agent.movable and not agent.silent:
                 movement, message = divmod(int(action), self.world.dim_c)
                 components = [(movement, 2 * self.world.dim_p + 1), (message, self.world.dim_c)]
