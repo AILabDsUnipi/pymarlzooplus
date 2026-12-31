@@ -95,6 +95,43 @@ class TestMpeSeeding(unittest.TestCase):
         """
         self.addCleanup(np.random.set_state, np.random.get_state())
 
+    def test_coincident_particles_allow_a_finite_step_and_separation(self) -> None:
+        """Check contact at a shared center and immediately after moving apart.
+
+        Returns:
+            None. Coincidence adds no directional bias. Once the centers
+            separate, the usual soft-contact force acts on each movable body.
+        """
+        world = make_world(movement=None, communication=None)
+        first, second = world.agents
+        for agent in world.agents:
+            agent.collide = True
+            agent.state.p_pos.fill(0.0)
+            agent.action.u.fill(0.0)
+
+        with np.errstate(divide="raise", invalid="raise"):
+            world.step()
+            np.testing.assert_array_equal(first.state.p_pos, [0.0, 0.0])
+            np.testing.assert_array_equal(second.state.p_pos, [0.0, 0.0])
+            second.movable = False
+            force, fixed = world.get_collision_force(first, second)
+            np.testing.assert_array_equal(force, [0.0, 0.0])
+            self.assertIsNone(fixed)
+            first.action.u[0] = 1.0
+            world.step()
+            self.assertTrue(np.isfinite(world_state(world)).all())
+            self.assertAlmostEqual(first.state.p_pos[0], world.dt**2)
+
+        # A tiny nonzero separation still has a well-defined contact normal.
+        second.movable = True
+        first.state.p_pos[0] = 1e-12
+        left, right = world.get_collision_force(first, second)
+        overlap = first.size + second.size - first.state.p_pos[0]
+        penetration = world.contact_margin * np.logaddexp(0.0, overlap / world.contact_margin)
+        expected = world.contact_force * penetration
+        np.testing.assert_allclose(left, [expected, 0.0])
+        np.testing.assert_array_equal(right, -left)
+
     def test_rollouts_ignore_global_draws_and_interleaved_worlds(self) -> None:
         """Match every state with each noise source, channel width, and noisy neighbor.
 

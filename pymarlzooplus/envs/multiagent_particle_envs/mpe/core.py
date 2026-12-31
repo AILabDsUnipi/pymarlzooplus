@@ -378,20 +378,19 @@ class World(object):
             agent.state.c = agent.action.c + noise
 
     # get collision forces for any contact between two entities
-    def get_collision_force(
-        self, entity_a: Entity, entity_b: Entity
-    ) -> List[Optional[ndarray]]:
+    def get_collision_force(self, entity_a: Entity, entity_b: Entity) -> List[Optional[ndarray]]:
         r"""Return equal/opposite soft-contact forces for movable colliding entities.
 
-        A smooth penetration term replaces a hard overlap threshold. Non-colliding or identical
-        objects return no force.
+        For distinct centers, the force acts along the line between them. At
+        coincidence there is no preferred direction, so the contact force is zero.
+        Actions and existing velocities can separate the two objects on this step.
 
         .. math::
 
             p=k\log(1+\exp((r_a+r_b-\|x_a-x_b\|)/k)),\quad F=c\,p\,\frac{x_a-x_b}{\|x_a-x_b\|}
 
-        k is contact_margin and c is contact_force. Opposite forces are returned for movable
-        entities; fixed, identical, or non-colliding entities receive no force.
+        k is contact_margin and c is contact_force. Movable entities receive opposite
+        forces. Fixed objects and contacts disabled by the collision flags receive None.
 
         Args:
             entity_a (Entity): Physical world entity participating in motion or collision
@@ -417,7 +416,12 @@ class World(object):
         # Soft contact makes the force grow smoothly as distance falls below the
         # sum of radii, rather than abruptly switching at the collision boundary.
         penetration = np.logaddexp(0, -(dist - dist_min) / k) * k
-        force = self.contact_force * delta_pos / dist * penetration
+        # A random normal would consume a simulation draw and an arbitrary
+        # axis would bias the motion. Preserve the full force at any positive distance.
+        if dist == 0:
+            force = np.zeros_like(delta_pos)
+        else:
+            force = self.contact_force * delta_pos / dist * penetration
         force_a = +force if entity_a.movable else None
         force_b = -force if entity_b.movable else None
         return [force_a, force_b]
