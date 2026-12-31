@@ -431,7 +431,8 @@ class TestReplayCheckpoint(unittest.TestCase):
         """Reject conflicting learner, EOI, reward, request and observation settings.
 
         Returns:
-            None. Changing only execution options still permits a resume.
+            None. Execution options and an explicit default for native
+            coordinates permit a resume. A change of coordinate units fails.
         """
         self.args.name = "eoi"
         self.args.eoi_mode = "exploration"
@@ -446,7 +447,12 @@ class TestReplayCheckpoint(unittest.TestCase):
         replay = self._uniform_buffer()
         replay.insert_episode_batch(self.batch)
         save_replay_buffer(self.directory, replay, self.args)
-        self.args.env_args.update(seed=45, render=True, image_encoder_use_cuda=False)
+        self.args.env_args.update(
+            seed=45,
+            render=True,
+            image_encoder_use_cuda=False,
+            normalised_coordinates=False,
+        )
         self.assertTrue(load_replay_buffer(self.directory, self._uniform_buffer(), self.args))
         for field, value in (("learner", "maven_learner"), ("eoi_mode", "reward_shaping")):
             with self.subTest(field=field), mock.patch.object(self.args, field, value):
@@ -455,6 +461,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         for change in (
             {"reward_type": "sparse"},
             {"partial_observation": True},
+            {"normalised_coordinates": True},
             {"reward_scalarisation": "mean"},
             {"msg_bits": 2},
             {"rware_request_replacement": "original"},

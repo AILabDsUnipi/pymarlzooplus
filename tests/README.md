@@ -376,6 +376,9 @@ reward settings, configured and effective horizon, and simulator options even
 when replay is disabled. Standalone evaluation and recording warn on compatible
 task changes. Tests check that input changes and UPDeT task changes still fail,
 and that equivalent PettingZoo options compare equal across API and CLI forms.
+RWARE v2 checks cover same-width changes from cell positions to normalized
+coordinates in vectors and dictionaries. Both image formats omit these
+positions, so the coordinate switch has no effect on their checkpoints.
 
 Replay v6 requires the last completed periodic evaluation step and the private
 policy and collector streams for each active pass. It also checks the training

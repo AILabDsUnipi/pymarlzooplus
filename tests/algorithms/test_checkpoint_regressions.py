@@ -301,6 +301,37 @@ class TestCheckpointRegressions(unittest.TestCase):
                                 restored.load_models(directory)
                             read.assert_not_called()
 
+    def test_warehouse_coordinate_units_must_match_in_all_load_modes(self) -> None:
+        """Protect RWARE v2 position features even when their width is unchanged.
+
+        Returns:
+            None. Explicit and implicit native units are equivalent. A change
+            to fractions fails before loading tensors, including for recordings.
+            Image observations do not expose absolute coordinates.
+        """
+        key = "rware:rware-tiny-2ag-hard-v2"
+        for kind in ("FLATTENED", "DICT", "IMAGE", "IMAGE_DICT"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                options = dict(key=key, observation_type=kind)
+                args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
+                learner.save_models(directory)
+                args.env_args["normalised_coordinates"] = False
+                learner.load_models(directory)
+                args.env_args["normalised_coordinates"] = True
+                if kind in ("IMAGE", "IMAGE_DICT"):
+                    learner.load_models(directory)
+                    continue
+                for mode in ("train", "evaluate", "save_video", "save_replay"):
+                    flags = {} if mode == "train" else {mode: True}
+                    with self.subTest(mode=mode), mock.patch.dict(vars(args), flags):
+                        with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                            with self.assertRaisesRegex(
+                                ValueError,
+                                "env_args.normalised_coordinates",
+                            ):
+                                learner.load_models(directory)
+                            read.assert_not_called()
+
     def test_training_rejects_a_changed_warehouse_message_width(self) -> None:
         """Isolate changes to communication and shelf replacement from shape checks.
 

@@ -350,6 +350,15 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     if env == "gymma" and isinstance(key, str):
         if key.startswith("rware:"):
             settings.update(warehouse_observation_options(key.split(":", 1)[1], settings))
+            # Only vectors and dictionaries expose absolute robot positions.
+            # In both releases False is the native default. Omit that no-op
+            # just like an absent override, and ignore it entirely for images.
+            # Keep True so the model and replay both enforce fractional units.
+            if (
+                settings.get("observation_type") in ("IMAGE", "IMAGE_DICT")
+                or settings.get("normalised_coordinates") is False
+            ):
+                settings.pop("normalised_coordinates", None)
         elif key.startswith("lbforaging:Foraging-grid-"):
             settings.setdefault("grid_observation", True)
     if settings.get("trainable_cnn"):

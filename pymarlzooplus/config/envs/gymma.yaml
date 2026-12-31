@@ -109,6 +109,10 @@ t_max: 10000000
 # Gymma applies both queue corrections locally, leaving the registry unchanged.
 # For direct dictionary observations, Gymma omits the message field when
 # msg_bits=0 and keeps normalized locations as float32 (x, y) coordinates.
+# In v2 vectors and dictionaries, normalised_coordinates=True changes the
+# first two inputs from cell indices to fractions without changing their
+# width. Keep the same units for training, evaluation and recording.
+# Both versions default to False. Images omit absolute coordinates.
 # The standard flattened v2 representation keeps its native encoding.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=500 env_args.key="rware:rware-tiny-2ag-hard-v2"
 # key choices: rware:rware-small-4ag-hard-v2, rware:rware-tiny-4ag-hard-v2, rware:rware-tiny-2ag-hard-v2

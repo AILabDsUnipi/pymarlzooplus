@@ -23,6 +23,9 @@ _INPUT_OPTIONS = {
     # plane and its orientation must keep the meaning used during training.
     "grid_observation",
     "observe_agent_levels",
+    # RWARE v2 stores x and y in exactly two slots for both integer cell
+    # positions and fractions. A matching width cannot establish their units.
+    "normalised_coordinates",
     "observation_type",
     "image_observation_layers",
     "image_observation_directional",
