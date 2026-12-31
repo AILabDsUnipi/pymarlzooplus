@@ -561,6 +561,60 @@ class TestAlgorithmConfigs(unittest.TestCase):
             with self.subTest(mode=mode), mock.patch.object(args, mode, True):
                 validate_algorithm_config(args)
 
+    def test_opposing_mpe_roles_require_consent_for_both_reward_reductions(self) -> None:
+        """Check the training objective for registered MPE tasks and scenario overrides.
+
+        Returns:
+            None. Fresh runs and resumes must opt in even when the caller
+            explicitly selects a reduction. Cooperative tasks stay available.
+        """
+        args = configured_args("qmix", env="gymma", batch_size_run=1)
+        tasks = (
+            "mpe:SimpleAdversary-v0",
+            "mpe:SimpleCrypto-v0",
+            "mpe:SimplePush-v0",
+            "mpe:SimpleTag-v0",
+            "mpe:SimpleWorldComm-v0",
+            "mpe:SimpleTag",
+            "pymarlzooplus.envs.multiagent_particle_envs.mpe:SimplePush-v0",
+        )
+        for key, mode in product(tasks, ("sum", "mean")):
+            with self.subTest(key=key, mode=mode):
+                args.env_args.update(key=key, reward_scalarisation=mode)
+                with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward=True") as error:
+                    validate_algorithm_config(args)
+                self.assertIn(key, str(error.exception))
+                with mock.patch.object(args, "allow_mpe_combined_reward", True):
+                    validate_algorithm_config(args)
+                self.assertEqual(args.env_args["reward_scalarisation"], mode)
+
+        args.checkpoint_path = "models"
+        with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward"):
+            validate_algorithm_config(args)
+        for field in ("evaluate", "save_replay", "save_video"):
+            with self.subTest(field=field), mock.patch.object(args, field, True):
+                validate_algorithm_config(args)
+
+        args.checkpoint_path = ""
+        cooperative = (
+            "MultiSpeakerListener",
+            "SimpleReference",
+            "SimpleSpeakerListener",
+            "SimpleSpread-3",
+            "DoubleSpread-2ag",
+            "ClimbingSpread",
+        )
+        for task in cooperative:
+            args.env_args["key"] = f"mpe:{task}-v0"
+            validate_algorithm_config(args)
+        for scenario in ("simple_push", "sparse_predator_prey"):
+            with self.subTest(scenario=scenario):
+                args.env_args.update(key="mpe:SimpleReference-v0", scenario_name=scenario)
+                with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward"):
+                    validate_algorithm_config(args)
+        args.env_args.update(key="mpe:SimplePush-v0", scenario_name="simple_reference")
+        validate_algorithm_config(args)
+
     def test_run_modes_require_explicit_flags_and_inputs(self) -> None:
         """Check the same execution and output contracts during grid validation.
 
@@ -570,6 +624,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """
         args = configured_args("qmix", batch_size_run=1)
         for field in (
+            "allow_mpe_combined_reward",
             "evaluate",
             "save_replay",
             "save_video",

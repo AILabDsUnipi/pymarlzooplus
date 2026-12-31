@@ -229,7 +229,9 @@ class TestOutputPaths(unittest.TestCase):
                     config = dict(
                         name=name,
                         seed=7,
+                        env="synthetic",
                         env_args={field: environment},
+                        allow_mpe_combined_reward=False,
                         checkpoint_path="",
                         load_step=0,
                         evaluate=False,
@@ -300,7 +302,8 @@ class TestOutputPaths(unittest.TestCase):
         """Bind both consumers to a single selection even if a newer model appears.
 
         Returns:
-            None. Invalid W&B flags stop startup before contacting any logging service.
+            None. Invalid W&B flags and unapproved MPE objectives stop startup
+            before contacting any logging service or selecting a checkpoint.
         """
         models = self.root / "models"
         (models / "00050").mkdir(parents=True)
@@ -313,7 +316,9 @@ class TestOutputPaths(unittest.TestCase):
         config = dict(
             name="qmix",
             seed=7,
+            env="gymma",
             env_args={"key": "fixture"},
+            allow_mpe_combined_reward=False,
             use_cuda=False,
             use_cuda_cnn_modules=False,
             use_tensorboard=False,
@@ -354,6 +359,9 @@ class TestOutputPaths(unittest.TestCase):
                     namespace["run"](run, config, mock.Mock())
             with mock.patch.dict(config, checkpoint_path="", save_video=True):
                 with self.assertRaisesRegex(ValueError, "checkpoint_path"):
+                    namespace["run"](run, config, mock.Mock())
+            with mock.patch.dict(config, checkpoint_path="", env_args={"key": "mpe:SimpleTag-v0"}):
+                with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward=True"):
                     namespace["run"](run, config, mock.Mock())
             namespace["select_checkpoint"].assert_not_called()
             logger.setup_tb.assert_not_called()

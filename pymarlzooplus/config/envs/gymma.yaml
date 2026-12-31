@@ -161,6 +161,15 @@ t_max: 10000000
 # key choices: lbforaging:Foraging-4s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-8x8-3p-2f-coop-v3, lbforaging:Foraging-2s-9x9-3p-2f-coop-v3, lbforaging:Foraging-7s-20x20-5p-3f-coop-v3, lbforaging:Foraging-2s-12x12-2p-2f-coop-v3, lbforaging:Foraging-8s-25x25-8p-5f-coop-v3, lbforaging:Foraging-7s-30x30-7p-4f-coop-v3
 
 # MPE
+# SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag and SimpleWorldComm
+# have opposing roles. Both "sum" and "mean" train all agents on one reward.
+# Gains on one side can cancel losses on the other. To train or resume,
+# add allow_mpe_combined_reward=True after "with" on the command line.
+# In Python, include "allow_mpe_combined_reward": True in algo_args.
+# Direct environment use, checkpoint evaluation and recording need no opt-in.
+# python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
+#   env_args.key=mpe:SimpleTag-v0 env_args.time_limit=25 allow_mpe_combined_reward=True
+#
 # In SimpleReference and SimpleWorldComm, agents that move and speak use
 # action = movement * number_of_messages + message. Older action indices may differ.
 # SimpleSpread includes the agent itself in its collision count, as in OpenAI MPE.

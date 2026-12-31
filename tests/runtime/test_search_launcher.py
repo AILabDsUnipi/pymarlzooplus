@@ -203,7 +203,8 @@ class TestSearchPreflight(unittest.TestCase):
 
         Returns:
             None. Even selecting the valid first entry reports the second entry
-            and the offending configuration field.
+            and the offending configuration field. This includes mixed MPE
+            grids where only one task needs a combined reward opt-in.
         """
         per = {"--config": "qmix", "prioritized_buffer": True}
         pixels = {
@@ -213,6 +214,16 @@ class TestSearchPreflight(unittest.TestCase):
         }
         cases = (
             ({"--config": "qmix"}, "t_max", [100, -1]),
+            (
+                {"--config": "qmix", "--env-config": "gymma"},
+                "env_args.key",
+                ["mpe:SimpleSpread-3-v0", "mpe:SimpleTag-v0"],
+            ),
+            (
+                {"--config": "qmix", "env_args.key": "mpe:SimplePush-v0"},
+                "allow_mpe_combined_reward",
+                [True, False],
+            ),
             ({"--config": "qmix"}, "env_args.msg_bits", [0, 1]),
             ({"--config": "qmix"}, "env_args.lbf_action_mask", ["native", "invalid"]),
             ({"--config": "qmix"}, "env_args.lbf_food_placement", ["exact", "invalid"]),

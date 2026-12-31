@@ -15,6 +15,7 @@ from pymarlzooplus.components.optimizers import (
     validate_rmsprop_alpha,
 )
 from pymarlzooplus.utils.environments.task_settings import (
+    mpe_has_opposing_roles,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -1872,9 +1873,11 @@ def validate_run_settings(args: SimpleNamespace) -> None:
         None. Evaluation and recording use separate runs, even with a model checkpoint.
 
     Raises:
-        ValueError: A switch, checkpoint request, recording or resume is invalid.
+        ValueError: A switch, checkpoint request, recording or resume is invalid,
+            or training would combine opposing MPE rewards without explicit consent.
     """
     for field in (
+        "allow_mpe_combined_reward",
         "evaluate",
         "save_replay",
         "save_video",
@@ -1901,6 +1904,19 @@ def validate_run_settings(args: SimpleNamespace) -> None:
         raise ValueError("video_fps must be a positive integer")
     if args.save_replay_buffer and not (args.save_model or args.checkpoint_path):
         raise ValueError("save_replay_buffer requires save_model or a checkpoint_path to resume")
+    # A checkpoint path alone resumes training. Only standalone evaluation
+    # and recording avoid optimizing the scalar reward shared by both sides.
+    if (
+        not evaluating
+        and args.env == "gymma"
+        and not args.allow_mpe_combined_reward
+        and mpe_has_opposing_roles(args.env_args)
+    ):
+        raise ValueError(
+            f"Training with env_args.key={args.env_args['key']} would combine rewards "
+            "from opposing MPE roles. Both 'sum' and 'mean' give all agents one objective. "
+            "Set allow_mpe_combined_reward=True to train on that objective."
+        )
     if not args.checkpoint_path or evaluating:
         return
     if args.wandb["enable"] and args.wandb["resume"] is not True:

@@ -1,5 +1,7 @@
 from gymnasium import register
 
+from pymarlzooplus.utils.environments.task_settings import MPE_OPPOSING_SCENARIOS
+
 # Multi-agent envs
 # ----------------------------------------
 
@@ -7,14 +9,10 @@ MPE_ENTRY_POINT = "pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env
 
 _particles = {
     "multi_speaker_listener": "MultiSpeakerListener-v0",
-    "simple_adversary": "SimpleAdversary-v0",
-    "simple_crypto": "SimpleCrypto-v0",
-    "simple_push": "SimplePush-v0",
+    **MPE_OPPOSING_SCENARIOS,
     "simple_reference": "SimpleReference-v0",
     "simple_speaker_listener": "SimpleSpeakerListener-v0",
     "simple_spread": "SimpleSpread-v0",
-    "simple_tag": "SimpleTag-v0",
-    "simple_world_comm": "SimpleWorldComm-v0",
     "climbing_spread": "ClimbingSpread-v0",
 }
 

@@ -137,6 +137,27 @@ class TestParticleActions(unittest.TestCase):
             self.assertEqual(len(effects), count)
             self.assertEqual(sum(any(u) and any(c) for u, c in effects), 4 * count // 5)
 
+    def test_opposing_mpe_roles_remain_available_through_the_environment_api(self) -> None:
+        """Exercise Gymma directly without training settings or a learner.
+
+        Returns:
+            None. Each reduction still uses both sides' native rewards after
+            the same physical step, even when the roles have opposing goals.
+        """
+        tasks = ("SimpleAdversary", "SimpleCrypto", "SimplePush", "SimpleTag", "SimpleWorldComm")
+        for task in tasks:
+            for mode in ("sum", "mean"):
+                with self.subTest(task=task, mode=mode), closing(
+                    REGISTRY["gymma"](key=f"mpe:{task}-v0", seed=29, reward_scalarisation=mode)
+                ) as env:
+                    env.reset()
+                    reward, _, _ = env.step([0] * env.n_agents)
+                    native = env.original_env.unwrapped
+                    rewards = [native.reward_callback(a, native.world) for a in native.agents]
+                    self.assertEqual({agent.adversary for agent in native.agents}, {True, False})
+                    expected = sum(rewards) if mode == "sum" else sum(rewards) / env.n_agents
+                    self.assertAlmostEqual(reward, expected)
+
     def test_simple_spread_reward_scale_preserves_the_native_task(self) -> None:
         """Compare default and mean rewards in independent, identically seeded worlds.
 

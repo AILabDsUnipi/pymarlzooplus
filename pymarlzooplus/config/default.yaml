@@ -4,6 +4,9 @@
 runner: "episode" # Options: episode (requires batch_size_run=1), parallel
 mac: "basic_mac" # Basic controller; choose a compatible algorithm/controller/agent combination. Options: basic_mac, non_shared_mac, maddpg_mac, mat_mac, happo_mac, emc_mac, cds_mac, maven_mac, commformer_mac, magic_mac, updet_mac, ices_mac
 env: "gymma" # Use --env-config to select a different environment preset.
+# Training on MPE tasks with opposing roles requires an explicit opt-in.
+# Gymma combines both sides' rewards into one objective. See envs/gymma.yaml.
+allow_mpe_combined_reward: False
 env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Cooperative LBF with three agents.
   time_limit: 50 # Positive integer episode limit. LBF allows at most 50 steps.

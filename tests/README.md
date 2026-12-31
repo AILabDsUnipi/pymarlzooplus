@@ -1093,11 +1093,17 @@ CI saves `episode-endings.log` and the numerical/cleanup reports under
 `episode-endings/`. Compatibility run concurrency includes the commit SHA, allowing
 a previous full run to finish while a subsequent correction is tested.
 
-## MPE noise reproducibility
+## MPE rewards and noise reproducibility
 
 `test_simulator_dynamics` checks that Gymma registration imports neither spread
 scenario. Every numbered SimpleSpread and DoubleSpread task constructs private
 worlds on demand and reproduces the same observations for the same seed.
+
+For MPE tasks with opposing roles, run and grid checks require
+`allow_mpe_combined_reward=True` to train or resume with `sum` or `mean`.
+Checkpoint evaluation and recording remain available without this flag.
+`test_simulator_dynamics` checks the sum and mean against the native agent
+rewards through the direct environment API on all five registered tasks.
 
 `tests.environments.test_mpe_seeding` exercises complete steps of the real particle-world core
 with movement noise, communication noise, and both together. Noise uses the world's

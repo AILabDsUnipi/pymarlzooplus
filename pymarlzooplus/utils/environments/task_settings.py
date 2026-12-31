@@ -5,11 +5,22 @@ import re
 from ast import literal_eval
 from enum import Enum
 from numbers import Integral
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from pymarlzooplus.utils.environments.foraging import validate_food_capacity
 
 BackendOptions = Union[str, Dict[str, Any], List[Any], Tuple[Any, ...]]
+
+# Share these IDs with Gymnasium registration so grid validation can identify
+# opposing roles without importing a simulator or constructing a particle world.
+MPE_OPPOSING_SCENARIOS = {
+    "simple_adversary": "SimpleAdversary-v0",
+    "simple_crypto": "SimpleCrypto-v0",
+    "simple_push": "SimplePush-v0",
+    "simple_tag": "SimpleTag-v0",
+    "simple_world_comm": "SimpleWorldComm-v0",
+}
 
 # Workers may add a live Gymnasium space. It belongs to the running encoder,
 # alongside rendering and execution choices that do not define a transition.
@@ -22,6 +33,33 @@ _EXECUTION_OPTIONS = {
     "centralized_image_encoding",
     "given_observation_space",
 }
+
+
+def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
+    """Identify a bundled MPE task whose agents have conflicting objectives.
+
+    Args:
+        env_args: Gymma settings with a module-prefixed key and any explicit
+            scenario_name passed to the particle factory through Gymnasium.
+
+    Returns:
+        True when reducing all agents' rewards would combine opposing sides.
+        Cooperative roles can also earn different individual rewards.
+    """
+    key = env_args["key"]
+    if not isinstance(key, str) or "mpe" not in key:
+        return False
+    if "scenario_name" in env_args:
+        # Explicit factory arguments override the registration. The loader
+        # uses the final path component, including for unregistered scenarios.
+        scenario = Path(env_args["scenario_name"]).name
+        return scenario in MPE_OPPOSING_SCENARIOS or scenario == "sparse_predator_prey"
+
+    # Gymma accepts both short and qualified module prefixes. Gymnasium
+    # resolves an unversioned name to its latest registered version.
+    task = key.split(":", 2)[1] if ":" in key else key
+    ids = MPE_OPPOSING_SCENARIOS.values()
+    return task in ids or f"{task}-v0" in ids
 
 
 def validate_gymma_reward_scalarisation(mode: str) -> None:
