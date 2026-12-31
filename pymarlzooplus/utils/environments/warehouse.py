@@ -1,19 +1,23 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, FrozenSet, Sequence, Tuple, Union
+from enum import Enum
+from typing import TYPE_CHECKING, FrozenSet, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 if TYPE_CHECKING:
+    from rware.warehouse import Agent as ExternalAgent
     from rware.warehouse import Shelf as ExternalShelf
     from rware.warehouse import Warehouse as ExternalWarehouse
 
     from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1.warehouse import (
+        Agent,
         Shelf,
         Warehouse,
     )
 
     WarehouseBackend = Union[Warehouse, ExternalWarehouse]
+    Robot = Union[Agent, ExternalAgent]
     Request = Union[Shelf, ExternalShelf]
 
 
@@ -100,3 +104,100 @@ class OffGoalRequests(list):
             ]
             shelf = self._rng.choice(eligible)
         super().__setitem__(index, shelf)
+
+
+def _warehouse_layers(warehouse: WarehouseBackend, layers: Sequence[Enum]) -> np.ndarray:
+    """Render the ordered warehouse channels for a single joint state.
+
+    Args:
+        warehouse: RWARE v1 or v2 after its native occupancy grid was rebuilt.
+        layers: Native ImageLayer members from the matching simulator version.
+
+    Returns:
+        A new float32 array with axes (channel, row, column). Headings use
+        native direction codes plus one, leaving zero for unoccupied cells.
+
+    Raises:
+        ValueError: A layer name is unknown.
+    """
+    image = np.zeros((len(layers), *warehouse.grid_size), dtype=np.float32)
+    # Both versions store robots first, shelves second. They use distinct
+    # ImageLayer enums with the same names. Both grids have shape (rows, cols).
+    robots, shelves = warehouse.grid
+    for plane, channel in zip(image, layers):
+        if channel.name == "SHELVES":
+            plane[:] = shelves > 0
+        elif channel.name == "REQUESTS":
+            for shelf in warehouse.request_queue:
+                plane[shelf.y, shelf.x] = 1
+        elif channel.name == "AGENTS":
+            plane[:] = robots > 0
+        elif channel.name == "AGENT_DIRECTION":
+            # The released implementations transpose these two robot layers.
+            # On rectangular maps even a legal position can then be out of range.
+            for robot in warehouse.agents:
+                plane[robot.y, robot.x] = robot.dir.value + 1
+        elif channel.name == "AGENT_LOAD":
+            for robot in warehouse.agents:
+                if robot.carrying_shelf is not None:
+                    plane[robot.y, robot.x] = 1
+        elif channel.name == "GOALS":
+            for x, y in warehouse.goals:
+                plane[y, x] = 1
+        elif channel.name == "ACCESSIBLE":
+            plane[:] = robots == 0
+        else:
+            raise ValueError(f"Unknown image layer type: {channel}")
+    return image
+
+
+def warehouse_agent_image(warehouse: WarehouseBackend, agent: Robot) -> np.ndarray:
+    """Crop one local image from the shared, padded warehouse layers.
+
+    Args:
+        warehouse: Simulator collecting observations in native agent order.
+        agent: Observer with Cartesian coordinates (x, y) and a native heading.
+
+    Returns:
+        Float32 channels of shape (layers, 2 * radius + 1, 2 * radius + 1).
+        Out-of-map cells are zero. Rotation preserves absolute heading codes.
+    """
+    radius = warehouse.sensor_range
+    if agent.id == 1:
+        # Both resets and steps query robot one first. Pad once for all robots.
+        layers = _warehouse_layers(warehouse, warehouse.image_observation_layers)
+        warehouse.global_layers = np.pad(layers, ((0, 0), (radius, radius), (radius, radius)))
+    side = 2 * radius + 1
+    view = warehouse.global_layers[:, agent.y : agent.y + side, agent.x : agent.x + side]
+    if warehouse.image_observation_directional:
+        turns = {"UP": 0, "RIGHT": 1, "DOWN": 2, "LEFT": 3}[agent.dir.name]
+        if turns:
+            view = np.rot90(view, k=turns, axes=(1, 2))
+    return view
+
+
+def warehouse_global_image(
+    warehouse: WarehouseBackend,
+    layers: Sequence[Enum],
+    recompute: bool,
+    pad_to_shape: Optional[Tuple[int, ...]],
+) -> np.ndarray:
+    """Build the unrotated warehouse snapshot with the same axes as local views.
+
+    Args:
+        warehouse: Simulator owning the snapshot.
+        layers: Ordered native layer identifiers.
+        recompute: Force an update of the stored snapshot.
+        pad_to_shape: Optional target for the channel and spatial dimensions.
+
+    Returns:
+        The cached float32 image, refreshed on the first or a forced request.
+    """
+    if recompute or warehouse.global_image is None:
+        image = _warehouse_layers(warehouse, layers)
+        if pad_to_shape is not None:
+            padding = [target - size for target, size in zip(pad_to_shape, image.shape)]
+            assert all(amount >= 0 for amount in padding)
+            image = np.pad(image, [(n // 2, n - n // 2) for n in padding])
+        warehouse.global_image = image
+    return warehouse.global_image

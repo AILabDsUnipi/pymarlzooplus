@@ -16,6 +16,7 @@ LBF_V3_ENTRY = "lbforaging.foraging:ForagingEnv"
 LBF_V3_GRID_ENTRY = "pymarlzooplus.envs.lbf_registration:GridForagingEnv"
 RWARE_V2_ENTRY = "rware.warehouse:Warehouse"
 RWARE_V2_DICT_ENTRY = "pymarlzooplus.envs.rware_v2:DictionaryWarehouse"
+RWARE_V2_IMAGE_ENTRY = "pymarlzooplus.envs.rware_v2:ImageWarehouse"
 
 
 @contextmanager
@@ -57,13 +58,14 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
         rware = import_module("rware")
         spec = gym.spec(key.split(":", 1)[1])
         settings = {**spec.kwargs, **kwargs}
-        if (
-            spec.entry_point == RWARE_V2_ENTRY
-            and settings.get("observation_type") == rware.ObservationType.DICT
-        ):
-            # Repair dictionary values at their source before Gymnasium checks
+        if spec.entry_point == RWARE_V2_ENTRY:
+            # Repair observations at their source before Gymnasium checks
             # reset and step. Concurrent vector instances keep the native class.
-            task = replace(spec, entry_point=RWARE_V2_DICT_ENTRY)
+            kind = settings.get("observation_type")
+            if kind == rware.ObservationType.DICT:
+                task = replace(spec, entry_point=RWARE_V2_DICT_ENTRY)
+            elif kind in (rware.ObservationType.IMAGE, rware.ObservationType.IMAGE_DICT):
+                task = replace(spec, entry_point=RWARE_V2_IMAGE_ENTRY)
         if (
             spec.entry_point == RWARE_V2_ENTRY
             and "request_queue_size" not in kwargs

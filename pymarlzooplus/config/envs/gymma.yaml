@@ -62,6 +62,9 @@ t_max: 10000000
 # two delivery bays. Requesting every shelf leaves no replacement on delivery.
 # Explicit request_queue_size values must leave one spare for "original" or
 # one per simultaneously occupied bay for "off_goal" (up to two here).
+# In both image formats, optional heading and load channels use [row, column]
+# like robot occupancy. Directional crops rotate positions, keeping the
+# simulator's absolute heading codes.
 
 # RWARE version 1
 # Features follow Gymnasium's dictionary flattening order. Coordinates and carrying

@@ -472,6 +472,66 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 env.reset()
                 self.assertEqual(len(env.original_env.unwrapped.request_queue), 31)
 
+    def test_rware_image_layers_align_on_rectangular_maps(self) -> None:
+        """Check local crops, rotations and full-map channels at a tall-map edge.
+
+        Returns:
+            None. Robot heading, occupancy and load share the same cell in
+            both RWARE versions. A second unloaded robot remains distinct.
+        """
+        import rware.warehouse as external
+
+        from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import warehouse as bundled
+
+        for version, module, kinds in (
+            (1, bundled, bundled.ObserationType),
+            (2, external, external.ObservationType),
+        ):
+            key = f"rware:rware-small-2ag-v{version}"
+            layer = module.ImageLayer
+            channels = (layer.AGENT_LOAD, layer.AGENTS, layer.AGENT_DIRECTION, layer.SHELVES)
+            for kind in (kinds.IMAGE, kinds.IMAGE_DICT):
+                with self.subTest(version=version, kind=kind):
+                    env = REGISTRY["gymma"](
+                        key=key,
+                        seed=7,
+                        observation_type=kind,
+                        image_observation_layers=channels,
+                        max_steps=4,
+                    )
+                    with closing(env):
+                        env.reset()
+                        native = env.original_env.unwrapped
+                        carrier, neighbor = native.agents
+                        carrier.x, carrier.y = 1, 16
+                        neighbor.x, neighbor.y = 2, 16
+                        carrier.carrying_shelf = next(
+                            s for s in native.shelfs if (s.x, s.y) == (1, 16)
+                        )
+                        neighbor.dir = module.Direction.DOWN
+                        native._recalc_grid()
+                        # The neighbor starts east of the carrier. Its relative
+                        # position rotates with the crop, its heading code does not.
+                        for step, (heading, offset) in enumerate(
+                            (("UP", (1, 2)), ("RIGHT", (0, 1)), ("DOWN", (1, 0)), ("LEFT", (2, 1))),
+                            1,
+                        ):
+                            carrier.dir = module.Direction[heading]
+                            _, done, info = env.step([0, 0])
+                            self.assertEqual(done, step == 4)
+                            self.assertEqual(info["episode_limit"], done)
+                            observation = native._make_obs(carrier)
+                            self.assertTrue(native.observation_space[0].contains(observation))
+                            crop = observation if kind == kinds.IMAGE else observation["image"]
+                            full = native.get_global_image(channels, recompute=True)
+                            own = [1, 1, carrier.dir.value + 1, 1]
+                            other = [0, 1, neighbor.dir.value + 1, 1]
+                            np.testing.assert_array_equal(full[:, 16, 1], own)
+                            np.testing.assert_array_equal(full[:, 16, 2], other)
+                            np.testing.assert_array_equal(crop[:, 1, 1], own)
+                            np.testing.assert_array_equal(crop[:, offset[0], offset[1]], other)
+                            np.testing.assert_array_equal(env.get_obs_agent(0)[-36:], crop.ravel())
+
     def test_rware_v2_dictionary_matches_flattened_sensors(self) -> None:
         """Check Gymnasium's real dictionary contract against native flat vectors.
 
