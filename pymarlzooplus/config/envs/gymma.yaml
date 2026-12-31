@@ -54,6 +54,18 @@ env_args:
   # items. A 5x5 board fits at most two foods, so exact rejects 5x5-4p-3f.
   # If 256 full resets fail, exact raises an error and never returns fewer.
   lbf_food_placement: "native"  # Options: native, exact
+  # Cooperative LBF v3 only, independent of food count and action masking.
+  # "native" keeps the released strength rule. A food's level must be met
+  # by the players choosing LOAD next to it on the same step. The standard
+  # cooperative levels always require a team. With custom levels [4,1,1,1],
+  # food has level 3 and the level-4 player can collect it alone.
+  # "joint" also requires at least two players to LOAD the same food on
+  # that step, as in bundled cooperative v2. A lone valid attempt incurs
+  # the normal failed-load penalty (zero by default). Standing nearby is
+  # insufficient. The action mask still offers LOAD next to food.
+  # Keep "native" on all other tasks, including v2. Keep the rule fixed
+  # when resuming training or comparing returns.
+  lbf_v3_loading: "native"  # Options: native, joint
 
 test_nepisode: 100
 test_interval: 50000

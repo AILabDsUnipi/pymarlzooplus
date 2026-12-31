@@ -474,17 +474,22 @@ class TestReplayCheckpoint(unittest.TestCase):
         """Keep stored actions and initial states consistent with future episodes.
 
         Returns:
-            None. Changing either LBF mode rejects the saved buffer before insertion.
+            None. Each LBF change rejects the saved buffer before insertion.
         """
         self.args.env_args.update(
-            key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v2",
+            key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v3",
             lbf_action_mask="native",
             lbf_food_placement="exact",
+            lbf_v3_loading="joint",
         )
         replay = self._uniform_buffer()
         replay.insert_episode_batch(self.batch)
         save_replay_buffer(self.directory, replay, self.args)
-        for key, value in (("lbf_action_mask", "all"), ("lbf_food_placement", "native")):
+        for key, value in (
+            ("lbf_action_mask", "all"),
+            ("lbf_food_placement", "native"),
+            ("lbf_v3_loading", "native"),
+        ):
             with self.subTest(key=key), mock.patch.dict(self.args.env_args, {key: value}):
                 target = self._uniform_buffer()
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):

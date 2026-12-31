@@ -216,6 +216,12 @@ class TestSearchPreflight(unittest.TestCase):
             ({"--config": "qmix"}, "env_args.msg_bits", [0, 1]),
             ({"--config": "qmix"}, "env_args.lbf_action_mask", ["native", "invalid"]),
             ({"--config": "qmix"}, "env_args.lbf_food_placement", ["exact", "invalid"]),
+            ({"--config": "qmix"}, "env_args.lbf_v3_loading", ["native", "joint"]),
+            (
+                {"--config": "qmix", "env_args.key": "lbforaging:Foraging-5x5-3p-2f-coop-v3"},
+                "env_args.lbf_v3_loading",
+                ["joint", "invalid"],
+            ),
             (
                 {"--config": "qmix", "env_args.key": "lbforaging:Foraging-5x5-4p-3f-coop-v2"},
                 "env_args.lbf_food_placement",
@@ -509,7 +515,7 @@ class TestSearchPreflight(unittest.TestCase):
         Returns:
             None. Both Gymma routes sum rewards, disable messages, keep new
             requests off goals, offer all LBF actions and accept the native food
-            count. Other presets receive only their own options.
+            count and loading rules. Other presets receive only their own options.
         """
         for selectors in ([], ["--env-config=gymma"]):
             settings = search.load_presets(["--config=qmix", *selectors])
@@ -517,12 +523,14 @@ class TestSearchPreflight(unittest.TestCase):
             self.assertEqual(settings["env_args"]["msg_bits"], 0)
             self.assertEqual(settings["env_args"]["lbf_action_mask"], "all")
             self.assertEqual(settings["env_args"]["lbf_food_placement"], "native")
+            self.assertEqual(settings["env_args"]["lbf_v3_loading"], "native")
             self.assertEqual(settings["env_args"]["rware_request_replacement"], "off_goal")
         other = search.load_presets(["--config=qmix", "--env-config=pettingzoo"])
         self.assertNotIn("reward_scalarisation", other["env_args"])
         self.assertNotIn("msg_bits", other["env_args"])
         self.assertNotIn("lbf_action_mask", other["env_args"])
         self.assertNotIn("lbf_food_placement", other["env_args"])
+        self.assertNotIn("lbf_v3_loading", other["env_args"])
         self.assertNotIn("rware_request_replacement", other["env_args"])
 
     def test_pettingzoo_grid_resolves_each_setting_before_validation(self) -> None:

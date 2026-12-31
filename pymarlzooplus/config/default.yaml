@@ -19,6 +19,8 @@ env_args:
   lbf_action_mask: "all"  # Options: all, native. See envs/gymma.yaml.
   # LBF v2/v3 only. Accept the first board or require all foods on reset.
   lbf_food_placement: "native"  # Options: native, exact. See envs/gymma.yaml.
+  # Cooperative LBF v3 only. Keep the release's strength test by default.
+  lbf_v3_loading: "native"  # Options: native, joint. See envs/gymma.yaml.
 batch_size_run: 1 # Number of environments to run in parallel
 torch_num_threads: 1 # Positive PyTorch CPU thread count in the main training process.
 worker_torch_num_threads: 1 # Positive PyTorch CPU thread count per parallel environment worker.

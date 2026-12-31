@@ -231,20 +231,25 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
     def test_training_rejects_a_changed_lbf_action_mask(self) -> None:
-        """Protect the six-action policy support and starting-board distribution.
+        """Protect the policy support, starting-board distribution and pickup rule.
 
         Returns:
-            None. Both conflicts are reported before reading model tensors.
+            None. Each conflict is reported before reading model tensors.
         """
         options = dict(
             key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v3",
             lbf_action_mask="all",
             lbf_food_placement="native",
+            lbf_v3_loading="native",
         )
         args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
         with tempfile.TemporaryDirectory() as directory:
             learner.save_models(directory)
-            for key, value in (("lbf_action_mask", "native"), ("lbf_food_placement", "exact")):
+            for key, value in (
+                ("lbf_action_mask", "native"),
+                ("lbf_food_placement", "exact"),
+                ("lbf_v3_loading", "joint"),
+            ):
                 with self.subTest(key=key), mock.patch.dict(args.env_args, {key: value}):
                     with mock.patch.object(torch, "load", wraps=torch.load) as read:
                         with self.assertRaisesRegex(ValueError, f"env_args.{key}"):

@@ -33,6 +33,7 @@ from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
     validate_lbf_food_placement,
+    validate_lbf_v3_loading,
     validate_rware_request_replacement,
 )
 from pymarlzooplus.utils.environments.warehouse import OffGoalRequests, validate_request_capacity
@@ -89,6 +90,67 @@ class _ForagingV3Actions(ActionWrapper):
         ]
 
 
+class _JointForagingV3Actions(_ForagingV3Actions):
+    """Apply the bundled v2 minimum team size to cooperative LBF v3.
+
+    Args:
+        env: Owned v3 simulator with cooperative spawning enabled. The native
+            action space, availability, reward normalization and time budget
+            stay in effect. Only a successful solo pickup can change.
+    """
+
+    def step(
+        self,
+        action: Sequence[int],
+    ) -> Tuple[Tuple[ndarray, ...], List[float], bool, bool, Dict[str, Any]]:
+        """Resolve simultaneous loaders before allowing the simulator to remove food.
+
+        Args:
+            action: One discrete command per player. Replay keeps these choices.
+
+        Returns:
+            Local observations, per-player rewards, termination, truncation
+            and diagnostics. Rejected loaders receive the native failure
+            penalty in both their immediate rewards and cumulative scores.
+        """
+        from lbforaging.foraging.environment import Action
+
+        native = self.env.unwrapped
+        # Reuse the collision and legality checks. An invalid LOAD already
+        # became NONE and carries no penalty. Legal loaders stand still.
+        # The spacing rule separates foods by at least three cells, so no
+        # loader can be adjacent to two targets. Count commands per food
+        # before movement, excluding players who only stand nearby.
+        commands = self.action(action)
+        loaders: Dict[Tuple[int, int], List[int]] = {}
+        for index, command in enumerate(commands):
+            if command == Action.LOAD.value:
+                target = native.adjacent_food_location(*native.players[index].position)
+                loaders.setdefault(target, []).append(index)
+
+        # Released force_coop sets food strength when spawning. It never
+        # checks team size during pickup. With custom levels a lone player
+        # may meet the threshold. NONE occupies exactly the same cell as
+        # LOAD, so blocking just those pickups preserves all movement and
+        # lets the simulator resolve weak attempts and groups normally.
+        blocked = []
+        for target, team in loaders.items():
+            if len(team) == 1 and native.players[team[0]].level >= native.field[target]:
+                blocked.append(team[0])
+                commands[team[0]] = Action.NONE.value
+
+        obs, rewards, terminated, truncated, info = self.env.step(commands)
+        # The native wait scored zero. Failed loads use the flat penalty
+        # even with reward normalization enabled. Neither grid nor vector
+        # observations contain reward or score, so no redraw is needed.
+        for index in blocked:
+            player = native.players[index]
+            player.reward = -native.penalty
+            player.score += player.reward
+            rewards[index] = player.reward
+        return obs, rewards, terminated, truncated, info
+
+
 class _ForagingV3Sight(ObservationWrapper):
     """Apply the configured LBF radius to teammates on both reset and step.
 
@@ -127,6 +189,7 @@ class TimeLimit(GymTimeLimit):
             are used by this wrapper or helper.
         max_episode_steps (Optional[int]): Maximum number of environment transitions before
             the episode is truncated. Defaults to ``None``.
+        joint_loading: Require two loaders per food in cooperative LBF v3.
 
     Attributes:
         _rware_v2: The installed warehouse uses a single flag for both budgets.
@@ -134,7 +197,13 @@ class TimeLimit(GymTimeLimit):
             its budget and food exhaustion at the end of each episode.
     """
 
-    def __init__(self, env: Env, max_episode_steps: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        env: Env,
+        max_episode_steps: Optional[int] = None,
+        *,
+        joint_loading: bool = False,
+    ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
 
         Identify the two external backends once, using the native registration
@@ -145,9 +214,13 @@ class TimeLimit(GymTimeLimit):
                 are used by this wrapper or helper.
             max_episode_steps (Optional[int]): Maximum number of environment transitions before
                 the episode is truncated. Defaults to ``None``.
+            joint_loading: Apply the optional minimum team size to v3 pickups.
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The actual backend cannot support joint loading.
         """
         spec = env.unwrapped.spec
         foraging_v3 = (
@@ -155,8 +228,15 @@ class TimeLimit(GymTimeLimit):
             and spec.entry_point in (LBF_V3_ENTRY, LBF_V3_GRID_ENTRY)
             and spec.id.endswith("-v3")
         )
+        if joint_loading and not (
+            foraging_v3 and env.unwrapped.force_coop and env.unwrapped.n_agents >= 2
+        ):
+            raise ValueError(
+                "env_args.lbf_v3_loading='joint' requires cooperative LBF v3 with two "
+                "or more players"
+            )
         if foraging_v3:
-            env = _ForagingV3Actions(env)
+            env = _JointForagingV3Actions(env) if joint_loading else _ForagingV3Actions(env)
             native = env.unwrapped
             if not native._grid_observation and native.sight < max(native.field_size) - 1:
                 env = _ForagingV3Sight(env)
@@ -432,6 +512,8 @@ class _GymmaWrapper(MultiAgentEnv):
             new requests. "original" follows RWARE's released replacement rule.
         lbf_food_placement: "native" accepts LBF's first board and warns
             once on a shortfall. "exact" accepts only the full food count.
+        lbf_v3_loading: "native" uses the released v3 strength check. "joint"
+            additionally requires at least two loaders on the same food.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -446,6 +528,7 @@ class _GymmaWrapper(MultiAgentEnv):
         lbf_action_mask: str = "all",
         rware_request_replacement: str = "off_goal",
         lbf_food_placement: str = "native",
+        lbf_v3_loading: str = "native",
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -471,6 +554,7 @@ class _GymmaWrapper(MultiAgentEnv):
             rware_request_replacement: Rule applied to replacement requests
                 in RWARE v1 and v2. Initial request sampling stays native.
             lbf_food_placement: How LBF v2/v3 handles incomplete food placement.
+            lbf_v3_loading: Loading rule for cooperative LBF v3 tasks.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -478,7 +562,7 @@ class _GymmaWrapper(MultiAgentEnv):
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: Invalid task, budget, reward, communication, mask or placement.
+            ValueError: Invalid task, budget, reward, communication or LBF setting.
         """
 
         super().__init__(seed=seed)
@@ -488,6 +572,7 @@ class _GymmaWrapper(MultiAgentEnv):
         validate_gymma_msg_bits(key, msg_bits, kwargs)
         validate_lbf_action_mask(key, lbf_action_mask)
         validate_lbf_food_placement(key, lbf_food_placement, kwargs)
+        validate_lbf_v3_loading(key, lbf_v3_loading, kwargs)
         validate_rware_request_replacement(key, rware_request_replacement)
         self.reward_scalarisation: str = reward_scalarisation
         self.lbf_action_mask: str = lbf_action_mask
@@ -547,7 +632,11 @@ class _GymmaWrapper(MultiAgentEnv):
                 validate_food_capacity(native.field_size, native.n_agents, native.max_num_food)
             if msg_bits:
                 backend = _WarehouseMessageActions(backend, msg_bits)
-            self.timelimit_env = TimeLimit(backend, max_episode_steps=time_limit)
+            self.timelimit_env = TimeLimit(
+                backend,
+                max_episode_steps=time_limit,
+                joint_loading=lbf_v3_loading == "joint",
+            )
             self._env = FlattenObservation(self.timelimit_env)
 
             # Define the number of agents

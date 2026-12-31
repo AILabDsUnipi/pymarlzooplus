@@ -1441,6 +1441,99 @@ for task in (native_id, extra_id):
                     self.assertAlmostEqual(reward, 1.0)
                     self.assertFalse(raw.field.any())
 
+    def test_foraging_v3_joint_loading_counts_commands_per_food(self) -> None:
+        """Distinguish a strong solo loader from two players acting together.
+
+        Returns:
+            None. V3 defaults accept a sufficiently strong player. Joint mode
+            matches cooperative v2 across two simultaneous targets, preserves
+            replay actions and masks, and charges each failed loader once.
+        """
+        for prefix in ("", "grid-"):
+            key = f"lbforaging:Foraging-{prefix}4s-11x11-4p-3f-coop-v3"
+            for mode in (None, "native", "joint"):
+                overrides = {} if mode is None else {"lbf_v3_loading": mode}
+                env = REGISTRY["gymma"](
+                    key=key,
+                    time_limit=2,
+                    lbf_action_mask="native",
+                    lbf_food_placement="exact",
+                    min_player_level=1,
+                    max_player_level=4,
+                    max_food_level=3,
+                    penalty=0.25,
+                    **overrides,
+                )
+                with self.subTest(key=key, mode=mode), closing(env):
+                    env.reset(seed=7)
+                    raw = env.original_env.unwrapped
+                    raw.field.fill(0)
+                    raw.field[3, 3] = raw.field[7, 7] = 3
+                    raw._food_spawned = 6
+                    positions = ((3, 2), (3, 4), (7, 6), (7, 8))
+                    for player, pos, level in zip(raw.players, positions, (4, 1, 4, 1)):
+                        player.position = pos
+                        player.level = level
+                    raw._gen_valid_moves()
+                    self.assertTrue(all(mask[5] for mask in env.get_avail_actions()))
+
+                    # Two LOADs on different foods are two solo attempts.
+                    # Both partners are adjacent and choose to wait.
+                    actions = np.array([5, 0, 5, 0])
+                    result = env.step(actions)
+                    np.testing.assert_array_equal(actions, [5, 0, 5, 0])
+                    if mode != "joint":
+                        self.assertEqual(result, (1.0, True, {"episode_limit": False}))
+                        self.assertFalse(raw.field.any())
+                        continue
+
+                    self.assertEqual(result, (-0.5, False, {"episode_limit": False}))
+                    self.assertEqual(raw.field.sum(), 6)
+                    self.assertTrue(all(mask[5] for mask in env.get_avail_actions()))
+                    failed = [-0.25, 0, -0.25, 0]
+                    self.assertEqual([p.reward for p in raw.players], failed)
+                    self.assertEqual([p.score for p in raw.players], failed)
+                    # A pair succeeds at one target as a solo loader fails
+                    # at the other. The remaining food permits bootstrapping.
+                    result = env.step([5, 5, 5, 0])
+                    self.assertEqual(result, (0.25, True, {"episode_limit": True}))
+                    self.assertEqual(raw.field[3, 3], 0)
+                    self.assertEqual(raw.field[7, 7], 3)
+                    self.assertAlmostEqual(raw.players[0].score, 0.4 - 0.25)
+                    self.assertEqual(raw.players[2].score, -0.5)
+
+    def test_foraging_joint_loading_retains_native_strength_and_legality(self) -> None:
+        """Require strength as well as a partner after a force_coop override.
+
+        Returns:
+            None. Two weak loaders each incur a penalty. A distant LOAD
+            is a wait. Three loaders can collect the last food at the cap.
+        """
+        env = REGISTRY["gymma"](
+            key="lbforaging:Foraging-11x11-3p-2f-v3",
+            force_coop=True,
+            lbf_v3_loading="joint",
+            time_limit=2,
+            min_player_level=1,
+            max_player_level=1,
+            penalty=0.25,
+        )
+        with closing(env):
+            env.reset(seed=7)
+            raw = env.original_env.unwrapped
+            raw.field.fill(0)
+            raw.field[3, 3] = 3
+            raw._food_spawned = 3
+            for player, pos in zip(raw.players, ((3, 2), (3, 4), (7, 7))):
+                player.position = pos
+            raw._gen_valid_moves()
+            self.assertEqual(env.step([5, 5, 5]), (-0.5, False, {"episode_limit": False}))
+            self.assertEqual([p.reward for p in raw.players], [-0.25, -0.25, 0])
+            raw.players[2].position = (2, 3)
+            raw._gen_valid_moves()
+            self.assertEqual(env.step([5, 5, 5]), (1.0, True, {"episode_limit": False}))
+            self.assertFalse(raw.field.any())
+
     def test_external_gymma_budgets_keep_the_final_bootstrap_state(self) -> None:
         """Run both installed tasks to their real native budgets with no task progress.
 

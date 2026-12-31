@@ -19,6 +19,7 @@ from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
     validate_lbf_food_placement,
+    validate_lbf_v3_loading,
     validate_rware_request_replacement,
 )
 from pymarlzooplus.utils.runtime.path_utils import checked_load_step
@@ -1999,6 +2000,11 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         validate_lbf_food_placement(
             args.env_args["key"],
             args.env_args["lbf_food_placement"],
+            args.env_args,
+        )
+        validate_lbf_v3_loading(
+            args.env_args["key"],
+            args.env_args["lbf_v3_loading"],
             args.env_args,
         )
         validate_rware_request_replacement(

@@ -101,6 +101,41 @@ def validate_lbf_food_placement(key: str, mode: str, options: Dict[str, Any]) ->
         )
 
 
+def validate_lbf_v3_loading(key: str, mode: str, options: Dict[str, Any]) -> None:
+    """Validate the loading rule before starting cooperative LBF v3 workers.
+
+    Args:
+        key: Module-prefixed Gymma identifier.
+        mode: "native" uses the simulator's rule. "joint" also requires
+            two simultaneous loaders for each cooperative v3 pickup.
+        options: Explicit simulator settings overriding the task defaults.
+
+    Returns:
+        None. The native setting leaves every other backend unchanged.
+
+    Raises:
+        ValueError: Unknown mode or joint loading outside a cooperative
+            LBF v3 task with at least two players.
+    """
+    if not isinstance(mode, str) or mode not in ("native", "joint"):
+        raise ValueError("env_args.lbf_v3_loading must be 'native' or 'joint'")
+    if mode == "native":
+        return
+    if not (
+        isinstance(key, str)
+        and key.startswith("lbforaging:Foraging-")
+        and key.endswith("-v3")
+        and options.get("force_coop", key.endswith("-coop-v3"))
+    ):
+        raise ValueError("env_args.lbf_v3_loading='joint' requires cooperative LBF v3")
+    # All registered cooperative tasks have at least two players. A direct
+    # override can remove the only partner and make every pickup impossible.
+    if "players" in options:
+        players = options["players"]
+        if not isinstance(players, Integral) or players < 2:
+            raise ValueError("env_args.lbf_v3_loading='joint' requires at least two players")
+
+
 def validate_rware_request_replacement(key: str, mode: str) -> None:
     """Validate how Gymma replenishes a delivered shelf request.
 

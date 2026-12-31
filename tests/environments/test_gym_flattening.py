@@ -328,6 +328,7 @@ class TestGymFlattening(unittest.TestCase):
             self.assertNotIn("msg_bits", make.call_args.kwargs)
             self.assertNotIn("lbf_action_mask", make.call_args.kwargs)
             self.assertNotIn("lbf_food_placement", make.call_args.kwargs)
+            self.assertNotIn("lbf_v3_loading", make.call_args.kwargs)
             self.assertNotIn("rware_request_replacement", make.call_args.kwargs)
             for reward, total, average in rewards:
                 with self.subTest(mode=mode, reward=reward):
@@ -389,6 +390,30 @@ class TestGymFlattening(unittest.TestCase):
                 with self.subTest(key=task, mode=mode):
                     with self.assertRaisesRegex(ValueError, "lbf_food_placement"):
                         gym_wrapper._GymmaWrapper(task, lbf_food_placement=mode)
+            register.assert_not_called()
+
+    def test_invalid_cooperative_loading_fails_before_registration(self) -> None:
+        """Check Gymma's cooperative v3 loading mode and effective task scope.
+
+        Returns:
+            None. Invalid modes, unsupported versions and overrides removing
+            the cooperation flag or the only partner fail before construction.
+        """
+        key = "lbforaging:Foraging-2s-11x11-3p-2f-coop-v3"
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
+            for task, mode, options in (
+                (key, True, {}),
+                (key, None, {}),
+                (key, "strict", {}),
+                (key, "joint", {"force_coop": False}),
+                (key, "joint", {"players": 1}),
+                (key.replace("-coop", ""), "joint", {}),
+                (key.replace("v3", "v2"), "joint", {}),
+                ("rware:rware-tiny-2ag-hard-v2", "joint", {}),
+            ):
+                with self.subTest(key=task, mode=mode, options=options):
+                    with self.assertRaisesRegex(ValueError, "lbf_v3_loading"):
+                        gym_wrapper._GymmaWrapper(task, lbf_v3_loading=mode, **options)
             register.assert_not_called()
 
     def test_invalid_request_replacement_fails_before_gym_registration(self) -> None:

@@ -1067,6 +1067,11 @@ observations, masks, reward denominator, time budget and generator state
 for grids and vectors. Native placement warns once per environment. Exact
 placement rejects impossible 5x5 requests and fails on retry exhaustion.
 Model and replay checkpoints also reject placement changes during training.
+Cooperative v3 loading tests use custom levels that permit a solo pickup
+under the released rule. Joint mode counts loaders per target and still
+requires enough combined strength. Tests check multiple foods, invalid
+commands, penalties, player scores, masks and both endings at the cap.
+Training and replay restores reject a change of loading rule.
 LBF visibility checks compare the two versions on identical boards, including
 corners, edges, interior cells and the last transition. They cover player
 vectors with and without levels, full visibility, unchanged food records,
