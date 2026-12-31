@@ -949,7 +949,8 @@ class Warehouse(gym.Env):
         Dictionary, flattened-vector, image, and combined image/feature paths expose the same
         underlying warehouse state. Dictionary sensors use owned empty int8 arrays when
         communication is disabled, matching their zero-width Box even at vacant cells.
-        Positive-width messages retain their existing binary values and ownership.
+        Each observer owns its message snapshots. Later broadcasts cannot
+        rewrite an earlier observation retained by a caller.
 
         Args:
             agent (Agent): Warehouse robot whose orientation, carrying state, and neighborhood
@@ -1085,7 +1086,8 @@ class Warehouse(gym.Env):
             elif id_ == 0:
                 obs["sensors"][i]["local_message"] = self.msg_bits * [0]
             else:
-                obs["sensors"][i]["local_message"] = self.agents[id_ - 1].message
+                # The next step updates the sender's message array in place.
+                obs["sensors"][i]["local_message"] = self.agents[id_ - 1].message.copy()
 
         # find neighboring shelfs:
         for i, id_ in enumerate(shelfs):

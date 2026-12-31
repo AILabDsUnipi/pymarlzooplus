@@ -791,6 +791,41 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                         np.testing.assert_array_equal(structured.get_obs(), flat.get_obs())
                         np.testing.assert_array_equal(structured.get_state(), flat.get_state())
 
+    def test_rware_dictionary_messages_are_private_snapshots(self) -> None:
+        """Keep earlier and neighboring observations independent of new messages.
+
+        Returns:
+            None. Inspect the native dictionary before Gymma copies it into
+            a flat row. Reset values survive a broadcast and an observer
+            cannot alter another robot's input or the sender's live bits.
+        """
+        from rware.warehouse import ObservationType
+
+        from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import ObserationType
+
+        for version, mode in ((1, ObserationType.DICT), (2, ObservationType.DICT)):
+            key = f"rware:rware-tiny-2ag-hard-v{version}"
+            env = REGISTRY["gymma"](key=key, seed=7, msg_bits=2, observation_type=mode)
+            with self.subTest(version=version), closing(env):
+                backend = env.original_env
+                initial, _ = backend.reset(seed=7)
+                native = backend.unwrapped
+                for index, robot in enumerate(native.agents):
+                    robot.x, robot.y = index + 1, 1
+                native._recalc_grid()
+                first = backend.step([[0, 1, 0], [0, 0, 1]])[0]
+                own = first[0]["sensors"][4]["local_message"]
+                heard = first[1]["sensors"][3]["local_message"]
+                np.testing.assert_array_equal(initial[0]["sensors"][4]["local_message"], [0, 0])
+                np.testing.assert_array_equal(heard, [1, 0])
+                heard[0] = 0
+                np.testing.assert_array_equal(own, [1, 0])
+                np.testing.assert_array_equal(native.agents[0].message, [1, 0])
+                second = backend.step([[0, 0, 1], [0, 1, 0]])[0]
+                np.testing.assert_array_equal(second[0]["sensors"][4]["local_message"], [0, 1])
+                np.testing.assert_array_equal(own, [1, 0])
+                np.testing.assert_array_equal(heard, [0, 0])
+
     def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
         """Check Gymma's policy indices against real RWARE v1 and v2 observations.
 

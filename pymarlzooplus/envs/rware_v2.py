@@ -34,6 +34,7 @@ class DictionaryWarehouse(Warehouse):
             Native self and sensor records with exactly the declared keys.
             Normalized coordinates retain their float32 fractions in (x, y)
             order. Grid coordinates retain the native integer encoding.
+            Each observed message is a snapshot private to this observer.
         """
         observation = super()._get_default_obs(agent)
         if self.normalised_coordinates:
@@ -45,12 +46,14 @@ class DictionaryWarehouse(Warehouse):
                 [agent.x / (columns - 1), agent.y / (rows - 1)],
                 dtype=np.float32,
             )
-        if self.msg_bits == 0:
-            # With no message channel the v2 Dict space omits local_message,
-            # but the released emitter includes it with value None. Gymnasium
-            # compares the keys before an outer wrapper can flatten them.
-            for sensor in observation["sensors"]:
+        for sensor in observation["sensors"]:
+            if self.msg_bits == 0:
+                # The v2 space omits this key, but the emitter includes None.
                 sensor.pop("local_message", None)
+            elif sensor["has_agent"][0]:
+                # RWARE returns a live array that the next step overwrites
+                # in place. Vacant cells already have a fresh list of zeros.
+                sensor["local_message"] = sensor["local_message"].copy()
         return observation
 
 
