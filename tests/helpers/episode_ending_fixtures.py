@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 from types import SimpleNamespace
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
+from unittest.mock import patch
 
 import gymnasium as gym
 import numpy as np
@@ -76,6 +77,19 @@ class EndingBackend(gym.Env):
             return {"both_agent_obs": observations, "other_agent_env_idx": 1}
         return observations
 
+    def seed(self, seed: Optional[int] = None) -> None:
+        """Set the deterministic worker identifier during Gymma construction.
+
+        Args:
+            seed: Identifier for the last observation feature. None keeps
+                the identifier supplied when the backend was created.
+
+        Returns:
+            None. No random state is needed by the scripted transitions.
+        """
+        if seed is not None:
+            self.identifier = seed
+
     def reset(
         self,
         *,
@@ -85,7 +99,8 @@ class EndingBackend(gym.Env):
         """Start at timestep zero while retaining the fixture's worker identifier.
 
         Args:
-            seed: Accepted Gym reset argument; identifiers are fixed at construction.
+            seed: Accepted Gym reset argument. The separate seed method
+                controls the observation identifier.
             options: Accepted Gym reset options; no additional behavior is configured.
 
         Returns:
@@ -134,7 +149,11 @@ def make_wrapped_ending(
     legacy: bool = False,
     limit: int = 2,
 ) -> MultiAgentEnv:
-    """Wire a controlled backend into unchanged production adapter methods.
+    """Run production reset and step methods over a deterministic backend.
+
+    Gymma initializes its own action masks, reset rules, padding and time
+    limit. Replacing only registration and backend creation keeps these
+    defaults in sync with an ordinary particle task.
 
     Args:
         kind: One of the five Gym-based public wrapper registry keys.
@@ -144,12 +163,22 @@ def make_wrapped_ending(
         limit: External collection cap applied by the real time-limit wrapper.
 
     Returns:
-        MultiAgentEnv: Real production wrapper with real time-limit/observation
-        adapters. Only simulator construction is replaced; step and accessor methods
-        are not patched. The caller owns the returned environment's lifetime.
+        A production wrapper with real time-limit and observation adapters.
+        The caller owns the returned environment and must close it.
     """
+    backend = EndingBackend(mode, seed, legacy, overcooked=kind == "overcooked")
+    if kind == "gymma":
+        from pymarlzooplus.envs import gym_wrapper
+
+        with patch.object(gym_wrapper, "ensure_gym_registration"):
+            with patch.object(gym, "make", return_value=backend):
+                return gym_wrapper._GymmaWrapper(
+                    "mpe:ending-fixture-v0",
+                    time_limit=limit,
+                    seed=seed,
+                )
+
     classes = {
-        "gymma": ("gym_wrapper", "_GymmaWrapper", "TimeLimit"),
         "boxpushing": ("boxpushing_wrapper", "_BoxPushingWrapper", "TimeLimitBP"),
         "capturetarget": ("capturetarget_wrapper", "_CaptureTargetWrapper", "TimeLimitCT"),
         "pressureplate": (
@@ -163,7 +192,6 @@ def make_wrapped_ending(
     module = importlib.import_module("pymarlzooplus.envs." + module_name)
     wrapper_class = getattr(module, wrapper_name)
     environment = wrapper_class.__new__(wrapper_class)
-    backend = EndingBackend(mode, seed, legacy, overcooked=kind == "overcooked")
     time_limit = getattr(module, limit_name)(backend, max_episode_steps=limit)
     environment.original_env = backend
     environment.timelimit_env = time_limit
@@ -177,12 +205,7 @@ def make_wrapped_ending(
     environment.internal_print_info = None
     environment._obs = None
     environment._info = None
-    if kind == "gymma":
-        environment.reward_scalarisation = "sum"
-        environment._env = module.FlattenObservation(time_limit)
-        environment.longest_observation_space = backend.observation_space[0]
-        environment.longest_action_space = backend.action_space[0]
-    elif kind == "overcooked":
+    if kind == "overcooked":
         environment._frame_viewer = None
         environment._env = module.ObservationOvercooked(time_limit)
         environment.reward_type = "sparse"
