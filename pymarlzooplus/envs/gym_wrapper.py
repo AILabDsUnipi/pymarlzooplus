@@ -10,6 +10,8 @@ from gymnasium.wrappers import TimeLimit as GymTimeLimit
 from pymarlzooplus.envs.gym_registration import (
     LBF_V3_ENTRY,
     LBF_V3_GRID_ENTRY,
+    RWARE_V2_DICT_ENTRY,
+    RWARE_V2_ENTRY,
     ensure_gym_registration,
     make_gym_env,
 )
@@ -154,7 +156,7 @@ class TimeLimit(GymTimeLimit):
         self._lbf_v3: bool = foraging_v3
         self._rware_v2: bool = (
             spec is not None
-            and spec.entry_point == "rware.warehouse:Warehouse"
+            and spec.entry_point in (RWARE_V2_ENTRY, RWARE_V2_DICT_ENTRY)
             and spec.id.endswith("-v2")
         )
 

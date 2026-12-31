@@ -1189,7 +1189,9 @@ The full environment job also checks both versions with two bits. It verifies
 what adjacent robots receive, message replacement and loss of visibility. Checks
 cover occupied/vacant cells, actual communication, space membership and flattening,
 reset/step/reset, different sensor ranges and agent counts, and production Gymma
-observations/state through both native and external truncation. These checks run
+observations/state through both native and external truncation. The external
+RWARE v2 dictionary tests compare normalized and integer positions against
+native flat vectors, with messages enabled and disabled. The v1 checks run
 alongside the seeding tests in every Python/NumPy pixel and full environment job:
 
 ```bash

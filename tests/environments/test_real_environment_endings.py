@@ -472,6 +472,62 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 env.reset()
                 self.assertEqual(len(env.original_env.unwrapped.request_queue), 31)
 
+    def test_rware_v2_dictionary_matches_flattened_sensors(self) -> None:
+        """Check Gymnasium's real dictionary contract against native flat vectors.
+
+        Returns:
+            None. Zero-bit sensors omit the message key. Positive widths keep
+            the selected bits. Fractional positions, state and timeout flags
+            agree through reset, movement and the native step limit.
+        """
+        import gymnasium as gym
+        from rware.warehouse import ObservationType, Warehouse
+
+        task = "rware-tiny-2ag-hard-v2"
+        original = gym.spec(task)
+        for bits in (0, 2):
+            for normalized in (False, True):
+                with self.subTest(bits=bits, normalized=normalized), ExitStack() as stack:
+                    options = dict(
+                        key="rware:" + task,
+                        seed=13,
+                        max_steps=2,
+                        time_limit=4,
+                        msg_bits=bits,
+                        normalised_coordinates=normalized,
+                    )
+                    structured = REGISTRY["gymma"](**options, observation_type=ObservationType.DICT)
+                    stack.enter_context(closing(structured))
+                    flat = stack.enter_context(closing(REGISTRY["gymma"](**options)))
+                    native = structured.original_env.unwrapped
+                    self.assertIs(gym.spec(task), original)
+                    self.assertIs(type(flat.original_env.unwrapped), Warehouse)
+                    for step in range(3):
+                        if step == 0:
+                            structured.reset()
+                            flat.reset()
+                        else:
+                            actions = [5, 6] if bits else [1, 1]
+                            transition = structured.step(actions)
+                            self.assertEqual(transition, flat.step(actions))
+                            self.assertEqual(transition[1], step == 2)
+                            self.assertEqual(transition[2]["episode_limit"], step == 2)
+                        rows = tuple(native._make_obs(robot) for robot in native.agents)
+                        self.assertTrue(native.observation_space.contains(rows))
+                        for robot, row in zip(native.agents, rows):
+                            position = row["self"]["location"]
+                            if normalized:
+                                height, width = native.grid_size
+                                self.assertEqual(position.dtype, np.dtype(np.float32))
+                                np.testing.assert_allclose(
+                                    position,
+                                    [robot.x / (width - 1), robot.y / (height - 1)],
+                                )
+                            for sensor in row["sensors"]:
+                                self.assertEqual("local_message" in sensor, bool(bits))
+                        np.testing.assert_array_equal(structured.get_obs(), flat.get_obs())
+                        np.testing.assert_array_equal(structured.get_state(), flat.get_state())
+
     def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
         """Check Gymma's policy indices against real RWARE v1 and v2 observations.
 

@@ -73,6 +73,9 @@ t_max: 10000000
 # Gymma starts single-robot hard tasks with one request, as in v1. The released
 # v2 registration rounds half a request down to zero, preventing any delivery.
 # Gymma applies both queue corrections locally, leaving the registry unchanged.
+# For direct dictionary observations, Gymma omits the message field when
+# msg_bits=0 and keeps normalized locations as float32 (x, y) coordinates.
+# The standard flattened v2 representation keeps its native encoding.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=500 env_args.key="rware:rware-tiny-2ag-hard-v2"
 # key choices: rware:rware-small-4ag-hard-v2, rware:rware-tiny-4ag-hard-v2, rware:rware-tiny-2ag-hard-v2
 

@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 LBF_V3_ENTRY = "lbforaging.foraging:ForagingEnv"
 LBF_V3_GRID_ENTRY = "pymarlzooplus.envs.lbf_registration:GridForagingEnv"
+RWARE_V2_ENTRY = "rware.warehouse:Warehouse"
+RWARE_V2_DICT_ENTRY = "pymarlzooplus.envs.rware_v2:DictionaryWarehouse"
 
 
 @contextmanager
@@ -52,14 +54,21 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
         # bounds as bundled v1 to difficulty-derived queues, per instance.
         # Hard single-robot tasks otherwise have zero requests. On tiny easy
         # maps 16-19 robots request at least as many shelves as exist.
-        import_module("rware")
+        rware = import_module("rware")
         spec = gym.spec(key.split(":", 1)[1])
+        settings = {**spec.kwargs, **kwargs}
         if (
-            spec.entry_point == "rware.warehouse:Warehouse"
+            spec.entry_point == RWARE_V2_ENTRY
+            and settings.get("observation_type") == rware.ObservationType.DICT
+        ):
+            # Repair dictionary values at their source before Gymnasium checks
+            # reset and step. Concurrent vector instances keep the native class.
+            task = replace(spec, entry_point=RWARE_V2_DICT_ENTRY)
+        if (
+            spec.entry_point == RWARE_V2_ENTRY
             and "request_queue_size" not in kwargs
             and "req-" not in spec.id
         ):
-            settings = {**spec.kwargs, **kwargs}
             requested = settings["request_queue_size"]
             if settings.get("layout"):
                 # A text map supplies its own storage cells. Preserve the
