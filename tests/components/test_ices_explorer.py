@@ -301,7 +301,11 @@ def run_blocks() -> Tuple[Callable[..., Any], Callable[..., Any]]:
             isinstance(target, ast.Name) and target.id == "train_kwargs" for target in node.targets
         )
     )
-    parent = next(node for node in ast.walk(run) if hasattr(node, "body") and dispatch in node.body)
+    # The replay guard owns the dispatch statements. The logging context
+    # above it uses an IfExp whose body is a single Call, not a statement list.
+    parent = next(
+        node for node in ast.walk(run) if isinstance(node, ast.If) and dispatch in node.body
+    )
     dispatch_index = parent.body.index(dispatch)
     training = compile_block(
         "training",
