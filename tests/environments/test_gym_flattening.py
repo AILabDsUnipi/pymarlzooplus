@@ -414,7 +414,8 @@ class TestGymFlattening(unittest.TestCase):
         """Validate message widths and task support before any simulator work.
 
         Returns:
-            None. Unsupported tasks, invalid counts and overflowing widths fail early.
+            None. Unsupported tasks, image overrides, invalid counts and
+            overflowing widths fail early.
         """
         warehouse = "rware:rware-tiny-2ag-hard-v1"
         cases = [(warehouse, value) for value in (-1, True, False, 1.5, "2", None, 61)]
@@ -430,6 +431,9 @@ class TestGymFlattening(unittest.TestCase):
                 with self.subTest(key=key, bits=bits):
                     with self.assertRaisesRegex(ValueError, "msg_bits"):
                         gym_wrapper._GymmaWrapper(key, msg_bits=bits)
+            for mode in ("IMAGE", "IMAGE_DICT"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "msg_bits"):
+                    gym_wrapper._GymmaWrapper(warehouse, msg_bits=1, observation_type=mode)
             register.assert_not_called()
 
     def test_invalid_reward_scalarisation_fails_before_simulator_setup(self) -> None:

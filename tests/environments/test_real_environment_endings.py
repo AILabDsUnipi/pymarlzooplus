@@ -866,6 +866,34 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 np.testing.assert_array_equal(own, [1, 0])
                 np.testing.assert_array_equal(heard, [0, 0])
 
+    def test_rware_vector_overrides_restore_messages_on_image_tasks(self) -> None:
+        """Check message delivery when explicit modes replace image defaults.
+
+        Returns:
+            None. String and native enum overrides expose the normal action
+            space and the neighboring robot's bits in both simulator versions.
+        """
+        from rware.warehouse import ObservationType
+
+        from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import ObserationType
+
+        for version, modes in ((1, ObserationType), (2, ObservationType)):
+            for prefix, kind in (("img-", "FLATTENED"), ("imgdict-Nd-", modes.DICT)):
+                key = f"rware:rware-{prefix}tiny-2ag-hard-v{version}"
+                with self.subTest(key=key):
+                    options = dict(key=key, seed=7, msg_bits=2, observation_type=kind)
+                    with closing(REGISTRY["gymma"](**options)) as env:
+                        env.reset()
+                        self.assertEqual(env.get_total_actions(), 20)
+                        native = env.original_env.unwrapped
+                        for index, robot in enumerate(native.agents):
+                            robot.x, robot.y = index + 1, 1
+                        native._recalc_grid()
+                        env.step([13, 14])
+                        cells = np.asarray(env.get_obs())[:, -81:].reshape(2, 9, 9)
+                        np.testing.assert_array_equal(cells[0, 5, 5:7], [1, 0])
+                        np.testing.assert_array_equal(cells[1, 3, 5:7], [0, 1])
+
     def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
         """Check Gymma's policy indices against real RWARE v1 and v2 observations.
 

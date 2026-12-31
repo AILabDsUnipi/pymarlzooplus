@@ -370,8 +370,8 @@ class _WarehouseMessageActions(ActionWrapper):
                 factors differ from the requested five-command RWARE layout.
         """
         super().__init__(env)
-        # Direct callers can override the registered observation type. RWARE's
-        # image layers omit the local_message fields present in vector sensors.
+        # A custom registration can supply defaults the preflight cannot
+        # infer from the ID. Check the actual backend before wrapping actions.
         if env.unwrapped.image_obs or env.unwrapped.image_dict_obs:
             raise ValueError("env_args.msg_bits requires RWARE vector or dictionary observations")
 
@@ -485,7 +485,7 @@ class _GymmaWrapper(MultiAgentEnv):
 
         # Resolve defaults before registration and before opening a simulator.
         validate_gymma_reward_scalarisation(reward_scalarisation)
-        validate_gymma_msg_bits(key, msg_bits)
+        validate_gymma_msg_bits(key, msg_bits, kwargs)
         validate_lbf_action_mask(key, lbf_action_mask)
         validate_lbf_food_placement(key, lbf_food_placement, kwargs)
         validate_rware_request_replacement(key, rware_request_replacement)

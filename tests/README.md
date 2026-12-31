@@ -1205,7 +1205,9 @@ no features. Gymma tests enumerate every command and message for zero through
 three bits in v1, check the masks and verify the indices retained for replay.
 Image-dictionary features follow the v1 carrying category through pickup and drop.
 The full environment job also checks both versions with two bits. It verifies
-what adjacent robots receive, message replacement and loss of visibility. Checks
+what adjacent robots receive, message replacement and loss of visibility.
+Image overrides reject messages before registration. Vector and dictionary
+overrides on image task IDs restore communication in both versions. Checks
 cover occupied/vacant cells, actual communication, space membership and flattening,
 reset/step/reset, different sensor ranges and agent counts, and production Gymma
 observations/state through both native and external truncation. The external

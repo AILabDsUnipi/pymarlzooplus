@@ -201,13 +201,19 @@ def warehouse_observation_options(task: str, options: Dict[str, Any]) -> Dict[st
     return view
 
 
-def validate_gymma_msg_bits(key: str, msg_bits: int) -> None:
+def validate_gymma_msg_bits(
+    key: str,
+    msg_bits: int,
+    options: Optional[Dict[str, Any]] = None,
+) -> None:
     """Validate the RWARE communication channel before opening the simulator.
 
     Args:
         key: Gymma task ID, optionally prefixed by its registration module.
         msg_bits: Binary digits chosen by each robot on each step. Zero
             leaves the five physical actions unchanged and is valid for all tasks.
+        options: Gymma arguments. An explicit observation_type (a name or a
+            native enum) overrides the default implied by the registered ID.
 
     Returns:
         None. Validation does not allocate the exponentially large action space.
@@ -225,7 +231,11 @@ def validate_gymma_msg_bits(key: str, msg_bits: int) -> None:
     task = key.rsplit(":", 1)[-1] if isinstance(key, str) else ""
     if not task.startswith("rware-"):
         raise ValueError("Positive env_args.msg_bits requires an RWARE task")
-    if task.startswith("rware-img"):
+    # A spatial ID can be opened as a vector and a regular ID can emit
+    # images. Follow the same precedence as the simulator and UPDeT.
+    # Neither image format has a channel for a neighbor's message.
+    view = warehouse_observation_options(task, options or {})
+    if view.get("observation_type") in ("IMAGE", "IMAGE_DICT"):
         raise ValueError("env_args.msg_bits requires RWARE vector or dictionary observations")
 
 
