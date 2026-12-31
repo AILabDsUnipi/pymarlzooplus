@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Sequence, Union
-
-import numpy as np
-from pyglet.window import key
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Union
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -13,142 +10,122 @@ if TYPE_CHECKING:
     )
 
 
-# individual agent policy
-class Policy(object):
+class Policy:
     """Interface for policies selecting actions from particle-world observations."""
 
-    def __init__(self) -> None:
-        """Initialize the state and configuration for this object.
-
-        Interface for policies selecting actions from particle-world observations.
-
-        Returns:
-            None: Initializes the instance in place.
-        """
-        pass
-
-    def action(self, obs: Union[ndarray, Sequence[ndarray], Dict[str, Any]]) -> ndarray:
-        """Define an observation-to-action decision in a concrete policy.
+    def action(self, obs: Union[ndarray, Sequence[ndarray], Dict[str, Any]]) -> Union[int, ndarray]:
+        """Select one action for a particle agent.
 
         Args:
-            obs (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
-                representation supplied by the underlying environment or wrapper. Accepted for
-                interface compatibility; this implementation does not read it directly.
+            obs: The agent's observation in its scenario-specific representation.
 
         Returns:
-            ndarray: Policy action vector in the particle environment action-space
-                representation.
+            An index or control vector accepted by the agent's action space.
+
+        Raises:
+            NotImplementedError: A subclass must implement action selection.
         """
         raise NotImplementedError()
 
 
-# interactive policy based on keyboard input
-# hard-coded to deal only with movement, not communication
 class InteractivePolicy(Policy):
-    """Keyboard-driven movement policy bound to one agent's viewer window.
+    """Drive one agent using arrow keys in its dedicated particle viewer.
 
     Args:
-        env (ParticleEnv): Underlying environment whose transition state, spaces, and
-            rendering data are used by this wrapper or helper.
-        agent_index (int): Index of the player whose action or observation is selected.
+        env: A particle environment rendered with one window per agent.
+        agent_index: Policy agent controlled by this window.
+
+    Attributes:
+        move: Held keys in left, right, up, down order.
+        comm: Reserved communication controls. The keyboard only selects movement.
     """
 
     def __init__(self, env: ParticleEnv, agent_index: int) -> None:
-        """Initialize the state and configuration for this object.
-
-        Keyboard-driven movement policy bound to one agent's viewer window.
+        """Register press and release handlers on an existing agent window.
 
         Args:
-            env (ParticleEnv): Underlying environment whose transition state, spaces, and
-                rendering data are used by this wrapper or helper.
-            agent_index (int): Index of the player whose action or observation is selected.
+            env: Particle environment that owns the viewer and agent.
+            agent_index: Index of the controlled agent in policy order.
 
         Returns:
-            None: Initializes the instance in place.
+            None. The environment retains ownership of the window.
+
+        Raises:
+            RuntimeError: The agent's viewer has not been created yet.
         """
-        super(InteractivePolicy, self).__init__()
+        super().__init__()
         self.env = env
-        # hard-coded keyboard events
-        self.move = [False for i in range(4)]
-        self.comm = [False for i in range(env.world.dim_c)]
-        # register keyboard events with this environment's window
-        env.viewers[agent_index].window.on_key_press = self.key_press
-        env.viewers[agent_index].window.on_key_release = self.key_release
+        self.agent_index = agent_index
+        self.move: List[bool] = [False] * 4
+        self.comm: List[bool] = [False] * env.world.dim_c
+        viewer = env.viewers[agent_index]
+        if viewer is None:
+            raise RuntimeError("Render the particle environment before binding keyboard controls")
+        viewer.window.on_key_press = self.key_press
+        viewer.window.on_key_release = self.key_release
 
-    def action(self, obs: Union[ndarray, Sequence[ndarray], Dict[str, Any]]) -> ndarray:
-        """Convert currently pressed movement keys into physical controls with zero communication.
+    def action(self, obs: Union[ndarray, Sequence[ndarray], Dict[str, Any]]) -> int:
+        """Encode one legal movement and, for speaking agents, message zero.
 
         Args:
-            obs (Union[ndarray, Sequence[ndarray], Dict[str, Any]]): Observation/state
-                representation supplied by the underlying environment or wrapper. Accepted for
-                interface compatibility; this implementation does not read it directly.
+            obs: Current observation. Only keyboard input controls movement.
 
         Returns:
-            ndarray: Policy action vector in the particle environment action-space
-                representation.
+            One discrete index. Opposite keys cancel on each axis. Horizontal
+            movement takes priority when both axes are active.
         """
-        # ignore observation and just act based on keyboard events
-        if self.env.discrete_action_input:
-            u = 0
-            if self.move[0]:
-                u = 1
-            if self.move[1]:
-                u = 2
-            if self.move[2]:
-                u = 4
-            if self.move[3]:
-                u = 3
-        else:
-            u = np.zeros(5)  # 5-d because of no-move action
-            if self.move[0]:
-                u[1] += 1.0
-            if self.move[1]:
-                u[2] += 1.0
-            if self.move[3]:
-                u[3] += 1.0
-            if self.move[2]:
-                u[4] += 1.0
-            if True not in self.move:
-                u[0] += 1.0
-        return np.concatenate([u, np.zeros(self.env.world.dim_c)])
+        agent = self.env.agents[self.agent_index]
+        if not agent.movable:
+            return 0
 
-    # keyboard event callbacks
+        # The two native decoders use opposite signs for each pair of indices.
+        # Adapt the keyboard here so trained policies keep their original mapping.
+        left, right, up, down = (1, 2, 4, 3) if self.env.discrete_action_input else (2, 1, 3, 4)
+        movement = 0
+        if self.move[0] != self.move[1]:
+            movement = left if self.move[0] else right
+        elif self.move[2] != self.move[3]:
+            movement = up if self.move[2] else down
+
+        # The message varies fastest in a joint movement/message space.
+        return movement if agent.silent else movement * self.env.world.dim_c
+
+    def _set_key(self, symbol: int, pressed: bool) -> None:
+        """Update a single arrow key without requiring a display at import time.
+
+        Args:
+            symbol: Pyglet key code delivered by the window.
+            pressed: Whether the key is currently held down.
+
+        Returns:
+            None. Unrelated keys leave all controls unchanged.
+        """
+        from pyglet.window import key
+
+        arrows = (key.LEFT, key.RIGHT, key.UP, key.DOWN)
+        if symbol in arrows:
+            self.move[arrows.index(symbol)] = pressed
+
     def key_press(self, k: int, mod: int) -> None:
-        """Record pressed movement keys and handle restart input.
+        """Record a key press from the agent's window.
 
         Args:
-            k (int): Pyglet key symbol identifying the pressed or released movement key.
-            mod (int): Keyboard modifier bitmask supplied by the window event handler. Accepted
-                for interface compatibility; this implementation does not read it directly.
+            k: Pyglet key symbol.
+            mod: Modifier mask, ignored for arrow keys.
 
         Returns:
-            None: No value is returned.
+            None. Movement persists until the corresponding release.
         """
-        if k == key.LEFT:
-            self.move[0] = True
-        if k == key.RIGHT:
-            self.move[1] = True
-        if k == key.UP:
-            self.move[2] = True
-        if k == key.DOWN:
-            self.move[3] = True
+        self._set_key(k, True)
 
     def key_release(self, k: int, mod: int) -> None:
-        """Clear a movement key when it is released.
+        """Clear a released key in the agent's window.
 
         Args:
-            k (int): Pyglet key symbol identifying the pressed or released movement key.
-            mod (int): Keyboard modifier bitmask supplied by the window event handler. Accepted
-                for interface compatibility; this implementation does not read it directly.
+            k: Pyglet key symbol.
+            mod: Modifier mask, ignored for arrow keys.
 
         Returns:
-            None: No value is returned.
+            None. Other held keys keep their previous state.
         """
-        if k == key.LEFT:
-            self.move[0] = False
-        if k == key.RIGHT:
-            self.move[1] = False
-        if k == key.UP:
-            self.move[2] = False
-        if k == key.DOWN:
-            self.move[3] = False
+        self._set_key(k, False)

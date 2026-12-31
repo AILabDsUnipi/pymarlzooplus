@@ -6,7 +6,6 @@ import sys
 from typing import TYPE_CHECKING, Any, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import six
 from gymnasium import error
 
 if "Apple" in sys.version:
@@ -44,22 +43,21 @@ if TYPE_CHECKING:
 RAD2DEG = 57.29577951308232
 
 
-def get_display(spec: Union[str, Display]) -> Optional[Display]:
-    """Convert a display specification (such as, 0) into an actual Display
-    object.
-
-    Pyglet only supports multiple Displays on Linux.
+def get_display(spec: Optional[str]) -> Optional[Display]:
+    """Resolve an optional X11 display name for Pyglet.
 
     Args:
-        spec (Union[str, Display]): X11 display address or existing Pyglet display; None
-            uses the platform default display.
+        spec: X11 display address or None for the platform default.
 
     Returns:
-        Optional[Display]: Resolved Pyglet display, or None to request the default display.
+        A Pyglet display, or None to request the default display.
+
+    Raises:
+        error.Error: A supplied display name is not a string.
     """
     if spec is None:
         return None
-    elif isinstance(spec, six.string_types):
+    elif isinstance(spec, str):
         return pyglet.canvas.Display(spec)
     else:
         raise error.Error(
@@ -75,11 +73,13 @@ class Viewer(object):
             current renderer.
         height (float): Geometric size, coordinate, or scale in the coordinate system of the
             current renderer.
-        display (Optional[bool]): Whether to enable the named diagnostic, rendering,
-            recomputation, or plotting behavior. Defaults to ``None``.
+        display: Optional X11 display name.
+
+    Attributes:
+        isopen: Whether the window is still available for drawing and keyboard input.
     """
 
-    def __init__(self, width: float, height: float, display: Optional[bool] = None) -> None:
+    def __init__(self, width: float, height: float, display: Optional[str] = None) -> None:
         """Create the rendering window, pixel/world dimensions, and persistent draw state.
 
         Args:
@@ -87,18 +87,19 @@ class Viewer(object):
                 current renderer.
             height (float): Geometric size, coordinate, or scale in the coordinate system of the
                 current renderer.
-            display (Optional[bool]): Whether to enable the named diagnostic, rendering,
-                recomputation, or plotting behavior. Defaults to ``None``.
+            display: Optional X11 display name.
 
         Returns:
             None: Initializes the instance in place.
         """
-        display = get_display(display)
+        self.isopen = False
+        screen = get_display(display)
 
         self.width = width
         self.height = height
 
-        self.window = pyglet.window.Window(width=width, height=height, display=display)
+        self.window = pyglet.window.Window(width=width, height=height, display=screen)
+        self.isopen = True
         self.window.on_close = self.window_closed_by_user
         self.geoms = []
         self.onetime_geoms = []
@@ -113,12 +114,14 @@ class Viewer(object):
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
 
     def close(self) -> None:
-        """Close the viewer window and release its rendering resources.
+        """Release the viewer window once, including after a user close event.
 
         Returns:
-            None: Closes the wrapped environment or rendering resources.
+            None. Repeated cleanup leaves an already closed window alone.
         """
-        self.window.close()
+        if self.isopen:
+            self.window.close()
+            self.isopen = False
 
     def window_closed_by_user(self) -> None:
         """Handle the window-close event and update the viewer's open state.
@@ -180,22 +183,23 @@ class Viewer(object):
     def render(self, return_rgb_array: bool = False) -> Optional[ndarray]:
         """Draw the current frame and process window events.
 
-        When return_rgb_array is true, read RGB pixels before swapping buffers. One-frame
-        geometry is cleared after display; persistent geometry remains available for the next
-        frame.
+        Each agent has its own context in the interactive demo. Activate it
+        before clearing the frame and stop if a window event releases it.
 
         Args:
-            return_rgb_array (bool): Whether to enable the named diagnostic, rendering,
-                recomputation, or plotting behavior. Defaults to ``False``.
+            return_rgb_array: Read RGB pixels before swapping buffers.
 
         Returns:
-            Optional[ndarray]: RGB pixels when requested; otherwise None for the particle
-                renderer or the viewer open-state flag for the grid renderers.
+            RGB pixels when requested, or None for human mode or a closed viewer.
         """
-        glClearColor(1, 1, 1, 1)
-        self.window.clear()
+        if not self.isopen:
+            return None
         self.window.switch_to()
         self.window.dispatch_events()
+        if not self.isopen:
+            return None
+        glClearColor(1, 1, 1, 1)
+        self.window.clear()
         self.transform.enable()
         for geom in self.geoms:
             geom.render()

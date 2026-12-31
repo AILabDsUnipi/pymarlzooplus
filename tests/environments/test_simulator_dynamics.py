@@ -236,6 +236,66 @@ class TestParticleActions(unittest.TestCase):
                 np.testing.assert_array_equal(obs, target)
             self.assertEqual(actual[1:], expected[1:])
 
+    def test_keyboard_actions_drive_particle_agents_in_the_requested_direction(self) -> None:
+        """Send key events through the policy and decode them with the real simulator.
+
+        Returns:
+            None. Both native encodings move in the selected direction and
+            keep speakers on the first message. Releasing a key stops movement.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.policy import InteractivePolicy
+
+        keys = Mock(LEFT=11, RIGHT=13, UP=17, DOWN=19)
+        directions = ((11, (-1, 0)), (13, (1, 0)), (17, (0, 1)), (19, (0, -1)))
+        for name in ("simple", "simple_speaker_listener", "simple_reference", "simple_world_comm"):
+            with self.subTest(name=name), closing(make_env(name, shared_viewer=False)) as env:
+                obs, _ = env.reset(seed=17)
+                env.viewers = [Mock() for _ in env.agents]
+                with patch.dict(sys.modules, {"pyglet.window": Mock(key=keys)}):
+                    policies = [InteractivePolicy(env, i) for i in range(env.n)]
+                    for direct in (False, True):
+                        env.discrete_action_input = direct
+                        for symbol, direction in directions:
+                            for viewer in env.viewers:
+                                viewer.window.on_key_press(symbol, 0)
+                            actions = [p.action(obs[i]) for i, p in enumerate(policies)]
+                            self.assertTrue(env.action_space.contains(actions))
+                            obs, _, _, _, _ = env.step(actions)
+                            for agent, viewer in zip(env.agents, env.viewers):
+                                expected = direction if agent.movable else (0, 0)
+                                np.testing.assert_array_equal(np.sign(agent.action.u), expected)
+                                if not agent.silent:
+                                    self.assertEqual(agent.action.c[0], 1)
+                                    self.assertEqual(agent.action.c.sum(), 1)
+                                viewer.window.on_key_release(symbol, 0)
+                            idle = [p.action(obs[i]) for i, p in enumerate(policies)]
+                            self.assertEqual(idle, [0] * env.n)
+
+    def test_particle_demo_steps_all_agents_and_closes_on_interrupt(self) -> None:
+        """Drive a multi-agent demo through a complete step without opening a display.
+
+        Returns:
+            None. Every agent receives an action after the initial reset,
+            and an interrupted render releases all the windows.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.bin import interactive
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        env = make_env("simple_spread", shared_viewer=False)
+        viewers = [Mock(isopen=True) for _ in env.agents]
+        env.viewers = list(viewers)
+        with patch.object(interactive, "make_env", return_value=env) as factory, patch.object(
+            env, "render", side_effect=(None, KeyboardInterrupt)
+        ), patch.object(env, "step", wraps=env.step) as step:
+            with patch.object(sys, "argv", ["interactive", "-s", "simple_spread.py"]):
+                with self.assertRaises(KeyboardInterrupt):
+                    interactive.main()
+            factory.assert_called_once_with("simple_spread", shared_viewer=False)
+            step.assert_called_once_with([0, 0, 0])
+            for viewer in viewers:
+                viewer.close.assert_called_once_with()
+
     def test_cartesian_movement_and_messages(self) -> None:
         """Every joint index has a distinct effect with exactly one message."""
         for task, count in (("SimpleReference", 50), ("SimpleWorldComm", 20)):

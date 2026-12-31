@@ -533,11 +533,14 @@ class MultiAgentEnv(gym.Env):
         return results
 
     def close(self) -> None:
-        """Close every active viewer window.
+        """Close agent windows and detach the geometry owned by those viewers.
 
         Returns:
-            None: Closes the wrapped environment or rendering resources.
+            None. Closing twice is safe and a subsequent render can reopen
+            windows for the current state without resetting the world.
         """
-        for viewer in self.viewers:
-            if viewer:
+        for i, viewer in enumerate(self.viewers):
+            if viewer is not None:
                 viewer.close()
+                self.viewers[i] = None
+        self._reset_render()

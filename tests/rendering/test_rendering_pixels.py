@@ -3,7 +3,9 @@ from __future__ import annotations
 import importlib
 import os
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -58,6 +60,36 @@ class TestOpenGLPixels(unittest.TestCase):
                         Image.fromarray(frame).save(path / (name + ".png"))
                 finally:
                     viewer.close()
+
+    def test_particle_window_close_during_event_dispatch(self) -> None:
+        """Close one real agent window in the middle of a multi-view render.
+
+        Returns:
+            None. No drawing occurs on the released context. Its neighbor
+            finishes the frame, cleanup releases both windows and rendering
+            can recreate them with the same pixels and world state.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(make_env("simple_reference", shared_viewer=False)) as env:
+            env.reset(seed=17)
+            before = env.render(mode="rgb_array")
+            first, second = env.viewers
+            self.assertTrue(first.isopen and second.isopen)
+            with patch.object(first.window, "dispatch_events", side_effect=first.window.on_close):
+                frames = env.render(mode="rgb_array")
+            self.assertIsNone(frames[0])
+            self.assertIsNone(first.window.context)
+            self.assertFalse(first.isopen)
+            self.assertTrue(second.isopen)
+            np.testing.assert_array_equal(frames[1], before[1])
+            env.close()
+            env.close()
+            self.assertIsNone(second.window.context)
+            self.assertEqual(env.viewers, [None, None])
+            reopened = env.render(mode="rgb_array")
+            for frame, expected in zip(reopened, before):
+                np.testing.assert_array_equal(frame, expected)
 
     def test_crypto_message_channels_are_not_display_alpha(self) -> None:
         """Render SimpleCrypto's four-channel task colors without changing its messages.
