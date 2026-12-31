@@ -1111,6 +1111,12 @@ all three landmark embeddings. Old checkpoints keep the shared type. A
 change in either direction fails before tensor loading, even for evaluation.
 The flat observations in replay stay unchanged.
 
+The standalone particle adapter can use an initialized world without callbacks.
+Tests check empty float32 observations and restoration of the original layout
+on reset. The noise stream continues unless explicitly reseeded. Empty reset
+options are accepted. Unsupported options and Boolean action indices fail before
+the world changes.
+
 For MPE tasks with opposing roles, run and grid checks require
 `allow_mpe_combined_reward=True` to train or resume with `sum` or `mean`.
 Checkpoint evaluation and recording remain available without this flag.

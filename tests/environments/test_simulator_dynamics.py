@@ -228,6 +228,69 @@ class TestParticleActions(unittest.TestCase):
             self.assertEqual(env.step([0])[4]["n"], [{"custom": 9}])
             callback.assert_called_once_with(env.agents[0], env.world)
 
+    def test_particle_world_without_callbacks_resets_without_rewinding_noise(self) -> None:
+        """Exercise the standalone adapter with only an initialized world.
+
+        Returns:
+            None. Empty observations match the declared space and the original
+            layout is restored. Only an explicit seed repeats the noise stream.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios.climbing_spread import (
+            Scenario,
+        )
+
+        world = Scenario().make_world()
+        world.agents[0].u_noise = 0.1
+        initial = world.agents[0].state.p_pos.copy()
+        with closing(MultiAgentEnv(world)) as env:
+            world.agents[0].state.p_pos[:] = 99
+            positions = []
+            for seed in (17, None, 17):
+                obs, info = env.reset(seed=seed)
+                self.assertEqual(info, {})
+                np.testing.assert_array_equal(env.agents[0].state.p_pos, initial)
+                after, rewards, done, truncated, info = env.step([1, 0])
+                for rows in (obs, after):
+                    self.assertTrue(env.observation_space.contains(rows))
+                    for row in rows:
+                        self.assertEqual(row.shape, (0,))
+                        self.assertEqual(row.dtype, np.float32)
+                self.assertEqual(rewards, [0, 0])
+                self.assertEqual((done, truncated), ([False, False], [False, False]))
+                self.assertEqual(info, {"n": [{}, {}]})
+                positions.append(env.agents[0].state.p_pos.copy())
+            np.testing.assert_array_equal(positions[0], positions[2])
+            self.assertFalse(np.array_equal(positions[0], positions[1]))
+            np.testing.assert_array_equal(world.agents[0].state.p_pos, [99, 99])
+
+    def test_particle_callback_overrides_and_empty_reset_options(self) -> None:
+        """Allow either the observation or reset callback to be omitted independently.
+
+        Returns:
+            None. Unsupported reset options fail before reseeding. The default
+            scenario reset still runs when only observations are disabled.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(make_env("climbing_spread", reset_callback=None)) as env:
+            start, _ = env.reset(seed=7)
+            moved = env.step([1, 2])[0]
+            self.assertFalse(np.array_equal(start, moved))
+            np.testing.assert_array_equal(start, env.reset()[0])
+
+        with closing(make_env("climbing_spread", observation_callback=None)) as env:
+            with closing(make_env("climbing_spread")) as reference:
+                for seed in (7, None):
+                    with self.assertRaisesRegex(ValueError, "reset options"):
+                        env.reset(seed=23, options={"unknown": True})
+                    rows, _ = env.reset(seed=seed, options={})
+                    reference.reset(seed=seed)
+                    self.assertTrue(env.observation_space.contains(rows))
+                    for actual, expected in zip(env.world.entities, reference.world.entities):
+                        np.testing.assert_array_equal(actual.state.p_pos, expected.state.p_pos)
+                    self.assertEqual(env.step([1, 2])[1:], reference.step([1, 2])[1:])
+
     def test_silent_particle_needs_no_message_space(self) -> None:
         """Step the bundled single-agent scenario with no communication channels.
 
@@ -268,7 +331,16 @@ class TestParticleActions(unittest.TestCase):
             first = (19, 1, 2, 3, 4, 1)
             native.step(first)
             other.step(first)
-            for actions in (np.array(0), [0] * 5, [0] * 7, [0] * 5 + [5], [0] * 5 + [-1]):
+            for actions in (
+                np.array(0),
+                [0] * 5,
+                [0] * 7,
+                [0] * 5 + [5],
+                [0] * 5 + [-1],
+                [0] * 5 + [True],
+                [False] + [0] * 5,
+                np.zeros(6, dtype=bool),
+            ):
                 with self.subTest(actions=actions):
                     with self.assertRaisesRegex(ValueError, "action"):
                         native.step(actions)

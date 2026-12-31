@@ -40,11 +40,11 @@ class MultiAgentEnv(gym.Env):
         world (World): Particle-world state containing agents, landmarks, dynamics
             constants, and communication channels.
         reset_callback (Optional[Callable[[World], None]]): Scenario callback that resets
-            the particle world in place. Defaults to ``None``.
+            the particle world in place. Without it, resets restore the initial layout.
         reward_callback (Optional[Callable[[Agent, World], float]]): Scenario callback
             computing one agent reward from the current world. Defaults to ``None``.
         observation_callback (Optional[Callable[[Agent, World], ndarray]]): Scenario
-            callback encoding one agent observation. Defaults to ``None``.
+            callback encoding one agent observation. Omit for empty float32 vectors.
         info_callback: Optional callback returning per-agent benchmark data.
         done_callback (Optional[Callable[[Agent, World], bool]]): Scenario callback testing
             termination for the selected agent. Defaults to ``None``.
@@ -75,11 +75,11 @@ class MultiAgentEnv(gym.Env):
             world (World): Particle-world state containing agents, landmarks, dynamics
                 constants, and communication channels.
             reset_callback (Optional[Callable[[World], None]]): Scenario callback that resets
-                the particle world in place. Defaults to ``None``.
+                the particle world in place. Without it, retain a snapshot for resets.
             reward_callback (Optional[Callable[[Agent, World], float]]): Scenario callback
                 computing one agent reward from the current world. Defaults to ``None``.
             observation_callback (Optional[Callable[[Agent, World], ndarray]]): Scenario
-                callback encoding one agent observation. Defaults to ``None``.
+                callback encoding one agent observation. Omit for empty float32 vectors.
             info_callback: Optional callback returning per-agent benchmark data.
             done_callback (Optional[Callable[[Agent, World], bool]]): Scenario callback testing
                 termination for the selected agent. Defaults to ``None``.
@@ -150,7 +150,7 @@ class MultiAgentEnv(gym.Env):
             else:
                 self.action_space.append(total_action_space[0])  # type: ignore[override]
             # observation space
-            obs_dim = len(observation_callback(agent, self.world))
+            obs_dim = len(self._get_obs(agent))
             self.observation_space.append(  # type: ignore[override]
                 spaces.Box(low=-np.inf, high=+np.inf, shape=(obs_dim,), dtype=np.float32)
             )
@@ -159,6 +159,9 @@ class MultiAgentEnv(gym.Env):
         self.action_space = spaces.Tuple(tuple(self.action_space))  # type: ignore[override]
         self.observation_space = spaces.Tuple(tuple(self.observation_space))  # type: ignore[override]
         self.n_agents = self.n
+        self._initial_world: Optional[World] = (
+            copy.deepcopy(world) if reset_callback is None else None
+        )
 
         # rendering
         self.render_geoms = None
@@ -209,7 +212,7 @@ class MultiAgentEnv(gym.Env):
         if len(action_n) != self.n:
             raise ValueError(f"Expected {self.n} particle actions, got {len(action_n)}")
         for i, space in enumerate(self.action_space.spaces):
-            if not space.contains(action_n[i]):
+            if isinstance(action_n[i], (bool, np.bool_)) or not space.contains(action_n[i]):
                 raise ValueError(f"Invalid particle action {action_n[i]} for agent {i} ({space})")
 
         obs_n = []
@@ -247,33 +250,36 @@ class MultiAgentEnv(gym.Env):
         return obs_n, reward_n, done_n, truncated, info_n
 
     def reset(
-        self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None
+        self,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Tuple[ndarray, ...], Dict[str, Any]]:
-        """Invoke the scenario reset callback, clear rendering caches, and return initial float32
-        observations and info.
+        """Reset the scenario or restore the original world and clear rendering caches.
 
         Args:
-            seed (Optional[int]): Random seed for reproducible initialization; None leaves seed
-                selection to the underlying environment or generator. Defaults to ``None``.
-            options (Optional[Dict[str, Any]]): Named configuration values passed to the
-                selected component; supported keys depend on that component. Defaults to
-                ``None``.
+            seed: Optional seed for the adapter and world. If omitted, random
+                draws continue from the preceding episode.
+            options: Only ``None`` and an empty dictionary are supported.
 
         Returns:
-            Tuple[Tuple[ndarray, ...], Dict[str, Any]]: Initial agent observations and the reset
-                metadata dictionary.
+            One float32 vector per policy agent and an empty info dictionary.
+
+        Raises:
+            ValueError: Unsupported reset options, before reseeding or changing the world.
         """
-
-        # Options are used just for compatibility with gymnasium
-        assert options is None, "Options must be None"
-
+        if options is not None and (not isinstance(options, dict) or options):
+            raise ValueError("Particle environments do not support reset options")
         if seed is not None:
-            # setting seed
             super().reset(seed=seed, options=options)
             self.world.seed(seed)
 
-        # reset world
-        self.reset_callback(self.world)
+        if self.reset_callback is not None:
+            self.reset_callback(self.world)
+        elif self._initial_world is not None:
+            # Restore physical state without replaying the same noise every episode.
+            rng = self.world.np_random
+            self.world = copy.deepcopy(self._initial_world)
+            self.world.np_random = rng
         # reset renderer
         self._reset_render()
         # record observations for each agent
@@ -314,7 +320,7 @@ class MultiAgentEnv(gym.Env):
                 callback is configured.
         """
         if self.observation_callback is None:
-            return np.zeros(0)
+            return np.empty(0, dtype=np.float32)
         return self.observation_callback(agent, self.world).astype(np.float32)
 
     # get dones for a particular agent
