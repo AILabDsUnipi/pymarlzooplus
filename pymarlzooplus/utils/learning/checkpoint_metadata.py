@@ -14,7 +14,19 @@ _VERSION = 3
 
 # These switches can change the meaning of individual input columns without
 # changing their width. Even standalone evaluation must use the same features.
-_INPUT_OPTIONS = {"obs_one_hot", "partial_observation", "trainable_cnn", "image_encoder"}
+_INPUT_OPTIONS = {
+    "obs_one_hot",
+    "partial_observation",
+    "trainable_cnn",
+    "image_encoder",
+    # LBF grids may have the same width as entity records. In RWARE each
+    # plane and its orientation must keep the meaning used during training.
+    "grid_observation",
+    "observe_agent_levels",
+    "observation_type",
+    "image_observation_layers",
+    "image_observation_directional",
+}
 
 # Only settings that describe saved networks, their features or the units of
 # their predictions belong here. Presets declare different subsets. In particular,

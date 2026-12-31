@@ -12,6 +12,7 @@ from unittest import mock
 import torch
 
 from pymarlzooplus.utils.learning.checkpoint_utils import load_optimizer_state
+from tests.algorithms.test_algorithm_configs import configured_args
 from tests.algorithms.test_training_regressions import rollout
 from tests.components.test_prioritized_replay import config, make_data, make_learner
 
@@ -244,6 +245,56 @@ class TestCheckpointRegressions(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "env_args.lbf_action_mask"):
                     learner.load_models(directory)
                 read.assert_not_called()
+
+    def test_spatial_features_must_match_even_during_updet_evaluation(self) -> None:
+        """Protect equal-width observations before the first tensor read.
+
+        Returns:
+            None. Explicit options equivalent to the spatial key load, but a
+            different reference frame, channel order or grid format fails.
+        """
+        layers = ["SHELVES", "REQUESTS", "AGENTS", "GOALS", "ACCESSIBLE"]
+        for key, width, count, changes in (
+            (
+                "lbforaging:Foraging-grid-1s-11x11-6p-3f-coop-v3",
+                27,
+                6,
+                {"grid_observation": False},
+            ),
+            (
+                "rware:rware-imgdict-Nd-tiny-2ag-hard-v2",
+                51,
+                2,
+                {"image_observation_directional": True, "image_observation_layers": layers[::-1]},
+            ),
+        ):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                args = configured_args(
+                    "updet",
+                    env="gymma",
+                    env_args={"key": key},
+                    evaluate=True,
+                    n_agents=count,
+                    unit_dim=width,
+                    state_shape=count * width,
+                )
+                scheme = {"obs": {"vshape": width, "group": "agents"}}
+                mac, source, _ = make_learner(args, scheme, {"agents": count})
+                source.save_models(directory)
+                path = Path(directory) / "checkpoint_metadata.json"
+                args.env_args = json.loads(path.read_bytes())["env_args"]
+                if key.startswith("rware:"):
+                    self.assertEqual(args.env_args["image_observation_layers"], layers)
+                    self.assertFalse(args.env_args["image_observation_directional"])
+                other, restored, _ = make_learner(args, scheme, {"agents": count})
+                restored.load_models(directory)
+                self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
+                for field, value in changes.items():
+                    with self.subTest(field=field), mock.patch.dict(args.env_args, {field: value}):
+                        with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                            with self.assertRaisesRegex(ValueError, "env_args." + field):
+                                restored.load_models(directory)
+                            read.assert_not_called()
 
     def test_training_rejects_a_changed_warehouse_message_width(self) -> None:
         """Isolate changes to communication and shelf replacement from shape checks.

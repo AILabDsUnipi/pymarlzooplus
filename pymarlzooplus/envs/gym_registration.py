@@ -6,7 +6,10 @@ from dataclasses import replace
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Tuple, Union
 
-from pymarlzooplus.utils.environments.task_settings import warehouse_default_requests
+from pymarlzooplus.utils.environments.task_settings import (
+    warehouse_default_requests,
+    warehouse_observation_options,
+)
 
 if TYPE_CHECKING:
     from gymnasium import Env
@@ -61,11 +64,12 @@ def _spatial_task(key: str) -> Union[str, EnvSpec]:
         if name in gym.registry:
             return key
         kind = backend.ObserationType if name.endswith("-v1") else backend.ObservationType
-        _, mode, suffix = name.split("-", 2)
-        directional = not suffix.startswith("Nd-")
+        suffix = name.split("-", 2)[2]
+        view = warehouse_observation_options(name, {})
+        directional = view["image_observation_directional"]
         base = "rware-" + (suffix if directional else suffix[3:])
         options = {
-            "observation_type": kind.IMAGE_DICT if mode == "imgdict" else kind.IMAGE,
+            "observation_type": kind[view["observation_type"]],
             "image_observation_directional": directional,
         }
     else:
@@ -100,6 +104,23 @@ def make_gym_env(key: str, **kwargs: Any) -> Iterator[Env]:
     import gymnasium as gym
 
     task = _spatial_task(key)
+    if ":rware-" in key and ("observation_type" in kwargs or "image_observation_layers" in kwargs):
+        # A saved task contains portable names. Resolve explicit overrides
+        # to this version's enums before selecting the native adapter. Passing
+        # a plain string to RWARE would silently select dictionary vectors.
+        module, name = key.split(":", 1)
+        backend = import_module(module + ".warehouse")
+        kinds = backend.ObserationType if name.endswith("-v1") else backend.ObservationType
+        view = warehouse_observation_options(name, kwargs)
+        try:
+            if "observation_type" in kwargs:
+                kwargs["observation_type"] = kinds[view["observation_type"]]
+            if "image_observation_layers" in kwargs:
+                kwargs["image_observation_layers"] = tuple(
+                    backend.ImageLayer[layer] for layer in view["image_observation_layers"]
+                )
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"Invalid RWARE observation type or image layer in {name}") from error
     if key.startswith("lbforaging:") and key.endswith("-v3"):
         # LBF 2.0.0 fails while constructing the grid Box, before an
         # ObservationWrapper could run. Override only this instance's factory.

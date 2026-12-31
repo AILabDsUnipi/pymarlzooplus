@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from ast import literal_eval
+from enum import Enum
 from numbers import Integral
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -113,6 +114,50 @@ def warehouse_default_requests(
     if shelves < 2:
         raise ValueError("RWARE requires at least two shelves to replenish a request")
     return max(1, min(requested, shelves - 2))
+
+
+def warehouse_observation_options(task: str, options: Dict[str, Any]) -> Dict[str, Any]:
+    """Describe the observation format shared by both warehouse simulators.
+
+    Args:
+        task: RWARE task ID without the module prefix.
+        options: Simulator arguments. Direct callers may supply native enums
+            for the observation type and for each ordered image channel.
+
+    Returns:
+        A fresh mapping with stable names for checkpoint JSON and UPDeT.
+        Spatial IDs imply the released channel order and reference frame
+        unless explicitly overridden. Ordinary vector defaults need no keys.
+    """
+    default = None
+    if task.startswith("rware-imgdict-"):
+        default = "IMAGE_DICT"
+    elif task.startswith("rware-img-"):
+        default = "IMAGE"
+    kind = options.get("observation_type", default)
+    if isinstance(kind, Enum):
+        kind = kind.name
+
+    # Both versions flatten in channel order. Swapping channels or changing
+    # the reference frame keeps the exact same input and projection shapes.
+    view: Dict[str, Any] = {}
+    if kind is not None:
+        view["observation_type"] = kind
+    spatial = kind in ("IMAGE", "IMAGE_DICT")
+    if spatial or "image_observation_layers" in options:
+        layers = options.get(
+            "image_observation_layers",
+            ("SHELVES", "REQUESTS", "AGENTS", "GOALS", "ACCESSIBLE"),
+        )
+        view["image_observation_layers"] = [
+            layer.name if isinstance(layer, Enum) else layer for layer in layers
+        ]
+    if spatial:
+        view["image_observation_directional"] = options.get(
+            "image_observation_directional",
+            "-Nd-" not in task,
+        )
+    return view
 
 
 def validate_gymma_msg_bits(key: str, msg_bits: int) -> None:
@@ -250,6 +295,12 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         TypeError: A task setting cannot be represented in checkpoint JSON.
     """
     settings = {key: value for key, value in env_args.items() if key not in _EXECUTION_OPTIONS}
+    key = settings.get("key")
+    if env == "gymma" and isinstance(key, str):
+        if key.startswith("rware:"):
+            settings.update(warehouse_observation_options(key.split(":", 1)[1], settings))
+        elif key.startswith("lbforaging:Foraging-grid-"):
+            settings.setdefault("grid_observation", True)
     if settings.get("trainable_cnn"):
         # A policy CNN receives pixels and never consumes the frozen encoder.
         settings.pop("image_encoder", None)

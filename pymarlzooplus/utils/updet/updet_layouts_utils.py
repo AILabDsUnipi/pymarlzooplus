@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import math
 import re
-from enum import Enum
 from types import SimpleNamespace
 from typing import List, NamedTuple, Tuple
+
+from pymarlzooplus.utils.environments.task_settings import warehouse_observation_options
 
 
 class Entity(NamedTuple):
@@ -380,19 +381,13 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
             # fixed radius of one would silently fold the extra sensor cells
             # into the variable-width self record and shift every local offset.
             radius = options.get("sensor_range", int(sight.group(1)) if sight else 1)
-            # The two simulators use distinct enums for the same formats.
-            # Inspect names without importing either optional dependency.
-            kind = options.get("observation_type")
-            if isinstance(kind, Enum):
-                kind = kind.name
-            if kind is None and task.startswith("rware-img"):
-                kind = "IMAGE_DICT" if task.startswith("rware-imgdict-") else "IMAGE"
+            view = warehouse_observation_options(task, options)
+            kind = view.get("observation_type")
             if kind in ("IMAGE", "IMAGE_DICT"):
                 # Gymnasium sorts Dict keys, so features precede the image.
                 # V1 has two carrying categories, v2 has a single flag.
                 prefix = (7 if task.endswith("-v1") else 6) if kind == "IMAGE_DICT" else 0
-                layers = options.get("image_observation_layers")
-                channels = len(layers) if layers is not None else 5
+                channels = len(view["image_observation_layers"])
                 layout = _spatial(width, 2 * radius + 1, channels, prefix)
             else:
                 layout = _warehouse(width, radius, options.get("msg_bits", 0))

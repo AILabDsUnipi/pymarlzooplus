@@ -57,6 +57,9 @@ t_max: 10000000
 # Add "Nd-" after either image prefix for a fixed north-up view. Otherwise
 # the view rotates with the robot. Both image formats require msg_bits=0.
 # Gymma stores flat rows. UPDeT groups their spatial channels automatically.
+# Model and replay checkpoints keep the grid or image format. RWARE saves
+# channel names in order and the direction setting, including for direct
+# Python calls with custom image layers. Keep these fixed for evaluation.
 # Examples for --config=updet --env-config=gymma with
 #   env_args.key="lbforaging:Foraging-grid-2s-11x11-3p-2f-coop-v2"
 #   env_args.key="lbforaging:Foraging-grid-1s-11x11-6p-3f-coop-v3"

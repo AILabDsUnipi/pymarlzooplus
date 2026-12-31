@@ -637,6 +637,44 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 self.assertFalse(original.kwargs.get("grid_observation", False))
                 self.assertNotIn("observation_type", original.kwargs)
 
+    def test_rware_image_settings_round_trip_through_checkpoint_json(self) -> None:
+        """Reopen direct RWARE image tasks using portable observation settings.
+
+        Returns:
+            None. Both versions keep custom layer order, image-dictionary
+            features and the specified reference frame after a JSON round trip.
+        """
+        import rware.warehouse as external
+
+        from pymarlzooplus.envs.robotics_warehouse_v1.rware_v1 import warehouse as bundled
+        from pymarlzooplus.utils.environments.task_settings import task_options
+
+        for version, module, kinds in (
+            (1, bundled, bundled.ObserationType),
+            (2, external, external.ObservationType),
+        ):
+            with self.subTest(version=version), ExitStack() as stack:
+                layers = (module.ImageLayer.AGENT_DIRECTION, module.ImageLayer.AGENTS)
+                options = {
+                    "key": f"rware:rware-tiny-2ag-hard-v{version}",
+                    "observation_type": kinds.IMAGE_DICT,
+                    "image_observation_layers": layers,
+                    "image_observation_directional": False,
+                }
+                saved = task_options("gymma", options)
+                self.assertEqual(saved["observation_type"], "IMAGE_DICT")
+                self.assertEqual(saved["image_observation_layers"], ["AGENT_DIRECTION", "AGENTS"])
+                self.assertIs(options["image_observation_layers"], layers)
+                first = stack.enter_context(closing(REGISTRY["gymma"](seed=7, **options)))
+                second = stack.enter_context(closing(REGISTRY["gymma"](seed=7, **saved)))
+                first.reset()
+                second.reset()
+                self.assertEqual(second.get_obs_size(), 18 + (7 if version == 1 else 6))
+                np.testing.assert_array_equal(first.get_obs(), second.get_obs())
+                first.step([3, 0])
+                second.step([3, 0])
+                np.testing.assert_array_equal(first.get_obs(), second.get_obs())
+
     def test_rware_image_layers_align_on_rectangular_maps(self) -> None:
         """Check local crops, rotations and full-map channels at a tall-map edge.
 
