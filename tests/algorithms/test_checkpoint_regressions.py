@@ -230,6 +230,52 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assertIn("env_args.reward_scalarisation", logs.output[0])
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
+    def test_updet_climbing_spread_checkpoint_requires_the_same_identities(self) -> None:
+        """Validate landmark embedding compatibility before loading tensors.
+
+        Returns:
+            None. The default retains historical metadata and three type rows.
+            Each mode loads into a fresh matching model. Training and evaluation
+            reject both directions of an incompatible architecture change.
+        """
+        scheme = {"obs": {"vshape": 14, "group": "agents"}}
+        learners = []
+        for enabled in (False, True):
+            args = configured_args(
+                "updet",
+                env="gymma",
+                env_args={"key": "mpe:ClimbingSpread-v0"},
+                unit_dim=14,
+                state_shape=28,
+                n_actions=5,
+                climbing_spread_landmark_ids=enabled,
+            )
+            _, learner, _ = make_learner(args, scheme, {"agents": 2})
+            learners.append(learner)
+
+        field = "climbing_spread_landmark_ids"
+        for source, other in (learners, learners[::-1]):
+            with tempfile.TemporaryDirectory() as directory:
+                source.save_models(directory)
+                path = Path(directory) / "checkpoint_metadata.json"
+                metadata = json.loads(path.read_text(encoding="utf-8"))
+                if source.args.climbing_spread_landmark_ids:
+                    self.assertIs(metadata[field], True)
+                else:
+                    self.assertNotIn(field, metadata)
+                _, restored, _ = make_learner(source.args, scheme, {"agents": 2})
+                restored.load_models(directory)
+                self.assert_state_equal(
+                    restored.mac.agent.state_dict(),
+                    source.mac.agent.state_dict(),
+                )
+                for evaluation in (False, True):
+                    with mock.patch.object(other.args, "evaluate", evaluation):
+                        with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                            with self.assertRaisesRegex(ValueError, field):
+                                other.load_models(directory)
+                            read.assert_not_called()
+
     def test_mpe_reward_changes_require_a_new_training_run(self) -> None:
         """Check model compatibility with pre-option and corrected objectives.
 

@@ -661,6 +661,34 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, field):
                             validate_algorithm_config(args)
 
+    def test_updet_landmark_ids_are_specific_to_climbing_spread(self) -> None:
+        """Validate the model option independently of the occupancy reward.
+
+        Returns:
+            None. Only explicit booleans are valid. Both the registered name
+            and the effective scenario of an overridden Gymma task are checked.
+        """
+        args = configured_args("updet", env="gymma", batch_size_run=1)
+        self.assertIs(args.climbing_spread_landmark_ids, False)
+        args.climbing_spread_landmark_ids = True
+        with self.assertRaisesRegex(AssertionError, "climbing_spread_landmark_ids"):
+            validate_algorithm_config(args)
+        for key in ("mpe:ClimbingSpread", "mpe:ClimbingSpread-v0"):
+            args.env_args["key"] = key
+            for overlap in (False, True):
+                args.env_args["mpe_climbing_spread_require_overlap"] = overlap
+                validate_algorithm_config(args)
+        args.env_args["mpe_climbing_spread_require_overlap"] = False
+        args.env_args["scenario_name"] = "simple_spread"
+        with self.assertRaisesRegex(AssertionError, "climbing_spread_landmark_ids"):
+            validate_algorithm_config(args)
+        args.env_args.update(key="mpe:SimpleSpread-3-v0", scenario_name="climbing_spread")
+        validate_algorithm_config(args)
+        for invalid in (1, 0, "True", None):
+            args.climbing_spread_landmark_ids = invalid
+            with self.assertRaisesRegex(AssertionError, "climbing_spread_landmark_ids"):
+                validate_algorithm_config(args)
+
     def test_run_modes_require_explicit_flags_and_inputs(self) -> None:
         """Check the same execution and output contracts during grid validation.
 

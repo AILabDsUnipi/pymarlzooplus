@@ -119,6 +119,10 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
     # has no use_rnn setting and value-based learners have no critic_type.
     preset = vars(args)
     fields.update({key: preset[key] for key in _MODEL_FIELDS if key in preset})
+    if args.agent == "updet" and args.climbing_spread_landmark_ids:
+        # Older models have three type rows and no flag. Keep their metadata
+        # unchanged by default. A five-row model must match even for evaluation.
+        fields["climbing_spread_landmark_ids"] = True
     if args.learner == "commformer_learner":
         # The edge scores always have shape (n_agents, n_agents). The configured
         # fraction determines which edges survive top-k and thus which relation

@@ -43,6 +43,12 @@ evaluation_epsilon: 0.0                              # Random-action probability
 obs_agent_id: False  # Unsupported by this architecture. Options: false
 obs_last_action: False  # Unsupported by this architecture. Options: false
 obs_individual_obs: False  # Keep False: the UPDeT controller explicitly rejects this unsupported option. Options: false
+# Gymma ClimbingSpread only. False shares a type embedding across all landmarks.
+# True learns a separate embedding for each of the three fixed observation slots.
+# The policy sees each landmark's identity and relative position. It must learn
+# the payoffs from rewards. Start a new run to enable this and use the same
+# setting when loading the model. Older checkpoints use False.
+climbing_spread_landmark_ids: False
 
 # --- Transformer architecture ---
 # Original UPDeT scores each SMAC attack from the corresponding enemy token.

@@ -301,6 +301,16 @@ class TestSearchPreflight(unittest.TestCase):
             ({**pixels, "--config": "happo"}, "obs_individual_obs", [False, True]),
             ({**pixels, "--config": "mat_dec", "obs_agent_id": False}, "cnn_features_dim", [2, 1]),
             ({"--config": "updet"}, "transformer_num_blocks", [2, 0]),
+            (
+                {"--config": "updet", "env_args.key": "mpe:ClimbingSpread-v0"},
+                "climbing_spread_landmark_ids",
+                [True, 1],
+            ),
+            (
+                {"--config": "updet", "climbing_spread_landmark_ids": True},
+                "env_args.key",
+                ["mpe:ClimbingSpread-v0", "mpe:SimpleSpread-3-v0"],
+            ),
             ({"--config": "commformer"}, "ppo_num_minibatches", [1, True]),
             ({"--config": "happo"}, "data_chunk_length", [3, 1.5]),
             ({"--config": "happo"}, "use_huber_loss", [False, 1]),

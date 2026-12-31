@@ -264,13 +264,14 @@ def _pursuit(observer: int, world_comm: bool) -> Layout:
     return result
 
 
-def _particles(task: str, agents: int, observer: int) -> Layout:
+def _particles(task: str, agents: int, observer: int, *, landmark_ids: bool) -> Layout:
     """Describe the real fields of an MPE role, ignoring Gymma's right padding.
 
     Args:
         task: Effective scenario module name after any factory override.
         agents: Total number of particles controlled by the policy.
         observer: Index selecting the local observation format, never another row.
+        landmark_ids: Give each ClimbingSpread landmark its own learnable type.
 
     Returns:
         A self query followed by landmarks, messages, goals and visible agents.
@@ -282,8 +283,13 @@ def _particles(task: str, agents: int, observer: int) -> Layout:
     if task in ("simple_spread", "simple_doublespread", "climbing_spread"):
         count = {"simple_spread": agents, "simple_doublespread": 2, "climbing_spread": 3}[task]
         result = [Entity("self", _span(0, 4))]
+        # Attention on the self token is invariant to permutations of landmarks
+        # with a shared type. ClimbingSpread assigns different payoffs by slot.
+        # Encode that slot without giving the model the payoff or changing replay.
+        distinct = task == "climbing_spread" and landmark_ids
         for i in range(count):
-            result.append(Entity("landmark", _span(4 + 2 * i, 2)))
+            kind = f"landmark_{i}" if distinct else "landmark"
+            result.append(Entity(kind, _span(4 + 2 * i, 2)))
         start = 4 + 2 * count
         for i in range(agents - 1):
             fields = _span(start + 2 * i, 2)
@@ -417,7 +423,10 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
             name = mpe_scenario(options["key"], options)
             if name is None:
                 raise ValueError(f"Unknown MPE observation layout {task}")
-            layouts = [_particles(name, agents, i) for i in range(agents)]
+            layouts = [
+                _particles(name, agents, i, landmark_ids=args.climbing_spread_landmark_ids)
+                for i in range(agents)
+            ]
             required = max(index for row in layouts for token in row for index in token.fields) + 1
             if required != width:
                 raise ValueError(f"{name} requires {required} features, received {width}")

@@ -185,6 +185,71 @@ class TestLocalEntities(unittest.TestCase):
         indices = single.tokenizer.indices[0].flatten()
         self.assertEqual(indices[indices < 4].tolist(), [0, 1, 2, 3])
 
+    def test_climbing_spread_landmark_ids_preserve_order_and_learn(self) -> None:
+        """Exchange the five- and eleven-point goals without moving either agent.
+
+        Returns:
+            None. Shared tokens give identical action values and memory up to
+            rounding. Distinct types break that symmetry using only the slot
+            order in the existing observation. All three embeddings learn.
+        """
+        key = "mpe:ClimbingSpread-v0"
+        # Two agents, two arrangements and an unchanged seven-point landmark.
+        original = torch.zeros(2, 1, 14)
+        original[:, 0, 4:10] = torch.tensor([-0.32, 0, 0, 0.9, 0.32, 0])
+        swapped = original.clone()
+        swapped[:, :, 4:6] = original[:, :, 8:10]
+        swapped[:, :, 8:10] = original[:, :, 4:6]
+        for enabled in (False, True):
+            args = small_args(
+                "updet",
+                env="gymma",
+                env_args={"key": key},
+                n_agents=2,
+                n_actions=5,
+                unit_dim=14,
+                state_shape=28,
+                episode_limit=2,
+                climbing_spread_landmark_ids=enabled,
+            )
+            info = {"obs_shape": 14, "state_shape": 28, "n_actions": 5}
+            scheme, groups, prep = build_episode_scheme(args, info)
+            batch = buffers.EpisodeBatch(scheme, groups, 2, 3, preprocess=prep)
+            mac, learner, _ = make_learner(args, batch.scheme, groups)
+            agent = mac.agent
+            expected = [0, 1, 2, 3, 4] if enabled else [0, 1, 1, 1, 2]
+            self.assertEqual(agent.tokenizer.types.tolist(), [expected, expected])
+            hidden = agent.init_hidden().expand(2, 1, -1)
+            with torch.no_grad():
+                before = agent(original, hidden)
+                after = agent(swapped, hidden)
+            for left, right in zip(before, after):
+                if enabled:
+                    self.assertFalse(torch.allclose(left, right))
+                else:
+                    torch.testing.assert_close(left, right, rtol=0, atol=1e-6)
+            if not enabled:
+                continue
+
+            views = torch.stack((original[:, 0], swapped[:, 0]))[:, None].expand(-1, 3, -1, -1)
+            batch.update(
+                {
+                    "obs": views,
+                    "state": views.flatten(2),
+                    "actions": torch.zeros_like(batch["actions"]),
+                    "avail_actions": torch.ones_like(batch["avail_actions"]),
+                    "reward": torch.randn_like(batch["reward"]),
+                    "terminated": torch.zeros_like(batch["terminated"]),
+                }
+            )
+            weight = agent.tokenizer.kind.weight
+            initial = weight.detach().clone()
+            learner.train(batch, 10, 0)
+            self.assertTrue(torch.isfinite(weight.grad).all())
+            self.assertTrue(torch.isfinite(weight).all())
+            for i in (1, 2, 3):
+                self.assertFalse(torch.equal(initial[i], weight[i]))
+
     def test_mpe_pairing_and_occlusion(self) -> None:
         """Bind each message to its own teammate and respect forest-masked observations."""
         policy = _agent("gymma", 18, 3, key="mpe:SimpleSpread-3-v0")

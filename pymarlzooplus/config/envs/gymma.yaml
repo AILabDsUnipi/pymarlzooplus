@@ -33,6 +33,8 @@ env_args:
   # distance below twice the larger radius (0.30). True requires a distance
   # below the sum of the radii (0.20). Both joint payoffs and lone-agent
   # penalties use this rule. The separate benchmark count still uses 0.10.
+  # UPDeT can also learn distinct landmark identities independently of this
+  # rule. Set climbing_spread_landmark_ids in algs/updet.yaml or after "with".
   mpe_climbing_spread_require_overlap: False
   # RWARE v1/v2 only. Zero keeps the original five actions. A positive integer
   # sends that many bits alongside the physical command on every step. Nearby
@@ -187,6 +189,9 @@ t_max: 10000000
 #     allow_mpe_combined_reward=True
 #   env_args.key=mpe:MultiSpeakerListener-v0 env_args.mpe_multi_speaker_listener_linear_cutoff=True
 #   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_require_overlap=True
+# For a new UPDeT model with separate landmark embeddings and the original reward
+#   python -m pymarlzooplus.main --config=updet --env-config=gymma with \
+#     env_args.key=mpe:ClimbingSpread-v0 climbing_spread_landmark_ids=True
 # SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag and SimpleWorldComm
 # have opposing roles. Both "sum" and "mean" train all agents on one reward.
 # Gains on one side can cancel losses on the other. To train or resume,

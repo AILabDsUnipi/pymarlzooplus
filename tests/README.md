@@ -1103,6 +1103,14 @@ the new scenario uses its own defaults or explicit team size.
 `test_updet_entities` compares the resulting observation fields and visibility
 rules with the corresponding registered task, including qualified MPE names.
 
+UPDeT shares a landmark type by default in ClimbingSpread. The algorithm
+option `climbing_spread_landmark_ids=True` assigns a learnable type to each
+landmark slot independently of the occupancy rule. Tests swap the five- and
+eleven-point goals, check action values and memory, and verify updates to
+all three landmark embeddings. Old checkpoints keep the shared type. A
+change in either direction fails before tensor loading, even for evaluation.
+The flat observations in replay stay unchanged.
+
 For MPE tasks with opposing roles, run and grid checks require
 `allow_mpe_combined_reward=True` to train or resume with `sum` or `mean`.
 Checkpoint evaluation and recording remain available without this flag.

@@ -405,6 +405,33 @@ def validate_transformer_dimensions(args: SimpleNamespace, *, split_heads: bool)
         )
 
 
+def validate_updet_architecture(args: SimpleNamespace) -> None:
+    """Validate UPDeT's attention dimensions and landmark embeddings.
+
+    Args:
+        args: Merged algorithm and environment settings, before network allocation.
+
+    Returns:
+        None. Direct construction and grid validation use the same scenario check.
+
+    Raises:
+        AssertionError: Invalid dimensions, a nonboolean identity option or
+            distinct landmark identities requested outside ClimbingSpread.
+    """
+    validate_transformer_dimensions(args, split_heads=False)
+    _require(
+        type(args.climbing_spread_landmark_ids) is bool,
+        "climbing_spread_landmark_ids must be a boolean",
+    )
+    if args.climbing_spread_landmark_ids:
+        _require(
+            args.env == "gymma"
+            and mpe_scenario(args.env_args["key"], args.env_args) == "climbing_spread",
+            "climbing_spread_landmark_ids=True requires Gymma ClimbingSpread. "
+            "Check env_args.key and any scenario_name override.",
+        )
+
+
 def validate_happo_networks(args: SimpleNamespace) -> None:
     """Keep HAPPO's actor, critic and rollout storage on one recurrence mode.
 
@@ -2082,7 +2109,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             message += " Use ppo_epochs to optimize the same rollout more than once."
         raise ValueError(message)
     if args.name == "updet":
-        validate_transformer_dimensions(args, split_heads=False)
+        validate_updet_architecture(args)
         _require(args.obs_individual_obs is False, "UPDeT requires obs_individual_obs=False")
         _require(not args.obs_agent_id, "UPDeT requires obs_agent_id=False")
         _require(not args.obs_last_action, "UPDeT requires obs_last_action=False")
