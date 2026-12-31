@@ -126,6 +126,60 @@ class TestParticleActions(unittest.TestCase):
             np.testing.assert_array_equal(first.get_obs(), second.get_obs())
         self.assertEqual(np.random.random(), np.random.RandomState(93).random())
 
+    def test_particle_benchmark_preserves_transitions_and_individual_scores(self) -> None:
+        """Exercise scenarios without a specialized benchmark callback.
+
+        Returns:
+            None. Benchmark mode reports the individual scenario reward before
+            team aggregation and leaves the seeded transition unchanged.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        for name in ("simple", "simple_reference", "simple_push", "simple_doublespread"):
+            options = {"N": 4} if name == "simple_doublespread" else {}
+            with self.subTest(name=name), closing(
+                make_env(name, benchmark=True, world_options=options)
+            ) as measured, closing(make_env(name, world_options=options)) as baseline:
+                measured.reset(seed=37)
+                baseline.reset(seed=37)
+                for index in (0, 1):
+                    actual = measured.step([index] * measured.n)
+                    expected = baseline.step([index] * baseline.n)
+                    for obs, target in zip(actual[0], expected[0]):
+                        np.testing.assert_array_equal(obs, target)
+                    self.assertEqual(actual[1:4], expected[1:4])
+                    self.assertEqual(expected[4]["n"], [{}] * baseline.n)
+                    individual = [
+                        baseline.reward_callback(agent, baseline.world)
+                        for agent in baseline.agents
+                    ]
+                    self.assertEqual(actual[4]["n"], individual)
+                    if name == "simple_reference":
+                        self.assertNotEqual(individual, actual[1])
+
+    def test_particle_benchmark_preserves_scenario_and_explicit_callbacks(self) -> None:
+        """Keep custom benchmark results and caller overrides intact.
+
+        Returns:
+            None. Spread still reports its four diagnostics and explicit
+            callbacks can replace the default per-agent score.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(make_env("simple_spread", benchmark=True)) as env:
+            env.reset(seed=31)
+            info = env.step([0] * env.n)[4]
+            self.assertEqual(len(info["n"]), env.n)
+            for metrics in info["n"]:
+                self.assertIsInstance(metrics, tuple)
+                self.assertEqual(len(metrics), 4)
+
+        callback = Mock(return_value={"custom": 9})
+        with closing(make_env("simple", benchmark=True, info_callback=callback)) as env:
+            env.reset(seed=31)
+            self.assertEqual(env.step([0])[4]["n"], [{"custom": 9}])
+            callback.assert_called_once_with(env.agents[0], env.world)
+
     def test_silent_particle_needs_no_message_space(self) -> None:
         """Step the bundled single-agent scenario with no communication channels.
 

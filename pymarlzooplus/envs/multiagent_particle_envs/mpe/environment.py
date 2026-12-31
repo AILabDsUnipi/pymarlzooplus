@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, World
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.rendering import Viewer
+    from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import ParticleInfo
 
 
 # environment for all agents in the multiagent world
@@ -44,8 +45,7 @@ class MultiAgentEnv(gym.Env):
             computing one agent reward from the current world. Defaults to ``None``.
         observation_callback (Optional[Callable[[Agent, World], ndarray]]): Scenario
             callback encoding one agent observation. Defaults to ``None``.
-        info_callback (Optional[Callable[[Agent, World], Dict[str, Any]]]): Scenario
-            callback returning per-agent diagnostic fields. Defaults to ``None``.
+        info_callback: Optional callback returning per-agent benchmark data.
         done_callback (Optional[Callable[[Agent, World], bool]]): Scenario callback testing
             termination for the selected agent. Defaults to ``None``.
         shared_viewer (bool): Whether every agent shares one rendering camera. Defaults to
@@ -61,7 +61,7 @@ class MultiAgentEnv(gym.Env):
         reset_callback: Optional[Callable[[World], None]] = None,
         reward_callback: Optional[Callable[[Agent, World], float]] = None,
         observation_callback: Optional[Callable[[Agent, World], ndarray]] = None,
-        info_callback: Optional[Callable[[Agent, World], Dict[str, Any]]] = None,
+        info_callback: Optional[Callable[[Agent, World], ParticleInfo]] = None,
         done_callback: Optional[Callable[[Agent, World], bool]] = None,
         shared_viewer: bool = True,
         post_step_callback: Optional[Callable[[World], None]] = None,
@@ -80,8 +80,7 @@ class MultiAgentEnv(gym.Env):
                 computing one agent reward from the current world. Defaults to ``None``.
             observation_callback (Optional[Callable[[Agent, World], ndarray]]): Scenario
                 callback encoding one agent observation. Defaults to ``None``.
-            info_callback (Optional[Callable[[Agent, World], Dict[str, Any]]]): Scenario
-                callback returning per-agent diagnostic fields. Defaults to ``None``.
+            info_callback: Optional callback returning per-agent benchmark data.
             done_callback (Optional[Callable[[Agent, World], bool]]): Scenario callback testing
                 termination for the selected agent. Defaults to ``None``.
             shared_viewer (bool): Whether every agent shares one rendering camera. Defaults to
@@ -287,17 +286,15 @@ class MultiAgentEnv(gym.Env):
         return tuple(obs_n), {}
 
     # get info used for benchmarking
-    def _get_info(self, agent: Agent) -> Dict[str, Any]:
-        """Return scenario diagnostics for an agent, or an empty dictionary when no callback is
-        configured.
+    def _get_info(self, agent: Agent) -> ParticleInfo:
+        """Collect diagnostics without changing the scenario's metric format.
 
         Args:
-            agent (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
+            agent: Policy agent whose step information is requested.
 
         Returns:
-            Dict[str, Any]: scenario diagnostics for an agent, or an empty dictionary when no
-                callback is configured.
+            A score, observation array, tuple of metrics or custom diagnostic
+            mapping. Without a callback each agent gets an empty dictionary.
         """
         if self.info_callback is None:
             return {}

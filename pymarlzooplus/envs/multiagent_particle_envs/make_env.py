@@ -19,7 +19,9 @@ def make_env(
 
     Args:
         scenario_name: Scenario module name without the .py suffix.
-        benchmark: Include per-agent scenario metrics in step information.
+        benchmark: Include per-agent metrics in the step info's ``"n"`` list.
+            Scenarios without custom metrics report each agent's native reward
+            before team aggregation. An explicit ``info_callback`` takes precedence.
         world_options: Scenario constructor arguments supplied by the registered
             task, such as the number of agents for each DoubleSpread variant.
         **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
