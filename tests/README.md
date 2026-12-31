@@ -1038,6 +1038,10 @@ on all four single-robot hard maps. Both RWARE versions also exercise two
 simultaneous deliveries on tiny easy maps with 14–19 robots. The tests verify
 queue capacity, distinct replacement requests, explicit sizes, larger maps
 and preservation of external Gymnasium registration defaults.
+Two simultaneous RWARE deliveries with seed 14 reproduce a repeated reward
+for waiting in the original mode. The default must keep parked shelves out of
+the replacement queue and its sensor flags. Both modes check the spare capacity
+needed for explicit queue sizes and reject incompatible training resumes.
 Each Gymnasium adapter must close its backend once if time-limit setup fails.
 Fresh processes check both LBF import orders, preservation of native registrations
 and the caller's warning policy. The 47 LBF v3 layouts are reset and checked for

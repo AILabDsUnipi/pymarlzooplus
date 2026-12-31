@@ -298,8 +298,8 @@ assert module_exists('_pymarl_sacred_cached_')
 
         Returns:
             None: Both saved seeds reach the training boundary with a common hypergroup.
-            The observer must persist Gymma's reward reduction, RWARE message width
-            and effective CPU flags and honor custom roots.
+            The observer must persist Gymma's reward reduction, RWARE message width,
+            request replacement rule and effective CPU flags and honor custom roots.
             When running in a checkout, the saved revision must match Git HEAD.
         """
         child = """
@@ -313,6 +313,7 @@ settings = {
     "grid-search": {
         "--config": "qmix", "--env-config": "gymma",
         "env_args.key": "rware:rware-tiny-2ag-hard-v1", "env_args.msg_bits": 2,
+        "env_args.rware_request_replacement": "original",
         "env_args.reward_scalarisation": "mean",
         "use_cuda": True, "use_cuda_cnn_modules": True, "local_results_path": "my results",
     },
@@ -327,6 +328,8 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
     modes = [call.args[1]["env_args"]["reward_scalarisation"] for call in train.call_args_list]
     assert modes == ["mean", "mean"]
     assert [call.args[1]["env_args"]["msg_bits"] for call in train.call_args_list] == [2, 2]
+    for call in train.call_args_list:
+        assert call.args[1]["env_args"]["rware_request_replacement"] == "original"
     assert all(not call.args[1]["use_cuda"] for call in train.call_args_list)
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -349,6 +352,7 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch.obje
                 self.assertEqual(config["hypergroup"], "hp_grp_0")
                 self.assertEqual(config["env_args"]["reward_scalarisation"], "mean")
                 self.assertEqual(config["env_args"]["msg_bits"], 2)
+                self.assertEqual(config["env_args"]["rware_request_replacement"], "original")
                 self.assertFalse(config["use_cuda"])
                 self.assertFalse(config["use_cuda_cnn_modules"])
                 root = Path(directory) / "my results"

@@ -59,6 +59,30 @@ def validate_lbf_action_mask(key: str, mode: str) -> None:
         raise ValueError("env_args.lbf_action_mask='native' requires LBF v2 or v3")
 
 
+def validate_rware_request_replacement(key: str, mode: str) -> None:
+    """Validate how Gymma replenishes a delivered shelf request.
+
+    Args:
+        key: Registered Gymma task including its module prefix.
+        mode: "off_goal" excludes all delivery bays. "original" permits
+            every unrequested shelf, including those still on a goal.
+
+    Returns:
+        None. The default has no effect outside RWARE.
+
+    Raises:
+        ValueError: The mode is unknown or a non-RWARE task requests a change.
+    """
+    if not isinstance(mode, str) or mode not in ("off_goal", "original"):
+        raise ValueError("env_args.rware_request_replacement must be 'off_goal' or 'original'")
+    if mode == "original" and not (
+        isinstance(key, str)
+        and key.startswith("rware:rware-")
+        and key.endswith(("-v1", "-v2"))
+    ):
+        raise ValueError("env_args.rware_request_replacement='original' requires RWARE v1 or v2")
+
+
 def warehouse_default_requests(
     requested: int,
     shelf_rows: int,

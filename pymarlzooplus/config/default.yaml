@@ -13,6 +13,8 @@ env_args:
   reward_scalarisation: "sum"  # Options: sum, mean
   # RWARE only. Zero disables messages. Each extra bit doubles the action count.
   msg_bits: 0  # Binary digits per robot per step. See envs/gymma.yaml.
+  # RWARE v1/v2. Exclude parked shelves or allow the released replacement rule.
+  rware_request_replacement: "off_goal"  # Options: off_goal, original
   # LBF v2/v3 only. Keep all six commands or mask invalid attempts per player.
   lbf_action_mask: "all"  # Options: all, native. See envs/gymma.yaml.
 batch_size_run: 1 # Number of environments to run in parallel

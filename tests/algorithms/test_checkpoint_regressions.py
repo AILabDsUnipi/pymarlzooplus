@@ -246,20 +246,25 @@ class TestCheckpointRegressions(unittest.TestCase):
                 read.assert_not_called()
 
     def test_training_rejects_a_changed_warehouse_message_width(self) -> None:
-        """Isolate the task setting check from network and replay shape checks.
+        """Isolate changes to communication and shelf replacement from shape checks.
 
         Returns:
-            None. A changed channel width fails before reading a saved tensor.
+            None. Changing either setting stops the load before any tensor is read.
         """
-        options = dict(key="rware:rware-tiny-2ag-hard-v1", msg_bits=1)
+        options = dict(
+            key="rware:rware-tiny-2ag-hard-v1",
+            msg_bits=1,
+            rware_request_replacement="off_goal",
+        )
         args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
         with tempfile.TemporaryDirectory() as directory:
             learner.save_models(directory)
-            args.env_args["msg_bits"] = 2
-            with mock.patch.object(torch, "load", wraps=torch.load) as read:
-                with self.assertRaisesRegex(ValueError, "env_args.msg_bits"):
-                    learner.load_models(directory)
-                read.assert_not_called()
+            for key, value in (("msg_bits", 2), ("rware_request_replacement", "original")):
+                with self.subTest(key=key), mock.patch.dict(args.env_args, {key: value}):
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, f"env_args.{key}"):
+                            learner.load_models(directory)
+                        read.assert_not_called()
 
     def test_training_requires_the_same_task_even_without_replay(self) -> None:
         """Check each task setting independently on equal-width QMIX checkpoints.

@@ -428,7 +428,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_replay_rejects_same_shape_changes_in_meaning(self) -> None:
-        """Reject conflicting learner, EOI, reward and observation settings.
+        """Reject conflicting learner, EOI, reward, request and observation settings.
 
         Returns:
             None. Changing only execution options still permits a resume.
@@ -438,6 +438,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.args.env_args.update(
             key="rware:rware-tiny-2ag-hard-v1",
             msg_bits=1,
+            rware_request_replacement="off_goal",
             reward_type="shaped",
             partial_observation=False,
             reward_scalarisation="sum",
@@ -456,6 +457,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             {"partial_observation": True},
             {"reward_scalarisation": "mean"},
             {"msg_bits": 2},
+            {"rware_request_replacement": "original"},
         ):
             with self.subTest(change=change), mock.patch.dict(self.args.env_args, change):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):

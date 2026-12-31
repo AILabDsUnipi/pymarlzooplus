@@ -24,6 +24,14 @@ env_args:
   # doubles the policy output, masks and one-hot action width. The int64 index
   # limit is 60 bits, far beyond practical memory limits. Use 0 for other tasks.
   msg_bits: 0
+  # RWARE v1/v2 only. The first request queue is always sampled as in RWARE.
+  # "off_goal" excludes every shelf on a delivery bay from new requests.
+  # A delivered shelf becomes eligible when it leaves the bay. This prevents
+  # a robot from earning another delivery reward just by waiting.
+  # "original" draws from all unrequested shelves, as in the released code.
+  # Replacing a second request can immediately request the first delivery
+  # again. Keep the same rule across training, evaluation and replay.
+  rware_request_replacement: "off_goal"  # Options: off_goal, original
   # LBF v2/v3 only. "all" matches EPyMARL and offers all six commands.
   # A blocked move into a wall or food, or LOAD without adjacent food,
   # becomes a wait. Use "all" for RWARE and MPE as well.
@@ -52,7 +60,8 @@ t_max: 10000000
 # Hard tasks always start with at least one request. Tiny easy tasks with
 # 16-19 robots use 30 requests. Of 32 shelves, two remain available for the
 # two delivery bays. Requesting every shelf leaves no replacement on delivery.
-# Explicit request_queue_size values from direct callers take precedence.
+# Explicit request_queue_size values must leave one spare for "original" or
+# one per simultaneously occupied bay for "off_goal" (up to two here).
 
 # RWARE version 1
 # Features follow Gymnasium's dictionary flattening order. Coordinates and carrying

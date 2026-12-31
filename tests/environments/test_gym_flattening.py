@@ -327,6 +327,7 @@ class TestGymFlattening(unittest.TestCase):
             self.assertNotIn("reward_scalarisation", make.call_args.kwargs)
             self.assertNotIn("msg_bits", make.call_args.kwargs)
             self.assertNotIn("lbf_action_mask", make.call_args.kwargs)
+            self.assertNotIn("rware_request_replacement", make.call_args.kwargs)
             for reward, total, average in rewards:
                 with self.subTest(mode=mode, reward=reward):
                     env.reset()
@@ -363,6 +364,25 @@ class TestGymFlattening(unittest.TestCase):
                 with self.subTest(key=key, mode=mode):
                     with self.assertRaisesRegex(ValueError, "lbf_action_mask"):
                         gym_wrapper._GymmaWrapper(key, lbf_action_mask=mode)
+            register.assert_not_called()
+
+    def test_invalid_request_replacement_fails_before_gym_registration(self) -> None:
+        """Reject unknown rules and RWARE overrides for other tasks.
+
+        Returns:
+            None. No simulator is imported for invalid replacement settings.
+        """
+        task = "rware:rware-tiny-2ag-v1"
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
+            for key, mode in (
+                (task, None),
+                (task, False),
+                (task, "all"),
+                ("mpe:SimpleSpread-v0", "original"),
+            ):
+                with self.subTest(key=key, mode=mode):
+                    with self.assertRaisesRegex(ValueError, "rware_request_replacement"):
+                        gym_wrapper._GymmaWrapper(key, rware_request_replacement=mode)
             register.assert_not_called()
 
     def test_invalid_message_settings_fail_before_gym_registration(self) -> None:

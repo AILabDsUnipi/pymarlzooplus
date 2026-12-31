@@ -397,6 +397,8 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                         self.assertFalse(done)
                         self.assertEqual(len(raw.request_queue), expected)
                         self.assertEqual(len(set(raw.request_queue)), expected)
+                        self.assertFalse(any((s.x, s.y) in raw.goals for s in raw.request_queue))
+                        self.assertEqual(env.step([0] * count)[0], 0.0)
 
             for size, options, expected in (
                 ("tiny", {"request_queue_size": 5}, 5),
@@ -406,6 +408,69 @@ class TestRealEnvironmentEndings(unittest.TestCase):
                 with closing(REGISTRY["gymma"](key=key, seed=7, **options)) as env:
                     env.reset()
                     self.assertEqual(len(env.original_env.unwrapped.request_queue), expected)
+
+    def test_rware_replacement_does_not_reward_parked_shelves_by_default(self) -> None:
+        """Replay a pair of deliveries followed by a wait at the same two bays.
+
+        Returns:
+            None. Both versions reproduce the released repeat reward on demand.
+            The default fixes both the next request flags and the reward before
+            the next step. A seeded reset rebuilds the same initial queue.
+        """
+        for version in (1, 2):
+            key = f"rware:rware-tiny-2ag-v{version}"
+            for mode in ("original", "off_goal"):
+                with self.subTest(version=version, mode=mode):
+                    options = {} if mode == "off_goal" else {"rware_request_replacement": mode}
+                    env = REGISTRY["gymma"](key=key, seed=14, time_limit=2, **options)
+                    with closing(env):
+                        for _ in range(2):
+                            env.reset(seed=14)
+                            raw = env.original_env.unwrapped
+                            self.assertEqual([s.id for s in raw.request_queue], [22, 12])
+                            for robot, shelf, goal in zip(raw.agents, raw.request_queue, raw.goals):
+                                robot.x = shelf.x = goal[0]
+                                robot.y = shelf.y = goal[1] - 1
+                                robot.dir = type(robot.dir).DOWN
+                                robot.carrying_shelf = shelf
+                            raw._recalc_grid()
+                            reward, done, _ = env.step([1, 1])
+                            self.assertEqual(reward, 2.0)
+                            self.assertFalse(done)
+                            expected = [11, 22] if mode == "original" else [11, 6]
+                            self.assertEqual([s.id for s in raw.request_queue], expected)
+                            # The center sensor observes the robot's carried shelf.
+                            # Its requested flag must already match the new queue.
+                            sensors = np.asarray(env.get_obs())[:, -63:].reshape(2, 9, 7)
+                            repeated = int(mode == "original")
+                            np.testing.assert_array_equal(sensors[:, 4, 6], [repeated, 0])
+                            reward, done, info = env.step([0, 0])
+                            self.assertEqual(reward, repeated)
+                            self.assertEqual(raw._cur_inactive_steps, 1 - repeated)
+                            self.assertTrue(done and info["episode_limit"])
+
+    def test_rware_replacement_capacity_respects_explicit_sizes(self) -> None:
+        """Check custom queue sizes before any delivery or random replacement.
+
+        Returns:
+            None. Two carriers can occupy both bays. Only the original mode
+            can operate with one spare in that case. A lone robot needs one.
+        """
+        for version in (1, 2):
+            key = f"rware:rware-tiny-2ag-v{version}"
+            for mode, maximum in (("original", 31), ("off_goal", 30)):
+                with self.subTest(version=version, mode=mode):
+                    settings = dict(key=key, rware_request_replacement=mode)
+                    with self.assertRaisesRegex(ValueError, "request_queue_size"):
+                        REGISTRY["gymma"](**settings, request_queue_size=maximum + 1)
+                    env = REGISTRY["gymma"](**settings, request_queue_size=maximum)
+                    with closing(env):
+                        env.reset()
+                        self.assertEqual(len(env.original_env.unwrapped.request_queue), maximum)
+            single = f"rware:rware-tiny-1ag-v{version}"
+            with closing(REGISTRY["gymma"](key=single, request_queue_size=31)) as env:
+                env.reset()
+                self.assertEqual(len(env.original_env.unwrapped.request_queue), 31)
 
     def test_rware_messages_follow_local_visibility_in_both_versions(self) -> None:
         """Check Gymma's policy indices against real RWARE v1 and v2 observations.

@@ -24,7 +24,9 @@ from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
+    validate_rware_request_replacement,
 )
+from pymarlzooplus.utils.environments.warehouse import OffGoalRequests, validate_request_capacity
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
 if TYPE_CHECKING:
@@ -413,6 +415,8 @@ class _GymmaWrapper(MultiAgentEnv):
             Zero preserves the native discrete action space.
         lbf_action_mask: "all" follows EPyMARL. "native" offers only commands
             currently valid for each LBF v2 or v3 player.
+        rware_request_replacement: "off_goal" keeps parked shelves out of
+            new requests. "original" follows RWARE's released replacement rule.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -425,6 +429,7 @@ class _GymmaWrapper(MultiAgentEnv):
         reward_scalarisation: str = "sum",
         msg_bits: int = 0,
         lbf_action_mask: str = "all",
+        rware_request_replacement: str = "off_goal",
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -447,6 +452,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 robot chooses one of 5 * 2**msg_bits command/message pairs.
             lbf_action_mask: Availability mode used for sampling and rollout
                 masks, including evaluation and the last bootstrap observation.
+            rware_request_replacement: Rule applied to replacement requests
+                in RWARE v1 and v2. Initial request sampling stays native.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -454,7 +461,7 @@ class _GymmaWrapper(MultiAgentEnv):
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: Unsupported task, budget, reward, message or action mask setting.
+            ValueError: Unsupported task, budget, reward, message, mask or request setting.
         """
 
         super().__init__(seed=seed)
@@ -463,8 +470,10 @@ class _GymmaWrapper(MultiAgentEnv):
         validate_gymma_reward_scalarisation(reward_scalarisation)
         validate_gymma_msg_bits(key, msg_bits)
         validate_lbf_action_mask(key, lbf_action_mask)
+        validate_rware_request_replacement(key, rware_request_replacement)
         self.reward_scalarisation: str = reward_scalarisation
         self.lbf_action_mask: str = lbf_action_mask
+        self._off_goal_requests: bool = "rware" in key and rware_request_replacement == "off_goal"
         if "lbforaging" in key:
             time_limit = checked_time_limit(50 if time_limit is None else time_limit, maximum=50)
         elif "rware" in key:
@@ -511,6 +520,8 @@ class _GymmaWrapper(MultiAgentEnv):
         # Wrappers
         with make_gym_env(key, **kwargs) as self.original_env:
             backend = self.original_env
+            if "rware" in key:
+                validate_request_capacity(backend.unwrapped, rware_request_replacement)
             if msg_bits:
                 backend = _WarehouseMessageActions(backend, msg_bits)
             self.timelimit_env = TimeLimit(backend, max_episode_steps=time_limit)
@@ -816,6 +827,12 @@ class _GymmaWrapper(MultiAgentEnv):
 
         self._info = {"TimeLimit.truncated": False}
         self._obs, _ = self._env.reset()
+        if self._off_goal_requests:
+            # RWARE creates new shelf objects and a fresh list on every
+            # reset. Attach the rule to this episode only. Both native steps
+            # update the list in place before returning their observations.
+            native = self.original_env.unwrapped
+            native.request_queue = OffGoalRequests(native)
         self._obs = tuple(
             np.pad(
                 o,
