@@ -1,20 +1,13 @@
 from gymnasium import register
 
-from pymarlzooplus.utils.environments.task_settings import MPE_OPPOSING_SCENARIOS
+from pymarlzooplus.utils.environments.task_settings import MPE_SCENARIOS
 
 # Multi-agent envs
 # ----------------------------------------
 
 MPE_ENTRY_POINT = "pymarlzooplus.envs.multiagent_particle_envs.make_env:make_env"
 
-_particles = {
-    "multi_speaker_listener": "MultiSpeakerListener-v0",
-    **MPE_OPPOSING_SCENARIOS,
-    "simple_reference": "SimpleReference-v0",
-    "simple_speaker_listener": "SimpleSpeakerListener-v0",
-    "simple_spread": "SimpleSpread-v0",
-    "climbing_spread": "ClimbingSpread-v0",
-}
+_particles = MPE_SCENARIOS
 
 # Register factories, not live worlds. Importing one scenario must not initialize
 # every other scenario or advance the process-wide replay generator.

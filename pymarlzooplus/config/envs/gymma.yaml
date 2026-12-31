@@ -169,10 +169,12 @@ t_max: 10000000
 # key choices: lbforaging:Foraging-4s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-11x11-3p-2f-coop-v3, lbforaging:Foraging-2s-8x8-3p-2f-coop-v3, lbforaging:Foraging-2s-9x9-3p-2f-coop-v3, lbforaging:Foraging-7s-20x20-5p-3f-coop-v3, lbforaging:Foraging-2s-12x12-2p-2f-coop-v3, lbforaging:Foraging-8s-25x25-8p-5f-coop-v3, lbforaging:Foraging-7s-30x30-7p-4f-coop-v3
 
 # MPE
-# Keep the reward settings fixed when resuming. Older runs used False for both.
-# To enable one correction, include the matching settings after "with".
+# Use env_args.key to select a registered task. Keep the reward settings
+# fixed when resuming. Older runs used False for both corrections.
+# To enable one correction for training, include its settings after "with".
 #   env_args.key=mpe:SimpleSpread-3-v0 env_args.mpe_spread_exclude_self_collisions=True
-#   env_args.key=mpe:SimpleWorldComm-v0 env_args.mpe_world_comm_food_proximity=True
+#   env_args.key=mpe:SimpleWorldComm-v0 env_args.mpe_world_comm_food_proximity=True \
+#     allow_mpe_combined_reward=True
 # SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag and SimpleWorldComm
 # have opposing roles. Both "sum" and "mean" train all agents on one reward.
 # Gains on one side can cancel losses on the other. To train or resume,
@@ -184,7 +186,7 @@ t_max: 10000000
 #
 # In SimpleReference and SimpleWorldComm, agents that move and speak use
 # action = movement * number_of_messages + message. Older action indices may differ.
-# SimpleSpread includes the agent itself in its collision count, as in OpenAI MPE.
+# By default SimpleSpread includes the agent itself in its collision count.
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=gymma with env_args.time_limit=25 env_args.key="mpe:SimpleSpeakerListener-v0"
 # SimpleSpread tasks include mpe:SimpleSpread-3-v0, mpe:SimpleSpread-4-v0,
 # mpe:SimpleSpread-5-v0 and mpe:SimpleSpread-8-v0.

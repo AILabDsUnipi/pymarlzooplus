@@ -97,6 +97,54 @@ class TestParticleActions(unittest.TestCase):
                 self.assertEqual(first.step([0] * count), second.step([0] * count))
                 np.testing.assert_array_equal(first.get_obs(), second.get_obs())
 
+    def test_mpe_scenario_overrides_replace_only_inherited_team_sizes(self) -> None:
+        """Check Gymnasium defaults when a caller changes a numbered spread task.
+
+        Returns:
+            None. Switching scenarios drops the former constructor's arguments.
+            An explicit size wins and the original registration stays intact.
+        """
+        cases = (
+            ("SimpleSpread-3-v0", "simple_world_comm", {}, 6),
+            ("SimpleSpread-4", "simple_speaker_listener", {}, 2),
+            ("DoubleSpread-4ag-v0", "simple_spread", {}, 3),
+            ("SimpleSpread-8-v0", "simple_spread", {}, 8),
+            ("SimpleSpread-4-v0", "simple_doublespread", {"world_options": {"N": 6}}, 6),
+        )
+        for task, scenario, options, size in cases:
+            with self.subTest(task=task, scenario=scenario), closing(
+                _GymmaWrapper("mpe:" + task, scenario_name=scenario, seed=43, **options)
+            ) as env:
+                self.assertEqual(env.n_agents, size)
+                env.reset()
+                score, _, _ = env.step([0] * size)
+                self.assertTrue(np.isfinite(score))
+        with closing(_GymmaWrapper("mpe:SimpleSpread-4-v0", seed=43)) as original:
+            self.assertEqual(original.n_agents, 4)
+        with closing(_GymmaWrapper("mpe:DoubleSpread-4ag-v0", seed=43)) as original:
+            self.assertEqual(original.n_agents, 4)
+
+    def test_mpe_spread_team_size_requires_a_positive_integer(self) -> None:
+        """Reject empty worlds and boolean sizes before building particle spaces.
+
+        Returns:
+            None. The native factory reports the invalid size field and
+            accepts integral NumPy counts just like Python integers.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        for scenario, field in (
+            ("simple_spread", "n_agents_landmarks"),
+            ("simple_doublespread", "N"),
+        ):
+            for count in (False, True, 0, -2, 1.5, "2", None):
+                with self.subTest(scenario=scenario, count=count):
+                    with self.assertRaisesRegex(ValueError, field):
+                        with closing(make_env(scenario, world_options={field: count})):
+                            self.fail("An invalid team size reached the simulator")
+            with closing(make_env(scenario, world_options={field: np.int64(2)})) as env:
+                self.assertEqual(env.n, 2)
+
     def test_double_spread_owns_world_and_keeps_replay_randomness(self) -> None:
         """Create every registered team size without coupling display to sampling.
 

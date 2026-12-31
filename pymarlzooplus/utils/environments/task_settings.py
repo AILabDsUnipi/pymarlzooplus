@@ -22,6 +22,17 @@ MPE_OPPOSING_SCENARIOS = {
     "simple_world_comm": "SimpleWorldComm-v0",
 }
 
+# The same mapping drives registration, reward validation and UPDeT.
+# Numbered teams also have constructor options supplied by their registration.
+MPE_SCENARIOS = {
+    "multi_speaker_listener": "MultiSpeakerListener-v0",
+    **MPE_OPPOSING_SCENARIOS,
+    "simple_reference": "SimpleReference-v0",
+    "simple_speaker_listener": "SimpleSpeakerListener-v0",
+    "simple_spread": "SimpleSpread-v0",
+    "climbing_spread": "ClimbingSpread-v0",
+}
+
 # Workers may add a live Gymnasium space. It belongs to the running encoder,
 # alongside rendering and execution choices that do not define a transition.
 _EXECUTION_OPTIONS = {
@@ -35,16 +46,16 @@ _EXECUTION_OPTIONS = {
 }
 
 
-def mpe_reward_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
-    """Resolve the particle scenario used by Gymma's reward checks.
+def mpe_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
+    """Resolve the particle scenario used by Gymma and observation layouts.
 
     Args:
         key: Gymma task ID, optionally including the full registration module.
         options: Simulator arguments that may override the registered scenario.
 
     Returns:
-        The scenario module name for a reward-sensitive ID or an explicit
-        factory override. Unrelated registrations return None.
+        The scenario module name for a bundled ID or explicit factory
+        override. Unrelated registrations return None.
     """
     if not isinstance(key, str) or "mpe" not in key:
         return None
@@ -56,9 +67,11 @@ def mpe_reward_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
     # Gymma accepts both short and qualified module prefixes. Gymnasium
     # resolves an unversioned name to its latest registered version.
     task = key.split(":", 2)[1] if ":" in key else key
-    if re.fullmatch(r"SimpleSpread(?:-[0-9]+)?(?:-v0)?", task):
+    if re.fullmatch(r"SimpleSpread-[0-9]+(?:-v0)?", task):
         return "simple_spread"
-    for scenario, registered in MPE_OPPOSING_SCENARIOS.items():
+    if re.fullmatch(r"DoubleSpread-[0-9]+ag(?:-v0)?", task):
+        return "simple_doublespread"
+    for scenario, registered in MPE_SCENARIOS.items():
         if task == registered or f"{task}-v0" == registered:
             return scenario
     return None
@@ -73,7 +86,7 @@ def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
     Returns:
         True when the effective scenario contains opposing sides.
     """
-    scenario = mpe_reward_scenario(env_args["key"], env_args)
+    scenario = mpe_scenario(env_args["key"], env_args)
     return scenario in MPE_OPPOSING_SCENARIOS or scenario == "sparse_predator_prey"
 
 

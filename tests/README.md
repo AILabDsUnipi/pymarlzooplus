@@ -1098,6 +1098,10 @@ a previous full run to finish while a subsequent correction is tested.
 `test_simulator_dynamics` checks that Gymma registration imports neither spread
 scenario. Every numbered SimpleSpread and DoubleSpread task constructs private
 worlds on demand and reproduces the same observations for the same seed.
+When the Gymma environment API overrides a numbered task's scenario,
+the new scenario uses its own defaults or explicit team size.
+`test_updet_entities` compares the resulting observation fields and visibility
+rules with the corresponding registered task, including qualified MPE names.
 
 For MPE tasks with opposing roles, run and grid checks require
 `allow_mpe_combined_reward=True` to train or resume with `sum` or `mean`.

@@ -31,7 +31,7 @@ from pymarlzooplus.utils.environments.foraging import (
 )
 from pymarlzooplus.utils.environments.task_settings import (
     mpe_reward_options,
-    mpe_reward_scenario,
+    mpe_scenario,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -580,9 +580,15 @@ class _GymmaWrapper(MultiAgentEnv):
 
         # Resolve defaults before registration and before opening a simulator.
         validate_gymma_reward_scalarisation(reward_scalarisation)
+        scenario = mpe_scenario(key, kwargs)
+        if "scenario_name" in kwargs and scenario != mpe_scenario(key, {}):
+            # Gymnasium merges constructor arguments one key at a time.
+            # A different scenario must not inherit the numbered team's
+            # n_agents_landmarks or N. Preserve caller-supplied options.
+            kwargs.setdefault("world_options", None)
         kwargs.update(
             mpe_reward_options(
-                mpe_reward_scenario(key, kwargs),
+                scenario,
                 mpe_spread_exclude_self_collisions,
                 mpe_world_comm_food_proximity,
             )

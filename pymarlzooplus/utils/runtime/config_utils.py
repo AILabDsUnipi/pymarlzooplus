@@ -17,7 +17,7 @@ from pymarlzooplus.components.optimizers import (
 from pymarlzooplus.utils.environments.task_settings import (
     mpe_has_opposing_roles,
     mpe_reward_options,
-    mpe_reward_scenario,
+    mpe_scenario,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -2014,7 +2014,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     if args.env == "gymma":
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
         mpe_reward_options(
-            mpe_reward_scenario(args.env_args["key"], args.env_args),
+            mpe_scenario(args.env_args["key"], args.env_args),
             args.env_args["mpe_spread_exclude_self_collisions"],
             args.env_args["mpe_world_comm_food_proximity"],
         )

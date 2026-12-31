@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from typing import Any
+from typing import Any, Dict
 
 import numpy as np
 import torch
@@ -148,6 +148,42 @@ class TestLocalEntities(unittest.TestCase):
                     x[i, :, size:] = float("nan")
                 q, h = agent(x, agent.init_hidden().expand(len(sizes), 1, -1))
                 self.assertTrue(torch.isfinite(q).all() and torch.isfinite(h).all())
+
+    def test_mpe_tokens_follow_the_effective_scenario(self) -> None:
+        """Compare native MPE task layouts with aliases and factory overrides.
+
+        Returns:
+            None. The same role gets the same field indices and visibility
+            rules even when the registered task names a different scenario.
+        """
+        qualified = "pymarlzooplus.envs.multiagent_particle_envs.mpe:"
+        for task, module, width, count in (
+            ("SimpleSpread-3", "simple_spread", 18, 3),
+            ("DoubleSpread-4ag", "simple_doublespread", 14, 4),
+            ("SimpleWorldComm", "simple_world_comm", 34, 6),
+            ("SimpleTag", "sparse_predator_prey", 16, 4),
+        ):
+            canonical = _agent("gymma", width, count, key=f"mpe:{task}-v0")
+            override: Dict[str, Any] = dict(key="mpe:SimpleReference-v0", scenario_name=module)
+            if module == "simple_doublespread":
+                override["world_options"] = {"N": count}
+            for options in (dict(key=qualified + task + "-v0"), override):
+                with self.subTest(task=task, options=options):
+                    selected = _agent("gymma", width, count, **options)
+                    torch.testing.assert_close(
+                        selected.tokenizer.indices,
+                        canonical.tokenizer.indices,
+                    )
+                    observations = torch.randn(count, 1, width)
+                    selected.load_state_dict(canonical.state_dict())
+                    actual = selected.tokenizer(observations)
+                    expected = canonical.tokenizer(observations)
+                    for left, right in zip(actual, expected):
+                        torch.testing.assert_close(left, right)
+
+        single = _agent("gymma", 4, 1, key="mpe:SimpleReference-v0", scenario_name="simple")
+        indices = single.tokenizer.indices[0].flatten()
+        self.assertEqual(indices[indices < 4].tolist(), [0, 1, 2, 3])
 
     def test_mpe_pairing_and_occlusion(self) -> None:
         """Bind each message to its own teammate and respect forest-masked observations."""

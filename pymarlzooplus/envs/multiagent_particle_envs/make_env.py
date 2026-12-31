@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -27,8 +28,8 @@ def make_env(
         benchmark: Include per-agent metrics in the step info's ``"n"`` list.
             Scenarios without custom metrics report each agent's native reward
             before team aggregation. An explicit ``info_callback`` takes precedence.
-        world_options: Scenario constructor arguments supplied by the registered
-            task, such as the number of agents for each DoubleSpread variant.
+        world_options: Scenario constructor arguments. SimpleSpread accepts
+            a positive n_agents_landmarks and DoubleSpread requires a positive N.
         mpe_spread_exclude_self_collisions: Count only other agents in SimpleSpread.
         mpe_world_comm_food_proximity: Reward prey for approaching the nearest
             food in SimpleWorldComm. Both opt-ins default to False.
@@ -40,7 +41,7 @@ def make_env(
         the registered Gymnasium environment. The caller owns cleanup.
 
     Raises:
-        ValueError: A reward option is invalid for this scenario.
+        ValueError: A reward setting or spread team size is invalid.
     """
     from pymarlzooplus.envs.multiagent_particle_envs.mpe import scenarios
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
@@ -53,11 +54,19 @@ def make_env(
         mpe_spread_exclude_self_collisions,
         mpe_world_comm_food_proximity,
     )
+    options = {} if world_options is None else world_options
+    if name == "simple_doublespread" or (
+        name == "simple_spread" and "n_agents_landmarks" in options
+    ):
+        field = "N" if name == "simple_doublespread" else "n_agents_landmarks"
+        count = options.get(field)
+        if isinstance(count, bool) or not isinstance(count, Integral) or count < 1:
+            raise ValueError(f"{name} requires a positive integer world_options.{field}")
     scenario = scenarios.load(name + ".py").Scenario(**rewards)
     # Preserve native constructor overrides accepted by the registered Gym IDs.
     post_step = scenario.post_step if name == "multi_speaker_listener" else None
     defaults = {
-        "world": scenario.make_world(**(world_options or {})),
+        "world": scenario.make_world(**options),
         "reset_callback": scenario.reset_world,
         "reward_callback": scenario.reward,
         "observation_callback": scenario.observation,

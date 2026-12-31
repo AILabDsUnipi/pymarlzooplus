@@ -5,7 +5,10 @@ import re
 from types import SimpleNamespace
 from typing import List, NamedTuple, Tuple
 
-from pymarlzooplus.utils.environments.task_settings import warehouse_observation_options
+from pymarlzooplus.utils.environments.task_settings import (
+    mpe_scenario,
+    warehouse_observation_options,
+)
 
 
 class Entity(NamedTuple):
@@ -265,7 +268,7 @@ def _particles(task: str, agents: int, observer: int) -> Layout:
     """Describe the real fields of an MPE role, ignoring Gymma's right padding.
 
     Args:
-        task: Registered scenario name without the agent count or version.
+        task: Effective scenario module name after any factory override.
         agents: Total number of particles controlled by the policy.
         observer: Index selecting the local observation format, never another row.
 
@@ -273,32 +276,35 @@ def _particles(task: str, agents: int, observer: int) -> Layout:
         A self query followed by landmarks, messages, goals and visible agents.
         Named colors or roles retain their identity where the task depends on it.
     """
-    if task in ("SimpleSpread", "DoubleSpread", "ClimbingSpread"):
-        count = {"SimpleSpread": agents, "DoubleSpread": 2, "ClimbingSpread": 3}[task]
+    if task == "simple":
+        return [Entity("self", (0, 1)), Entity("landmark", (2, 3))]
+
+    if task in ("simple_spread", "simple_doublespread", "climbing_spread"):
+        count = {"simple_spread": agents, "simple_doublespread": 2, "climbing_spread": 3}[task]
         result = [Entity("self", _span(0, 4))]
         for i in range(count):
             result.append(Entity("landmark", _span(4 + 2 * i, 2)))
         start = 4 + 2 * count
         for i in range(agents - 1):
             fields = _span(start + 2 * i, 2)
-            if task != "DoubleSpread":
+            if task != "simple_doublespread":
                 fields += _span(start + 2 * (agents - 1 + i), 2)
             result.append(Entity("teammate", fields))
         return result
 
-    if task in ("SimpleSpeakerListener", "SimpleReference"):
-        if task == "SimpleSpeakerListener" and observer == 0:
+    if task in ("simple_speaker_listener", "simple_reference"):
+        if task == "simple_speaker_listener" and observer == 0:
             return [Entity("speaker"), Entity("goal", (0, 1, 2))]
         result = [Entity("listener", (0, 1))]
         for i in range(3):
             result.append(Entity(f"landmark_{i}", _span(2 + 2 * i, 2)))
-        if task == "SimpleReference":
+        if task == "simple_reference":
             result.extend([Entity("goal", _span(8, 3)), Entity("message", _span(11, 10))])
         else:
             result.append(Entity("message", _span(8, 3)))
         return result
 
-    if task == "MultiSpeakerListener":
+    if task == "multi_speaker_listener":
         if observer < agents // 2:
             return [Entity("listener", _span(9, 4)), Entity("speaker_link", _span(0, 9))]
         return [
@@ -307,14 +313,14 @@ def _particles(task: str, agents: int, observer: int) -> Layout:
             Entity("goal_b", (6, 7)),
         ]
 
-    if task == "SimpleCrypto":
+    if task == "simple_crypto":
         if observer == 0:
             return [Entity("adversary"), Entity("message", _span(0, 4))]
         if observer == 1:
             return [Entity("listener", _span(0, 4)), Entity("message", _span(4, 4))]
         return [Entity("speaker", _span(4, 4)), Entity("goal", _span(0, 4))]
 
-    if task == "SimpleAdversary":
+    if task == "simple_adversary":
         start = 0 if observer == 0 else 2
         result = [Entity("adversary")] if observer == 0 else [Entity("self", (0, 1))]
         result.extend(Entity("landmark", _span(start + 2 * i, 2)) for i in range(2))
@@ -323,7 +329,7 @@ def _particles(task: str, agents: int, observer: int) -> Layout:
         result.append(Entity(second, _span(start + 6, 2)))
         return result
 
-    if task == "SimplePush":
+    if task == "simple_push":
         if observer == 0:
             return [
                 Entity("adversary", (0, 1)),
@@ -339,8 +345,8 @@ def _particles(task: str, agents: int, observer: int) -> Layout:
             Entity("opponent", (17, 18)),
         ]
 
-    if task in ("SimpleTag", "SimpleWorldComm"):
-        return _pursuit(observer, task == "SimpleWorldComm")
+    if task in ("simple_tag", "sparse_predator_prey", "simple_world_comm"):
+        return _pursuit(observer, task == "simple_world_comm")
     raise ValueError(f"Unknown MPE observation layout {task}")
 
 
@@ -405,8 +411,12 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
                 layout = _spatial(width, 2 * radius + 1, channels, prefix)
             else:
                 layout = _warehouse(width, radius, options.get("msg_bits", 0))
-        elif family == "mpe":
-            name = task.split("-")[0]
+        elif family == "mpe" or family.endswith(".mpe"):
+            # Scenario overrides may replace all roles and observation fields
+            # while leaving the registered task ID unchanged.
+            name = mpe_scenario(options["key"], options)
+            if name is None:
+                raise ValueError(f"Unknown MPE observation layout {task}")
             layouts = [_particles(name, agents, i) for i in range(agents)]
             required = max(index for row in layouts for token in row for index in token.fields) + 1
             if required != width:
