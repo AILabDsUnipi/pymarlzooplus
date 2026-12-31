@@ -519,6 +519,8 @@ class _GymmaWrapper(MultiAgentEnv):
             additionally requires at least two loaders on the same food.
         mpe_spread_exclude_self_collisions: Count only other agents in SimpleSpread.
         mpe_world_comm_food_proximity: Reward prey for approaching food in SimpleWorldComm.
+        mpe_multi_speaker_listener_linear_cutoff: Apply the goal bonus within
+            1.5 times the combined listener and target radii.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -536,6 +538,7 @@ class _GymmaWrapper(MultiAgentEnv):
         lbf_v3_loading: str = "native",
         mpe_spread_exclude_self_collisions: bool = False,
         mpe_world_comm_food_proximity: bool = False,
+        mpe_multi_speaker_listener_linear_cutoff: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -566,6 +569,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 collision penalties and benchmark counts. Defaults to False.
             mpe_world_comm_food_proximity: Reverse the prey food-distance term
                 in SimpleWorldComm. Defaults to False.
+            mpe_multi_speaker_listener_linear_cutoff: Compare distance with the
+                pair's goal radius in MultiSpeakerListener. Defaults to False.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -591,6 +596,7 @@ class _GymmaWrapper(MultiAgentEnv):
                 scenario,
                 mpe_spread_exclude_self_collisions,
                 mpe_world_comm_food_proximity,
+                mpe_multi_speaker_listener_linear_cutoff,
             )
         )
         validate_gymma_msg_bits(key, msg_bits, kwargs)

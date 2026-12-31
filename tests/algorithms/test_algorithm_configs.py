@@ -625,6 +625,13 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args = configured_args("qmix", env="gymma", batch_size_run=1)
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
+        bonus = "mpe_multi_speaker_listener_linear_cutoff"
+        args.env_args.update(key="mpe:MultiSpeakerListener-v0", **{bonus: True})
+        validate_algorithm_config(args)
+        args.env_args["key"] = "mpe:SimpleSpeakerListener-v0"
+        with self.assertRaisesRegex(ValueError, bonus):
+            validate_algorithm_config(args)
+        args.env_args[bonus] = False
         args.env_args[spread] = True
         for name in ("SimpleSpread", "SimpleSpread-v0", "SimpleSpread-3", "SimpleSpread-8-v0"):
             args.env_args["key"] = f"mpe:{name}"
@@ -641,7 +648,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             validate_algorithm_config(args)
         args.allow_mpe_combined_reward = True
         validate_algorithm_config(args)
-        for field in (spread, food):
+        for field in (spread, food, bonus):
             for value in (0, 1, "True", None):
                 with self.subTest(field=field, value=value):
                     with mock.patch.dict(args.env_args, {field: value}):

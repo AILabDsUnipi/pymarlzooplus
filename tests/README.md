@@ -1115,8 +1115,12 @@ at the same position still collide and benchmark counts follow the reward.
 With `env_args.mpe_world_comm_food_proximity=True`, SimpleWorldComm subtracts
 0.05 times the distance to the nearest food from the prey reward. The default
 adds it. Tests isolate the distance term from capture, food and boundary events.
+MultiSpeakerListener keeps the original bonus cutoff near 0.4153 by default.
+With `env_args.mpe_multi_speaker_listener_linear_cutoff=True`, the +10 bonus
+applies strictly below 1.5 times the combined radii (0.1725 with the bundled
+sizes). Tests check both members across changes in listener position.
 Model and replay tests verify that old runs match the disabled settings and
-training cannot switch either reward formula at resume.
+training cannot switch reward formulas at resume.
 
 `tests.environments.test_mpe_seeding` exercises complete steps of the real particle-world core
 with movement noise, communication noise, and both together. Noise uses the world's

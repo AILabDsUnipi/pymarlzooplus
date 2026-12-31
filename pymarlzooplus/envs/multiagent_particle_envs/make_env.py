@@ -19,6 +19,7 @@ def make_env(
     world_options: Optional[Dict[str, int]] = None,
     mpe_spread_exclude_self_collisions: bool = False,
     mpe_world_comm_food_proximity: bool = False,
+    mpe_multi_speaker_listener_linear_cutoff: bool = False,
     **environment_options: Any,
 ) -> ParticleEnv:
     """Construct a standalone environment from a bundled particle scenario.
@@ -32,7 +33,9 @@ def make_env(
             a positive n_agents_landmarks and DoubleSpread requires a positive N.
         mpe_spread_exclude_self_collisions: Count only other agents in SimpleSpread.
         mpe_world_comm_food_proximity: Reward prey for approaching the nearest
-            food in SimpleWorldComm. Both opt-ins default to False.
+            food in SimpleWorldComm.
+        mpe_multi_speaker_listener_linear_cutoff: Use the linear goal radius
+            in MultiSpeakerListener. All three opt-ins default to False.
         **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
             including viewer settings or explicit callback overrides.
 
@@ -53,6 +56,7 @@ def make_env(
         name,
         mpe_spread_exclude_self_collisions,
         mpe_world_comm_food_proximity,
+        mpe_multi_speaker_listener_linear_cutoff,
     )
     options = {} if world_options is None else world_options
     if name == "simple_doublespread" or (

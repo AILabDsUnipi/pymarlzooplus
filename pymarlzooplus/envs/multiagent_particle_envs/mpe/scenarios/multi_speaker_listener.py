@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List
+from typing import TYPE_CHECKING, List, Optional
 
 import numpy as np
 
@@ -13,25 +13,36 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Multiple paired speakers and listeners navigating to assigned goals."""
+    """Multiple paired speakers and listeners navigating to assigned goals.
 
-    def __init__(self) -> None:
-        """Initialize the per-step speaker/listener reward cache.
+    Args:
+        mpe_multi_speaker_listener_linear_cutoff: Use the actual distance
+            to determine whether a listener earns its pair a goal bonus.
+    """
+
+    def __init__(self, *, mpe_multi_speaker_listener_linear_cutoff: bool = False) -> None:
+        """Select a bonus rule and initialize the pair reward cache.
+
+        Args:
+            mpe_multi_speaker_listener_linear_cutoff: True compares lengths.
+                False keeps the original squared-distance comparison.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Each scenario caches scores only for its current step.
         """
-        self.pair_rewards = None
+        self.linear_cutoff: bool = mpe_multi_speaker_listener_linear_cutoff
+        self.pair_rewards: Optional[List[float]] = None
 
     def make_world(self) -> World:
-        """Construct this scenario's agents, landmarks, communication dimensions, and physical
-        settings, then reset it.
+        """Build a world with its own goal rule and initial speaker assignments.
 
         Returns:
-            World: Initialized world with scenario-specific agents and landmarks.
+            The initialized world. Its bonus rule stays fixed as listeners
+            are reassigned on subsequent resets.
         """
         world = World()
-        # set any world properties first
+        # calc_rewards also accepts a world directly, independent of the cache.
+        world.linear_bonus_cutoff = self.linear_cutoff
         world.dim_c = 5
         num_listeners = 4
         num_speakers = 4
@@ -147,24 +158,31 @@ class Scenario(BaseScenario):
         return self.reward(agent, world)
 
     @staticmethod
-    def calc_rewards(world: World) -> List[Any]:
-        """Compute each pair's negative squared goal distance with the configured proximity bonus.
+    def calc_rewards(world: World) -> List[float]:
+        """Compute the proximity bonus and squared goal cost for each pair.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: MultiSpeakerListener state with current pair assignments.
 
         Returns:
-            List[Any]: Rewards in chronological order, accumulated into prefix returns.
+            Scores in speaker order. Both members receive their pair's score.
+            The linear rule grants the bonus strictly inside 1.5 times the sum
+            of radii. The historical rule compares squared distance to that sum
+            scaled by 1.5, yielding a larger region for the bundled radii.
         """
-        rews = []
+        scores = []
         for speaker in world.speakers:
-            dist = np.sum(np.square(speaker.goal_a.state.p_pos - speaker.goal_b.state.p_pos))
-            rew = -dist
-            if dist < (speaker.goal_a.size + speaker.goal_b.size) * 1.5:
-                rew += 10.0
-            rews.append(rew)
-        return rews
+            listener, target = speaker.goal_a, speaker.goal_b
+            distance_sq = np.sum(np.square(listener.state.p_pos - target.state.p_pos))
+            radius = (listener.size + target.size) * 1.5
+            # Square the radius only for the linear rule. The distance cost
+            # and the strict comparison stay identical in both modes.
+            cutoff = radius * radius if world.linear_bonus_cutoff else radius
+            score = -distance_sq
+            if distance_sq < cutoff:
+                score += 10.0
+            scores.append(score)
+        return scores
 
     def reward(self, agent: Agent, world: World) -> float:
         """Return the cached reward for the agent's speaker/listener pair.

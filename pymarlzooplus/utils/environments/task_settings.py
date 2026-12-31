@@ -94,6 +94,7 @@ def mpe_reward_options(
     scenario: Optional[str],
     exclude_self_collisions: bool,
     food_proximity: bool,
+    linear_cutoff: bool = False,
 ) -> Dict[str, bool]:
     """Validate opt-ins and forward only the enabled scenario's reward option.
 
@@ -101,9 +102,10 @@ def mpe_reward_options(
         scenario: Effective particle module name, or None for unrelated tasks.
         exclude_self_collisions: Omit SimpleSpread's own-agent collision penalty.
         food_proximity: Subtract the nearest food distance term in SimpleWorldComm.
+        linear_cutoff: Apply the MultiSpeakerListener goal radius in distance units.
 
     Returns:
-        Keyword arguments for the selected scenario. With both defaults this
+        Keyword arguments for the selected scenario. With all defaults this
         is empty, so other Gymnasium backends receive no particle options.
 
     Raises:
@@ -113,6 +115,7 @@ def mpe_reward_options(
     for name, value, required in (
         ("mpe_spread_exclude_self_collisions", exclude_self_collisions, "simple_spread"),
         ("mpe_world_comm_food_proximity", food_proximity, "simple_world_comm"),
+        ("mpe_multi_speaker_listener_linear_cutoff", linear_cutoff, "multi_speaker_listener"),
     ):
         if type(value) is not bool:
             raise ValueError(f"env_args.{name} must be a boolean")
@@ -488,7 +491,11 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         # Older model and replay files predate the opt-ins. False preserves
         # those exact rewards. Keep True in both identities to prevent mixing
         # transitions or resuming training across reward changes.
-        for field in ("mpe_spread_exclude_self_collisions", "mpe_world_comm_food_proximity"):
+        for field in (
+            "mpe_spread_exclude_self_collisions",
+            "mpe_world_comm_food_proximity",
+            "mpe_multi_speaker_listener_linear_cutoff",
+        ):
             if settings.get(field) is False:
                 del settings[field]
         if key.startswith("rware:"):

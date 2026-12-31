@@ -327,6 +327,7 @@ class TestGymFlattening(unittest.TestCase):
             self.assertNotIn("reward_scalarisation", make.call_args.kwargs)
             self.assertNotIn("mpe_spread_exclude_self_collisions", make.call_args.kwargs)
             self.assertNotIn("mpe_world_comm_food_proximity", make.call_args.kwargs)
+            self.assertNotIn("mpe_multi_speaker_listener_linear_cutoff", make.call_args.kwargs)
             self.assertNotIn("msg_bits", make.call_args.kwargs)
             self.assertNotIn("lbf_action_mask", make.call_args.kwargs)
             self.assertNotIn("lbf_food_placement", make.call_args.kwargs)

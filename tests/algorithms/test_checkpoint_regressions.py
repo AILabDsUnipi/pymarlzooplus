@@ -235,16 +235,18 @@ class TestCheckpointRegressions(unittest.TestCase):
 
         Returns:
             None. Disabled options match historical checkpoints. Changing
-            either rule in either direction stops training before reading
+            any rule in either direction stops training before reading
             tensors. Standalone evaluation reports the change.
         """
         defaults = dict(
             mpe_spread_exclude_self_collisions=False,
             mpe_world_comm_food_proximity=False,
+            mpe_multi_speaker_listener_linear_cutoff=False,
         )
         for key, field in (
             ("mpe:SimpleSpread-3-v0", "mpe_spread_exclude_self_collisions"),
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
+            ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
         ):
             settings = dict(key=key, reward_scalarisation="sum")
             args, _, learner, _ = rollout("qmix", env="gymma", env_args=settings)

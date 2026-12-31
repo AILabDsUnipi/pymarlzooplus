@@ -529,6 +529,37 @@ class TestParticleActions(unittest.TestCase):
             self.assertEqual((done, info), (other_done, other_info))
             np.testing.assert_array_equal(default.get_obs(), average.get_obs())
 
+    def test_mpe_speaker_bonus_cutoff_is_independent_of_squared_distance_cost(self) -> None:
+        """Check listener and speaker rewards across the two bonus boundaries.
+
+        Returns:
+            None. The default compares squared distance with the radius.
+            The opt-in compares distances in the same units, keeps a strict
+            cutoff and leaves the squared-distance cost and pair ordering intact.
+        """
+        field = "mpe_multi_speaker_listener_linear_cutoff"
+        for enabled in (False, True):
+            options = {field: True} if enabled else {}
+            with self.subTest(enabled=enabled), closing(
+                _GymmaWrapper("mpe:MultiSpeakerListener-v0", seed=13, benchmark=True, **options)
+            ) as env:
+                env.reset()
+                native = env.original_env.unwrapped
+                world = native.world
+                for landmark in world.landmarks:
+                    landmark.state.p_pos[:] = 0
+                for distances in ((0.1, 0.1725, 0.3, 0.42), (0.41, 0.3, 0.17, 0.18)):
+                    for speaker, distance in zip(world.speakers, distances):
+                        speaker.goal_a.state.p_pos[:] = (distance, 0)
+                    total, _, _ = env.step([0] * env.n_agents)
+                    threshold = 0.1725 if enabled else np.sqrt(0.1725)
+                    scores = [(10 if d < threshold else 0) - d * d for d in distances]
+                    self.assertAlmostEqual(total, 2 * sum(scores))
+                    for speaker, score in zip(world.speakers, scores):
+                        for member in (speaker, speaker.goal_a):
+                            self.assertAlmostEqual(native.reward_callback(member, world), score)
+                            self.assertAlmostEqual(native.info_callback(member, world), score)
+
     def test_shared_rewards_are_recomputed_after_motion(self) -> None:
         """The two copies of each pair reward must reflect the current positions."""
         wrapper = _GymmaWrapper(key="mpe:MultiSpeakerListener-v0", seed=29)

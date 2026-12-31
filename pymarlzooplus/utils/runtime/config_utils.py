@@ -2017,6 +2017,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             mpe_scenario(args.env_args["key"], args.env_args),
             args.env_args["mpe_spread_exclude_self_collisions"],
             args.env_args["mpe_world_comm_food_proximity"],
+            args.env_args["mpe_multi_speaker_listener_linear_cutoff"],
         )
         validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"], args.env_args)
         validate_lbf_action_mask(args.env_args["key"], args.env_args["lbf_action_mask"])
