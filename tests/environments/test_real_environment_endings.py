@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Dict, List
@@ -1197,6 +1198,75 @@ for task in (native_id, extra_id):
                 self.assertNotEqual(advanced["generator"], first_rng["generator"])
                 restored_rng = checkpoint_rng.capture_environment_rng(restored, "gymma")
                 self.assertEqual(advanced, restored_rng)
+
+    def test_foraging_food_placement_retries_reproduce_complete_native_draws(self) -> None:
+        """Check exact placement against the native stream, including partial boards.
+
+        Returns:
+            None. A seeded shortfall causes one warning per native environment.
+            Exact mode accepts the next complete draw with matching masks,
+            rewards, observations, elapsed time and checkpointed generator.
+        """
+        for version, seed in ((2, 15), (3, 3)):
+            for prefix in ("", "grid-"):
+                key = f"lbforaging:Foraging-{prefix}5x5-3p-2f-coop-v{version}"
+                options = dict(key=key, time_limit=1, lbf_action_mask="native", seed=seed)
+                with self.subTest(key=key), ExitStack() as stack:
+                    native = stack.enter_context(closing(REGISTRY["gymma"](**options)))
+                    exact = REGISTRY["gymma"](**options, lbf_food_placement="exact")
+                    stack.enter_context(closing(exact))
+                    original = native.original_env.unwrapped
+                    accepted = exact.original_env.unwrapped
+                    with warnings.catch_warnings(record=True) as messages:
+                        warnings.simplefilter("always")
+                        for _ in range(2):
+                            native.reset(seed=seed)
+                            self.assertEqual(np.count_nonzero(original.field), 1)
+                        for _ in range(10):
+                            expected, state = native.reset()
+                            if np.count_nonzero(original.field) == 2:
+                                break
+                        self.assertEqual(np.count_nonzero(original.field), 2)
+                        actual, central = exact.reset()
+                    notices = [w for w in messages if "placed 1 of 2 foods" in str(w.message)]
+                    self.assertEqual(len(notices), 1)
+                    np.testing.assert_array_equal(actual, expected)
+                    np.testing.assert_array_equal(central, state)
+                    np.testing.assert_array_equal(accepted.field, original.field)
+                    self.assertEqual(accepted._food_spawned, original.field.sum())
+                    self.assertEqual(accepted.current_step, 0)
+                    self.assertEqual(exact.get_avail_actions(), native.get_avail_actions())
+                    self.assertEqual(
+                        checkpoint_rng.capture_environment_rng(exact, "gymma"),
+                        checkpoint_rng.capture_environment_rng(native, "gymma"),
+                    )
+                    self.assertEqual(exact.step([0] * 3), (0.0, True, {"episode_limit": True}))
+                    repeated, _ = exact.reset(seed=seed)
+                    np.testing.assert_array_equal(repeated, expected)
+
+    def test_foraging_food_placement_capacity_and_retry_limit(self) -> None:
+        """Exercise impossible geometry, native shortfalls and bounded retries.
+
+        Returns:
+            None. An override making an impossible task feasible is honored.
+            Exhaustion raises before a partial board can reach the policy.
+        """
+        for version, seed in ((2, 15), (3, 3)):
+            key = f"lbforaging:Foraging-5x5-4p-3f-coop-v{version}"
+            with self.subTest(key=key), closing(REGISTRY["gymma"](key=key)) as env:
+                with self.assertWarnsRegex(RuntimeWarning, "of 3 foods"):
+                    env.reset(seed=0)
+                self.assertLess(np.count_nonzero(env.original_env.unwrapped.field), 3)
+                with self.assertRaisesRegex(ValueError, "cannot place 3 foods"):
+                    REGISTRY["gymma"](key=key, lbf_food_placement="exact")
+                options = dict(lbf_food_placement="exact", max_num_food=2, players=3)
+                with closing(REGISTRY["gymma"](key=key, **options)) as exact:
+                    exact.reset(seed=0)
+                    self.assertEqual(np.count_nonzero(exact.original_env.unwrapped.field), 2)
+                    with mock.patch("pymarlzooplus.envs.gym_wrapper._LBF_RESET_ATTEMPTS", 1):
+                        with self.assertRaisesRegex(RuntimeError, "could not place exactly 2"):
+                            exact.reset(seed=seed)
+                    self.assertIsNone(exact._obs)
 
     def test_foraging_action_masks_follow_each_player_through_cutoff(self) -> None:
         """Check command order, legal sampling and next-state masks in both versions.

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from ast import literal_eval
 from enum import Enum
 from numbers import Integral
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+from pymarlzooplus.utils.environments.foraging import validate_food_capacity
 
 BackendOptions = Union[str, Dict[str, Any], List[Any], Tuple[Any, ...]]
 
@@ -58,6 +61,44 @@ def validate_lbf_action_mask(key: str, mode: str) -> None:
         and key.endswith(("-v2", "-v3"))
     ):
         raise ValueError("env_args.lbf_action_mask='native' requires LBF v2 or v3")
+
+
+def validate_lbf_food_placement(key: str, mode: str, options: Dict[str, Any]) -> None:
+    """Check the food count rule before starting a Gymma task or search.
+
+    Args:
+        key: Module-prefixed task identifier for the selected backend.
+        mode: "native" accepts the released count. "exact" retries shortfalls.
+        options: Simulator arguments that may override dimensions in the ID.
+
+    Returns:
+        None. Grid and vector names encode the same board constraints.
+
+    Raises:
+        ValueError: Unknown mode, exact placement outside LBF v2/v3 or an
+            impossible request in the registered catalog.
+    """
+    if not isinstance(mode, str) or mode not in ("native", "exact"):
+        raise ValueError("env_args.lbf_food_placement must be 'native' or 'exact'")
+    if mode == "native":
+        return
+    if not (
+        isinstance(key, str)
+        and key.startswith("lbforaging:Foraging-")
+        and key.endswith(("-v2", "-v3"))
+    ):
+        raise ValueError("env_args.lbf_food_placement='exact' requires LBF v2 or v3")
+
+    # Catch impossible grid-search combinations without importing Gymnasium.
+    # Gymma also validates the actual backend, including custom registrations.
+    match = re.search(r"-(\d+)x(\d+)-(\d+)p-(\d+)f-", key)
+    if match:
+        rows, cols, players, foods = map(int, match.groups())
+        validate_food_capacity(
+            options.get("field_size", (rows, cols)),
+            options.get("players", players),
+            options.get("max_num_food", foods),
+        )
 
 
 def validate_rware_request_replacement(key: str, mode: str) -> None:

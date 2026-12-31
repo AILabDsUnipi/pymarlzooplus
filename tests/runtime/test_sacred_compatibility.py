@@ -135,7 +135,7 @@ class TestSacredRuntime(unittest.TestCase):
         Returns:
             None. The real Sacred observer, W&B setup and experiment arguments agree
             on the number of episodes per pass and retain the original request.
-            A native LBF mask override is recorded only on its own run.
+            LBF mask and food placement overrides are recorded only on their own run.
         """
         child = """
 import json
@@ -152,6 +152,7 @@ commands = [
         "--env-config=gymma",
         "with",
         "env_args.lbf_action_mask=native",
+        "env_args.lbf_food_placement=exact",
     ],
     ["main.py", "--config=magic", "--env-config=gymma"],
     ["main.py", "--config=ices", "--env-config=gymma"],
@@ -174,6 +175,10 @@ with patch.object(main, "get_caller_path", return_value=sys.argv[1]), patch(
         mode = "native" if index == 0 else "all"
         assert saved["env_args"]["lbf_action_mask"] == args.env_args["lbf_action_mask"] == mode
         assert config["env_args"]["lbf_action_mask"] == mode
+        placement = "exact" if index == 0 else "native"
+        assert saved["env_args"]["lbf_food_placement"] == placement
+        assert args.env_args["lbf_food_placement"] == placement
+        assert config["env_args"]["lbf_food_placement"] == placement
         requested = saved["requested_test_nepisode"]
         assert args.requested_test_nepisode == config["requested_test_nepisode"] == requested
 """

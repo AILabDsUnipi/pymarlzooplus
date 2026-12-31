@@ -1058,6 +1058,12 @@ LBF action mask tests compare the EPyMARL default with per-player native
 availability at reset, after failed commands and after a joint pickup at
 the time limit. They check legal sampling, unchanged action indices and
 the last bootstrap mask. Model and replay restores reject mode changes.
+Food placement tests compare exact mode with consecutive native draws,
+including seeds that start with too few foods. They verify the accepted
+observations, masks, reward denominator, time budget and generator state
+for grids and vectors. Native placement warns once per environment. Exact
+placement rejects impossible 5x5 requests and fails on retry exhaustion.
+Model and replay checkpoints also reject placement changes during training.
 LBF visibility checks compare the two versions on identical boards, including
 corners, edges, interior cells and the last transition. They cover player
 vectors with and without levels, full visibility, unchanged food records,

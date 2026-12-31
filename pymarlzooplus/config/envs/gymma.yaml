@@ -41,6 +41,17 @@ env_args:
   # The mask can reveal a wall missing from a partial observation. Keep
   # the mode fixed across training, replay, evaluation and comparisons.
   lbf_action_mask: "all"  # Options: all, native
+  # LBF v2/v3 only, for both vector and grid observations.
+  # "native" preserves the release's first board and random stream. The food
+  # count is a maximum. After 1,000 placement attempts the simulator can start
+  # with fewer foods. Gymma warns once per environment on the first shortfall.
+  # "exact" retries whole boards on the same random stream. Only boards with
+  # all foods reach the policy. This changes the distribution of starting
+  # states and can change later seeded layouts. Keep the mode fixed on resume.
+  # Food cannot occupy the border and requires Manhattan distance >= 3 between
+  # items. A 5x5 board fits at most two foods, so exact rejects 5x5-4p-3f.
+  # If 256 full resets fail, exact raises an error and never returns fewer.
+  lbf_food_placement: "native"  # Options: native, exact
 
 test_nepisode: 100
 test_interval: 50000

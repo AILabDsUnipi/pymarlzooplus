@@ -231,20 +231,25 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
     def test_training_rejects_a_changed_lbf_action_mask(self) -> None:
-        """Prevent a silent change to policy support with a six-action head.
+        """Protect the six-action policy support and starting-board distribution.
 
         Returns:
-            None. The mask conflict is reported before reading model tensors.
+            None. Both conflicts are reported before reading model tensors.
         """
-        options = dict(key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v3", lbf_action_mask="all")
+        options = dict(
+            key="lbforaging:Foraging-2s-11x11-3p-2f-coop-v3",
+            lbf_action_mask="all",
+            lbf_food_placement="native",
+        )
         args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
         with tempfile.TemporaryDirectory() as directory:
             learner.save_models(directory)
-            args.env_args["lbf_action_mask"] = "native"
-            with mock.patch.object(torch, "load", wraps=torch.load) as read:
-                with self.assertRaisesRegex(ValueError, "env_args.lbf_action_mask"):
-                    learner.load_models(directory)
-                read.assert_not_called()
+            for key, value in (("lbf_action_mask", "native"), ("lbf_food_placement", "exact")):
+                with self.subTest(key=key), mock.patch.dict(args.env_args, {key: value}):
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, f"env_args.{key}"):
+                            learner.load_models(directory)
+                        read.assert_not_called()
 
     def test_spatial_features_must_match_even_during_updet_evaluation(self) -> None:
         """Protect equal-width observations before the first tensor read.

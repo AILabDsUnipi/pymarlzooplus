@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from enum import Enum
+from itertools import combinations, product
 from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
@@ -21,6 +22,52 @@ _DELTAS = {
     "WEST": (0, -1),
     "EAST": (0, 1),
 }
+
+
+def validate_food_capacity(size: Sequence[int], players: int, foods: int) -> None:
+    """Check that the requested LBF reset fits the board before sampling.
+
+    Args:
+        size: Board dimensions (rows, columns), including the outer border.
+        players: Number of distinct cells occupied by players.
+        foods: Exact number of food cells required on every accepted reset.
+
+    Returns:
+        None. The check consumes no random draws and covers every registered
+        v2/v3 layout. Larger custom requests also have a bounded reset loop.
+
+    Raises:
+        ValueError: Food or players cannot fit under the native placement rules.
+    """
+    rows, cols = size
+    cells = rows * cols
+    interior = (rows - 2) * (cols - 2)
+    # Both versions exclude the border and reject a pair at Manhattan
+    # distance one or two. The five-cell crosses around foods are therefore
+    # disjoint and cannot cover any of the four corners. Players may stand
+    # on the arms of a cross but cannot occupy its center.
+    feasible = (
+        rows >= 3
+        and cols >= 3
+        and foods >= 1
+        and foods + players <= cells
+        and 5 * foods <= cells - 4
+    )
+    # For larger boards the five residue classes (row + 2*column) mod 5
+    # each obey the spacing rule. With at least 21 interior cells one class
+    # has room for five foods, the largest count in the shipped catalogs.
+    # Enumerate only the small interiors where that guarantee is insufficient.
+    if feasible and interior <= 20 and 5 * (foods - 1) >= interior:
+        positions = product(range(1, rows - 1), range(1, cols - 1))
+        feasible = any(
+            all(abs(r - y) + abs(c - x) >= 3 for (r, c), (y, x) in combinations(layout, 2))
+            for layout in combinations(positions, foods)
+        )
+    if not feasible:
+        raise ValueError(
+            f"env_args.lbf_food_placement='exact' cannot place {foods} foods and "
+            f"{players} players on a {rows}x{cols} board under LBF spacing rules"
+        )
 
 
 def foraging_moves(positions: Sequence[Cell], actions: Sequence[Enum]) -> Dict[int, Cell]:

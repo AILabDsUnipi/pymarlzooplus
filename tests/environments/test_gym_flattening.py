@@ -327,6 +327,7 @@ class TestGymFlattening(unittest.TestCase):
             self.assertNotIn("reward_scalarisation", make.call_args.kwargs)
             self.assertNotIn("msg_bits", make.call_args.kwargs)
             self.assertNotIn("lbf_action_mask", make.call_args.kwargs)
+            self.assertNotIn("lbf_food_placement", make.call_args.kwargs)
             self.assertNotIn("rware_request_replacement", make.call_args.kwargs)
             for reward, total, average in rewards:
                 with self.subTest(mode=mode, reward=reward):
@@ -364,6 +365,30 @@ class TestGymFlattening(unittest.TestCase):
                 with self.subTest(key=key, mode=mode):
                     with self.assertRaisesRegex(ValueError, "lbf_action_mask"):
                         gym_wrapper._GymmaWrapper(key, lbf_action_mask=mode)
+            register.assert_not_called()
+
+    def test_invalid_lbf_placement_fails_before_registration(self) -> None:
+        """Reject impossible exact tasks at the same boundary as grid search.
+
+        Returns:
+            None. Neither unknown modes nor invalid geometry open a simulator.
+        """
+        key = "lbforaging:Foraging-2s-11x11-3p-2f-coop-v3"
+        with mock.patch.object(gym_wrapper, "ensure_gym_registration") as register:
+            for task, mode in (
+                (key, True),
+                (key, None),
+                (key, "retry"),
+                ("mpe:SimpleSpread-v0", "exact"),
+                ("rware:rware-tiny-2ag-hard-v2", "exact"),
+                ("lbforaging:Foraging-5x5-4p-3f-coop-v2", "exact"),
+                ("lbforaging:Foraging-grid-1s-5x5-2p-4f-v3", "exact"),
+                ("lbforaging:Foraging-6x6-2p-2f-v1", "exact"),
+                ("lbforaging:Foraging-5x5-24p-2f-v3", "exact"),
+            ):
+                with self.subTest(key=task, mode=mode):
+                    with self.assertRaisesRegex(ValueError, "lbf_food_placement"):
+                        gym_wrapper._GymmaWrapper(task, lbf_food_placement=mode)
             register.assert_not_called()
 
     def test_invalid_request_replacement_fails_before_gym_registration(self) -> None:

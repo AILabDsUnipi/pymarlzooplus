@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -22,11 +23,16 @@ from pymarlzooplus.utils.environments.episode_utils import (
     checked_time_limit,
     episode_end_info,
 )
-from pymarlzooplus.utils.environments.foraging import foraging_moves, limit_foraging_sight
+from pymarlzooplus.utils.environments.foraging import (
+    foraging_moves,
+    limit_foraging_sight,
+    validate_food_capacity,
+)
 from pymarlzooplus.utils.environments.task_settings import (
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
+    validate_lbf_food_placement,
     validate_rware_request_replacement,
 )
 from pymarlzooplus.utils.environments.warehouse import OffGoalRequests, validate_request_capacity
@@ -38,6 +44,10 @@ if TYPE_CHECKING:
     from gymnasium import Env
     from numpy import ndarray
     from torch import Tensor
+
+
+# Bound the cost of rejection sampling on unusually dense custom tasks.
+_LBF_RESET_ATTEMPTS = 256
 
 
 class _ForagingV3Actions(ActionWrapper):
@@ -420,6 +430,8 @@ class _GymmaWrapper(MultiAgentEnv):
             currently valid for each LBF v2 or v3 player.
         rware_request_replacement: "off_goal" keeps parked shelves out of
             new requests. "original" follows RWARE's released replacement rule.
+        lbf_food_placement: "native" accepts LBF's first board and warns
+            once on a shortfall. "exact" accepts only the full food count.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -433,6 +445,7 @@ class _GymmaWrapper(MultiAgentEnv):
         msg_bits: int = 0,
         lbf_action_mask: str = "all",
         rware_request_replacement: str = "off_goal",
+        lbf_food_placement: str = "native",
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -457,6 +470,7 @@ class _GymmaWrapper(MultiAgentEnv):
                 masks, including evaluation and the last bootstrap observation.
             rware_request_replacement: Rule applied to replacement requests
                 in RWARE v1 and v2. Initial request sampling stays native.
+            lbf_food_placement: How LBF v2/v3 handles incomplete food placement.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -464,7 +478,7 @@ class _GymmaWrapper(MultiAgentEnv):
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: Unsupported task, budget, reward, message, mask or request setting.
+            ValueError: Invalid task, budget, reward, communication, mask or placement.
         """
 
         super().__init__(seed=seed)
@@ -473,9 +487,12 @@ class _GymmaWrapper(MultiAgentEnv):
         validate_gymma_reward_scalarisation(reward_scalarisation)
         validate_gymma_msg_bits(key, msg_bits)
         validate_lbf_action_mask(key, lbf_action_mask)
+        validate_lbf_food_placement(key, lbf_food_placement, kwargs)
         validate_rware_request_replacement(key, rware_request_replacement)
         self.reward_scalarisation: str = reward_scalarisation
         self.lbf_action_mask: str = lbf_action_mask
+        self.lbf_food_placement: Optional[str] = lbf_food_placement if "lbforaging" in key else None
+        self._warned_food_shortfall: bool = False
         self._off_goal_requests: bool = "rware" in key and rware_request_replacement == "off_goal"
         if "lbforaging" in key:
             time_limit = checked_time_limit(50 if time_limit is None else time_limit, maximum=50)
@@ -525,6 +542,9 @@ class _GymmaWrapper(MultiAgentEnv):
             backend = self.original_env
             if "rware" in key:
                 validate_request_capacity(backend.unwrapped, rware_request_replacement)
+            if self.lbf_food_placement == "exact":
+                native = backend.unwrapped
+                validate_food_capacity(native.field_size, native.n_agents, native.max_num_food)
             if msg_bits:
                 backend = _WarehouseMessageActions(backend, msg_bits)
             self.timelimit_env = TimeLimit(backend, max_episode_steps=time_limit)
@@ -806,6 +826,55 @@ class _GymmaWrapper(MultiAgentEnv):
         """
         return flatdim(self.longest_action_space)
 
+    def _reset_observations(self) -> Tuple[ndarray, ...]:
+        """Accept a complete reset under the configured LBF placement rule.
+
+        Returns:
+            Newly flattened local observations. For native placement the first
+            draw always wins, even if LBF reached its 1,000-attempt limit.
+
+        Raises:
+            RuntimeError: Repeated full LBF resets could not meet an exact count.
+        """
+        observations, _ = self._env.reset()
+        if self.lbf_food_placement is None or self._warned_food_shortfall:
+            return observations
+
+        native = self.original_env.unwrapped
+        # A cell stores a level. The sum is the denominator used for rewards,
+        # not the number of items on the field. Read the full board once per
+        # attempt, independent of how many items any player can currently see.
+        requested = native.max_num_food
+        placed = np.count_nonzero(native.field)
+        if placed == requested:
+            return observations
+
+        task = self.key.split(":")[-1]
+        if self.lbf_food_placement == "native":
+            warnings.warn(
+                f"{task} placed {placed} of {requested} foods. Native LBF treats the count "
+                "as a maximum. Use env_args.lbf_food_placement='exact' on a feasible board "
+                "to require the full count.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            self._warned_food_shortfall = True
+            return observations
+
+        # Reject the entire draw. Holding the players or a partially filled
+        # board fixed could make the missing food impossible to place. Each
+        # attempt rebuilds levels, reward normalization, action masks, views
+        # and the time budget together. The caller applied any seed once.
+        # Continue that same checkpointed generator on every retry.
+        for _ in range(_LBF_RESET_ATTEMPTS - 1):
+            observations, _ = self._env.reset()
+            if np.count_nonzero(native.field) == requested:
+                return observations
+        raise RuntimeError(
+            f"{task} could not place exactly {requested} foods after "
+            f"{_LBF_RESET_ATTEMPTS} full resets. Check the board size and player count."
+        )
+
     def reset(
         self, seed: Optional[int] = None
     ) -> Tuple[Union[ndarray, Sequence[ndarray]], ndarray]:
@@ -821,6 +890,9 @@ class _GymmaWrapper(MultiAgentEnv):
         Returns:
             Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
                 and centralized state, in that order.
+
+        Raises:
+            RuntimeError: Exact LBF placement exhausted its reset budget.
         """
 
         if seed is not None:
@@ -829,7 +901,8 @@ class _GymmaWrapper(MultiAgentEnv):
             self._env.unwrapped.seed(self._seed)
 
         self._info = {"TimeLimit.truncated": False}
-        self._obs, _ = self._env.reset()
+        self._obs = None
+        self._obs = self._reset_observations()
         if self._off_goal_requests:
             # RWARE creates new shelf objects and a fresh list on every
             # reset. Attach the rule to this episode only. Both native steps
