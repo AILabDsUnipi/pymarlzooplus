@@ -301,7 +301,14 @@ def vector_layouts(args: SimpleNamespace, width: int) -> List[Layout]:
                 raise ValueError(f"Missing food count in {task}")
             layout = _foraging(width, agents, int(match.group(1)))
         elif family == "rware":
-            layout = _warehouse(width, options.get("sensor_range", 1), options.get("msg_bits", 0))
+            # Both versions' extended registrations encode the sensor radius
+            # in the task ID (e.g. rware-2s-tiny-8h-2ag-easy-v2). Gymnasium
+            # applies explicit overrides after the registered defaults. A
+            # fixed radius of one would silently fold the extra sensor cells
+            # into the variable-width self record and shift every local offset.
+            sight = re.search(r"-(\d+)s-", task)
+            radius = options.get("sensor_range", int(sight.group(1)) if sight else 1)
+            layout = _warehouse(width, radius, options.get("msg_bits", 0))
         elif family == "mpe":
             name = task.split("-")[0]
             layouts = [_particles(name, agents, i) for i in range(agents)]

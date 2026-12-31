@@ -132,6 +132,37 @@ class TestLocalEntities(unittest.TestCase):
         self.assertTrue(visible[1, -1])
         self.assertFalse(visible[1, -2])
 
+    def test_warehouse_sensor_radius_follows_registration_and_override(self) -> None:
+        """Check larger RWARE grids and the precedence of a direct sensor override.
+
+        Returns:
+            None. The prefix contains only self and the observer's message.
+            Corner robots and the central shelf keep their true offsets.
+        """
+        for version, prefix in ((1, 28), (2, 8)):
+            key = f"rware:rware-2s-tiny-8h-2ag-easy-v{version}"
+            for radius, options in ((2, {}), (1, {"sensor_range": 1})):
+                with self.subTest(version=version, radius=radius):
+                    cells = (2 * radius + 1) ** 2
+                    width = prefix + 9 * cells
+                    agent = _agent("gymma", width, 2, key=key, msg_bits=2, **options)
+                    tokens = agent.tokenizer
+                    self.assertEqual(tokens.slots, 2 * cells)
+                    self.assertEqual(tokens.offsets[0, 1].tolist(), [-radius, -radius])
+                    self.assertEqual(tokens.offsets[0, -2].tolist(), [radius, radius])
+                    center = prefix + 9 * (cells // 2)
+                    expected = list(range(prefix)) + [center + 5, center + 6]
+                    self.assertEqual(tokens.indices[0, 0].tolist(), expected)
+                    underfoot = tokens.indices[0, cells, :2].tolist()
+                    self.assertEqual(underfoot, [center + 7, center + 8])
+
+                    x = torch.zeros(2, 1, width)
+                    x[0, 0, [prefix, center + 7, width - 9]] = 1
+                    _, visible = tokens(x)
+                    active = visible[0].nonzero().flatten().tolist()
+                    self.assertEqual(active, [0, 1, cells, 2 * cells - 2])
+                    self.assertEqual(visible[1].sum().item(), 1)
+
     def test_warehouse_message_bits_belong_to_robot_tokens(self) -> None:
         """Verify both RWARE prefixes when each local sensor has two message bits.
 

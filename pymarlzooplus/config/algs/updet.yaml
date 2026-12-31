@@ -27,6 +27,8 @@ epsilon_anneal_time: 50000                           # Environment steps over wh
 evaluation_epsilon: 0.0                              # Random-action probability during evaluation (0 is greedy)
 
 # --- Observations ---
+# RWARE vector tasks use the registered sensor radius (e.g. -2s- means 5x5).
+# A direct sensor_range override takes precedence, just as in Gymnasium.
 obs_agent_id: False  # Unsupported by this architecture. Options: false
 obs_last_action: False  # Unsupported by this architecture. Options: false
 obs_individual_obs: False  # Keep False: the UPDeT controller explicitly rejects this unsupported option. Options: false
