@@ -57,7 +57,23 @@ class Scenario(sparse_predator_prey.Scenario):
 
     Inherit the sparse task's physics, observations and simultaneous capture
     rule. Only policy agents contribute rewards to Gymma's team reduction.
+
+    Args:
+        mpe_predator_prey_avoid_initial_capture: Redraw complete layouts where at
+            least two predators start within capture range of the prey.
     """
+
+    def __init__(self, *, mpe_predator_prey_avoid_initial_capture: bool = False) -> None:
+        """Keep the reset rule local to this scenario instance.
+
+        Args:
+            mpe_predator_prey_avoid_initial_capture: False preserves every original
+                draw. True excludes layouts that already count as a capture.
+
+        Returns:
+            None. World creation and later resets use the same rule.
+        """
+        self.avoid_initial_capture: bool = mpe_predator_prey_avoid_initial_capture
 
     def make_world(self) -> World:
         """Assign the prey controller before the environment builds agent spaces.
@@ -65,8 +81,32 @@ class Scenario(sparse_predator_prey.Scenario):
         Returns:
             A fresh four-particle world with three policy agents. Resetting
             positions preserves the prey callback for subsequent episodes.
+
+        Raises:
+            RuntimeError: No uncaptured starting layout was found within the draw limit.
         """
         world = super().make_world()
         (prey,) = self.good_agents(world)
         prey.action_callback = evade_predators
         return world
+
+    def reset_world(self, world: World) -> None:
+        """Draw a complete starting layout using the world's random stream.
+
+        Args:
+            world: The four particles and two landmarks owned by this environment.
+
+        Returns:
+            None. Keep the first accepted layout, including starts with one
+            nearby predator. Capture is checked normally after the first move.
+
+        Raises:
+            RuntimeError: All 64 draws already satisfy the capture rule.
+        """
+        # Reject the entire draw to preserve the original distribution
+        # conditioned on no capture. Never reseed or advance the physics.
+        for _ in range(64):
+            super().reset_world(world)
+            if not self.avoid_initial_capture or not self.is_prey_caught(world.agents[0], world):
+                return
+        raise RuntimeError("CooperativePredatorPrey drew 64 layouts already in capture range")

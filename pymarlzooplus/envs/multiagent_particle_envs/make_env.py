@@ -4,7 +4,7 @@ from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from pymarlzooplus.utils.environments.task_settings import mpe_reward_options
+from pymarlzooplus.utils.environments.task_settings import mpe_scenario_options
 
 if TYPE_CHECKING:
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import (
@@ -22,6 +22,7 @@ def make_env(
     mpe_multi_speaker_listener_linear_cutoff: bool = False,
     mpe_climbing_spread_require_overlap: bool = False,
     mpe_double_spread_unique_agents: bool = False,
+    mpe_predator_prey_avoid_initial_capture: bool = False,
     end_on_capture: bool = False,
     **environment_options: Any,
 ) -> ParticleEnv:
@@ -43,6 +44,8 @@ def make_env(
             ClimbingSpread occupancy.
         mpe_double_spread_unique_agents: Balance DoubleSpread occupancy without
             counting any agent twice. All reward opt-ins default to False.
+        mpe_predator_prey_avoid_initial_capture: Redraw CooperativePredatorPrey starts
+            that already satisfy the capture rule. Defaults to False.
         end_on_capture: Use the sparse predator-prey scenario's termination
             rule. The SparsePredatorPrey registration enables it. Direct calls
             to that scenario keep the original continuing task. The separate
@@ -56,22 +59,24 @@ def make_env(
 
     Raises:
         ValueError: A reward setting, spread team size or capture setting is invalid.
+        RuntimeError: No uncaptured starting layout was found within the draw limit.
     """
     from pymarlzooplus.envs.multiagent_particle_envs.mpe import scenarios
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
 
-    # Each instance owns its reward rule. Keep cached modules and Gymnasium
+    # Each instance owns its task rules. Keep cached modules and Gymnasium
     # registrations unchanged when both modes run in the same process.
     name = Path(scenario_name).name
     if type(end_on_capture) is not bool:
         raise ValueError("end_on_capture must be a boolean")
-    rewards = mpe_reward_options(
+    scenario_options = mpe_scenario_options(
         name,
         mpe_spread_exclude_self_collisions,
         mpe_world_comm_food_proximity,
         mpe_multi_speaker_listener_linear_cutoff,
         mpe_climbing_spread_require_overlap,
         mpe_double_spread_unique_agents,
+        mpe_predator_prey_avoid_initial_capture,
     )
     options = {} if world_options is None else world_options
     if name == "simple_doublespread" or (
@@ -81,7 +86,7 @@ def make_env(
         count = options.get(field)
         if isinstance(count, bool) or not isinstance(count, Integral) or count < 1:
             raise ValueError(f"{name} requires a positive integer world_options.{field}")
-    scenario = scenarios.load(name + ".py").Scenario(**rewards)
+    scenario = scenarios.load(name + ".py").Scenario(**scenario_options)
     # Preserve native constructor overrides accepted by the registered Gym IDs.
     post_step = scenario.post_step if name == "multi_speaker_listener" else None
     defaults = {

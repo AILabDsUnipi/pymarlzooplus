@@ -27,6 +27,8 @@ env_args:
   mpe_climbing_spread_require_overlap: False
   # DoubleSpread only. Count each agent at most once across the two landmarks.
   mpe_double_spread_unique_agents: False
+  # CooperativePredatorPrey only. Redraw layouts that already satisfy the capture rule.
+  mpe_predator_prey_avoid_initial_capture: False
   # RWARE only. Zero disables messages. Each extra bit doubles the action count.
   msg_bits: 0  # Binary digits per robot per step. See envs/gymma.yaml.
   # RWARE v1/v2. Exclude parked shelves or allow the released replacement rule.

@@ -41,6 +41,10 @@ env_args:
   # the split that maximizes the smaller group. With four agents on both,
   # the native score goes from 4 to 2. A two-per-landmark split still scores 2.
   mpe_double_spread_unique_agents: False
+  # CooperativePredatorPrey only. True redraws the whole initial layout when
+  # two or more predators are within 0.225 of the prey. The first valid draw
+  # is kept, including a single contact. False preserves the original seeds.
+  mpe_predator_prey_avoid_initial_capture: False
   # RWARE v1/v2 only. Zero keeps the original five actions. A positive integer
   # sends that many bits alongside the physical command on every step. Nearby
   # robots see them in their next vector or dictionary observation. Meanings
@@ -224,6 +228,12 @@ t_max: 10000000
 # Start a fresh run for this task. No combined-reward opt-in is needed.
 # python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
 #   env_args.key=mpe:CooperativePredatorPrey-v0 env_args.time_limit=25
+#
+# To exclude starts that already satisfy the capture rule, add
+#   env_args.mpe_predator_prey_avoid_initial_capture=True
+# The same seeded stream supplies each new layout. First-step captures
+# still count. Keep the setting fixed on resume. This reset option works
+# independently of the training reward below.
 #
 # For QMIX or UPDeT, optionally reward progress during training. Set the
 # top-level mpe_predator_prey_progress flag after "with" or in algo_args.

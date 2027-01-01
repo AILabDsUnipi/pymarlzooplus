@@ -230,6 +230,11 @@ class TestSearchPreflight(unittest.TestCase):
                 ["mpe:CooperativePredatorPrey-v0", "mpe:SimpleSpread-3-v0"],
             ),
             (
+                {"--config": "updet", "env_args.key": "mpe:CooperativePredatorPrey-v0"},
+                "env_args.mpe_predator_prey_avoid_initial_capture",
+                [True, 1],
+            ),
+            (
                 {"--config": "qmix", "env_args.key": "mpe:SimplePush-v0"},
                 "allow_mpe_combined_reward",
                 [True, False],
@@ -591,6 +596,7 @@ class TestSearchPreflight(unittest.TestCase):
             self.assertIs(settings["env_args"]["mpe_multi_speaker_listener_linear_cutoff"], False)
             self.assertIs(settings["env_args"]["mpe_climbing_spread_require_overlap"], False)
             self.assertIs(settings["env_args"]["mpe_double_spread_unique_agents"], False)
+            self.assertIs(settings["env_args"]["mpe_predator_prey_avoid_initial_capture"], False)
             self.assertEqual(settings["env_args"]["msg_bits"], 0)
             self.assertEqual(settings["env_args"]["lbf_action_mask"], "all")
             self.assertEqual(settings["env_args"]["lbf_food_placement"], "native")
@@ -603,6 +609,7 @@ class TestSearchPreflight(unittest.TestCase):
         self.assertNotIn("mpe_multi_speaker_listener_linear_cutoff", other["env_args"])
         self.assertNotIn("mpe_climbing_spread_require_overlap", other["env_args"])
         self.assertNotIn("mpe_double_spread_unique_agents", other["env_args"])
+        self.assertNotIn("mpe_predator_prey_avoid_initial_capture", other["env_args"])
         self.assertNotIn("msg_bits", other["env_args"])
         self.assertNotIn("lbf_action_mask", other["env_args"])
         self.assertNotIn("lbf_food_placement", other["env_args"])

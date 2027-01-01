@@ -471,11 +471,11 @@ class TestReplayCheckpoint(unittest.TestCase):
                     load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
 
     def test_replay_retains_the_selected_mpe_reward_rule(self) -> None:
-        """Keep old replay usable while preventing silent changes to stored rewards.
+        """Keep old replay usable while protecting rewards and starting layouts.
 
         Returns:
-            None. A missing option means the original formula. Loading either
-            formula into the other mode fails before inserting any episode.
+            None. A missing option means the original rule. Loading either
+            mode into the other fails before inserting any episode.
         """
         replay = self._uniform_buffer()
         replay.insert_episode_batch(self.batch)
@@ -485,6 +485,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
             ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),
+            ("mpe:CooperativePredatorPrey-v0", "mpe_predator_prey_avoid_initial_capture"),
         ):
             with self.subTest(key=key):
                 self.args.env_args = {"key": key}

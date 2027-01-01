@@ -30,8 +30,8 @@ from pymarlzooplus.utils.environments.foraging import (
     validate_food_capacity,
 )
 from pymarlzooplus.utils.environments.task_settings import (
-    mpe_reward_options,
     mpe_scenario,
+    mpe_scenario_options,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -525,6 +525,8 @@ class _GymmaWrapper(MultiAgentEnv):
             disks to overlap for ClimbingSpread rewards.
         mpe_double_spread_unique_agents: Balance DoubleSpread occupancy
             with each agent counted on at most one landmark.
+        mpe_predator_prey_avoid_initial_capture: Redraw already-captured starts in
+            CooperativePredatorPrey.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -545,6 +547,7 @@ class _GymmaWrapper(MultiAgentEnv):
         mpe_multi_speaker_listener_linear_cutoff: bool = False,
         mpe_climbing_spread_require_overlap: bool = False,
         mpe_double_spread_unique_agents: bool = False,
+        mpe_predator_prey_avoid_initial_capture: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -581,6 +584,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 for ClimbingSpread occupancy. Defaults to False.
             mpe_double_spread_unique_agents: Assign each DoubleSpread agent
                 to at most one reachable landmark. Defaults to False.
+            mpe_predator_prey_avoid_initial_capture: Require CooperativePredatorPrey to
+                start with at most one predator in capture range. Defaults to False.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -602,13 +607,14 @@ class _GymmaWrapper(MultiAgentEnv):
             # n_agents_landmarks or N. Preserve caller-supplied options.
             kwargs.setdefault("world_options", None)
         kwargs.update(
-            mpe_reward_options(
+            mpe_scenario_options(
                 scenario,
                 mpe_spread_exclude_self_collisions,
                 mpe_world_comm_food_proximity,
                 mpe_multi_speaker_listener_linear_cutoff,
                 mpe_climbing_spread_require_overlap,
                 mpe_double_spread_unique_agents,
+                mpe_predator_prey_avoid_initial_capture,
             )
         )
         validate_gymma_msg_bits(key, msg_bits, kwargs)
@@ -965,7 +971,8 @@ class _GymmaWrapper(MultiAgentEnv):
             draw always wins, even if LBF reached its 1,000-attempt limit.
 
         Raises:
-            RuntimeError: Repeated full LBF resets could not meet an exact count.
+            RuntimeError: LBF could not place the requested food count or the
+                cooperative prey started in capture range on every draw.
         """
         observations, _ = self._env.reset()
         if self.lbf_food_placement is None or self._warned_food_shortfall:
@@ -1023,7 +1030,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 and centralized state, in that order.
 
         Raises:
-            RuntimeError: Exact LBF placement exhausted its reset budget.
+            RuntimeError: Exact LBF placement or an uncaptured prey start
+                could not be drawn within the reset budget.
         """
 
         if seed is not None:

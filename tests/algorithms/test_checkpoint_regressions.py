@@ -327,7 +327,7 @@ class TestCheckpointRegressions(unittest.TestCase):
                     )
 
     def test_mpe_reward_changes_require_a_new_training_run(self) -> None:
-        """Check model compatibility with pre-option and corrected objectives.
+        """Check model compatibility with historical rewards and reset rules.
 
         Returns:
             None. Disabled options match historical checkpoints. Changing
@@ -340,6 +340,7 @@ class TestCheckpointRegressions(unittest.TestCase):
             mpe_multi_speaker_listener_linear_cutoff=False,
             mpe_climbing_spread_require_overlap=False,
             mpe_double_spread_unique_agents=False,
+            mpe_predator_prey_avoid_initial_capture=False,
         )
         for key, field in (
             ("mpe:SimpleSpread-3-v0", "mpe_spread_exclude_self_collisions"),
@@ -347,6 +348,7 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
             ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),
+            ("mpe:CooperativePredatorPrey-v0", "mpe_predator_prey_avoid_initial_capture"),
         ):
             settings = dict(key=key, reward_scalarisation="sum")
             args, _, learner, _ = rollout("qmix", env="gymma", env_args=settings)

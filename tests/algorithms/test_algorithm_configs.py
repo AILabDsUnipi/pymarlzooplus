@@ -644,6 +644,15 @@ class TestAlgorithmConfigs(unittest.TestCase):
             args.env_args["key"] = "mpe:CooperativePredatorPrey-v0"
             args.mpe_predator_prey_progress = True
             validate_algorithm_config(args)
+            redraw = "mpe_predator_prey_avoid_initial_capture"
+            with mock.patch.dict(args.env_args, {redraw: True}):
+                validate_algorithm_config(args)
+                args.mpe_predator_prey_progress = False
+                validate_algorithm_config(args)
+                args.env_args["scenario_name"] = "simple_spread"
+                with self.assertRaisesRegex(ValueError, redraw):
+                    validate_algorithm_config(args)
+            args.mpe_predator_prey_progress = True
             for invalid in (1, "False", None):
                 with mock.patch.object(args, field, invalid):
                     with self.assertRaisesRegex(AssertionError, field):

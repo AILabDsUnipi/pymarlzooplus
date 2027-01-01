@@ -1140,6 +1140,15 @@ the prey's position and velocity in all three predators' observations.
 UPDeT includes those four fields in one prey token per predator. The QMIX
 and UPDeT training checks use seed 76257 without `allow_mpe_combined_reward`.
 
+The independent `env_args.mpe_predator_prey_avoid_initial_capture` option
+defaults to false. When enabled, it redraws the entire layout from the same
+random stream if two or more predators already satisfy the capture rule.
+Tests check that valid starts consume no extra draws, including a single
+predator in range. Seed 15743 requires two redraws. With seed 1571, idle
+predators earn nothing but a move into range still wins on the first step.
+Old checkpoints and replay files use the default. Changing this option
+requires a new training run.
+
 The top-level `mpe_predator_prey_progress` switch defaults to false. The
 learner tests check the bounded progress reward for the second-closest
 predator under both reductions. They exercise changes in predator order,

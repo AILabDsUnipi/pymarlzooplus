@@ -92,15 +92,16 @@ def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
     return scenario in MPE_OPPOSING_SCENARIOS
 
 
-def mpe_reward_options(
+def mpe_scenario_options(
     scenario: Optional[str],
     exclude_self_collisions: bool,
     food_proximity: bool,
     linear_cutoff: bool = False,
     require_overlap: bool = False,
     unique_agents: bool = False,
+    avoid_initial_capture: bool = False,
 ) -> Dict[str, bool]:
-    """Validate opt-ins and forward only the enabled scenario's reward option.
+    """Validate and forward the selected scenario's reward and reset options.
 
     Args:
         scenario: Effective particle module name, or None for unrelated tasks.
@@ -109,6 +110,7 @@ def mpe_reward_options(
         linear_cutoff: Apply the MultiSpeakerListener goal radius in distance units.
         require_overlap: Use the sum of radii for ClimbingSpread occupancy.
         unique_agents: Count each agent on at most one DoubleSpread landmark.
+        avoid_initial_capture: Redraw captured starts in CooperativePredatorPrey.
 
     Returns:
         Keyword arguments for the selected scenario. With all defaults this
@@ -124,6 +126,11 @@ def mpe_reward_options(
         ("mpe_multi_speaker_listener_linear_cutoff", linear_cutoff, "multi_speaker_listener"),
         ("mpe_climbing_spread_require_overlap", require_overlap, "climbing_spread"),
         ("mpe_double_spread_unique_agents", unique_agents, "simple_doublespread"),
+        (
+            "mpe_predator_prey_avoid_initial_capture",
+            avoid_initial_capture,
+            "cooperative_predator_prey",
+        ),
     ):
         if type(value) is not bool:
             raise ValueError(f"env_args.{name} must be a boolean")
@@ -135,6 +142,10 @@ def mpe_reward_options(
                 )
             enabled[name] = True
     return enabled
+
+
+# Preserve the original entry point for callers validating only reward rules.
+mpe_reward_options = mpe_scenario_options
 
 
 def validate_gymma_reward_scalarisation(mode: str) -> None:
@@ -497,14 +508,15 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     key = settings.get("key")
     if env == "gymma" and isinstance(key, str):
         # Older model and replay files predate the opt-ins. False preserves
-        # those exact rewards. Keep True in both identities to prevent mixing
-        # transitions or resuming training across reward changes.
+        # the original rewards and reset distribution. Keep True in both
+        # identities to prevent silently mixing different task rules.
         for field in (
             "mpe_spread_exclude_self_collisions",
             "mpe_world_comm_food_proximity",
             "mpe_multi_speaker_listener_linear_cutoff",
             "mpe_climbing_spread_require_overlap",
             "mpe_double_spread_unique_agents",
+            "mpe_predator_prey_avoid_initial_capture",
         ):
             if settings.get(field) is False:
                 del settings[field]

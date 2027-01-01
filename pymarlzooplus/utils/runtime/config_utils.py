@@ -16,8 +16,8 @@ from pymarlzooplus.components.optimizers import (
 )
 from pymarlzooplus.utils.environments.task_settings import (
     mpe_has_opposing_roles,
-    mpe_reward_options,
     mpe_scenario,
+    mpe_scenario_options,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -2072,13 +2072,14 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     validate_agent_observations(agent_id=args.obs_agent_id, last_action=args.obs_last_action)
     if args.env == "gymma":
         validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
-        mpe_reward_options(
+        mpe_scenario_options(
             mpe_scenario(args.env_args["key"], args.env_args),
             args.env_args["mpe_spread_exclude_self_collisions"],
             args.env_args["mpe_world_comm_food_proximity"],
             args.env_args["mpe_multi_speaker_listener_linear_cutoff"],
             args.env_args["mpe_climbing_spread_require_overlap"],
             args.env_args["mpe_double_spread_unique_agents"],
+            args.env_args["mpe_predator_prey_avoid_initial_capture"],
         )
         validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"], args.env_args)
         validate_lbf_action_mask(args.env_args["key"], args.env_args["lbf_action_mask"])

@@ -663,6 +663,95 @@ class TestParticleActions(unittest.TestCase):
             self.assertEqual(env.step([0] * 3), (2, True, {"episode_limit": False}))
             np.testing.assert_array_equal(obs, env.get_obs())
 
+    def test_cooperative_prey_redraws_only_captured_layouts(self) -> None:
+        """Compare filtered resets with successive draws from an unmodified world.
+
+        Returns:
+            None. A valid layout consumes one draw, including when a single
+            predator is close. Repeated rejections consume the entire layout
+            each time and leave both instances at the same RNG position.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        name = "cooperative_predator_prey"
+        with closing(make_env(name)) as original, closing(
+            make_env(name, mpe_predator_prey_avoid_initial_capture=True)
+        ) as filtered:
+            # Each pair gives the number of rejected draws on two successive resets.
+            for seed, rejections in (
+                (0, (0, 0)),
+                (24, (0, 0)),
+                (76257, (1, 0)),
+                (15743, (2, 0)),
+                (667, (0, 1)),
+            ):
+                with self.subTest(seed=seed):
+                    for episode, skips in enumerate(rejections):
+                        reset_seed = seed if episode == 0 else None
+                        expected, _ = original.reset(seed=reset_seed)
+                        for _ in range(skips):
+                            self.assertTrue(
+                                original.done_callback(original.agents[0], original.world),
+                            )
+                            expected, _ = original.reset()
+                        actual, _ = filtered.reset(seed=reset_seed)
+                        world = filtered.world
+                        self.assertFalse(filtered.done_callback(filtered.agents[0], world))
+                        np.testing.assert_array_equal(actual, expected)
+                        self.assertEqual(len(world.scripted_agents), 1)
+                        self.assertEqual(
+                            pickle.dumps(world.np_random),
+                            pickle.dumps(original.world.np_random),
+                        )
+
+    def test_cooperative_prey_reset_does_not_suppress_first_step_captures(self) -> None:
+        """Check registered Gymma resets and a legitimate first-step catch.
+
+        Returns:
+            None. Only starting positions are filtered. A move bringing a
+            second predator into range still wins even at the time limit.
+        """
+        key = "mpe:CooperativePredatorPrey-v0"
+        with closing(
+            _GymmaWrapper(
+                key,
+                seed=76257,
+                time_limit=1,
+                mpe_predator_prey_avoid_initial_capture=True,
+            )
+        ) as env:
+            initial, _ = env.reset()
+            self.assertEqual(env.step([0] * 3), (0, True, {"episode_limit": True}))
+            again, _ = env.reset(seed=76257)
+            np.testing.assert_array_equal(again, initial)
+            obs, _ = env.reset(seed=1571)
+            self.assertEqual(sum(np.linalg.norm(row[12:14]) < 0.225 for row in obs), 1)
+            self.assertEqual(env.step([0] * 3), (0, True, {"episode_limit": True}))
+            env.reset(seed=1571)
+            self.assertEqual(env.step([0, 1, 0]), (2, True, {"episode_limit": False}))
+
+    def test_cooperative_prey_invalid_sampler_has_a_bounded_failure(self) -> None:
+        """Prevent an infinite reset when every draw is already captured.
+
+        Returns:
+            None. A degenerate sampler raises a clear error without returning
+            an invalid start. A subsequent seeded reset remains usable.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(
+            make_env("cooperative_predator_prey", mpe_predator_prey_avoid_initial_capture=True)
+        ) as env:
+            with patch.object(env.world, "np_random") as rng:
+                # Put all particles at the origin. A finite sequence catches unbounded retries.
+                draws = 64 * len(env.world.entities)
+                rng.uniform.side_effect = [np.zeros(2) for _ in range(draws)]
+                with self.assertRaisesRegex(RuntimeError, "CooperativePredatorPrey.*64"):
+                    env.reset()
+                self.assertEqual(rng.uniform.call_count, draws)
+            env.reset(seed=0)
+            self.assertFalse(env.done_callback(env.agents[0], env.world))
+
     def test_cooperative_predators_can_catch_a_moving_prey(self) -> None:
         """Replay a pursuit from a seeded start outside capture range.
 
@@ -842,11 +931,13 @@ class TestParticleActions(unittest.TestCase):
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
         unique = "mpe_double_spread_unique_agents"
+        redraw = "mpe_predator_prey_avoid_initial_capture"
         for scenario, flag in (
             ("simple_spread", spread),
             ("simple_world_comm", food),
             ("climbing_spread", "mpe_climbing_spread_require_overlap"),
             ("simple_doublespread", unique),
+            ("cooperative_predator_prey", redraw),
         ):
             options: Dict[str, Any] = {flag: True}
             if scenario == "simple_doublespread":
@@ -876,6 +967,8 @@ class TestParticleActions(unittest.TestCase):
                 ("mpe:DoubleSpread-2ag-v0", {spread: True}, spread),
                 ("mpe:SimpleSpread-v0", {unique: True}, unique),
                 ("mpe:DoubleSpread-4ag-v0", {unique: 1}, unique),
+                ("mpe:SparsePredatorPrey-v0", {redraw: True}, redraw),
+                ("mpe:CooperativePredatorPrey-v0", {redraw: "False"}, redraw),
                 ("mpe:SimpleSpread-v0", {spread: True, "scenario_name": "simple_push"}, spread),
                 ("mpe:SimpleWorldComm-v0", {food: 1}, food),
                 ("rware:rware-tiny-2ag-v1", {food: True}, food),
