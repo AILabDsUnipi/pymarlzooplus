@@ -686,6 +686,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
         food = "mpe_world_comm_food_proximity"
         bonus = "mpe_multi_speaker_listener_linear_cutoff"
         overlap = "mpe_climbing_spread_require_overlap"
+        shared = "mpe_climbing_spread_prefer_shared"
         unique = "mpe_double_spread_unique_agents"
         with mock.patch.dict(args.env_args, {unique: True}):
             for name in ("DoubleSpread-2ag", "DoubleSpread-10ag-v0"):
@@ -707,11 +708,12 @@ class TestAlgorithmConfigs(unittest.TestCase):
         args.env_args["key"] = "mpe:ClimbingSpread-v0"
         with self.assertRaisesRegex(ValueError, spread):
             validate_algorithm_config(args)
-        with mock.patch.dict(args.env_args, {spread: False, overlap: True}):
-            validate_algorithm_config(args)
-            args.env_args["scenario_name"] = "simple_spread"
-            with self.assertRaisesRegex(ValueError, overlap):
+        for field in (overlap, shared):
+            with mock.patch.dict(args.env_args, {spread: False, field: True}):
                 validate_algorithm_config(args)
+                args.env_args["scenario_name"] = "simple_spread"
+                with self.assertRaisesRegex(ValueError, field):
+                    validate_algorithm_config(args)
         args.env_args["scenario_name"] = "simple_spread"
         validate_algorithm_config(args)
         args.env_args["scenario_name"] = "simple_world_comm"
@@ -721,7 +723,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             validate_algorithm_config(args)
         args.allow_mpe_combined_reward = True
         validate_algorithm_config(args)
-        for field in (spread, food, bonus, overlap, unique):
+        for field in (spread, food, bonus, overlap, shared, unique):
             for value in (0, 1, "True", None):
                 with self.subTest(field=field, value=value):
                     with mock.patch.dict(args.env_args, {field: value}):
@@ -729,7 +731,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
                             validate_algorithm_config(args)
 
     def test_updet_landmark_ids_are_specific_to_climbing_spread(self) -> None:
-        """Validate the model option independently of the occupancy reward.
+        """Validate landmark identities independently of both reward options.
 
         Returns:
             None. Only explicit booleans are valid. Both the registered name
@@ -742,10 +744,13 @@ class TestAlgorithmConfigs(unittest.TestCase):
             validate_algorithm_config(args)
         for key in ("mpe:ClimbingSpread", "mpe:ClimbingSpread-v0"):
             args.env_args["key"] = key
-            for overlap in (False, True):
-                args.env_args["mpe_climbing_spread_require_overlap"] = overlap
-                validate_algorithm_config(args)
-        args.env_args["mpe_climbing_spread_require_overlap"] = False
+            for overlap, shared in product((False, True), repeat=2):
+                with mock.patch.dict(
+                    args.env_args,
+                    mpe_climbing_spread_require_overlap=overlap,
+                    mpe_climbing_spread_prefer_shared=shared,
+                ):
+                    validate_algorithm_config(args)
         args.env_args["scenario_name"] = "simple_spread"
         with self.assertRaisesRegex(AssertionError, "climbing_spread_landmark_ids"):
             validate_algorithm_config(args)

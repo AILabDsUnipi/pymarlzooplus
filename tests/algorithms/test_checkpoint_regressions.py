@@ -339,6 +339,7 @@ class TestCheckpointRegressions(unittest.TestCase):
             mpe_world_comm_food_proximity=False,
             mpe_multi_speaker_listener_linear_cutoff=False,
             mpe_climbing_spread_require_overlap=False,
+            mpe_climbing_spread_prefer_shared=False,
             mpe_double_spread_unique_agents=False,
             mpe_predator_prey_avoid_initial_capture=False,
         )
@@ -347,12 +348,13 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
+            ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_prefer_shared"),
             ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),
             ("mpe:CooperativePredatorPrey-v0", "mpe_predator_prey_avoid_initial_capture"),
         ):
             settings = dict(key=key, reward_scalarisation="sum")
             args, _, learner, _ = rollout("qmix", env="gymma", env_args=settings)
-            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(key=key, field=field), tempfile.TemporaryDirectory() as directory:
                 learner.save_models(directory)
                 args.env_args.update(defaults)
                 learner.load_models(directory)

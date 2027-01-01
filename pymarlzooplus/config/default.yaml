@@ -25,6 +25,8 @@ env_args:
   mpe_multi_speaker_listener_linear_cutoff: False
   # ClimbingSpread only. Require agent and landmark disks to overlap for occupancy.
   mpe_climbing_spread_require_overlap: False
+  # ClimbingSpread only. Prefer the best landmark occupied by both agents.
+  mpe_climbing_spread_prefer_shared: False
   # DoubleSpread only. Count each agent at most once across the two landmarks.
   mpe_double_spread_unique_agents: False
   # CooperativePredatorPrey only. Redraw layouts that already satisfy the capture rule.

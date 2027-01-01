@@ -21,6 +21,7 @@ def make_env(
     mpe_world_comm_food_proximity: bool = False,
     mpe_multi_speaker_listener_linear_cutoff: bool = False,
     mpe_climbing_spread_require_overlap: bool = False,
+    mpe_climbing_spread_prefer_shared: bool = False,
     mpe_double_spread_unique_agents: bool = False,
     mpe_predator_prey_avoid_initial_capture: bool = False,
     end_on_capture: bool = False,
@@ -42,6 +43,8 @@ def make_env(
             in MultiSpeakerListener.
         mpe_climbing_spread_require_overlap: Require overlapping disks for
             ClimbingSpread occupancy.
+        mpe_climbing_spread_prefer_shared: Reward both ClimbingSpread agents
+            for their highest-value shared landmark when available.
         mpe_double_spread_unique_agents: Balance DoubleSpread occupancy without
             counting any agent twice. All reward opt-ins default to False.
         mpe_predator_prey_avoid_initial_capture: Redraw CooperativePredatorPrey starts
@@ -77,6 +80,7 @@ def make_env(
         mpe_climbing_spread_require_overlap,
         mpe_double_spread_unique_agents,
         mpe_predator_prey_avoid_initial_capture,
+        prefer_shared=mpe_climbing_spread_prefer_shared,
     )
     options = {} if world_options is None else world_options
     if name == "simple_doublespread" or (

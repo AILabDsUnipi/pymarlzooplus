@@ -930,12 +930,14 @@ class TestParticleActions(unittest.TestCase):
 
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
+        shared = "mpe_climbing_spread_prefer_shared"
         unique = "mpe_double_spread_unique_agents"
         redraw = "mpe_predator_prey_avoid_initial_capture"
         for scenario, flag in (
             ("simple_spread", spread),
             ("simple_world_comm", food),
             ("climbing_spread", "mpe_climbing_spread_require_overlap"),
+            ("climbing_spread", shared),
             ("simple_doublespread", unique),
             ("cooperative_predator_prey", redraw),
         ):
@@ -966,6 +968,7 @@ class TestParticleActions(unittest.TestCase):
                 ("mpe:SimpleSpread-v0", {food: True}, food),
                 ("mpe:DoubleSpread-2ag-v0", {spread: True}, spread),
                 ("mpe:SimpleSpread-v0", {unique: True}, unique),
+                ("mpe:ClimbingSpread-v0", {shared: True, "scenario_name": "simple_push"}, shared),
                 ("mpe:DoubleSpread-4ag-v0", {unique: 1}, unique),
                 ("mpe:SparsePredatorPrey-v0", {redraw: True}, redraw),
                 ("mpe:CooperativePredatorPrey-v0", {redraw: "False"}, redraw),
@@ -1069,6 +1072,82 @@ class TestParticleActions(unittest.TestCase):
             # It gets -6 even though both still occupy the seven-point one.
             world.agents[1].state.p_pos[:] = (-0.10, 0)
             self.assertEqual(env.step([0, 0])[0], 2)
+
+    def test_climbing_spread_prefers_the_best_shared_landmark_only_when_enabled(self) -> None:
+        """Check individual payoffs for overlapping and disjoint goals.
+
+        Returns:
+            None. A shared goal can outrank either agent's lone penalty.
+            Without a common goal, each keeps its highest-priority lone payoff.
+            The distance rule independently determines which goals qualify.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        for strict, shared in product((False, True), repeat=2):
+            with self.subTest(strict=strict, shared=shared), closing(
+                make_env(
+                    "climbing_spread",
+                    mpe_climbing_spread_require_overlap=strict,
+                    mpe_climbing_spread_prefer_shared=shared,
+                )
+            ) as env:
+                world = env.world
+                left, right, both, neither = -0.175, 0.175, 0.0, 0.9
+                for agent, x in zip(world.agents, (left, right)):
+                    agent.state.p_pos[:] = (x, 0)
+                # Positions are in 5, 7, 11 order. At x = 0.075 the left agent
+                # is 0.25 away, inside only the original occupancy radius.
+                for positions, original, preferred in (
+                    ((both, left, neither), (-5, 5), (5, 5)),
+                    ((both, both, left), (-6, 7), (7, 7)),
+                    ((both, right, left), (-6, -5), (5, 5)),
+                    ((both, both, both), (11, 11), (11, 11)),
+                    ((right, left, left), (-6, 0), (-6, 0)),
+                    ((neither, left, right), (-5, -6), (-5, -6)),
+                    (
+                        (both, 0.075, left),
+                        (-6, -5) if strict else (-6, 7),
+                        (5, 5) if strict else (7, 7),
+                    ),
+                ):
+                    with self.subTest(positions=positions):
+                        for landmark, x in zip(world.landmarks, positions):
+                            landmark.state.p_pos[:] = (x, 0)
+                        scores = tuple(env.reward_callback(a, world) for a in world.agents)
+                        self.assertEqual(scores, preferred if shared else original)
+
+    def test_climbing_spread_shared_goal_changes_only_the_reward(self) -> None:
+        """Reproduce the overlapping five- and seven-point goals at seed 1212.
+
+        Returns:
+            None. The default pays -5 and +5 for all 25 first moves. The
+            opt-in pays +5 each. Both modes keep identical observations,
+            benchmark diagnostics and time limits across repeated resets.
+        """
+        key = "mpe:ClimbingSpread-v0"
+        for mode, expected in (("sum", 20), ("mean", 10)):
+            options = dict(time_limit=1, reward_scalarisation=mode, benchmark=True)
+            with self.subTest(mode=mode), closing(
+                _GymmaWrapper(key, **options)
+            ) as original, closing(
+                _GymmaWrapper(key, mpe_climbing_spread_prefer_shared=True, **options)
+            ) as preferred:
+                first = original.original_env.unwrapped
+                second = preferred.original_env.unwrapped
+                for actions in product(range(5), repeat=2):
+                    initial, _ = original.reset(seed=1212)
+                    again, _ = preferred.reset(seed=1212)
+                    np.testing.assert_array_equal(initial, again)
+                    self.assertEqual(original.step(actions), (0, True, {"episode_limit": True}))
+                    self.assertEqual(
+                        preferred.step(actions),
+                        (expected, True, {"episode_limit": True}),
+                    )
+                    np.testing.assert_array_equal(original.get_obs(), preferred.get_obs())
+                    self.assertEqual(
+                        first.info_callback(first.agents[0], first.world),
+                        second.info_callback(second.agents[0], second.world),
+                    )
 
     def test_mpe_speaker_bonus_cutoff_is_independent_of_squared_distance_cost(self) -> None:
         """Check listener and speaker rewards across the two bonus boundaries.

@@ -1178,6 +1178,16 @@ the distance must be strictly below the sum of both radii (0.20). Tests
 check joint and lone-agent payoffs, both boundaries, changes to landmark
 size and the priority of overlapping goals.
 
+By default, each ClimbingSpread agent scores its highest-value occupied
+landmark. With `env_args.mpe_climbing_spread_prefer_shared=True`, both score
+the best landmark they occupy together. Without a shared landmark, lone
+payoffs are unchanged. The setting works with either occupancy radius and
+either UPDeT landmark encoding. At seed 1212 with the default radius, all
+25 first moves give individual payoffs of -5 and +5 by default or +5 each
+with shared priority. MPE repeats the team total for both agents, so Gymma
+reports 20 with `sum` or 10 with `mean` when enabled. Tests also compare
+observations, benchmark diagnostics, model checkpoints and replay settings.
+
 DoubleSpread counts both contacts by default when an agent overlaps both
 landmarks. With `env_args.mpe_double_spread_unique_agents=True`, each agent
 can count toward one landmark at most. The reward uses the largest achievable

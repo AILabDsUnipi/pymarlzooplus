@@ -2080,6 +2080,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.env_args["mpe_climbing_spread_require_overlap"],
             args.env_args["mpe_double_spread_unique_agents"],
             args.env_args["mpe_predator_prey_avoid_initial_capture"],
+            prefer_shared=args.env_args["mpe_climbing_spread_prefer_shared"],
         )
         validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"], args.env_args)
         validate_lbf_action_mask(args.env_args["key"], args.env_args["lbf_action_mask"])

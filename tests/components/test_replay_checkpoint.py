@@ -484,10 +484,11 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
+            ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_prefer_shared"),
             ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),
             ("mpe:CooperativePredatorPrey-v0", "mpe_predator_prey_avoid_initial_capture"),
         ):
-            with self.subTest(key=key):
+            with self.subTest(key=key, field=field):
                 self.args.env_args = {"key": key}
                 save_replay_buffer(self.directory, replay, self.args)
                 for enabled in (False, True):

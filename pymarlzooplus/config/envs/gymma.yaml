@@ -36,6 +36,12 @@ env_args:
   # UPDeT can also learn distinct landmark identities independently of this
   # rule. Set climbing_spread_landmark_ids in algs/updet.yaml or after "with".
   mpe_climbing_spread_require_overlap: False
+  # ClimbingSpread only. False scores each agent's highest-value occupied
+  # landmark first, even if it gives a lone-agent penalty. True gives both
+  # agents the best payoff they share (11, 7 or 5). With no shared landmark,
+  # the original lone penalties still apply. Independent of the radius and
+  # UPDeT landmark identities. Keep the scoring rule fixed on resume.
+  mpe_climbing_spread_prefer_shared: False
   # DoubleSpread only. False counts an agent on both landmarks if it overlaps
   # both. True assigns each agent to at most one landmark it overlaps, choosing
   # the split that maximizes the smaller group. With four agents on both,
@@ -198,6 +204,7 @@ t_max: 10000000
 #     allow_mpe_combined_reward=True
 #   env_args.key=mpe:MultiSpeakerListener-v0 env_args.mpe_multi_speaker_listener_linear_cutoff=True
 #   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_require_overlap=True
+#   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_prefer_shared=True
 #   env_args.key=mpe:DoubleSpread-4ag-v0 env_args.mpe_double_spread_unique_agents=True
 # For a new UPDeT model with separate landmark embeddings and the original reward
 #   python -m pymarlzooplus.main --config=updet --env-config=gymma with \

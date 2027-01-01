@@ -527,6 +527,8 @@ class _GymmaWrapper(MultiAgentEnv):
             with each agent counted on at most one landmark.
         mpe_predator_prey_avoid_initial_capture: Redraw already-captured starts in
             CooperativePredatorPrey.
+        mpe_climbing_spread_prefer_shared: Prioritize the best landmark occupied
+            by both ClimbingSpread agents.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -548,6 +550,7 @@ class _GymmaWrapper(MultiAgentEnv):
         mpe_climbing_spread_require_overlap: bool = False,
         mpe_double_spread_unique_agents: bool = False,
         mpe_predator_prey_avoid_initial_capture: bool = False,
+        mpe_climbing_spread_prefer_shared: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -586,6 +589,8 @@ class _GymmaWrapper(MultiAgentEnv):
                 to at most one reachable landmark. Defaults to False.
             mpe_predator_prey_avoid_initial_capture: Require CooperativePredatorPrey to
                 start with at most one predator in capture range. Defaults to False.
+            mpe_climbing_spread_prefer_shared: Reward both agents for their best
+                shared ClimbingSpread landmark when available. Defaults to False.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -615,6 +620,7 @@ class _GymmaWrapper(MultiAgentEnv):
                 mpe_climbing_spread_require_overlap,
                 mpe_double_spread_unique_agents,
                 mpe_predator_prey_avoid_initial_capture,
+                prefer_shared=mpe_climbing_spread_prefer_shared,
             )
         )
         validate_gymma_msg_bits(key, msg_bits, kwargs)

@@ -19,19 +19,29 @@ class Scenario(BaseScenario):
     Args:
         mpe_climbing_spread_require_overlap: Require the agent and landmark
             disks to overlap to earn a payoff or incur a lone-agent penalty.
+        mpe_climbing_spread_prefer_shared: Give both agents the highest payoff
+            among landmarks they occupy together, if any.
     """
 
-    def __init__(self, *, mpe_climbing_spread_require_overlap: bool = False) -> None:
-        """Select the occupancy rule for this scenario across episode resets.
+    def __init__(
+        self,
+        *,
+        mpe_climbing_spread_require_overlap: bool = False,
+        mpe_climbing_spread_prefer_shared: bool = False,
+    ) -> None:
+        """Select the occupancy and scoring rules for this scenario across resets.
 
         Args:
             mpe_climbing_spread_require_overlap: Use the sum of the radii.
                 False keeps the larger entity's diameter as the cutoff.
+            mpe_climbing_spread_prefer_shared: Prioritize a shared landmark.
+                False keeps each agent's own highest-value landmark first.
 
         Returns:
-            None. The rule affects rewards only.
+            None. Both options affect rewards only.
         """
         self.require_overlap: bool = mpe_climbing_spread_require_overlap
+        self.prefer_shared: bool = mpe_climbing_spread_prefer_shared
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -143,26 +153,33 @@ class Scenario(BaseScenario):
         return bool(dist < cutoff)
 
     def reward(self, agent: Agent, world: World) -> float:
-        """Score the highest-priority landmark occupied by this agent.
+        """Score occupied landmarks in descending order of joint payoff.
 
         Args:
             agent: Agent whose individual payoff is requested.
             world: The two agents and three landmarks at the current step.
 
         Returns:
-            The joint payoff if the teammate occupies the same landmark,
-            the lone-agent payoff otherwise, or zero outside all landmarks.
+            By default the first occupied landmark determines this agent's
+            joint or lone payoff. With shared priority, both agents earn the
+            best joint payoff available. If none exists, each keeps its
+            original lone payoff or zero outside all landmarks.
         """
         other = next(a for a in world.agents if a is not agent)
-        # Preserve the original priority even when a lower-value landmark
-        # would give a joint payoff and the first one gives a penalty.
+        # Remember only the first lone payoff while searching for a shared
+        # goal. A lower-value solo contact must never erase that penalty.
+        first_alone = None
         for index, joint, alone in ((2, 11, -6), (1, 7, -5), (0, 5, 0)):
             landmark = world.landmarks[index]
-            if self.is_collision(agent, landmark, require_overlap=self.require_overlap):
-                if self.is_collision(other, landmark, require_overlap=self.require_overlap):
-                    return joint
+            if not self.is_collision(agent, landmark, require_overlap=self.require_overlap):
+                continue
+            if self.is_collision(other, landmark, require_overlap=self.require_overlap):
+                return joint
+            if not self.prefer_shared:
                 return alone
-        return 0
+            if first_alone is None:
+                first_alone = alone
+        return 0 if first_alone is None else first_alone
 
     @staticmethod
     def observation(agent: Agent, world: World) -> ndarray:
