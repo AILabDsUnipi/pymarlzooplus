@@ -289,12 +289,14 @@ class TestCheckpointRegressions(unittest.TestCase):
             mpe_world_comm_food_proximity=False,
             mpe_multi_speaker_listener_linear_cutoff=False,
             mpe_climbing_spread_require_overlap=False,
+            mpe_double_spread_unique_agents=False,
         )
         for key, field in (
             ("mpe:SimpleSpread-3-v0", "mpe_spread_exclude_self_collisions"),
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
+            ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),
         ):
             settings = dict(key=key, reward_scalarisation="sum")
             args, _, learner, _ = rollout("qmix", env="gymma", env_args=settings)

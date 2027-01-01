@@ -1138,6 +1138,15 @@ ClimbingSpread counts an agent on a landmark below twice the larger radius
 the distance must be strictly below the sum of both radii (0.20). Tests
 check joint and lone-agent payoffs, both boundaries, changes to landmark
 size and the priority of overlapping goals.
+
+DoubleSpread counts both contacts by default when an agent overlaps both
+landmarks. With `env_args.mpe_double_spread_unique_agents=True`, each agent
+can count toward one landmark at most. The reward uses the largest achievable
+smaller group. Tests compare all 256 four-agent contact patterns against
+exhaustive assignments and exercise both Gymma reductions on every registered
+team size. With seed 798 and four idle agents, just one reaches both landmarks.
+The first Gymma sum changes from 16 to 0.
+
 Model and replay tests verify that old runs match the disabled settings and
 training cannot switch reward formulas at resume.
 

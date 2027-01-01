@@ -627,6 +627,14 @@ class TestAlgorithmConfigs(unittest.TestCase):
         food = "mpe_world_comm_food_proximity"
         bonus = "mpe_multi_speaker_listener_linear_cutoff"
         overlap = "mpe_climbing_spread_require_overlap"
+        unique = "mpe_double_spread_unique_agents"
+        with mock.patch.dict(args.env_args, {unique: True}):
+            for name in ("DoubleSpread-2ag", "DoubleSpread-10ag-v0"):
+                args.env_args["key"] = f"mpe:{name}"
+                validate_algorithm_config(args)
+            args.env_args["scenario_name"] = "simple_spread"
+            with self.assertRaisesRegex(ValueError, unique):
+                validate_algorithm_config(args)
         args.env_args.update(key="mpe:MultiSpeakerListener-v0", **{bonus: True})
         validate_algorithm_config(args)
         args.env_args["key"] = "mpe:SimpleSpeakerListener-v0"
@@ -654,7 +662,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             validate_algorithm_config(args)
         args.allow_mpe_combined_reward = True
         validate_algorithm_config(args)
-        for field in (spread, food, bonus, overlap):
+        for field in (spread, food, bonus, overlap, unique):
             for value in (0, 1, "True", None):
                 with self.subTest(field=field, value=value):
                     with mock.patch.dict(args.env_args, {field: value}):

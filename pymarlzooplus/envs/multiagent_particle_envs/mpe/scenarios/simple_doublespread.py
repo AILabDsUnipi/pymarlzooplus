@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
+from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Entity, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios import display_colors
 
@@ -13,16 +13,24 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Cooperative balancing of simultaneous occupancy across landmarks."""
+    """Reward the smaller of two groups occupying the landmarks.
 
-    def __init__(self) -> None:
-        """Initialize the state and configuration for this object.
+    Args:
+        mpe_double_spread_unique_agents: Assign each agent to at most one
+            landmark it overlaps. By default both contacts count.
+    """
 
-        Cooperative balancing of simultaneous occupancy across landmarks.
+    def __init__(self, *, mpe_double_spread_unique_agents: bool = False) -> None:
+        """Set the occupancy rule for this scenario's rewards and benchmark.
+
+        Args:
+            mpe_double_spread_unique_agents: Maximize the smaller group
+                without assigning the same agent to both landmarks.
 
         Returns:
-            None: Initializes the instance in place.
+            None. Other scenarios and the world's physics are unaffected.
         """
+        self.unique_agents: bool = mpe_double_spread_unique_agents
         self.landmark_colors = None
         self.colors = None
         self.cooperative = True
@@ -91,22 +99,20 @@ class Scenario(BaseScenario):
             landmark.state.p_vel = np.zeros(world.dim_p)
 
     @staticmethod
-    def is_collision(agent1: Agent, agent2: Agent) -> bool:
-        """Return whether the entities' center distance is smaller than the sum of their radii.
+    def is_collision(agent1: Entity, agent2: Entity) -> bool:
+        """Check strict disk overlap using each entity's current radius.
 
         Args:
-            agent1 (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
-            agent2 (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
+            agent1: First particle, normally the agent.
+            agent2: Second particle, normally the landmark.
 
         Returns:
-            bool: whether the entities' center distance is smaller than the sum of their radii.
+            True when the interiors overlap. Tangency does not count.
         """
         delta_pos = agent1.state.p_pos - agent2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
         dist_min = agent1.size + agent2.size
-        return True if dist < dist_min else False
+        return bool(dist < dist_min)
 
     def reward(self, agent: Agent, world: World) -> float:
         """Return the shared minimum landmark-occupancy count.
@@ -125,22 +131,28 @@ class Scenario(BaseScenario):
         return self.global_reward(world)
 
     def global_reward(self, world: World) -> float:
-        """Count agents overlapping each landmark and return the smallest occupancy count.
+        """Score simultaneous occupancy of the two landmarks.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Current agent and landmark positions and radii.
 
         Returns:
-            float: Scenario reward computed from the current particle positions, goals,
-                communication, and collision rules.
+            The smaller contact count by default. With unique agents, the
+            largest count attainable on both landmarks by disjoint groups.
+            No assignment persists between steps.
         """
-        each = []
-        for landmark in world.landmarks:
-            each.append(
-                sum([1.0 if self.is_collision(agent, landmark) else 0.0 for agent in world.agents])
-            )
-        return min(each)
+        occupants = [
+            {i for i, agent in enumerate(world.agents) if self.is_collision(agent, landmark)}
+            for landmark in world.landmarks
+        ]
+        score = min(len(group) for group in occupants)
+        if self.unique_agents:
+            first, second = occupants
+            # Scoring k requires k contacts per landmark and 2*k distinct
+            # agents in the union. Those bounds suffice for two landmarks:
+            # use exclusive contacts first, then fill deficits from the overlap.
+            score = min(score, len(first | second) // 2)
+        return float(score)
 
     @staticmethod
     def observation(agent: Agent, world: World) -> ndarray:

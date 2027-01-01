@@ -21,6 +21,7 @@ def make_env(
     mpe_world_comm_food_proximity: bool = False,
     mpe_multi_speaker_listener_linear_cutoff: bool = False,
     mpe_climbing_spread_require_overlap: bool = False,
+    mpe_double_spread_unique_agents: bool = False,
     **environment_options: Any,
 ) -> ParticleEnv:
     """Construct a standalone environment from a bundled particle scenario.
@@ -38,7 +39,9 @@ def make_env(
         mpe_multi_speaker_listener_linear_cutoff: Use the linear goal radius
             in MultiSpeakerListener.
         mpe_climbing_spread_require_overlap: Require overlapping disks for
-            ClimbingSpread occupancy. All reward opt-ins default to False.
+            ClimbingSpread occupancy.
+        mpe_double_spread_unique_agents: Balance DoubleSpread occupancy without
+            counting any agent twice. All reward opt-ins default to False.
         **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
             including viewer settings or explicit callback overrides.
 
@@ -61,6 +64,7 @@ def make_env(
         mpe_world_comm_food_proximity,
         mpe_multi_speaker_listener_linear_cutoff,
         mpe_climbing_spread_require_overlap,
+        mpe_double_spread_unique_agents,
     )
     options = {} if world_options is None else world_options
     if name == "simple_doublespread" or (

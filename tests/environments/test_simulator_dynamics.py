@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import closing
+from itertools import product
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import Mock, patch
@@ -173,6 +174,88 @@ class TestParticleActions(unittest.TestCase):
             second.step([0] * count)
             np.testing.assert_array_equal(first.get_obs(), second.get_obs())
         self.assertEqual(np.random.random(), np.random.RandomState(93).random())
+
+    def test_double_spread_unique_agents_maximizes_the_smaller_group(self) -> None:
+        """Check all four-agent layouts against exhaustive assignment.
+
+        Returns:
+            None. Each agent can reach neither, the first, the second or
+            both landmarks. The default counts both contacts. The opt-in
+            finds the best split without assigning anyone twice.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        # A radius of 0.20 around centers at -0.15 and +0.15 gives four
+        # possible memberships. Zero denotes an agent outside both disks.
+        positions = (0.9, -0.25, 0.25, 0.0)
+        choices = ((0,), (1,), (2,), (1, 2))
+        for enabled in (False, True):
+            with closing(
+                make_env(
+                    "simple_doublespread",
+                    world_options={"N": 4},
+                    benchmark=True,
+                    mpe_double_spread_unique_agents=enabled,
+                )
+            ) as env:
+                env.reset(seed=73)
+                for landmark, x in zip(env.world.landmarks, (-0.15, 0.15)):
+                    landmark.state.p_pos[:] = (x, 0)
+                for layout in product(range(4), repeat=4):
+                    for agent, i in zip(env.agents, layout):
+                        agent.state.p_pos[:] = (positions[i], 0)
+                    allowed = [choices[i] for i in layout]
+                    if enabled:
+                        expected = max(
+                            min(plan.count(1), plan.count(2)) for plan in product(*allowed)
+                        )
+                    else:
+                        expected = min(sum(goal in pair for pair in allowed) for goal in (1, 2))
+                    _, rewards, _, _, info = env.step([0] * 4)
+                    self.assertEqual(info["n"], [expected] * 4, layout)
+                    self.assertEqual(rewards, [4 * expected] * 4, layout)
+
+    def test_double_spread_unique_agents_changes_only_the_reward(self) -> None:
+        """Exercise Gymma's registered teams and a seeded single-agent overlap.
+
+        Returns:
+            None. The original and opt-in worlds stay in sync. Both Gymma
+            reductions use the selected rule. Tangency still counts as outside.
+        """
+        for count in range(2, 11, 2):
+            key = f"mpe:DoubleSpread-{count}ag-v0"
+            for mode in ("sum", "mean"):
+                scale = count * count if mode == "sum" else count
+                with self.subTest(count=count, mode=mode), closing(
+                    _GymmaWrapper(key, seed=798, reward_scalarisation=mode)
+                ) as original, closing(
+                    _GymmaWrapper(
+                        key,
+                        seed=798,
+                        reward_scalarisation=mode,
+                        mpe_double_spread_unique_agents=True,
+                    )
+                ) as unique:
+                    np.testing.assert_array_equal(original.reset()[0], unique.reset()[0])
+                    idle = [0] * count
+                    if count == 4:
+                        # Only the third agent reaches either landmark, and it reaches both.
+                        self.assertEqual(original.step(idle)[0], scale)
+                        self.assertEqual(unique.step(idle)[0], 0)
+                        np.testing.assert_array_equal(original.get_obs(), unique.get_obs())
+                    for radius, before, after in (
+                        (0.15, count, count // 2),
+                        (0.20, 0, 0),
+                    ):
+                        for env, expected in ((original, before), (unique, after)):
+                            env.reset()
+                            world = env.original_env.unwrapped.world
+                            for agent in world.agents:
+                                agent.state.p_pos[:] = 0
+                            for landmark, x in zip(world.landmarks, (-radius, radius)):
+                                landmark.state.p_pos[:] = (x, 0)
+                            self.assertEqual(env.step(idle)[0], scale * expected)
+                        np.testing.assert_array_equal(original.get_obs(), unique.get_obs())
 
     def test_particle_benchmark_preserves_transitions_and_individual_scores(self) -> None:
         """Exercise scenarios without a specialized benchmark callback.
@@ -543,19 +626,24 @@ class TestParticleActions(unittest.TestCase):
 
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
+        unique = "mpe_double_spread_unique_agents"
         for scenario, flag in (
             ("simple_spread", spread),
             ("simple_world_comm", food),
             ("climbing_spread", "mpe_climbing_spread_require_overlap"),
+            ("simple_doublespread", unique),
         ):
+            options: Dict[str, Any] = {flag: True}
+            if scenario == "simple_doublespread":
+                options["world_options"] = {"N": 3}
             with self.subTest(scenario=scenario), closing(
-                make_env(scenario, **{flag: True})
+                make_env(scenario, **options)
             ) as direct, closing(
                 _GymmaWrapper(
                     "mpe:SimpleReference-v0",
                     seed=17,
                     scenario_name=scenario,
-                    **{flag: True},
+                    **options,
                 )
             ) as wrapped:
                 direct.reset(seed=17)
@@ -571,6 +659,8 @@ class TestParticleActions(unittest.TestCase):
             for key, options, field in (
                 ("mpe:SimpleSpread-v0", {food: True}, food),
                 ("mpe:DoubleSpread-2ag-v0", {spread: True}, spread),
+                ("mpe:SimpleSpread-v0", {unique: True}, unique),
+                ("mpe:DoubleSpread-4ag-v0", {unique: 1}, unique),
                 ("mpe:SimpleSpread-v0", {spread: True, "scenario_name": "simple_push"}, spread),
                 ("mpe:SimpleWorldComm-v0", {food: 1}, food),
                 ("rware:rware-tiny-2ag-v1", {food: True}, food),

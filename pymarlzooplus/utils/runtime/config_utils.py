@@ -2046,6 +2046,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.env_args["mpe_world_comm_food_proximity"],
             args.env_args["mpe_multi_speaker_listener_linear_cutoff"],
             args.env_args["mpe_climbing_spread_require_overlap"],
+            args.env_args["mpe_double_spread_unique_agents"],
         )
         validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"], args.env_args)
         validate_lbf_action_mask(args.env_args["key"], args.env_args["lbf_action_mask"])
