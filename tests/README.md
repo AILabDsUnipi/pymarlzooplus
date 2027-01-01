@@ -1140,6 +1140,14 @@ the prey's position and velocity in all three predators' observations.
 UPDeT includes those four fields in one prey token per predator. The QMIX
 and UPDeT training checks use seed 76257 without `allow_mpe_combined_reward`.
 
+The top-level `mpe_predator_prey_progress` switch defaults to false. The
+learner tests check the bounded progress reward for the second-closest
+predator under both reductions. They exercise changes in predator order,
+true terminals, timeouts, padding, normalization and real QMIX and
+UPDeT updates. Replay retains sparse rewards. Resuming a shaped run requires
+the same switch and discount, while standalone evaluation always scores
+captures alone.
+
 SimpleSpread counts self-collisions by default. With
 `env_args.mpe_spread_exclude_self_collisions=True`, two distinct agents
 at the same position still collide and benchmark counts follow the reward.

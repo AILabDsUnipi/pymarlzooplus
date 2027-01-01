@@ -19,6 +19,7 @@ from pymarlzooplus.components.buffers.regular_buffer import (
 from pymarlzooplus.components.data_processing.normalization import RunningMeanStd
 from pymarlzooplus.components.optimizers import learner_optimizer
 from pymarlzooplus.modules.mixers import build_mixer
+from pymarlzooplus.utils.environments.predator_prey import predator_prey_progress
 from pymarlzooplus.utils.learning import checkpoint_metadata
 from pymarlzooplus.utils.learning.checkpoint_utils import (
     hard_update,
@@ -32,6 +33,7 @@ from pymarlzooplus.utils.learning.rl_utils import one_step_returns
 from pymarlzooplus.utils.runtime.config_utils import (
     validate_double_q,
     validate_eoi_config,
+    validate_predator_prey_progress,
     validate_running_normalization,
 )
 from pymarlzooplus.utils.torch_utils import (
@@ -100,10 +102,13 @@ class qLearner:
             None: Initializes the instance in place.
 
         Raises:
-            AssertionError: Invalid target update, Double Q, normalization or EOI setting.
+            AssertionError: Invalid target update, Double Q, normalization, EOI or
+                predator progress setting.
+            ValueError: Unknown reward reduction for predator progress.
         """
         validate_double_q(args)
         validate_running_normalization(args)
+        validate_predator_prey_progress(args)
         self.args = args
         self.target_schedule: TargetUpdateSchedule = TargetUpdateSchedule(args)
         if args.name == "eoi":
@@ -156,6 +161,8 @@ class qLearner:
         EOI shaping adds the mean identity bonus to the joint QMIX target before
         normalization. Exploration changes behavior during collection. Auxiliary
         gradient adds a separate agent objective. Both retain the task reward.
+        Optional CooperativePredatorPrey shaping adds the discounted change in
+        the team's capture potential before normalization, leaving replay intact.
         Reward and return moments include only real transitions, retaining terminal rewards
         and excluding padding/final observation slots. Normalized invalid entries are zero.
 
@@ -187,6 +194,9 @@ class qLearner:
         Returns:
             ndarray: One detached, unweighted replay priority per sampled episode, in batch
                 order. The runner uses these values to update PER sampling mass.
+
+        Raises:
+            ValueError: Predator progress is enabled with an incompatible observation layout.
         """
 
         # Get the relevant quantities
@@ -207,6 +217,12 @@ class qLearner:
                 dim=-1,
                 keepdim=True,
             )
+        if self.args.mpe_predator_prey_progress:
+            bonus = predator_prey_progress(batch["obs"], mask, terminated, self.args.gamma)
+            # Keep the bonus in the same units as Gymma's capture reward.
+            if self.args.env_args["reward_scalarisation"] == "mean":
+                bonus = bonus / self.n_agents
+            rewards = rewards + bonus
         if self.args.standardise_rewards:
             rewards = self.rew_ms.update_and_normalize(rewards, mask)
 

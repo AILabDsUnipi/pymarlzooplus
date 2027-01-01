@@ -7,6 +7,9 @@ env: "gymma" # Use --env-config to select a different environment preset.
 # Training on MPE tasks with opposing roles requires an explicit opt-in.
 # Gymma combines both sides' rewards into one objective. See envs/gymma.yaml.
 allow_mpe_combined_reward: False
+# QMIX and UPDeT on CooperativePredatorPrey only. Add a discounted progress
+# reward to sampled training targets. Evaluation and replay stay capture-only.
+mpe_predator_prey_progress: False
 env_args:
   key: "lbforaging:Foraging-4s-11x11-3p-2f-coop-v2" # Cooperative LBF with three agents.
   time_limit: 50 # Positive integer episode limit. LBF allows at most 50 steps.

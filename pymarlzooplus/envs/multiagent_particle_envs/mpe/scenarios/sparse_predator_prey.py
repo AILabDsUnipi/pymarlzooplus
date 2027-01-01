@@ -6,6 +6,11 @@ import numpy as np
 
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.core import Agent, Landmark, World
 from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenario import BaseScenario
+from pymarlzooplus.utils.environments.predator_prey import (
+    CAPTURE_FACTOR,
+    PREDATOR_RADIUS,
+    PREY_RADIUS,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -40,7 +45,7 @@ class Scenario(BaseScenario):
             agent.collide = True
             agent.silent = True
             agent.adversary = True if i < num_adversaries else False
-            agent.size = 0.075 if agent.adversary else 0.05
+            agent.size = PREDATOR_RADIUS if agent.adversary else PREY_RADIUS
             agent.accel = 3.0 if agent.adversary else 4.0
             agent.max_speed = 1.0 if agent.adversary else 1.3
         # add landmarks
@@ -123,7 +128,7 @@ class Scenario(BaseScenario):
         delta_pos = agent1.state.p_pos - agent2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
         dist_min = agent1.size + agent2.size
-        return True if dist < 1.8 * dist_min else False
+        return bool(dist < CAPTURE_FACTOR * dist_min)
 
     def is_prey_caught(self, agent: Agent, world: World) -> bool:
         """Check simultaneous capture by at least two predators.

@@ -225,6 +225,11 @@ class TestSearchPreflight(unittest.TestCase):
                 ["mpe:CooperativePredatorPrey-v0", "mpe:SparsePredatorPrey-v0"],
             ),
             (
+                {"--config": "qmix", "mpe_predator_prey_progress": True},
+                "env_args.key",
+                ["mpe:CooperativePredatorPrey-v0", "mpe:SimpleSpread-3-v0"],
+            ),
+            (
                 {"--config": "qmix", "env_args.key": "mpe:SimplePush-v0"},
                 "allow_mpe_combined_reward",
                 [True, False],

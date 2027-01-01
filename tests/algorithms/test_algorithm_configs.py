@@ -630,6 +630,41 @@ class TestAlgorithmConfigs(unittest.TestCase):
         )
         validate_algorithm_config(args)
 
+    def test_predator_progress_requires_a_matching_task_and_learner(self) -> None:
+        """Check the training opt-in against the effective scenario and preset.
+
+        Returns:
+            None. Only explicit booleans are accepted and an override cannot
+            accidentally apply the three-predator layout to another task.
+        """
+        field = "mpe_predator_prey_progress"
+        for name in ("qmix", "updet"):
+            args = configured_args(name, env="gymma", batch_size_run=1)
+            self.assertIs(args.mpe_predator_prey_progress, False)
+            args.env_args["key"] = "mpe:CooperativePredatorPrey-v0"
+            args.mpe_predator_prey_progress = True
+            validate_algorithm_config(args)
+            for invalid in (1, "False", None):
+                with mock.patch.object(args, field, invalid):
+                    with self.assertRaisesRegex(AssertionError, field):
+                        validate_algorithm_config(args)
+            args.env_args["scenario_name"] = "simple_spread"
+            with self.assertRaisesRegex(AssertionError, field):
+                validate_algorithm_config(args)
+            args.env_args.update(
+                key="mpe:SimpleReference-v0",
+                scenario_name="cooperative_predator_prey",
+            )
+            validate_algorithm_config(args)
+            args.env = "synthetic"
+            with self.assertRaisesRegex(AssertionError, field):
+                validate_algorithm_config(args)
+        other = configured_args("vdn", env="gymma", batch_size_run=1)
+        other.env_args["key"] = "mpe:CooperativePredatorPrey-v0"
+        other.mpe_predator_prey_progress = True
+        with self.assertRaisesRegex(AssertionError, field):
+            validate_algorithm_config(other)
+
     def test_mpe_reward_rules_require_the_matching_scenario_and_explicit_booleans(self) -> None:
         """Validate aliases, overrides and independent training consent.
 

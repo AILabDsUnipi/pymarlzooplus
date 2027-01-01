@@ -87,7 +87,8 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
             the runner. The observation width or pixel shape is stored in unit_dim.
 
     Returns:
-        A JSON object with simulator options grouped under env_args.
+        A JSON object with simulator options grouped under env_args. An
+        enabled predator progress reward also records its discount separately.
         No training schedule, device, random seed or storage path is included.
 
     Raises:
@@ -119,6 +120,10 @@ def _metadata(args: SimpleNamespace) -> Dict[str, object]:
     # has no use_rnn setting and value-based learners have no critic_type.
     preset = vars(args)
     fields.update({key: preset[key] for key in _MODEL_FIELDS if key in preset})
+    if args.mpe_predator_prey_progress:
+        # The discount defines the bonus and the units of its saved moments.
+        # Omit the field for historical capture-only checkpoints.
+        fields["mpe_predator_prey_progress"] = {"gamma": float(args.gamma)}
     if args.agent == "updet" and args.climbing_spread_landmark_ids:
         # Older models have three type rows and no flag. Keep their metadata
         # unchanged by default. A five-row model must match even for evaluation.
@@ -253,6 +258,7 @@ def validate(path: str, args: SimpleNamespace) -> None:
 
     Returns:
         None. Training requires the original task even with empty replay.
+        Only training resumes must match the optional predator progress signal.
         Standalone evaluation and recording log one warning for a changed task
         after checking every model and observation setting. Every transfer
         needs two named scenarios, even if only a reward or horizon changes.
@@ -277,6 +283,10 @@ def validate(path: str, args: SimpleNamespace) -> None:
     # Separate simulator fields from model fields so a new model setting can
     # never silently become optional during a cross-task evaluation.
     current = _metadata(args)
+    if args.evaluate or args.save_replay or args.save_video:
+        # Standalone rollouts never shape rewards or update running moments.
+        saved.pop("mpe_predator_prey_progress", None)
+        current.pop("mpe_predator_prey_progress", None)
     options = saved.pop("env_args", None)
     expected = cast(Dict[str, object], current.pop("env_args"))
     conflicts = _differences(saved, current)

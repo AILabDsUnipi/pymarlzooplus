@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import weakref
 from contextlib import ExitStack
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Tuple
@@ -667,6 +668,95 @@ class TestTrainingRegressions(unittest.TestCase):
             None: No value is returned.
         """
         torch.manual_seed(19)
+
+    def test_predator_progress_respects_endings_and_order(self) -> None:
+        """Check bounded distance shaping on a capture and a time limit.
+
+        Returns:
+            None. Switching predator identities leaves the second distance
+            intact. Terminal and padded successors cannot leak into the bonus.
+        """
+        from pymarlzooplus.utils.environments.predator_prey import predator_prey_progress
+
+        obs = torch.zeros(2, 4, 3, 16, dtype=torch.float64)
+        # Subtracting the 0.225 radius gives gaps of 1, 0.25 and 0.6.
+        # The bounded costs are 0.5, 0.2 and 0.375 respectively.
+        obs[:, 0, :, 12] = torch.tensor([2.0, -1.225, 0.1], dtype=obs.dtype)
+        obs[:, 1, :, 13] = torch.tensor([-0.475, 0.1, 1.5], dtype=obs.dtype)
+        obs[0, 2:] = float("nan")
+        obs[1, 2, :, 12:14] = torch.tensor([[0.1, 0], [1, 1], [0.495, 0.66]], dtype=obs.dtype)
+        obs[1, 3] = float("nan")
+        obs.requires_grad_()
+        mask = torch.tensor([[1, 1, 0], [1, 1, 0]]).unsqueeze(-1)
+        terminal = torch.zeros_like(mask)
+        terminal[0, 1] = 1
+        for gamma in (0.0, 0.9, 1.0):
+            expected = obs.new_tensor(
+                [[0.5 - gamma * 0.2, 0.2, 0], [0.5 - gamma * 0.2, 0.2 - gamma * 0.375, 0]],
+            )
+            for observations in (obs, obs.flip(2)):
+                bonus = predator_prey_progress(observations, mask, terminal, gamma)
+                self.assertFalse(bonus.requires_grad)
+                torch.testing.assert_close(bonus, expected.unsqueeze(-1))
+        with self.assertRaisesRegex(ValueError, "CooperativePredatorPrey"):
+            predator_prey_progress(obs[:, :, :2], mask, terminal, 0.9)
+
+    def test_predator_progress_changes_only_sampled_training_rewards(self) -> None:
+        """Inspect the rewards entering normalization in both real Q learners.
+
+        Returns:
+            None. Each reduction preserves the relative bonus scale. Training
+            changes the network and leaves the original sparse batch untouched.
+        """
+        from pymarlzooplus.utils.learning.training_utils import build_episode_scheme
+
+        for name, mode, enabled in product(("qmix", "updet"), ("sum", "mean"), (False, True)):
+            with self.subTest(name=name, mode=mode, enabled=enabled):
+                args = configured_args(
+                    name,
+                    env="gymma",
+                    n_agents=3,
+                    n_actions=5,
+                    unit_dim=16,
+                    state_shape=48,
+                    gamma=0.9,
+                    mpe_predator_prey_progress=enabled,
+                )
+                args.env_args.update(
+                    key="mpe:CooperativePredatorPrey-v0",
+                    reward_scalarisation=mode,
+                )
+                info = {"obs_shape": 16, "state_shape": 48, "n_actions": 5}
+                scheme, groups, preprocess = build_episode_scheme(args, info)
+                batch = buffers.EpisodeBatch(scheme, groups, 1, 3, preprocess=preprocess)
+                mac, learner, _ = make_learner(args, batch.scheme, groups)
+                batch["filled"].fill_(1)
+                batch["avail_actions"].fill_(1)
+                batch["actions_onehot"][..., 0] = 1
+                batch["obs"][0, :, :, 12] = torch.tensor(
+                    [[0.1, 1.225, 2], [0.475, 1, 0.1], [0.1, 1, 0.2]],
+                )
+                batch["state"].copy_(batch["obs"].flatten(2))
+                batch["terminated"][0, 1] = 1
+                divisor = 3 if mode == "mean" else 1
+                batch["reward"][0, 1] = 2 / divisor
+                original = batch["reward"].clone()
+                before = [p.detach().clone() for p in mac.parameters()]
+                moments = learner.rew_ms
+                with mock.patch.object(
+                    moments,
+                    "update_and_normalize",
+                    wraps=moments.update_and_normalize,
+                ) as update:
+                    learner.train(batch, 1, 1)
+                rewards = update.call_args.args[0]
+                expected = torch.tensor([0.32, 2.2] if enabled else [0.0, 2.0])
+                torch.testing.assert_close(rewards.flatten(), expected / divisor)
+                torch.testing.assert_close(batch["reward"], original)
+                self.assertTrue(all(torch.isfinite(p).all() for p in mac.parameters()))
+                self.assertTrue(
+                    any(not torch.equal(p, q) for p, q in zip(mac.parameters(), before)),
+                )
 
     def test_commformer_preserves_agent_output_meaning(self) -> None:
         """Controller outputs must contain critic values and policy log probabilities in order.

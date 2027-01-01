@@ -276,6 +276,56 @@ class TestCheckpointRegressions(unittest.TestCase):
                                 other.load_models(directory)
                             read.assert_not_called()
 
+    def test_predator_progress_is_required_only_for_training_resumes(self) -> None:
+        """Keep old sparse checkpoints usable and protect shaped reward moments.
+
+        Returns:
+            None. Changing the training signal stops either direction of
+            resume before tensors load. Standalone evaluation still works.
+        """
+        scheme = {
+            "obs": {"vshape": 16, "group": "agents"},
+            "actions_onehot": {"vshape": (5,), "group": "agents"},
+        }
+        field = "mpe_predator_prey_progress"
+        for name in ("qmix", "updet"):
+            args = configured_args(
+                name,
+                env="gymma",
+                n_agents=3,
+                n_actions=5,
+                unit_dim=16,
+                state_shape=48,
+            )
+            args.env_args["key"] = "mpe:CooperativePredatorPrey-v0"
+            for enabled in (False, True):
+                args.mpe_predator_prey_progress = enabled
+                _, source, _ = make_learner(args, scheme, {"agents": 3})
+                with self.subTest(name=name, on=enabled), tempfile.TemporaryDirectory() as path:
+                    source.save_models(path)
+                    metadata = Path(path) / "checkpoint_metadata.json"
+                    self.assertEqual(field in json.loads(metadata.read_text("utf-8")), enabled)
+                    _, same, _ = make_learner(args, scheme, {"agents": 3})
+                    same.load_models(path)
+                    if enabled:
+                        with mock.patch.object(args, "gamma", 0.8):
+                            with self.assertRaisesRegex(ValueError, "gamma"):
+                                same.load_models(path)
+                    changed = copy.deepcopy(args)
+                    changed.mpe_predator_prey_progress = not enabled
+                    _, other, _ = make_learner(changed, scheme, {"agents": 3})
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, field):
+                            other.load_models(path)
+                        read.assert_not_called()
+                    for mode in ("evaluate", "save_video", "save_replay"):
+                        with mock.patch.object(changed, mode, True):
+                            other.load_models(path)
+                    self.assert_state_equal(
+                        source.mac.agent.state_dict(),
+                        other.mac.agent.state_dict(),
+                    )
+
     def test_mpe_reward_changes_require_a_new_training_run(self) -> None:
         """Check model compatibility with pre-option and corrected objectives.
 

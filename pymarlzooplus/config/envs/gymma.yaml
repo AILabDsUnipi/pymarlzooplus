@@ -225,6 +225,18 @@ t_max: 10000000
 # python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
 #   env_args.key=mpe:CooperativePredatorPrey-v0 env_args.time_limit=25
 #
+# For QMIX or UPDeT, optionally reward progress during training. Set the
+# top-level mpe_predator_prey_progress flag after "with" or in algo_args.
+# With g = max(0, second-closest predator distance - 0.225), let c = g / (1 + g).
+# The learner adds c(current) - gamma * c(next) before reward normalization.
+# Capture sets the next cost to zero. A timeout keeps the final cost.
+# "mean" divides the bonus by three, just like the capture reward.
+# Replay, logged returns and evaluation still use capture rewards only.
+# Keep the flag and, when enabled, gamma fixed when resuming training.
+# python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
+#   env_args.key=mpe:CooperativePredatorPrey-v0 env_args.time_limit=25 \
+#   mpe_predator_prey_progress=True
+#
 # In SimpleReference and SimpleWorldComm, agents that move and speak use
 # action = movement * number_of_messages + message. Older action indices may differ.
 # By default SimpleSpread includes the agent itself in its collision count.

@@ -1657,6 +1657,37 @@ def validate_maser_reward_allocation(mode: str) -> None:
     )
 
 
+def validate_predator_prey_progress(args: SimpleNamespace) -> None:
+    """Check the pursuit bonus before launching workers or building a learner.
+
+    Args:
+        args: Merged algorithm settings and the effective Gymma scenario.
+
+    Returns:
+        None. Disabled shaping needs no pursuit-specific settings.
+
+    Raises:
+        AssertionError: Invalid switch, learner, scenario or discount.
+        ValueError: The team reward reduction is unknown.
+    """
+    _require(
+        type(args.mpe_predator_prey_progress) is bool,
+        "mpe_predator_prey_progress must be a boolean",
+    )
+    if not args.mpe_predator_prey_progress:
+        return
+    _require(
+        args.name in ("qmix", "updet")
+        and args.learner == "q_learner"
+        and args.env == "gymma"
+        and mpe_scenario(args.env_args["key"], args.env_args) == "cooperative_predator_prey",
+        "mpe_predator_prey_progress=True requires QMIX or UPDeT with Gymma "
+        "CooperativePredatorPrey. Check env_args.key and any scenario_name override.",
+    )
+    validate_gymma_reward_scalarisation(args.env_args["reward_scalarisation"])
+    _require_unit_interval("gamma", args.gamma)
+
+
 def validate_qmix_config(args: SimpleNamespace) -> None:
     """Validate the dimensions used to mix agent values into a joint action value.
 
@@ -2036,6 +2067,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
     """
     # Grid search and training validate the same keys before opening environments.
     validate_run_settings(args)
+    validate_predator_prey_progress(args)
     validate_device_flags(vars(args))
     validate_agent_observations(agent_id=args.obs_agent_id, last_action=args.obs_last_action)
     if args.env == "gymma":
