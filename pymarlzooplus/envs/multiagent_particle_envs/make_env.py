@@ -45,8 +45,8 @@ def make_env(
             counting any agent twice. All reward opt-ins default to False.
         end_on_capture: Use the sparse predator-prey scenario's termination
             rule. The SparsePredatorPrey registration enables it. Direct calls
-            keep the original continuing task. Other scenarios ignore this
-            registration default when overriding the scenario name.
+            to that scenario keep the original continuing task. The separate
+            cooperative scenario ends on capture regardless of registration.
         **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
             including viewer settings or explicit callback overrides. An
             explicit ``done_callback`` takes precedence even when set to None.
@@ -92,7 +92,7 @@ def make_env(
         "info_callback": scenario.benchmark_data if benchmark else None,
         "post_step_callback": post_step,
     }
-    if end_on_capture and name == "sparse_predator_prey":
+    if name == "cooperative_predator_prey" or (name == "sparse_predator_prey" and end_on_capture):
         defaults["done_callback"] = scenario.done
     defaults.update(environment_options)
     return MultiAgentEnv(**defaults)

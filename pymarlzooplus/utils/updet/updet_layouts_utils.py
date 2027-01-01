@@ -351,7 +351,14 @@ def _particles(task: str, agents: int, observer: int, *, landmark_ids: bool) -> 
             Entity("opponent", (17, 18)),
         ]
 
-    if task in ("simple_tag", "sparse_predator_prey", "simple_world_comm"):
+    if task in (
+        "simple_tag",
+        "sparse_predator_prey",
+        "cooperative_predator_prey",
+        "simple_world_comm",
+    ):
+        # A scripted prey still contributes its position and velocity to
+        # each predator's observation, even though it has no policy row.
         return _pursuit(observer, task == "simple_world_comm")
     raise ValueError(f"Unknown MPE observation layout {task}")
 

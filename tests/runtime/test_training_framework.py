@@ -202,6 +202,17 @@ class TestsTrainingFramework(unittest.TestCase):
         )
         self.train_framework_params_dict.update(mpe_configs)
 
+        # All first moves capture the prey from this seed. The next episode
+        # fills the two-episode batch with a mix of capture and timeout.
+        self.train_framework_params_dict.update(
+            generate_training_configs(
+                env_type="gymma",
+                keys=["mpe:CooperativePredatorPrey-v0"],
+                common_args={**common, "seed": 76257},
+                algo_names=["QMIX", "UPDET"],
+            )
+        )
+
         # RWARE v2 changes the self prefix. Speaker/listener pads unequal local roles.
         self.train_framework_params_dict.update(
             generate_training_configs(

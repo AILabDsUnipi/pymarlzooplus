@@ -55,6 +55,7 @@ class TestParticleActions(unittest.TestCase):
                 "assert mpe.__name__ + '.scenarios.simple_spread' not in sys.modules\n"
                 "assert mpe.__name__ + '.scenarios.simple_doublespread' not in sys.modules\n"
                 "assert mpe.__name__ + '.scenarios.sparse_predator_prey' not in sys.modules\n"
+                "assert mpe.__name__ + '.scenarios.cooperative_predator_prey' not in sys.modules\n"
                 "from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env\n"
                 "from contextlib import closing\n"
                 "with closing(make_env('simple')) as env:\n"
@@ -625,6 +626,132 @@ class TestParticleActions(unittest.TestCase):
                 self.assertTrue(done)
                 self.assertEqual(info, {"episode_limit": not capture})
                 self.assertEqual(env.get_info()["TimeLimit.truncated"], not capture)
+
+    def test_cooperative_predator_prey_exposes_only_the_three_predators(self) -> None:
+        """Check seeded capture, observations and diagnostics through both factories.
+
+        Returns:
+            None. The fourth particle moves in the same world and remains visible
+            to every predator. Only the predators take actions and earn rewards.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        key = "mpe:CooperativePredatorPrey-v0"
+        with closing(make_env("cooperative_predator_prey", benchmark=True)) as native, closing(
+            _GymmaWrapper(key, seed=76257, time_limit=1)
+        ) as env:
+            self.assertEqual((env.n_agents, env.get_total_actions()), (3, 5))
+            self.assertEqual((env.get_obs_size(), env.get_state_size()), (16, 48))
+            self.assertEqual(len(native.world.agents), 4)
+            self.assertTrue(all(agent.adversary for agent in native.agents))
+            (prey,) = native.world.scripted_agents
+            self.assertFalse(prey.adversary)
+            env.reset()
+            for _ in range(2):
+                initial, _ = native.reset(seed=76257)
+                np.testing.assert_array_equal(initial, env.get_obs())
+                with self.assertRaisesRegex(ValueError, "Expected 3 particle actions"):
+                    native.step([0] * 4)
+                obs, rewards, done, truncated, info = native.step([0] * 3)
+                self.assertEqual(sorted(rewards), [0, 1, 1])
+                self.assertEqual(info, {"n": rewards})
+                self.assertEqual(done, [True] * 3)
+                self.assertEqual(truncated, [False] * 3)
+                for agent, row in zip(native.agents, obs):
+                    np.testing.assert_allclose(row[12:14], prey.state.p_pos - agent.state.p_pos)
+                    np.testing.assert_allclose(row[14:], prey.state.p_vel)
+            self.assertEqual(env.step([0] * 3), (2, True, {"episode_limit": False}))
+            np.testing.assert_array_equal(obs, env.get_obs())
+
+    def test_cooperative_predators_can_catch_a_moving_prey(self) -> None:
+        """Replay a pursuit from a seeded start outside capture range.
+
+        Returns:
+            None. Pursuing the same prey that escapes idle predators earns a
+            terminal reward on step twelve. Earlier steps earn zero.
+        """
+        key = "mpe:CooperativePredatorPrey-v0"
+        # Move up together, then turn left as the prey changes direction.
+        pursuit = [(3, 3, 3)] * 2 + [(2, 3, 3)] * 2 + [(2, 2, 2)] * 8
+        for chase in (False, True):
+            with self.subTest(chase=chase), closing(
+                _GymmaWrapper(key, seed=0, time_limit=len(pursuit))
+            ) as env:
+                obs, _ = env.reset()
+                self.assertTrue(all(np.linalg.norm(row[12:14]) > 0.225 for row in obs))
+                for step, actions in enumerate(pursuit, start=1):
+                    reward, done, info = env.step(actions if chase else (0, 0, 0))
+                    last = step == len(pursuit)
+                    self.assertEqual(reward, 2 if chase and last else 0)
+                    self.assertEqual(done, last)
+                    self.assertEqual(info, {"episode_limit": last and not chase})
+                    if step == 1:
+                        self.assertGreater(np.linalg.norm(env.get_obs()[0][14:]), 0)
+
+    def test_cooperative_predator_prey_aggregates_only_simultaneous_catches(self) -> None:
+        """Exercise all contact counts on the last allowed step.
+
+        Returns:
+            None. Lone contacts still score zero. Both reductions exclude the
+            prey and distinguish a successful catch from a timeout.
+        """
+        key = "mpe:CooperativePredatorPrey-v0"
+        for mode in ("sum", "mean"):
+            with closing(
+                _GymmaWrapper(key, seed=29, time_limit=1, reward_scalarisation=mode)
+            ) as env:
+                for count in range(4):
+                    with self.subTest(mode=mode, count=count):
+                        env.reset()
+                        world = env.original_env.unwrapped.world
+                        first, second, third, prey = world.agents
+                        for landmark, x in zip(world.landmarks, (-0.8, 0.8)):
+                            landmark.state.p_pos[:] = (x, 0.8)
+                        # Even a full prey action moves at most 0.04 from rest.
+                        prey.state.p_pos[:] = 0
+                        first.state.p_pos[:] = (-0.16 if count >= 1 else -0.8, 0)
+                        second.state.p_pos[:] = (0.16 if count >= 2 else 0.8, 0)
+                        third.state.p_pos[:] = (0, 0.16 if count >= 3 else -0.8)
+                        reward, done, info = env.step([0] * 3)
+                        score = count if count >= 2 else 0
+                        self.assertAlmostEqual(reward, score if mode == "sum" else score / 3)
+                        self.assertTrue(done)
+                        self.assertEqual(info, {"episode_limit": count < 2})
+
+    def test_cooperative_prey_evades_nearby_predators_and_turns_at_the_edge(self) -> None:
+        """Check the script at rest, between predators, and near the arena edge.
+
+        Returns:
+            None. The prey uses its normal acceleration on one axis. A tie or
+            overlap produces a repeatable finite command without a random draw.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(make_env("cooperative_predator_prey")) as native:
+            native.reset(seed=29)
+            world = native.world
+            first, second, third, prey = world.agents
+            prey.state.p_pos[:] = 0
+            first.state.p_pos[:] = (-0.8, 0)
+            second.state.p_pos[:] = (0.8, 0)
+            third.state.p_pos[:] = (0, -0.8)
+            rng = pickle.dumps(world.np_random)
+            act = prey.action_callback
+            np.testing.assert_array_equal(act(prey, world).u, [0, 0])
+            first.state.p_pos[:] = (-0.3, 0)
+            np.testing.assert_array_equal(act(prey, world).u, [prey.accel, 0])
+            second.state.p_pos[:] = (0.3, 0)
+            escape = act(prey, world)
+            np.testing.assert_array_equal(np.abs(escape.u), [0, prey.accel])
+            np.testing.assert_array_equal(escape.c, np.zeros(world.dim_c))
+            first.state.p_pos[:] = 0
+            escape = act(prey, world)
+            self.assertEqual(np.linalg.norm(escape.u), prey.accel)
+            np.testing.assert_array_equal(act(prey, world).u, escape.u)
+            prey.state.p_pos[:] = (0.8, 0)
+            prey.state.p_vel[:] = (1, 0)
+            np.testing.assert_array_equal(act(prey, world).u, [-prey.accel, 0])
+            self.assertEqual(pickle.dumps(world.np_random), rng)
 
     def test_mpe_spread_self_collision_rule_preserves_real_contacts(self) -> None:
         """Check exact coverage, overlapping agents and both reward reductions.

@@ -1131,6 +1131,15 @@ without capture. Only the timeout permits bootstrapping. SimpleTag and
 standalone `make_env("sparse_predator_prey")` calls retain their original
 behavior. An explicit `done_callback` still takes precedence.
 
+`mpe:CooperativePredatorPrey-v0` keeps the same capture rule and assigns
+the prey a deterministic escape policy. Seed 76257 and three idle actions
+give two predators one point each and terminate the episode. From seed 0,
+a twelve-step pursuit catches the moving prey while idle predators time out.
+Tests cover both reward reductions, resets, evasion near the edge and
+the prey's position and velocity in all three predators' observations.
+UPDeT includes those four fields in one prey token per predator. The QMIX
+and UPDeT training checks use seed 76257 without `allow_mpe_combined_reward`.
+
 SimpleSpread counts self-collisions by default. With
 `env_args.mpe_spread_exclude_self_collisions=True`, two distinct agents
 at the same position still collide and benchmark counts follow the reward.

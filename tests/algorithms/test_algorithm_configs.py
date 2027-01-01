@@ -606,6 +606,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             "SimpleSpread-3",
             "DoubleSpread-2ag",
             "ClimbingSpread",
+            "CooperativePredatorPrey",
         )
         for task in cooperative:
             args.env_args["key"] = f"mpe:{task}-v0"
@@ -616,6 +617,17 @@ class TestAlgorithmConfigs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward"):
                     validate_algorithm_config(args)
         args.env_args.update(key="mpe:SimplePush-v0", scenario_name="simple_reference")
+        validate_algorithm_config(args)
+        args.env_args.update(
+            key="mpe:CooperativePredatorPrey-v0",
+            scenario_name="sparse_predator_prey",
+        )
+        with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward"):
+            validate_algorithm_config(args)
+        args.env_args.update(
+            key="mpe:SparsePredatorPrey-v0",
+            scenario_name="cooperative_predator_prey",
+        )
         validate_algorithm_config(args)
 
     def test_mpe_reward_rules_require_the_matching_scenario_and_explicit_booleans(self) -> None:

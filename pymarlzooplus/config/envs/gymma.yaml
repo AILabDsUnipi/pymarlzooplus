@@ -215,6 +215,16 @@ t_max: 10000000
 # python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
 #   env_args.key=mpe:SparsePredatorPrey-v0 env_args.time_limit=25 allow_mpe_combined_reward=True
 #
+# CooperativePredatorPrey trains just the three predators. The scripted prey
+# tries to move away from predators within 0.6 units and steers back near
+# the edge. Capture uses the same strict 0.225 radius. With "sum", two
+# predators in range earn +2, three earn +3 and all other steps earn zero.
+# With "mean" these scores are divided by three. In either mode, the fraction
+# of evaluation episodes ending in capture is 1 - test_episode_limit_mean.
+# Start a fresh run for this task. No combined-reward opt-in is needed.
+# python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
+#   env_args.key=mpe:CooperativePredatorPrey-v0 env_args.time_limit=25
+#
 # In SimpleReference and SimpleWorldComm, agents that move and speak use
 # action = movement * number_of_messages + message. Older action indices may differ.
 # By default SimpleSpread includes the agent itself in its collision count.

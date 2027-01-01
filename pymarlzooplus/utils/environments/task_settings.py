@@ -28,6 +28,7 @@ MPE_OPPOSING_SCENARIOS = {
 MPE_SCENARIOS = {
     "multi_speaker_listener": "MultiSpeakerListener-v0",
     **MPE_OPPOSING_SCENARIOS,
+    "cooperative_predator_prey": "CooperativePredatorPrey-v0",
     "simple_reference": "SimpleReference-v0",
     "simple_speaker_listener": "SimpleSpeakerListener-v0",
     "simple_spread": "SimpleSpread-v0",

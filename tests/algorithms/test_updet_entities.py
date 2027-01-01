@@ -136,6 +136,7 @@ class TestLocalEntities(unittest.TestCase):
             "SimpleTag": [16, 16, 16, 14],
             "SimpleWorldComm": [34] * 4 + [28] * 2,
             "SparsePredatorPrey": [16, 16, 16, 14],
+            "CooperativePredatorPrey": [16] * 3,
         }
         for scenario, sizes in scenarios.items():
             with self.subTest(scenario=scenario):
@@ -164,8 +165,14 @@ class TestLocalEntities(unittest.TestCase):
             ("SimpleWorldComm", "simple_world_comm", 34, 6),
             ("SimpleTag", "sparse_predator_prey", 16, 4),
             ("SparsePredatorPrey", "sparse_predator_prey", 16, 4),
+            ("CooperativePredatorPrey", "cooperative_predator_prey", 16, 3),
         ):
             canonical = _agent("gymma", width, count, key=f"mpe:{task}-v0")
+            if task == "CooperativePredatorPrey":
+                self.assertEqual(
+                    canonical.tokenizer.indices[:, -1].tolist(),
+                    [[12, 13, 14, 15]] * 3,
+                )
             override: Dict[str, Any] = dict(key="mpe:SimpleReference-v0", scenario_name=module)
             if module == "simple_doublespread":
                 override["world_options"] = {"N": count}

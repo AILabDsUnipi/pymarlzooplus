@@ -220,6 +220,11 @@ class TestSearchPreflight(unittest.TestCase):
                 ["mpe:SimpleSpread-3-v0", "mpe:SimpleTag-v0"],
             ),
             (
+                {"--config": "updet", "--env-config": "gymma"},
+                "env_args.key",
+                ["mpe:CooperativePredatorPrey-v0", "mpe:SparsePredatorPrey-v0"],
+            ),
+            (
                 {"--config": "qmix", "env_args.key": "mpe:SimplePush-v0"},
                 "allow_mpe_combined_reward",
                 [True, False],
