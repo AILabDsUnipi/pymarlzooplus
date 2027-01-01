@@ -895,6 +895,60 @@ class TestParticleActions(unittest.TestCase):
             rewards.append(reward)
         self.assertEqual(len(set(rewards)), 3)
 
+    def test_pair_rewards_follow_motion_without_the_default_post_step(self) -> None:
+        """Check custom and disabled post-step callbacks over a moving episode.
+
+        Returns:
+            None. Every speaker and listener sees the current pair score in
+            rewards and benchmark data. A custom hook runs once per step.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios import multi_speaker_listener
+
+        for callback in (None, Mock()):
+            with self.subTest(callback=callback), closing(
+                make_env("multi_speaker_listener", benchmark=True, post_step_callback=callback)
+            ) as env:
+                env.reset(seed=29)
+                totals = []
+                for step in range(1, 4):
+                    _, rewards, _, _, info = env.step([1] * env.n)
+                    scores = multi_speaker_listener.Scenario.calc_rewards(env.world)
+                    expected = [scores[agent.speak_ind] for agent in env.world.listeners] + scores
+                    self.assertEqual(rewards, expected)
+                    self.assertEqual(info["n"], expected)
+                    totals.append(sum(rewards))
+                    if callback is not None:
+                        self.assertEqual(callback.call_count, step)
+                        callback.assert_called_with(env.world)
+                self.assertEqual(len(set(totals)), 3)
+
+    def test_pair_rewards_follow_the_supplied_world_and_current_goal(self) -> None:
+        """Interleave two worlds owned by the same scenario without reset hooks.
+
+        Returns:
+            None. Polling a different world or moving a target in place cannot
+            reuse a previous bonus. The public score list stays in speaker order.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.mpe.scenarios import multi_speaker_listener
+
+        scenario = multi_speaker_listener.Scenario(mpe_multi_speaker_listener_linear_cutoff=True)
+        first = scenario.make_world()
+        second = scenario.make_world()
+        self.assertIsNone(scenario.pair_rewards)
+        for world, distance in ((first, 0.1), (second, 0.3), (first, 0.2), (first, 0.0)):
+            speaker = world.speakers[0]
+            listener = speaker.goal_a
+            listener.state.p_pos[:] = 0
+            speaker.goal_b.state.p_pos[:] = (distance, 0)
+            expected = (10 if distance < 0.1725 else 0) - distance**2
+            for member in (speaker, listener):
+                self.assertAlmostEqual(scenario.reward(member, world), expected)
+                self.assertAlmostEqual(scenario.benchmark_data(member, world), expected)
+            self.assertEqual(scenario.pair_rewards, scenario.calc_rewards(world))
+        scenario.reset_cached_rewards()
+        self.assertIsNone(scenario.pair_rewards)
+
     def test_checkpoint_continues_particle_world(self) -> None:
         """Keep the MPE world's private RandomState across a Gymma restart.
 

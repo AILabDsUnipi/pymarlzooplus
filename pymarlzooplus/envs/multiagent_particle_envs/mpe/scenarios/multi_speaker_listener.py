@@ -21,17 +21,17 @@ class Scenario(BaseScenario):
     """
 
     def __init__(self, *, mpe_multi_speaker_listener_linear_cutoff: bool = False) -> None:
-        """Select a bonus rule and initialize the pair reward cache.
+        """Select a bonus rule and initialize the pair score diagnostic.
 
         Args:
             mpe_multi_speaker_listener_linear_cutoff: True compares lengths.
                 False keeps the original squared-distance comparison.
 
         Returns:
-            None. Each scenario caches scores only for its current step.
+            None. A reward request always uses the supplied world.
         """
         self.linear_cutoff: bool = mpe_multi_speaker_listener_linear_cutoff
-        self.pair_rewards: Optional[List[float]] = None
+        self._scored_world: Optional[World] = None
 
     def make_world(self) -> World:
         """Build a world with its own goal rule and initial speaker assignments.
@@ -41,7 +41,7 @@ class Scenario(BaseScenario):
             are reassigned on subsequent resets.
         """
         world = World()
-        # calc_rewards also accepts a world directly, independent of the cache.
+        # A caller can use the same scenario to evaluate different worlds.
         world.linear_bonus_cutoff = self.linear_cutoff
         world.dim_c = 5
         num_listeners = 4
@@ -89,16 +89,28 @@ class Scenario(BaseScenario):
         self.reset_cached_rewards()
         return world
 
-    def reset_cached_rewards(self) -> None:
-        """Invalidate cached pair rewards after the world changes.
+    @property
+    def pair_rewards(self) -> Optional[List[float]]:
+        """Read current scores for the last world passed to the reward callback.
 
         Returns:
-            None: No value is returned.
+            A fresh list in speaker order, or None before scoring and after
+            a reset. Training only computes the full list if requested.
         """
-        self.pair_rewards = None
+        if self._scored_world is None:
+            return None
+        return self.calc_rewards(self._scored_world)
+
+    def reset_cached_rewards(self) -> None:
+        """Release the world used for the pair score diagnostic.
+
+        Returns:
+            None. The next reward request selects a world again.
+        """
+        self._scored_world = None
 
     def post_step(self, world: World) -> None:
-        """Clear cached rewards after the shared world step.
+        """Clear the pair score diagnostic after the shared world step.
 
         Args:
             world (World): Particle-world state containing agents, landmarks, dynamics
@@ -143,22 +155,38 @@ class Scenario(BaseScenario):
         self.reset_cached_rewards()
 
     def benchmark_data(self, agent: Agent, world: World) -> float:
-        """Return task-specific reward, distance, or collision diagnostics for evaluation.
+        """Report the current pair reward using the same rule as training.
 
         Args:
-            agent (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            agent: Either member of the pair.
+            world: Current assignments and positions.
 
         Returns:
-            float: task-specific reward, distance, or collision diagnostics for evaluation.
+            The pair's distance cost and any applicable bonus.
         """
-        # returns data for benchmarking purposes
         return self.reward(agent, world)
 
     @staticmethod
-    def calc_rewards(world: World) -> List[float]:
+    def _pair_reward(speaker: Agent, world: World) -> float:
+        """Score one listener at its assigned landmark.
+
+        Args:
+            speaker: Pair member holding the listener and landmark references.
+            world: Supplies the chosen goal bonus rule.
+
+        Returns:
+            Negative squared distance plus ten strictly inside the cutoff.
+        """
+        listener, target = speaker.goal_a, speaker.goal_b
+        distance_sq = np.sum(np.square(listener.state.p_pos - target.state.p_pos))
+        radius = (listener.size + target.size) * 1.5
+        # Square the radius only for the linear rule. The distance cost
+        # and the strict comparison stay identical in both modes.
+        cutoff = radius * radius if world.linear_bonus_cutoff else radius
+        return 10.0 - distance_sq if distance_sq < cutoff else -distance_sq
+
+    @classmethod
+    def calc_rewards(cls, world: World) -> List[float]:
         """Compute the proximity bonus and squared goal cost for each pair.
 
         Args:
@@ -170,42 +198,23 @@ class Scenario(BaseScenario):
             of radii. The historical rule compares squared distance to that sum
             scaled by 1.5, yielding a larger region for the bundled radii.
         """
-        scores = []
-        for speaker in world.speakers:
-            listener, target = speaker.goal_a, speaker.goal_b
-            distance_sq = np.sum(np.square(listener.state.p_pos - target.state.p_pos))
-            radius = (listener.size + target.size) * 1.5
-            # Square the radius only for the linear rule. The distance cost
-            # and the strict comparison stay identical in both modes.
-            cutoff = radius * radius if world.linear_bonus_cutoff else radius
-            score = -distance_sq
-            if distance_sq < cutoff:
-                score += 10.0
-            scores.append(score)
-        return scores
+        return [cls._pair_reward(speaker, world) for speaker in world.speakers]
 
     def reward(self, agent: Agent, world: World) -> float:
-        """Return the cached reward for the agent's speaker/listener pair.
+        """Score the agent's pair using its current positions and assignment.
 
         Args:
-            agent (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            agent: Speaker or listener whose reward is requested.
+            world: Current world, also used for subsequent ``pair_rewards`` reads.
 
         Returns:
-            float: Scenario reward computed from the current particle positions, goals,
-                communication, and collision rules.
+            The current pair score, independent of any previous callback.
         """
-        if self.pair_rewards is None:
-            self.pair_rewards = self.calc_rewards(world)
-        share_rews = False
-        if share_rews:
-            return sum(self.pair_rewards)
-        if agent.listener:
-            return self.pair_rewards[agent.speak_ind]
-        else:
-            return self.pair_rewards[agent.goal_a.speak_ind]
+        # Callers can replace the post-step hook or interleave worlds. Neither
+        # case guarantees a callback that invalidates a previous step's scores.
+        self._scored_world = world
+        speaker = world.speakers[agent.speak_ind] if agent.listener else agent
+        return self._pair_reward(speaker, world)
 
     @staticmethod
     def observation(agent: Agent, world: World) -> ndarray:
