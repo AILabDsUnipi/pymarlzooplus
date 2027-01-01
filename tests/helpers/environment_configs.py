@@ -154,10 +154,16 @@ rware_env_keys = [
 
 mpe_env_keys = [
     "mpe:SimpleSpeakerListener-v0",
+    "mpe:SimpleSpread-v0",
     "mpe:SimpleSpread-3-v0",
     "mpe:SimpleSpread-4-v0",
     "mpe:SimpleSpread-5-v0",
     "mpe:SimpleSpread-8-v0",
+    "mpe:DoubleSpread-2ag-v0",
+    "mpe:DoubleSpread-4ag-v0",
+    "mpe:DoubleSpread-6ag-v0",
+    "mpe:DoubleSpread-8ag-v0",
+    "mpe:DoubleSpread-10ag-v0",
     "mpe:MultiSpeakerListener-v0",
     "mpe:SimpleAdversary-v0",
     "mpe:SimpleCrypto-v0",
