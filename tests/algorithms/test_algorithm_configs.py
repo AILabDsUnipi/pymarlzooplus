@@ -575,8 +575,11 @@ class TestAlgorithmConfigs(unittest.TestCase):
             "mpe:SimplePush-v0",
             "mpe:SimpleTag-v0",
             "mpe:SimpleWorldComm-v0",
+            "mpe:SparsePredatorPrey-v0",
+            "mpe:SparsePredatorPrey",
             "mpe:SimpleTag",
             "pymarlzooplus.envs.multiagent_particle_envs.mpe:SimplePush-v0",
+            "pymarlzooplus.envs.multiagent_particle_envs.mpe:SparsePredatorPrey-v0",
         )
         for key, mode in product(tasks, ("sum", "mean")):
             with self.subTest(key=key, mode=mode):

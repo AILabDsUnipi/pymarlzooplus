@@ -224,6 +224,11 @@ class TestSearchPreflight(unittest.TestCase):
                 "allow_mpe_combined_reward",
                 [True, False],
             ),
+            (
+                {"--config": "updet", "env_args.key": "mpe:SparsePredatorPrey-v0"},
+                "allow_mpe_combined_reward",
+                [True, False],
+            ),
             ({"--config": "qmix"}, "env_args.msg_bits", [0, 1]),
             (
                 {"--config": "qmix", "env_args.key": "mpe:MultiSpeakerListener-v0"},

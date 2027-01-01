@@ -165,6 +165,7 @@ mpe_env_keys = [
     "mpe:SimpleReference-v0",
     "mpe:SimpleTag-v0",
     "mpe:SimpleWorldComm-v0",
+    "mpe:SparsePredatorPrey-v0",
     "mpe:ClimbingSpread-v0",
 ]
 

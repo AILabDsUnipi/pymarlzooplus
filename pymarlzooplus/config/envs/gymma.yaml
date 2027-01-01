@@ -198,14 +198,22 @@ t_max: 10000000
 # For a new UPDeT model with separate landmark embeddings and the original reward
 #   python -m pymarlzooplus.main --config=updet --env-config=gymma with \
 #     env_args.key=mpe:ClimbingSpread-v0 climbing_spread_landmark_ids=True
-# SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag and SimpleWorldComm
-# have opposing roles. Both "sum" and "mean" train all agents on one reward.
+# SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag, SimpleWorldComm and
+# SparsePredatorPrey have opposing roles. Both "sum" and "mean" train all
+# agents on one reward.
 # Gains on one side can cancel losses on the other. To train or resume,
 # add allow_mpe_combined_reward=True after "with" on the command line.
 # In Python, include "allow_mpe_combined_reward": True in algo_args.
 # Direct environment use, checkpoint evaluation and recording need no opt-in.
 # python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
 #   env_args.key=mpe:SimpleTag-v0 env_args.time_limit=25 allow_mpe_combined_reward=True
+#
+# SparsePredatorPrey ends when at least two predators are simultaneously
+# within capture range of the prey (distance < 0.225). Each participating
+# predator earns 1 and the prey loses 10 per predator, plus boundary penalties.
+# A two-predator capture away from the boundary gives a team sum of -18.
+# python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
+#   env_args.key=mpe:SparsePredatorPrey-v0 env_args.time_limit=25 allow_mpe_combined_reward=True
 #
 # In SimpleReference and SimpleWorldComm, agents that move and speak use
 # action = movement * number_of_messages + message. Older action indices may differ.

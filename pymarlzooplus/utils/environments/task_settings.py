@@ -20,6 +20,7 @@ MPE_OPPOSING_SCENARIOS = {
     "simple_push": "SimplePush-v0",
     "simple_tag": "SimpleTag-v0",
     "simple_world_comm": "SimpleWorldComm-v0",
+    "sparse_predator_prey": "SparsePredatorPrey-v0",
 }
 
 # The same mapping drives registration, reward validation and UPDeT.
@@ -87,7 +88,7 @@ def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
         True when the effective scenario contains opposing sides.
     """
     scenario = mpe_scenario(env_args["key"], env_args)
-    return scenario in MPE_OPPOSING_SCENARIOS or scenario == "sparse_predator_prey"
+    return scenario in MPE_OPPOSING_SCENARIOS
 
 
 def mpe_reward_options(

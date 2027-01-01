@@ -12,10 +12,13 @@ _particles = MPE_SCENARIOS
 # Register factories, not live worlds. Importing one scenario must not initialize
 # every other scenario or advance the process-wide replay generator.
 for scenario_name, gymkey in _particles.items():
+    # Only the dedicated task ends at capture. Resolve the bound callback
+    # when constructing each environment so registration stays lazy.
+    options = {"end_on_capture": True} if scenario_name == "sparse_predator_prey" else {}
     register(
         gymkey,
         entry_point=MPE_ENTRY_POINT,
-        kwargs={"scenario_name": scenario_name},
+        kwargs={"scenario_name": scenario_name, **options},
     )
 
 # Keep only the team size in each registration. Storing bound callbacks and

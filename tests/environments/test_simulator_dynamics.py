@@ -38,8 +38,9 @@ class TestParticleActions(unittest.TestCase):
         """Check first import in a fresh interpreter, before any scenario is cached.
 
         Returns:
-            None. Registration leaves both spread scenarios unloaded and preserves
-            NumPy's replay stream. A headless step needs no rendering backend.
+            None. Registration leaves the spread and sparse pursuit scenarios
+            unloaded and preserves NumPy's replay stream. A headless step needs
+            no rendering backend.
         """
         result = subprocess.run(
             [
@@ -53,6 +54,7 @@ class TestParticleActions(unittest.TestCase):
                 "assert np.random.random() == np.random.RandomState(444).random()\n"
                 "assert mpe.__name__ + '.scenarios.simple_spread' not in sys.modules\n"
                 "assert mpe.__name__ + '.scenarios.simple_doublespread' not in sys.modules\n"
+                "assert mpe.__name__ + '.scenarios.sparse_predator_prey' not in sys.modules\n"
                 "from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env\n"
                 "from contextlib import closing\n"
                 "with closing(make_env('simple')) as env:\n"
@@ -524,7 +526,14 @@ class TestParticleActions(unittest.TestCase):
             None. Each reduction still uses both sides' native rewards after
             the same physical step, even when the roles have opposing goals.
         """
-        tasks = ("SimpleAdversary", "SimpleCrypto", "SimplePush", "SimpleTag", "SimpleWorldComm")
+        tasks = (
+            "SimpleAdversary",
+            "SimpleCrypto",
+            "SimplePush",
+            "SimpleTag",
+            "SimpleWorldComm",
+            "SparsePredatorPrey",
+        )
         for task in tasks:
             for mode in ("sum", "mean"):
                 with self.subTest(task=task, mode=mode), closing(
@@ -537,6 +546,85 @@ class TestParticleActions(unittest.TestCase):
                     self.assertEqual({agent.adversary for agent in native.agents}, {True, False})
                     expected = sum(rewards) if mode == "sum" else sum(rewards) / env.n_agents
                     self.assertAlmostEqual(reward, expected)
+
+    def test_sparse_predator_prey_capture_ends_only_the_registered_task(self) -> None:
+        """Reproduce a first-step capture without editing the seeded world.
+
+        Returns:
+            None. All four agents terminate together and keep their original
+            rewards, observations and diagnostics. Direct factory calls and
+            SimpleTag retain their continuing behavior.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        key = "mpe:SparsePredatorPrey-v0"
+        idle = [0] * 4
+        with self.assertRaisesRegex(ValueError, "end_on_capture"):
+            make_env("sparse_predator_prey", end_on_capture="False")
+        with closing(make_env("sparse_predator_prey", benchmark=True)) as legacy, closing(
+            _GymmaWrapper(key, seed=568, benchmark=True)
+        ) as env:
+            native = env.original_env.unwrapped
+            legacy.reset(seed=568)
+            env.reset()
+            old_obs, old_rewards, old_done, _, old_info = legacy.step(idle)
+            obs, rewards, done, truncated, info = native.step(idle)
+            self.assertEqual(rewards, [1, 1, 0, -20])
+            self.assertEqual(rewards, old_rewards)
+            self.assertEqual(info, {"n": [1, 1, 0, 0]})
+            self.assertEqual(info, old_info)
+            for row, expected in zip(obs, old_obs):
+                np.testing.assert_array_equal(row, expected)
+            self.assertEqual(old_done, [False] * 4)
+            self.assertEqual(done, [True] * 4)
+            self.assertEqual(truncated, [False] * 4)
+
+        tag = "mpe:SimpleTag-v0"
+        for task, options in (
+            (tag, {}),
+            (tag, {"scenario_name": "sparse_predator_prey"}),
+            (key, {"scenario_name": "simple_tag"}),
+            (key, {"done_callback": None}),
+        ):
+            with self.subTest(task=task, options=options), closing(
+                _GymmaWrapper(task, seed=568, time_limit=2, **options)
+            ) as env:
+                env.reset()
+                self.assertEqual(env.step(idle)[1:], (False, {"episode_limit": False}))
+                self.assertEqual(env.step(idle)[1:], (True, {"episode_limit": True}))
+
+    def test_sparse_predator_prey_capture_precedes_the_time_limit(self) -> None:
+        """Distinguish a capture from a timeout at the final allowed step.
+
+        Returns:
+            None. One predator inside and one exactly on the boundary leave
+            the prey free. Moving the second just inside ends the episode.
+            Only a time limit without capture permits bootstrapping.
+        """
+        key = "mpe:SparsePredatorPrey-v0"
+        idle = [0] * 4
+        with closing(_GymmaWrapper(key, seed=568, time_limit=2)) as env:
+            env.reset()
+            self.assertEqual(env.step(idle), (-18, True, {"episode_limit": False}))
+            for capture in (False, True):
+                env.reset()
+                world = env.original_env.unwrapped.world
+                first, second, third, prey = world.agents
+                radius = 1.8 * (second.size + prey.size)
+                for landmark, x in zip(world.landmarks, (-0.8, 0.8)):
+                    landmark.state.p_pos[:] = (x, 0.8)
+                prey.state.p_pos[:] = 0
+                first.state.p_pos[:] = (-0.18, 0)
+                second.state.p_pos[:] = (radius, 0)
+                third.state.p_pos[:] = (0.75, 0)
+                self.assertEqual(env.step(idle), (-10, False, {"episode_limit": False}))
+                if capture:
+                    second.state.p_pos[0] = np.nextafter(radius, 0.0)
+                reward, done, info = env.step(idle)
+                self.assertEqual(reward, -18 if capture else -10)
+                self.assertTrue(done)
+                self.assertEqual(info, {"episode_limit": not capture})
+                self.assertEqual(env.get_info()["TimeLimit.truncated"], not capture)
 
     def test_mpe_spread_self_collision_rule_preserves_real_contacts(self) -> None:
         """Check exact coverage, overlapping agents and both reward reductions.

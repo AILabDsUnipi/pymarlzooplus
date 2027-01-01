@@ -12,7 +12,12 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Cooperative predators receive sparse rewards when at least two contact the prey."""
+    """Reward predators that jointly catch the prey on the same step.
+
+    The registered SparsePredatorPrey task ends on capture. Its capture
+    distance exceeds the physical collision radius. Rewards and benchmark
+    counts use the same distance as termination.
+    """
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -105,16 +110,15 @@ class Scenario(BaseScenario):
 
     @staticmethod
     def is_collision(agent1: Agent, agent2: Agent) -> bool:
-        """Return whether the entities' center distance is smaller than the sum of their radii.
+        """Check the scenario's capture distance after physics has run.
 
         Args:
-            agent1 (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
-            agent2 (Agent): Particle agent whose position, velocity, action, and communication
-                state are inspected or updated.
+            agent1: First member of a predator-prey pair.
+            agent2: Other member of the pair.
 
         Returns:
-            bool: whether the entities' center distance is smaller than the sum of their radii.
+            True for distances strictly below 1.8 times the sum of the radii
+            (0.225 with the default sizes).
         """
         delta_pos = agent1.state.p_pos - agent2.state.p_pos
         dist = np.sqrt(np.sum(np.square(delta_pos)))
@@ -122,7 +126,7 @@ class Scenario(BaseScenario):
         return True if dist < 1.8 * dist_min else False
 
     def is_prey_caught(self, agent: Agent, world: World) -> bool:
-        """Return whether at least two adversaries overlap the single prey.
+        """Check simultaneous capture by at least two predators.
 
         Args:
             agent (Agent): Particle agent whose position, velocity, action, and communication
@@ -132,7 +136,7 @@ class Scenario(BaseScenario):
                 constants, and communication channels.
 
         Returns:
-            bool: whether at least two adversaries overlap the single prey.
+            True if two or more predators are in capture range on this step.
         """
         prey = self.good_agents(world)[0]
         return sum([self.is_collision(prey, adv) for adv in self.adversaries(world)]) >= 2

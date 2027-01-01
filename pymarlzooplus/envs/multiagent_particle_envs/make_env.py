@@ -22,6 +22,7 @@ def make_env(
     mpe_multi_speaker_listener_linear_cutoff: bool = False,
     mpe_climbing_spread_require_overlap: bool = False,
     mpe_double_spread_unique_agents: bool = False,
+    end_on_capture: bool = False,
     **environment_options: Any,
 ) -> ParticleEnv:
     """Construct a standalone environment from a bundled particle scenario.
@@ -42,15 +43,19 @@ def make_env(
             ClimbingSpread occupancy.
         mpe_double_spread_unique_agents: Balance DoubleSpread occupancy without
             counting any agent twice. All reward opt-ins default to False.
+        end_on_capture: Use the sparse predator-prey scenario's termination
+            rule. The SparsePredatorPrey registration enables it. Direct calls
+            keep the original continuing task. Other scenarios ignore this
+            registration default when overriding the scenario name.
         **environment_options: Native MultiAgentEnv options forwarded by Gymnasium,
-            including viewer settings or explicit callback overrides.
+            including viewer settings or explicit callback overrides. An
+            explicit ``done_callback`` takes precedence even when set to None.
 
     Returns:
-        An environment with its own world, using the same scenario callbacks as
-        the registered Gymnasium environment. The caller owns cleanup.
+        An environment with its own world and scenario. The caller owns cleanup.
 
     Raises:
-        ValueError: A reward setting or spread team size is invalid.
+        ValueError: A reward setting, spread team size or capture setting is invalid.
     """
     from pymarlzooplus.envs.multiagent_particle_envs.mpe import scenarios
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
@@ -58,6 +63,8 @@ def make_env(
     # Each instance owns its reward rule. Keep cached modules and Gymnasium
     # registrations unchanged when both modes run in the same process.
     name = Path(scenario_name).name
+    if type(end_on_capture) is not bool:
+        raise ValueError("end_on_capture must be a boolean")
     rewards = mpe_reward_options(
         name,
         mpe_spread_exclude_self_collisions,
@@ -85,5 +92,7 @@ def make_env(
         "info_callback": scenario.benchmark_data if benchmark else None,
         "post_step_callback": post_step,
     }
+    if end_on_capture and name == "sparse_predator_prey":
+        defaults["done_callback"] = scenario.done
     defaults.update(environment_options)
     return MultiAgentEnv(**defaults)

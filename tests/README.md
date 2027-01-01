@@ -1121,7 +1121,15 @@ For MPE tasks with opposing roles, run and grid checks require
 `allow_mpe_combined_reward=True` to train or resume with `sum` or `mean`.
 Checkpoint evaluation and recording remain available without this flag.
 `test_simulator_dynamics` checks the sum and mean against the native agent
-rewards through the direct environment API on all five registered tasks.
+rewards through the direct environment API on all six opposing-role tasks.
+
+`mpe:SparsePredatorPrey-v0` ends on the first step with at least two
+predators in capture range. Seed 568 and four idle actions give native
+rewards of `[1, 1, 0, -20]` and terminate all four agents. Tests check the
+strict 0.225 cutoff, a capture on the final allowed step and a timeout
+without capture. Only the timeout permits bootstrapping. SimpleTag and
+standalone `make_env("sparse_predator_prey")` calls retain their original
+behavior. An explicit `done_callback` still takes precedence.
 
 SimpleSpread counts self-collisions by default. With
 `env_args.mpe_spread_exclude_self_collisions=True`, two distinct agents
