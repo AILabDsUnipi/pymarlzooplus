@@ -1329,6 +1329,16 @@ push a small box onto a teammate at either wall on the registered 6x6 board.
 They also check starts inside a box on the 4x4 board. Model and replay checks
 reject the previous collision behavior and changes to the random start rule.
 
+Agent zero moves first by default. With `env_args.simultaneous_moves=True`,
+both agents check the box positions at the start of the step. Seeds 695
+and 8182 swap the same agents. When one delivers a small box and the other
+enters its old cell from the side, the sideways move is blocked in either
+order. The team earns 4.9 in both cases. Two agents pushing one small box
+from the same cell move it once. An agent standing on the box cannot
+push it past the goal on the delivery step. Separate small boxes can
+still move in the same step. Keep the movement setting fixed for model
+and replay restores.
+
 Random columns span the configured width, with cell centers from `0.5` through
 `width - 0.5`; the bottom three starting rows are unchanged. Bounds regressions
 check construction plus 1,000 seeds and their next unseeded resets on 4x4, 6x6,

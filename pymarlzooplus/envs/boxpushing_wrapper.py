@@ -85,8 +85,8 @@ class _BoxPushingWrapper(MultiAgentEnv):
             truncated. Defaults to ``500``.
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
-        kwargs: Simulator options including random_init, avoid_initial_overlap
-            and observe_initial_cell.
+        kwargs: Simulator options including random_init, avoid_initial_overlap,
+            observe_initial_cell and simultaneous_moves.
     """
 
     def __init__(
@@ -112,13 +112,15 @@ class _BoxPushingWrapper(MultiAgentEnv):
                 plotting behavior. Defaults to ``False``.
             kwargs: Simulator options. On random starts, avoid_initial_overlap
                 redraws overlapping layouts independently of observe_initial_cell.
+                Set simultaneous_moves to resolve both actions against the box
+                positions at the start of each step.
 
         Returns:
             None. Owns the Gymnasium environment until close. If setup fails,
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: The episode budget or a reset setting is
+            ValueError: The episode budget, reset or movement setting is
                 invalid, or the task ID is registered with different settings.
             RuntimeError: No clear initial layout was drawn in 64 attempts.
         """

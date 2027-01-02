@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence, Tuple
+from typing import Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -69,12 +69,21 @@ class Agent(object):
 
         self.xlen, self.ylen = grid_dim
 
-    def step(self, action: int, boxes: Sequence[Box]) -> float:
+    def step(
+        self,
+        action: int,
+        boxes: Sequence[Box],
+        *,
+        pending_pushes: Optional[Set[Box]] = None,
+    ) -> float:
         """Apply one individual action after the environment checks for a joint push.
 
         Args:
             action: Move forward, turn left, turn right or stay (indices 0 through 3).
             boxes: Live boxes. A northward move can advance a small box one cell.
+            pending_pushes: When supplied, record a pushed box here for the
+                environment to move once after both agents act. Otherwise
+                move the box immediately, as in the original sequential rule.
 
         Returns:
             A single -5 penalty if the destination is blocked, otherwise zero.
@@ -99,7 +108,10 @@ class Agent(object):
                 if box.occupies(x, y):
                     if self.ori != 0 or box.idx == 2:
                         return -5.0
-                    box.ycoord += dy
+                    if pending_pushes is None:
+                        box.ycoord += dy
+                    else:
+                        pending_pushes.add(box)
                     break
             self.xcoord, self.ycoord = x, y
         elif action == 1:

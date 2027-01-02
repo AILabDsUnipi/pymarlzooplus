@@ -423,7 +423,7 @@ class TestCheckpointRegressions(unittest.TestCase):
                     )
 
     def test_mpe_reward_changes_require_a_new_training_run(self) -> None:
-        """Check model compatibility with rewards, layouts and first observations.
+        """Check model compatibility with reward, reset and movement rules.
 
         Returns:
             None. Disabled options match historical checkpoints. Changing
@@ -464,6 +464,7 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
             ("BoxPushing-6x6-2a-v0", "observe_initial_cell"),
             ("BoxPushing-6x6-2a-v0", "avoid_initial_overlap"),
+            ("BoxPushing-6x6-2a-v0", "simultaneous_moves"),
         ):
             env = "gymma" if key.startswith("mpe:") else key.partition("-")[0].lower()
             settings = {"key": key}

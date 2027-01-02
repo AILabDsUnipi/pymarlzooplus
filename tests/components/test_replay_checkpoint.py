@@ -590,7 +590,7 @@ class TestReplayCheckpoint(unittest.TestCase):
         self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_replay_retains_the_selected_mpe_reward_rule(self) -> None:
-        """Keep replay consistent across rewards, layouts and first observations.
+        """Keep replay consistent across reward, reset and movement rules.
 
         Returns:
             None. A missing option means the original rule. Loading either
@@ -616,6 +616,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
             ("BoxPushing-6x6-2a-v0", "observe_initial_cell"),
             ("BoxPushing-6x6-2a-v0", "avoid_initial_overlap"),
+            ("BoxPushing-6x6-2a-v0", "simultaneous_moves"),
         ):
             with self.subTest(key=key, field=field):
                 self.args.env = "gymma" if key.startswith("mpe:") else key.partition("-")[0].lower()

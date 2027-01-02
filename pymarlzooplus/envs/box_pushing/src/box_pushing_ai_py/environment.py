@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import gymnasium as gym
 import numpy as np
@@ -45,6 +45,8 @@ class BoxPushing(gym.Env):
             the original empty indicator to both agents.
         avoid_initial_overlap: Redraw random starts until the two agents
             occupy distinct cells free of boxes. Fixed layouts stay unchanged.
+        simultaneous_moves: Resolve both moves against the starting box
+            positions for each step. By default agent zero moves first.
         args (Any): Additional positional arguments forwarded to the wrapped implementation.
             Accepted for interface compatibility; this implementation does not read it
             directly.
@@ -71,6 +73,7 @@ class BoxPushing(gym.Env):
         *args: Any,
         observe_initial_cell: bool = False,
         avoid_initial_overlap: bool = False,
+        simultaneous_moves: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the configured object state and dimensions.
@@ -90,6 +93,8 @@ class BoxPushing(gym.Env):
                 action. False keeps the original empty indicator at reset.
             avoid_initial_overlap: Redraw overlapping random layouts using the
                 same seeded stream. False accepts the first layout.
+            simultaneous_moves: Delay small box pushes until both agents have
+                acted. False lets the second agent see the first agent's push.
             args (Any): Additional positional arguments forwarded to the wrapped implementation.
                 Accepted for interface compatibility; this implementation does not read it
                 directly.
@@ -101,7 +106,7 @@ class BoxPushing(gym.Env):
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: A reset option is not a boolean.
+            ValueError: A reset or movement option is not a boolean.
             RuntimeError: No clear random layout was drawn in 64 attempts.
         """
 
@@ -111,8 +116,11 @@ class BoxPushing(gym.Env):
             raise ValueError("env_args.observe_initial_cell must be a boolean")
         if type(avoid_initial_overlap) is not bool:
             raise ValueError("env_args.avoid_initial_overlap must be a boolean")
+        if type(simultaneous_moves) is not bool:
+            raise ValueError("env_args.simultaneous_moves must be a boolean")
         self.observe_initial_cell: bool = observe_initial_cell
         self.avoid_initial_overlap: bool = avoid_initial_overlap
+        self.simultaneous_moves: bool = simultaneous_moves
         self.n_agent = n_agent
 
         # "move forward, turn left, turn right, stay"
@@ -310,33 +318,32 @@ class BoxPushing(gym.Env):
         return self._getobs(), {}
 
     def step(
-        self, actions: Union[int, Sequence[int], ndarray], debug: bool = False
+        self, actions: Union[Sequence[int], ndarray], debug: bool = False
     ) -> Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]:
-        """Apply the joint action and return observations, repeated team rewards, completion,
-        truncation placeholders, and info.
+        """Resolve both actions, score deliveries and observe the resulting board.
 
-        The large box moves only when both agents push from its designated rear positions.
-        Reaching the goal row awards the corresponding box reward and ends the episode; the
-        configured step limit also ends it.
+        By default agent zero moves first. With simultaneous_moves enabled,
+        both moves use the box positions at the start of this step. Each small
+        box advances at most once. In both modes agents may share cells and a
+        large box requires a joint push from its two designated rear cells.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
-            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
-                plotting behavior. Defaults to ``False``.
+            actions: Two discrete action indices in agent order.
+            debug: Render the new board and print actions and observations.
 
         Returns:
             Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]: Tuple containing
                 final observations, per-agent rewards, box-delivery termination,
                 per-agent external-budget truncation, and diagnostics in that order.
                 A delivery on the last allowed step still represents a terminal state.
+
+        Raises:
+            AssertionError: An individual action exceeds the last action index.
         """
 
         rewards = -0.1
         terminate = 0
 
-        cur_actions = actions
-        cur_actions_done = [1, 1]
         self.pushing_big_box = False
 
         self.count_step += 1
@@ -363,12 +370,16 @@ class BoxPushing(gym.Env):
         ):
             self.pushing_big_box = True
 
-        # A joint push must be detected before individual movement. Otherwise one
-        # agent could move the large box before its partner's action is considered.
+        # Individual moves depend on boxes and walls only. Deferring just the
+        # box updates keeps both decisions on the same board. A set handles
+        # two agents pushing the same small box from a shared cell.
         if not self.pushing_big_box:
+            pending: Optional[Set[Box]] = set() if self.simultaneous_moves else None
             for idx, agent in enumerate(self.agents):
-                reward = agent.step(actions[idx], self.boxes)
-                rewards += reward
+                rewards += agent.step(actions[idx], self.boxes, pending_pushes=pending)
+            if pending is not None:
+                for box in pending:
+                    box.ycoord += 1.0
         else:
             for agent in self.agents:
                 agent.cur_action = 0

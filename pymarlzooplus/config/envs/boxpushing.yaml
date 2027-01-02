@@ -11,6 +11,9 @@ env_args:
   # Show the cell ahead before acting. False reports empty for both agents at reset.
   # This reads the starting board without moving agents or using a step.
   observe_initial_cell: False
+  # Resolve both moves against the boxes at the start of each step.
+  # False lets agent 0 push a small box before agent 1 moves.
+  simultaneous_moves: False
   render: False  # Render the environment. Options: true, false
 
 test_nepisode: 100
@@ -21,9 +24,9 @@ learner_log_interval: 10000
 t_max: 20050000
 
 # Box Pushing
-# After "with", add env_args.avoid_initial_overlap=True for clear starts or
-# env_args.observe_initial_cell=True to see the cell ahead. They work independently.
-# Keep both settings the same when resuming training.
+# After "with", add env_args.simultaneous_moves=True for simultaneous actions.
+# This works independently of env_args.avoid_initial_overlap and env_args.observe_initial_cell.
+# Keep the movement and reset rules the same when resuming training.
 # The wrapper counts the team score once. Each step costs 0.1, each collision
 # costs 5, and a delivery earns 10 per small box or 100 for the large box.
 # Blocked agents stay put and pay one penalty each. Start a fresh run for this rule.

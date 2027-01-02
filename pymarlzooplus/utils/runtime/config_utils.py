@@ -2109,7 +2109,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         if type(args.env_args["avoid_initial_capture"]) is not bool:
             raise ValueError("env_args.avoid_initial_capture must be a boolean")
     elif args.env == "boxpushing":
-        for field in ("observe_initial_cell", "avoid_initial_overlap"):
+        for field in ("observe_initial_cell", "avoid_initial_overlap", "simultaneous_moves"):
             if type(args.env_args[field]) is not bool:
                 raise ValueError(f"env_args.{field} must be a boolean")
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:

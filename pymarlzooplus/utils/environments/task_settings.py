@@ -624,8 +624,9 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         # A blocked action used to move an agent backward and charge extra
         # penalties. Replay from those runs contains different transitions.
         settings["collision_rule"] = "one_penalty_per_agent"
-        if settings.get("observe_initial_cell") is False:
-            del settings["observe_initial_cell"]
+        for field in ("observe_initial_cell", "simultaneous_moves"):
+            if settings.get(field) is False:
+                del settings[field]
         if settings.get("random_init") is False or settings.get("avoid_initial_overlap") is False:
             settings.pop("avoid_initial_overlap", None)
     if settings.get("trainable_cnn"):

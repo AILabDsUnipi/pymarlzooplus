@@ -353,6 +353,104 @@ class TestBoxPushingSeeding(unittest.TestCase):
                 self.assertFalse(done)
                 self.assertFalse(any(truncated))
 
+    def test_simultaneous_moves_use_the_same_box_positions_for_both_agents(self) -> None:
+        """Swap agent IDs in a sideways approach during a small box push.
+
+        Returns:
+            None. The default retains agent zero's priority. In simultaneous
+            mode the old cell is blocked and the destination is initially free
+            for both orders. Delivery on the last allowed step stays terminal.
+        """
+        # The two seeds swap the same north-facing pair. One agent pushes
+        # while the other approaches the left small box from the east.
+        cases = (
+            ([(3, 0), (3, 1)], 3.5, False, (-0.1, -5.1), -5.1),
+            ([(3, 0), (3, 0), (3, 1)], 4.5, False, (-5.1, -0.1), -0.1),
+            ([(3, 0), (3, 0), (0, 1)], 4.5, True, (9.9, 4.9), 4.9),
+        )
+        for enabled in (False, True):
+            options = {"simultaneous_moves": True} if enabled else {}
+            env = _BoxPushingWrapper(key="BoxPushing-6x6-2a-v0", time_limit=4, **options)
+            self.addCleanup(env.close)
+            native = env.original_env.unwrapped
+            for path, row, delivered, scores, joint_score in cases:
+                for pusher, seed in enumerate((695, 8182)):
+                    with self.subTest(enabled=enabled, path=path, seed=seed):
+                        env.reset(seed=seed)
+                        for pair in path:
+                            actions = pair if pusher == 0 else pair[::-1]
+                            expected = (-0.1, False, {"episode_limit": False})
+                            self.assertEqual(env.step(actions), expected)
+                        box = native.boxes[0]
+                        self.assertEqual(agent_layout(native)[1 - pusher], (1.5, row, 3))
+                        old_row = box.ycoord
+                        score, done, info = env.step([0, 0])
+                        self.assertEqual(score, joint_score if enabled else scores[pusher])
+                        at_limit = len(path) + 1 == env.episode_limit
+                        self.assertEqual(done, delivered or at_limit)
+                        self.assertEqual(info, {"episode_limit": at_limit and not delivered})
+                        self.assertEqual(box.ycoord, old_row + 1)
+                        self.assertEqual(agent_layout(native)[pusher], (0.5, old_row, 0))
+                        if enabled:
+                            expected_x = 1.5 if row == old_row else 0.5
+                            self.assertEqual(
+                                agent_layout(native)[1 - pusher],
+                                (expected_x, row, 3),
+                            )
+                        state = np.concatenate(env.get_obs())
+                        np.testing.assert_array_equal(env.get_state(), state)
+
+    def test_simultaneous_pushes_count_each_box_once(self) -> None:
+        """Exercise shared and separate small pushes and the joint large push.
+
+        Returns:
+            None. Two agents behind one small box advance it once per step.
+            Independent deliveries and cooperative pushes keep their full scores.
+        """
+        for invalid in (0, 1, None, "False"):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "simultaneous"):
+                BoxPushing(2, (6, 6), simultaneous_moves=invalid)
+        env = BoxPushing(2, (6, 6), simultaneous_moves=True)
+        self.addCleanup(env.close)
+        env.reset(seed=1312)
+        self.assertEqual(agent_layout(env), ((0.5, 2.5, 0),) * 2)
+        for row, score, done in ((4.5, -0.1, False), (5.5, 9.9, True)):
+            _, rewards, terminal, _, _ = env.step([0, 0])
+            self.assertEqual(env.boxes[0].ycoord, row)
+            self.assertEqual(rewards, [score, score])
+            self.assertEqual(bool(terminal), done)
+        self.assertEqual(env.single_small_box, 1)
+
+        fixed = BoxPushing(2, (6, 6), random_init=False, simultaneous_moves=True)
+        self.addCleanup(fixed.close)
+        for setup, score in (([[1, 2]], 19.9), ([[0, 0], [0, 0], [1, 2]], 99.9)):
+            fixed.reset()
+            for actions in setup + [[0, 0]] * 2:
+                self.assertEqual(fixed.step(actions)[1:3], ([-0.1, -0.1], 0))
+            self.assertEqual(fixed.step([0, 0])[1:3], ([score, score], 1))
+        self.assertEqual(fixed.both_small_box, 1)
+        self.assertEqual(fixed.big_box, 1)
+
+    def test_simultaneous_push_stops_at_the_goal_in_both_orders(self) -> None:
+        """Move one agent onto the path of a box and advance both together.
+
+        Returns:
+            None. A player already standing on the box cannot push it a
+            second time after the first player delivers it in the same step.
+        """
+        env = BoxPushing(2, (6, 6), simultaneous_moves=True)
+        self.addCleanup(env.close)
+        path = [(3, 0), (3, 0), (3, 1), (3, 0), (3, 2), (0, 3)]
+        for seed, order in ((695, 1), (8182, -1)):
+            with self.subTest(seed=seed):
+                env.reset(seed=seed)
+                for actions in path:
+                    self.assertEqual(env.step(actions[::order])[1:3], ([-0.1, -0.1], 0))
+                self.assertEqual(agent_layout(env)[::order], ((0.5, 3.5, 0), (0.5, 4.5, 0)))
+                self.assertEqual(env.boxes[0].ycoord, 4.5)
+                self.assertEqual(env.step([0, 0])[1:3], ([9.9, 9.9], 1))
+                self.assertEqual(env.boxes[0].ycoord, 5.5)
+
     def test_seed_one_agents_can_move_in_registered_task(self) -> None:
         """Exercise the formerly trapped second agent through real wrapper actions.
 
