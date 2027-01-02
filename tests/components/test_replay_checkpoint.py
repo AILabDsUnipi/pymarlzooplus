@@ -483,10 +483,13 @@ class TestReplayCheckpoint(unittest.TestCase):
         for scenario, options in (
             ("simple_doublespread", {"N": 4}),
             ("simple_speaker_listener", {}),
+            ("climbing_spread", {}),
+            ("simple_spread", {"n_agents_landmarks": 5}),
+            ("simple_reference", {}),
         ):
             with self.subTest(scenario=scenario):
                 self.args.env_args = dict(
-                    key="mpe:SimpleReference-v0",
+                    key="mpe:CooperativePredatorPrey-v0",
                     scenario_name=scenario,
                     world_options=options,
                     reward_scalarisation="mean",

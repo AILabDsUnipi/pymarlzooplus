@@ -992,10 +992,9 @@ Gymma action checks cover both signs of Discrete offsets, zero-based masks,
 padded slots, invalid indices and ownership of the original controller actions.
 Gymma leaves scalar rewards unchanged. Per-agent arrays must have the expected
 width and agree with equivalent lists and tuples for both `sum` and `mean`.
-The SimpleSpread integration test compares the default sum of three native
-reward copies with their mean under identical seeds and actions. Grid and
-Sacred tests check `env_args.reward_scalarisation` through startup. Changing
-it blocks training and replay resume and warns during standalone evaluation.
+Grid and Sacred tests check `env_args.reward_scalarisation` through startup.
+For vector rewards, changing it blocks training and replay resume and warns
+during standalone evaluation.
 These scenarios run in every Python 3.8-3.14 pixel job, including NumPy 2,
 and the full simulator jobs. Focused execution requires only NumPy and Gymnasium:
 
@@ -1157,6 +1156,14 @@ UPDeT updates. Replay retains sparse rewards. Resuming a shaped run requires
 the same switch and discount, while standalone evaluation always scores
 captures alone.
 
+Gymma uses the team total once for SimpleSpread, ClimbingSpread and
+SimpleReference in both `sum` and `mean`. Standalone MPE still sends a copy
+of that total to each agent. Tests compare both modes with standalone MPE
+for every registered SimpleSpread size under identical seeds and actions.
+SimpleReference tests start with partner payoffs of -1 and -0.25, check the
+team score of -1.25, then move and exchange messages. Custom reward callbacks
+retain the native vector reduction.
+
 SimpleSpread counts self-collisions by default. With
 `env_args.mpe_spread_exclude_self_collisions=True`, two distinct agents
 at the same position still collide and benchmark counts follow the reward.
@@ -1184,9 +1191,9 @@ the best landmark they occupy together. Without a shared landmark, lone
 payoffs are unchanged. The setting works with either occupancy radius and
 either UPDeT landmark encoding. At seed 1212 with the default radius, all
 25 first moves give individual payoffs of -5 and +5 by default or +5 each
-with shared priority. MPE repeats the team total for both agents, so Gymma
-reports 20 with `sum` or 10 with `mean` when enabled. Tests also compare
-observations, benchmark diagnostics, model checkpoints and replay settings.
+with shared priority. Gymma reports 0 by default or 10 with shared priority
+under both reductions. Tests also compare observations, benchmark diagnostics,
+model checkpoints and replay settings.
 
 DoubleSpread counts both contacts by default when an agent overlaps both
 landmarks. With `env_args.mpe_double_spread_unique_agents=True`, each agent
@@ -1203,8 +1210,9 @@ from both. The score stays at 1. An even split scores half the team size.
 SimpleSpeakerListener also has one team score. At a listener-to-goal
 distance of 1, both Gymma modes return -1. Tests check the squared distance
 after movement and compare messages with the standalone simulator. Both
-tasks retain standalone MPE's per-agent vector and benchmark. Model and
-replay metadata distinguish the scalar units from the old multiplied rewards.
+tasks retain standalone MPE's per-agent vector and benchmark. For all five
+tasks, model and replay metadata distinguish current scalar units from old
+vector reductions. New runs can switch between `sum` and `mean` on resume.
 
 Model and replay tests verify that a missing opt-in matches its disabled
 setting. Resuming training requires the same reward units and formula.

@@ -11,13 +11,12 @@ env_args:
   # Apply to per-agent rewards before logging returns or storing transitions.
   # "sum" (EPyMARL default) adds all entries. "mean" divides that sum by the
   # agent count. A scalar team reward passes through unchanged in both modes.
-  # DoubleSpread and SimpleSpeakerListener supply one scalar. The latter
-  # scores minus the squared listener-to-goal distance, so distance 1 gives
-  # -1 in both modes. Start fresh for both tasks after the scale change.
-  # In collaborative MPE tasks such as SimpleSpread, each agent receives the
-  # same team total. For [-6, -6, -6], sum gives -18 and mean gives -6.
-  # Mean also averages distinct agent rewards in LBF, RWARE and other MPE tasks.
-  # Keep the mode fixed when resuming training or comparing reported returns.
+  # ClimbingSpread, SimpleSpread (all sizes) and SimpleReference sum each
+  # agent's payoff once. Two +5 payoffs give +10 in both modes.
+  # DoubleSpread uses the occupancy count. SimpleSpeakerListener uses minus
+  # the squared listener-to-goal distance, so distance 1 gives -1 in both modes.
+  # Start fresh for these five tasks if the run used repeated reward vectors.
+  # Keep the mode fixed on resume for vector rewards in LBF, RWARE and other MPE tasks.
   reward_scalarisation: "sum"  # Options: sum, mean
   # SimpleSpread only, including numbered teams. By default each agent
   # counts itself as a collision. True removes that one-point penalty from

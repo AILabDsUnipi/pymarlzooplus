@@ -38,8 +38,10 @@ class MultiAgentEnv(gym.Env):
 
     Attributes:
         reward_is_global: Gymma sets this for a callback that already returns
-            a single team score independently of its agent argument. Standalone
-            particle environments return reward vectors by default.
+            a single team score independently of its agent argument.
+        return_team_total: Gymma requests the sum of individual payoffs once
+            for collaborative scenarios with agent-specific rewards. Standalone
+            particle environments keep their per-agent reward vectors.
 
     Args:
         world (World): Particle-world state containing agents, landmarks, dynamics
@@ -117,6 +119,7 @@ class MultiAgentEnv(gym.Env):
         # if true, every agent has the same reward
         self.shared_reward = world.collaborative
         self.reward_is_global: bool = False
+        self.return_team_total: bool = False
         self.time = 0
 
         # configure spaces
@@ -202,9 +205,9 @@ class MultiAgentEnv(gym.Env):
 
         Returns:
             Per-agent observations, rewards, terminal flags, false truncation
-            flags and scenario diagnostics. Global scores pass through once
-            as a scalar. Otherwise the reward is a vector, with collaborative
-            worlds repeating the sum of individual payoffs for each agent.
+            flags and scenario diagnostics. Gymma can request a scalar global
+            score or a single sum of individual payoffs. By default collaborative
+            worlds repeat the team total for each agent.
 
         Raises:
             ValueError: The number of actions or a per-agent index is invalid.
@@ -251,7 +254,10 @@ class MultiAgentEnv(gym.Env):
             # computes one score from all positions in the post-step world.
             reward = self._get_reward(self.agents[0])
         elif self.shared_reward:
-            reward = [np.sum(reward_n)] * self.n
+            # The payoffs may differ. Sum them before deciding whether each
+            # policy agent needs its own copy of the collaborative reward.
+            total = np.sum(reward_n)
+            reward = float(total) if self.return_team_total else [total] * self.n
         else:
             reward = reward_n
 

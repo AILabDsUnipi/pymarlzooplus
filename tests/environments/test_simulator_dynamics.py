@@ -276,8 +276,8 @@ class TestParticleActions(unittest.TestCase):
 
         Returns:
             None. Seed 798 scores one through either Gymma registration.
-            Standalone MPE retains its vector and benchmark. Replacing the
-            scenario or its reward callback still uses normal vector reduction.
+            Standalone MPE retains its vector and benchmark. SimpleSpread
+            sums individual payoffs. Custom callbacks keep vector reduction.
         """
         from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
 
@@ -307,7 +307,7 @@ class TestParticleActions(unittest.TestCase):
             score, _, _ = spread.step([0] * 3)
             native = spread.original_env.unwrapped
             total = sum(native.reward_callback(a, native.world) for a in native.agents)
-            self.assertAlmostEqual(score, 3 * total)
+            self.assertAlmostEqual(score, total)
         for mode, expected in (("sum", 16.0), ("mean", 4.0)):
             with closing(
                 _GymmaWrapper(key, reward_scalarisation=mode, reward_callback=Mock(return_value=1))
@@ -952,7 +952,6 @@ class TestParticleActions(unittest.TestCase):
                 ) as env:
                     env.reset()
                     native = env.original_env.unwrapped
-                    scale = 3 if mode == "sum" else 1
                     for overlap in (False, True):
                         positions = (-0.7, -0.7 if overlap else 0.0, 0.7)
                         for i, x in enumerate(positions):
@@ -960,7 +959,7 @@ class TestParticleActions(unittest.TestCase):
                             native.world.landmarks[i].state.p_pos[:] = (x, 0)
                         score, _, _ = env.step([0] * 3)
                         counts = [int(not enabled) + int(overlap and i < 2) for i in range(3)]
-                        self.assertEqual(score, -scale * sum(counts))
+                        self.assertEqual(score, -sum(counts))
                         for agent, count in zip(native.agents, counts):
                             self.assertEqual(native.reward_callback(agent, native.world), -count)
                             metrics = native.info_callback(agent, native.world)
@@ -1011,8 +1010,8 @@ class TestParticleActions(unittest.TestCase):
         """Exercise the standalone factory and Gymma with explicit scenario overrides.
 
         Returns:
-            None. Gymma returns the DoubleSpread occupancy score or the usual
-            vector sum. Invalid types and mismatched scenarios fail before startup.
+            None. Only the effective scenario determines whether Gymma uses
+            one team score. Invalid types and mismatches fail before startup.
         """
         from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
 
@@ -1049,6 +1048,9 @@ class TestParticleActions(unittest.TestCase):
                 expected = sum(rewards)
                 if scenario == "simple_doublespread":
                     expected = direct.reward_callback(direct.agents[0], direct.world)
+                elif scenario in ("simple_spread", "climbing_spread"):
+                    expected = sum(direct.reward_callback(a, direct.world) for a in direct.agents)
+                    self.assertEqual(rewards, [expected] * direct.n)
                 self.assertAlmostEqual(expected, wrapped.step(actions)[0])
             for invalid in ("False", 1, None):
                 with self.assertRaisesRegex(ValueError, flag):
@@ -1073,30 +1075,80 @@ class TestParticleActions(unittest.TestCase):
             register.assert_not_called()
 
     def test_simple_spread_reward_scale_preserves_the_native_task(self) -> None:
-        """Compare default and mean rewards in independent, identically seeded worlds.
+        """Check each SimpleSpread registration against its standalone world.
 
         Returns:
-            None. Given the same actions, both runs see the same transitions.
-            The default counts all three native copies of the team reward and
-            the mean matches one copy computed from the current world.
+            None. Both Gymma modes return the team total once. Direct MPE
+            repeats that total for each agent and produces the same observations.
         """
-        task = "mpe:SimpleSpread-3-v0"
-        default = _GymmaWrapper(task, seed=29)
-        self.addCleanup(default.close)
-        average = _GymmaWrapper(task, seed=29, reward_scalarisation="mean")
-        self.addCleanup(average.close)
-        np.testing.assert_array_equal(default.reset()[0], average.reset()[0])
-        native = default.original_env.unwrapped
-        self.assertTrue(native.shared_reward)
-        for actions in ([0, 1, 2], [3, 0, 4]):
-            total, done, info = default.step(actions)
-            mean, other_done, other_info = average.step(actions)
-            team = sum(native.reward_callback(agent, native.world) for agent in native.agents)
-            self.assertNotEqual(team, 0.0)
-            self.assertAlmostEqual(total, 3 * team)
-            self.assertAlmostEqual(mean, team)
-            self.assertEqual((done, info), (other_done, other_info))
-            np.testing.assert_array_equal(default.get_obs(), average.get_obs())
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        for size in (None, 3, 4, 5, 8):
+            task = "mpe:SimpleSpread-v0" if size is None else f"mpe:SimpleSpread-{size}-v0"
+            options = {} if size is None else {"n_agents_landmarks": size}
+            with self.subTest(task=task), closing(
+                make_env("simple_spread", world_options=options)
+            ) as direct, closing(_GymmaWrapper(task, seed=29)) as default, closing(
+                _GymmaWrapper(task, seed=29, reward_scalarisation="mean")
+            ) as average:
+                initial, _ = direct.reset(seed=29)
+                np.testing.assert_array_equal(default.reset()[0], initial)
+                np.testing.assert_array_equal(average.reset()[0], initial)
+                for offset in (0, 3):
+                    actions = [(i + offset) % 5 for i in range(direct.n)]
+                    observations, vector, _, _, _ = direct.step(actions)
+                    team = sum(direct.reward_callback(a, direct.world) for a in direct.agents)
+                    self.assertNotEqual(team, 0.0)
+                    np.testing.assert_allclose(vector, [team] * direct.n)
+                    for env in (default, average):
+                        score, done, info = env.step(actions)
+                        self.assertAlmostEqual(score, team)
+                        self.assertEqual((done, info), (False, {"episode_limit": False}))
+                        np.testing.assert_array_equal(env.get_obs(), observations)
+
+    def test_simple_reference_sums_distinct_partner_payoffs_once(self) -> None:
+        """Cover unequal partner distances, movement and communication.
+
+        Returns:
+            None. The first step contributes -1 and -0.25. Both Gymma
+            modes keep both terms, and only standalone MPE repeats the sum.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        key = "mpe:SimpleReference-v0"
+        for mode in ("sum", "mean"):
+            with self.subTest(mode=mode), closing(
+                make_env("simple_reference", benchmark=True)
+            ) as direct, closing(
+                _GymmaWrapper(key, seed=3, reward_scalarisation=mode, benchmark=True)
+            ) as wrapped:
+                direct.reset(seed=3)
+                wrapped.reset()
+                for world in (direct.world, wrapped.original_env.unwrapped.world):
+                    for agent, x in zip(world.agents, (-0.5, 1.0)):
+                        agent.state.p_pos[:] = (x, 0)
+                        agent.goal_b.state.p_pos[:] = 0
+                for actions in ([0, 0], [13, 27], [42, 34]):
+                    observations, vector, _, _, info = direct.step(actions)
+                    payoffs = []
+                    for agent in direct.agents:
+                        offset = agent.goal_a.state.p_pos - agent.goal_b.state.p_pos
+                        payoffs.append(-float(offset @ offset))
+                    if actions == [0, 0]:
+                        self.assertEqual(payoffs, [-1.0, -0.25])
+                    np.testing.assert_allclose(vector, [sum(payoffs)] * 2)
+                    self.assertAlmostEqual(wrapped.step(actions)[0], sum(payoffs))
+                    np.testing.assert_allclose(info["n"], payoffs)
+                    np.testing.assert_allclose(wrapped.get_info()["n"], payoffs)
+                    np.testing.assert_array_equal(wrapped.get_obs(), observations)
+
+            # A replacement callback still follows the native collaborative
+            # vector contract. Matching entries alone never imply a scalar.
+            with closing(
+                _GymmaWrapper(key, reward_scalarisation=mode, reward_callback=Mock(return_value=1))
+            ) as custom:
+                custom.reset()
+                self.assertEqual(custom.step([0, 0])[0], 4 if mode == "sum" else 2)
 
     def test_climbing_spread_occupancy_uses_the_selected_strict_radius(self) -> None:
         """Check joint payoffs and lone-agent penalties at both occupancy boundaries.
@@ -1137,8 +1189,7 @@ class TestParticleActions(unittest.TestCase):
                         self.assertEqual(scores, expected)
                         count = native.info_callback(left, world)[-1]
                         self.assertEqual(count, int(min(x, y) < 0.10))
-                        # MPE shares the summed payoff and Gymma sums both copies.
-                        self.assertEqual(total, 2 * sum(expected))
+                        self.assertEqual(total, sum(expected))
 
     def test_climbing_spread_uses_current_sizes_and_keeps_landmark_priority(self) -> None:
         """Check the selected rule when two landmarks compete for the same agent.
@@ -1157,13 +1208,13 @@ class TestParticleActions(unittest.TestCase):
             world.landmarks[0].state.p_pos[:] = (0, 0.9)
             world.landmarks[1].state.p_pos[:] = 0
             world.landmarks[2].state.p_pos[:] = (0.25, 0)
-            self.assertEqual(env.step([0, 0])[0], 28)
+            self.assertEqual(env.step([0, 0])[0], 14)
             world.landmarks[2].size = 0.12
-            self.assertEqual(env.step([0, 0])[0], 44)
+            self.assertEqual(env.step([0, 0])[0], 22)
             # Only the first agent remains on the eleven-point landmark.
             # It gets -6 even though both still occupy the seven-point one.
             world.agents[1].state.p_pos[:] = (-0.10, 0)
-            self.assertEqual(env.step([0, 0])[0], 2)
+            self.assertEqual(env.step([0, 0])[0], 1)
 
     def test_climbing_spread_prefers_the_best_shared_landmark_only_when_enabled(self) -> None:
         """Check individual payoffs for overlapping and disjoint goals.
@@ -1217,7 +1268,7 @@ class TestParticleActions(unittest.TestCase):
             benchmark diagnostics and time limits across repeated resets.
         """
         key = "mpe:ClimbingSpread-v0"
-        for mode, expected in (("sum", 20), ("mean", 10)):
+        for mode in ("sum", "mean"):
             options = dict(time_limit=1, reward_scalarisation=mode, benchmark=True)
             with self.subTest(mode=mode), closing(
                 _GymmaWrapper(key, **options)
@@ -1233,7 +1284,7 @@ class TestParticleActions(unittest.TestCase):
                     self.assertEqual(original.step(actions), (0, True, {"episode_limit": True}))
                     self.assertEqual(
                         preferred.step(actions),
-                        (expected, True, {"episode_limit": True}),
+                        (10, True, {"episode_limit": True}),
                     )
                     np.testing.assert_array_equal(original.get_obs(), preferred.get_obs())
                     self.assertEqual(

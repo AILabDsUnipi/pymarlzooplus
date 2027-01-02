@@ -210,10 +210,11 @@ class TestCheckpointRegressions(unittest.TestCase):
         """Keep reward units consistent across restarts without a replay checkpoint.
 
         Returns:
-            None. A reduction change fails before any model tensor is read.
+            None. Reducing individual predator rewards differently fails
+            before any model tensor is read.
             Standalone evaluation allows the change with a task warning.
         """
-        options = dict(key="mpe:SimpleSpread-3-v0", reward_scalarisation="sum")
+        options = dict(key="mpe:CooperativePredatorPrey-v0", reward_scalarisation="sum")
         _, mac, source, _ = rollout("qmix", env="gymma", env_args=options)
         args, other, restored, _ = rollout("qmix", env="gymma", env_args=options.copy())
         with tempfile.TemporaryDirectory() as directory:
@@ -237,7 +238,14 @@ class TestCheckpointRegressions(unittest.TestCase):
             None. Both Gymma modes can restore a current model. A checkpoint
             trained on a repeated reward fails before any tensor is loaded.
         """
-        for key in ("mpe:DoubleSpread-4ag-v0", "mpe:SimpleSpeakerListener-v0"):
+        for key in (
+            "mpe:DoubleSpread-4ag-v0",
+            "mpe:SimpleSpeakerListener-v0",
+            "mpe:ClimbingSpread-v0",
+            "mpe:SimpleSpread-v0",
+            "mpe:SimpleSpread-8-v0",
+            "mpe:SimpleReference-v0",
+        ):
             options = dict(key=key, reward_scalarisation="sum")
             args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:

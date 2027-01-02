@@ -80,16 +80,16 @@ def mpe_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
 
 
 def mpe_team_score_units(scenario: Optional[str], options: Dict[str, Any]) -> Optional[str]:
-    """Identify a built-in particle reward that already scores the whole team.
+    """Resolve how a built-in particle scenario supplies one Gymma team score.
 
     Args:
         scenario: Effective scenario after applying registration overrides.
         options: Simulator arguments, possibly including a custom reward callback.
 
     Returns:
-        The scalar score's units for Gymma and checkpoint identity, or None
-        when the scenario returns individual payoffs. Replacement callbacks
-        keep the per-agent contract even if their values coincide.
+        The units of a global callback, "team_total" for a sum of individual
+        payoffs, or None for normal vector reduction. Replacement callbacks
+        keep the native contract even if their values coincide.
     """
     if "reward_callback" in options:
         return None
@@ -97,6 +97,8 @@ def mpe_team_score_units(scenario: Optional[str], options: Dict[str, Any]) -> Op
         return "occupancy_count"
     if scenario == "simple_speaker_listener":
         return "negative_squared_distance"
+    if scenario in ("climbing_spread", "simple_spread", "simple_reference"):
+        return "team_total"
     return None
 
 
@@ -533,9 +535,8 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     if env == "gymma" and isinstance(key, str):
         team_units = mpe_team_score_units(mpe_scenario(key, settings), settings)
         if team_units is not None:
-            # Record the effective units in model and replay metadata. Both
-            # reductions now pass through a scalar. Neither can reuse training
-            # state saved when the repeated reward vector was reduced.
+            # Identify the scalar independently of the configured reduction.
+            # This also separates new runs from old vector-based checkpoints.
             settings["reward_scalarisation"] = team_units
         # Older model and replay files predate the opt-ins. False preserves
         # the original rewards and reset distribution. Keep True in both

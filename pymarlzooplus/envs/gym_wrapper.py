@@ -680,9 +680,12 @@ class _GymmaWrapper(MultiAgentEnv):
         # Wrappers
         with make_gym_env(key, **kwargs) as self.original_env:
             backend = self.original_env
-            if mpe_team_score_units(scenario, kwargs) is not None:
-                # The scenario already scores the whole team. Request one
-                # scalar before MPE sums and broadcasts per-agent rewards.
+            team_units = mpe_team_score_units(scenario, kwargs)
+            if team_units == "team_total":
+                # Keep every agent's contribution but skip MPE's broadcast.
+                backend.unwrapped.return_team_total = True
+            elif team_units is not None:
+                # The callback itself already scores the whole team.
                 backend.unwrapped.reward_is_global = True
             if "rware" in key:
                 validate_request_capacity(backend.unwrapped, rware_request_replacement)
@@ -734,11 +737,10 @@ class _GymmaWrapper(MultiAgentEnv):
         """Convert the simulator reward into the scalar stored by both runners.
 
         EPyMARL's Gymma wrapper sums per-agent rewards by default and offers
-        their arithmetic mean. DoubleSpread and SimpleSpeakerListener supply
-        scalar team scores. Collaborative MPE tasks with individual payoffs
-        send each agent a copy of the summed payoffs. Equal vector entries
-        alone cannot identify a global score, so vectors always use the
-        configured reduction.
+        their arithmetic mean. Built-in collaborative MPE tasks supply a
+        scalar from either a global callback or a sum of individual payoffs.
+        Equal vector entries alone cannot identify a team score, so vectors
+        always use the configured reduction.
 
         Args:
             reward: A real team scalar, including a zero-dimensional NumPy
