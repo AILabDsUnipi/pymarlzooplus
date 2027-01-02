@@ -19,6 +19,28 @@ from pymarlzooplus.utils.media.rendering_utils import display_available
 from tests.helpers.episode_ending_fixtures import ParallelEndingBackend, make_wrapped_ending
 
 
+def pettingzoo_step_adapter(limit: TimeLimitPZ, cooperative: bool = True) -> _PettingZooWrapper:
+    """Expose the real action, reward and ending logic over a controlled backend.
+
+    Args:
+        limit: Caller-owned adapter that supplies observations and native scores.
+        cooperative: Return a scalar team score when true or agent mappings otherwise.
+
+    Returns:
+        A step-only wrapper. The fixture leaves observations in backend order
+        so tests can inspect exact terminal frames without running an encoder.
+    """
+    wrapper = _PettingZooWrapper.__new__(_PettingZooWrapper)
+    wrapper.key = limit._key
+    wrapper.original_env = limit.env
+    wrapper.sum_rewards = cooperative
+    wrapper._is_image = False
+    wrapper._agent_prefix = list(limit.env.possible_agents)
+    wrapper.n_agents = len(wrapper._agent_prefix)
+    wrapper.step_function = limit.timelimit_step
+    return wrapper
+
+
 class TestEnvironmentEndings(unittest.TestCase):
     """Follow controlled backend endings through the actual public wrapper step methods."""
 
@@ -183,12 +205,7 @@ class TestEnvironmentEndings(unittest.TestCase):
                             )
                             time_limit = TimeLimitPZ(backend, "fixture", 1 if capped else 5)
                             time_limit.reset()
-                            wrapper = _PettingZooWrapper.__new__(_PettingZooWrapper)
-                            wrapper.original_env = backend
-                            wrapper.sum_rewards = cooperative
-                            wrapper._is_image = False
-                            wrapper._agent_prefix = list(backend.possible_agents)
-                            wrapper.step_function = time_limit.timelimit_step
+                            wrapper = pettingzoo_step_adapter(time_limit, cooperative)
                             reward, done, info = wrapper.step([0, 0])
                             if cooperative:
                                 self.assertEqual(reward, 2.0)
@@ -198,6 +215,7 @@ class TestEnvironmentEndings(unittest.TestCase):
                                     {"episode_limit": (truncated or capped) and not terminal},
                                 )
                             else:
+                                self.assertEqual(reward, {"first_0": 1.0, "second_0": 1.0})
                                 self.assertEqual(done, {"first_0": terminal, "second_0": False})
                                 self.assertEqual(
                                     info["truncations"],
@@ -208,6 +226,38 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 )
                             np.testing.assert_array_equal(wrapper.get_obs()["first_0"], [1, 0, 0])
                             time_limit.close()
+
+    def test_pettingzoo_counts_shared_scores_only_for_the_selected_games(self) -> None:
+        """Check scoring with equal, different and missing per-player payoffs.
+
+        Returns:
+            None. Shared scores count once and require a copy for each player.
+            Space Invaders adds independent points even when both players tie.
+        """
+        wrapper = _PettingZooWrapper.__new__(_PettingZooWrapper)
+        players = ["first_0", "second_0"]
+        for key in ("pistonball_v6", "cooperative_pong_v5", "entombed_cooperative_v3"):
+            wrapper.key = key
+            names = [f"piston_{i}" for i in range(4)] if key == "pistonball_v6" else players
+            wrapper._agent_prefix = names
+            wrapper.n_agents = len(names)
+            for value in (0.0, -0.1, -10.0, 1.0):
+                with self.subTest(key=key, score=value):
+                    copies = dict.fromkeys(names, value)
+                    self.assertEqual(wrapper._team_reward(copies), value)
+                    self.assertEqual(copies, dict.fromkeys(names, value))
+            for invalid in (
+                dict.fromkeys(names[:-1], 1.0),
+                dict.fromkeys(names[:-1] + ["other"], 1.0),
+                {name: float(i != 0) for i, name in enumerate(names)},
+            ):
+                with self.subTest(key=key, rewards=invalid):
+                    with self.assertRaisesRegex(ValueError, "team score"):
+                        wrapper._team_reward(invalid)
+        wrapper.key = "space_invaders_v2"
+        for first, second in ((0, 200), (15, 15), (30, 5)):
+            scores = {"second_0": second, "first_0": first}
+            self.assertEqual(wrapper._team_reward(scores), first + second)
 
     def test_native_windows_and_headless_linux_display_checks(self) -> None:
         """Check native display support independently of Linux display variables."""
@@ -596,6 +646,16 @@ class TestEnvironmentEndings(unittest.TestCase):
                                     frame[5, row].any(),
                                     "Matching HUD pixels must survive",
                                 )
+                            # Replay the same frames through the public adapter.
+                            # Each Entombed frame contributes one shared point.
+                            # Space Invaders awards each player a separate point.
+                            wrapper.reset()
+                            team = pettingzoo_step_adapter(wrapper)
+                            score, done, info = team.step([0, 0])
+                            points = 1 if key == "entombed_cooperative_v3" else 2
+                            self.assertEqual(score, points * ending_at)
+                            self.assertTrue(done)
+                            self.assertEqual(info, {"episode_limit": mode != "terminal"})
                             wrapper.close()
 
 

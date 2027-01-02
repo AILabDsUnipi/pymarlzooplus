@@ -1866,6 +1866,51 @@ for task in (native_id, extra_id):
                 environment = REGISTRY["pettingzoo"](key=key, kwargs=options)
                 environment.close()
 
+    def test_butterfly_team_scores_match_one_native_copy(self) -> None:
+        """Compare real parallel games with the scalar received by PyMARL.
+
+        Returns:
+            None. Identical controls and seeds preserve the native score and
+            endings in Pong and across different Pistonball team sizes.
+        """
+        from pettingzoo.butterfly import cooperative_pong_v5, pistonball_v6
+
+        for key, agents in (
+            ("cooperative_pong_v5", 2),
+            ("pistonball_v6", 4),
+            ("pistonball_v6", 20),
+        ):
+            with self.subTest(key=key, agents=agents), ExitStack() as stack:
+                pong = key == "cooperative_pong_v5"
+                game = cooperative_pong_v5 if pong else pistonball_v6
+                options = {} if pong else {"n_pistons": agents, "continuous": False}
+                native = game.parallel_env(render_mode="rgb_array", max_cycles=8, **options)
+                stack.callback(native.close)
+                wrapped = REGISTRY["pettingzoo"](
+                    key=key,
+                    time_limit=8,
+                    trainable_cnn=True,
+                    kwargs=options,
+                )
+                stack.callback(wrapped.close)
+                native.reset(seed=123)
+                wrapped.reset(seed=123)
+                self.assertEqual(wrapped.n_agents, agents)
+                action = 0 if pong else 1
+                for _ in range(8):
+                    commands = dict.fromkeys(native.agents, action)
+                    _, raw, ends, limits, _ = native.step(commands)
+                    self.assertEqual(len(raw), agents)
+                    self.assertEqual(len(set(raw.values())), 1)
+                    score, done, info = wrapped.step([action] * agents)
+                    self.assertAlmostEqual(score, next(iter(raw.values())))
+                    finished = any(ends.values())
+                    self.assertEqual(done, finished or any(limits.values()))
+                    self.assertEqual(info, {"episode_limit": done and not finished})
+                    if done:
+                        break
+                self.assertTrue(done)
+
     def test_real_atari_truncations_retain_final_raw_image_inputs(self) -> None:
         """Exercise the actual ROM and image encoder path at the last collection step.
 

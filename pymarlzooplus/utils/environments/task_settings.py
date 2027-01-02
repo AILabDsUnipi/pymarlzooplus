@@ -12,6 +12,14 @@ from pymarlzooplus.utils.environments.foraging import validate_food_capacity
 
 BackendOptions = Union[str, Dict[str, Any], List[Any], Tuple[Any, ...]]
 
+# These parallel games give every player a copy of the same score. Keep the
+# runner's reduction and the units recorded in model and replay files in sync.
+PETTINGZOO_SHARED_SCORE_TASKS = (
+    "pistonball_v6",
+    "cooperative_pong_v5",
+    "entombed_cooperative_v3",
+)
+
 # Share these IDs with Gymnasium registration so grid validation can identify
 # opposing roles without importing a simulator or constructing a particle world.
 MPE_OPPOSING_SCENARIOS = {
@@ -604,8 +612,10 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
                 settings.pop("normalised_coordinates", None)
         elif key.startswith("lbforaging:Foraging-grid-"):
             settings.setdefault("grid_observation", True)
-    if env in ("capturetarget", "boxpushing"):
-        # Older runs summed the two copies and had no reward marker.
+    if env in ("capturetarget", "boxpushing") or (
+        env == "pettingzoo" and key in PETTINGZOO_SHARED_SCORE_TASKS
+    ):
+        # Older runs summed a copy per agent and had no reward marker.
         # Record the effective units only in model and replay metadata.
         settings["reward_scalarisation"] = "team_score"
     if env == "capturetarget" and settings.get("avoid_initial_capture") is False:

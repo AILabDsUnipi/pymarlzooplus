@@ -264,23 +264,31 @@ class TestCheckpointRegressions(unittest.TestCase):
                         read.assert_not_called()
 
     def test_shared_team_score_models_reject_doubled_training_rewards(self) -> None:
-        """Check model restores across the Capture Target and Box Pushing scale change.
+        """Check model restores across changes in how a shared score is counted.
 
         Returns:
-            None. Current checkpoints resume normally. A previous checkpoint
-            without the score marker fails before any tensor is loaded.
+            None. Current checkpoints resume normally. Tasks that previously
+            multiplied a shared score reject unmarked models before tensor
+            loading. Space Invaders retains its individual reward sum.
         """
         for env, key in (
             ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
             ("boxpushing", "BoxPushing-6x6-2a-v0"),
+            ("pettingzoo", "pistonball_v6"),
+            ("pettingzoo", "cooperative_pong_v5"),
+            ("pettingzoo", "entombed_cooperative_v3"),
+            ("pettingzoo", "space_invaders_v2"),
         ):
-            with self.subTest(env=env), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 args, _, learner, _ = rollout("qmix", env=env, env_args={"key": key})
                 learner.save_models(directory)
                 learner.load_models(directory)
                 self.assertNotIn("reward_scalarisation", args.env_args)
                 path = Path(directory) / "checkpoint_metadata.json"
                 metadata = json.loads(path.read_text())
+                if key == "space_invaders_v2":
+                    self.assertNotIn("reward_scalarisation", metadata["env_args"])
+                    continue
                 self.assertEqual(metadata["env_args"].pop("reward_scalarisation"), "team_score")
                 path.write_text(json.dumps(metadata))
                 with mock.patch.object(torch, "load", wraps=torch.load) as read:

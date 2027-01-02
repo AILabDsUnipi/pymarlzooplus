@@ -99,7 +99,7 @@ def apply_time_limit(
 def shared_team_score(rewards: Sequence[float], n_agents: int) -> float:
     """Read one score from backends that explicitly repeat it for every agent.
 
-    Capture Target and Box Pushing compute the score before copying it.
+    Only use this for tasks whose reward contract specifies a shared score.
     Other tasks can have equal individual rewards that still add together.
 
     Args:

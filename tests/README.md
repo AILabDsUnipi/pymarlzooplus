@@ -976,6 +976,19 @@ broadcasting, nested limits, and native-terminal precedence in the CPU suite.
 `test_environment_endings` passes controlled transitions through all six production
 wrapper families, including every intermediate Atari substep, final player masks,
 HUD preservation, and the noncooperative PettingZoo dictionary interface.
+
+The PettingZoo adapter counts a shared score once in Pistonball, Cooperative
+Pong and Entombed Cooperative. Parallel backends still return one entry per
+player. Tests compare Pong and Pistonball with their native rewards,
+including teams of four and twenty pistons. For Entombed, each frame
+contributes once even if a terminal or timeout interrupts the four-frame
+move. Space Invaders still adds both players' scores, including equal
+scores on the same step.
+
+Only the three shared-score games gain the `team_score` marker in PettingZoo
+model and replay metadata. Start fresh for these games. Earlier runs summed
+the copies, multiplying the score by the number of players.
+
 The five Gymnasium wrappers also receive tensor and NumPy actions shaped
 `(agents,)` and `(agents, 1)`. The checks cover Overcooked player order, integer
 indices, unchanged controller storage and rejection before a malformed action

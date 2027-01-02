@@ -2,6 +2,9 @@ env: "pettingzoo"  # Environment wrapper selected by this configuration; select 
 
 env_args:
   key: null  # Environment ID; replace the null placeholder before running; these are the fully cooperative training tasks, while additional environment-API tasks are listed below. Options: pistonball_v6, cooperative_pong_v5, entombed_cooperative_v3, space_invaders_v2
+  # Pistonball, Cooperative Pong and Entombed Cooperative count the shared score once.
+  # Start fresh when switching from runs that summed the copies for each player.
+  # Space Invaders still adds the individual scores of both players.
   # A positive integer overrides max_cycles. Null leaves the backend setting in place.
   # Entombed Cooperative and Space Invaders need at least two native frames because
   # reset uses one. Among classic games only Rock Paper Scissors uses this setting.

@@ -11,8 +11,16 @@ from gymnasium.utils import seeding
 
 from pymarlzooplus.envs.multiagentenv import MultiAgentEnv
 from pymarlzooplus.utils.environments.env_utils import pettingzoo_make
-from pymarlzooplus.utils.environments.episode_utils import checked_time_limit, episode_end_info
-from pymarlzooplus.utils.environments.task_settings import BackendOptions, pettingzoo_options
+from pymarlzooplus.utils.environments.episode_utils import (
+    checked_time_limit,
+    episode_end_info,
+    shared_team_score,
+)
+from pymarlzooplus.utils.environments.task_settings import (
+    PETTINGZOO_SHARED_SCORE_TASKS,
+    BackendOptions,
+    pettingzoo_options,
+)
 from pymarlzooplus.utils.media.image_encoder_utils import ImageEncoder
 from pymarlzooplus.utils.media.rendering_utils import RGBFrameViewer, display_available
 from pymarlzooplus.utils.updet.updet_images_utils import VISUAL_ENTITIES, local_boxes
@@ -927,11 +935,9 @@ class _PettingZooWrapper(MultiAgentEnv):
                 minimum=minimum,
             )
 
-        # Assign value to 'self.sum_rewards' based on the env key
-        self.sum_rewards = True
-        if key not in self.fully_cooperative_task_keys:
-            # Only these environments refer to full cooperation, thus we can sum the rewards.
-            self.sum_rewards = False
+        # This flag selects the scalar team interface. Each game determines
+        # whether that scalar is shared or a sum of individual scores.
+        self.sum_rewards = key in self.fully_cooperative_task_keys
 
         # Define the environment
         self.original_env = pettingzoo_make(key, self.kwargs)
@@ -1142,6 +1148,28 @@ class _PettingZooWrapper(MultiAgentEnv):
         # Return all print info
         return print_info
 
+    def _team_reward(self, rewards: Dict[str, float]) -> float:
+        """Return the game score for one cooperative controller step.
+
+        Args:
+            rewards: Native agent scores after any Atari frames in this step
+                have been accumulated separately for each player.
+
+        Returns:
+            One copy of the shared score in Pistonball, Cooperative Pong and
+            Entombed Cooperative. Space Invaders adds both players' points,
+            including when they happen to match.
+
+        Raises:
+            ValueError: A shared score is missing, inconsistent or assigned
+                to an unexpected player.
+        """
+        if self.key in PETTINGZOO_SHARED_SCORE_TASKS:
+            if rewards.keys() != set(self._agent_prefix):
+                raise ValueError(f"{self.key} requires a team score for each registered agent")
+            return shared_team_score(tuple(rewards.values()), self.n_agents)
+        return float(sum(rewards.values()))
+
     def step(
         self,
         actions: Union[
@@ -1159,14 +1187,15 @@ class _PettingZooWrapper(MultiAgentEnv):
                 the simulator boundary, with one host copy for a joint tensor.
 
         Returns:
-            Team reward, any-agent ending and bootstrap flags in cooperative mode.
+            Cooperative mode reports the shared score or the sum of individual
+            scores, an any-agent ending and bootstrap flags.
             Individual mode returns reward and termination dictionaries, with
             truncations and backend diagnostics in the last mapping.
 
         Raises:
-            ValueError: The number of actions or a continuous action shape is
-                invalid, or a discrete index is malformed or outside the agent's
-                space. No backend step occurs.
+            ValueError: Invalid action counts, shapes or discrete indices fail
+                before stepping. Missing or inconsistent copies of a shared
+                score fail after the backend transition.
         """
 
         # Team policies use fixed slots. The public parallel API and sample_actions
@@ -1221,9 +1250,8 @@ class _PettingZooWrapper(MultiAgentEnv):
         if self._is_image:
             self._align_images()
 
-        if self.sum_rewards is True:  # The case of fully cooperative tasks
-            # Add all rewards together
-            reward = float(sum(rewards.values()))
+        if self.sum_rewards is True:
+            reward = self._team_reward(rewards)
             # Preserve the existing any-agent team-stop rule. Only genuine terminal
             # states remove the final observation's contribution to learner targets.
             terminated = any(terminations.values())
@@ -1464,6 +1492,11 @@ class _PettingZooWrapper(MultiAgentEnv):
         Returns:
             Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
                 and centralized state, in that order.
+
+        Raises:
+            RuntimeError: The game ended during Atari frame synchronization.
+            ValueError: The synchronized frame has invalid shared score copies.
+            AssertionError: Synchronization earned a nonzero score.
         """
 
         self._info = {"TimeLimit.truncated": False}
@@ -1491,10 +1524,8 @@ class _PettingZooWrapper(MultiAgentEnv):
                 raise RuntimeError("Atari episode ended during reset synchronization")
             if self.key == "entombed_cooperative_v3":
                 self._env.env._last_frame = observations["first_0"].copy()
-            reward = sum(rewards.values())
-            assert reward == 0, (
-                f"Reward greater than 0 found during resetting the game! Reward: {reward}"
-            )
+            reward = self._team_reward(rewards)
+            assert reward == 0, f"Unexpected reward during Atari reset: {reward}"
 
             # Get the first combined obs of agents
             if self.key == "entombed_cooperative_v3":

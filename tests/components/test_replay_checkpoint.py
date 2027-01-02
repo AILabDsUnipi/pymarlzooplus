@@ -511,11 +511,12 @@ class TestReplayCheckpoint(unittest.TestCase):
                     self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_shared_team_score_replay_rejects_doubled_rewards(self) -> None:
-        """Keep old Capture Target and Box Pushing rewards out of new replay.
+        """Keep multiplied team rewards out of replay for single-score tasks.
 
         Returns:
             None. Current replay restores the episode. Removing the score
             marker recreates the old schema and fails before insertion.
+            Space Invaders still accepts its original schema.
         """
         replay = self._uniform_buffer()
         replay.insert_episode_batch(self.batch)
@@ -523,8 +524,12 @@ class TestReplayCheckpoint(unittest.TestCase):
         for env, key in (
             ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
             ("boxpushing", "BoxPushing-6x6-2a-v0"),
+            ("pettingzoo", "pistonball_v6"),
+            ("pettingzoo", "cooperative_pong_v5"),
+            ("pettingzoo", "entombed_cooperative_v3"),
+            ("pettingzoo", "space_invaders_v2"),
         ):
-            with self.subTest(env=env):
+            with self.subTest(key=key):
                 self.args.env = env
                 self.args.env_args = {"key": key}
                 save_replay_buffer(self.directory, replay, self.args)
@@ -535,6 +540,9 @@ class TestReplayCheckpoint(unittest.TestCase):
                     contents = dict(archive)
                 metadata = json.loads(contents["metadata"].item())
                 settings = metadata["schema"]["environment"]
+                if key == "space_invaders_v2":
+                    self.assertNotIn("reward_scalarisation", settings)
+                    continue
                 self.assertEqual(settings.pop("reward_scalarisation"), "team_score")
                 contents["metadata"] = np.asarray(json.dumps(metadata))
                 np.savez(path, **contents)
